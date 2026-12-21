@@ -21,12 +21,12 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_guide","description":"Return the brief Rift language quick reference. Pass `section` (e.g. `channels`, `laws`, `prelude`, `diagnostics`, `record and replay`, or any built-in module such as `web_http`, `web_webhook`, `std_time`) to read one full section or built-in module API.","inputSchema":{"type":"object","properties":{"section":{"type":"string","description":"Optional guide section name (case-insensitive, e.g. `channels`, `laws`, `prelude`) or built-in module name (`web_http`, `web_webhook`, `std_time`, `std_json`). Omit for the brief quick reference."}},"additionalProperties":false}},
 {"name":"rift_status","description":"Return the project root, the snapshot number, and the counts of files, definitions, and errors.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_diagnostics","description":"Return the current errors. Each error has an id for rift_fix and repairs that you can apply.","inputSchema":{"type":"object","properties":{"file":{"type":"string","description":"Only errors in this file."},"symbol":{"type":"string","description":"Only errors in this definition, as module.name."},"limit":{"type":"integer","description":"The most errors to return. The default is 50."}},"additionalProperties":false}},
-{"name":"rift_read","description":"Return the text and revision of definitions or of a whole file. Pass the revision to rift_edit.","inputSchema":{"type":"object","properties":{"symbols":{"type":"array","items":{"type":"string"},"description":"Definitions as module.name."},"file":{"type":"string","description":"A file path relative to the project root."}},"additionalProperties":false}},
+{"name":"rift_read","description":"Return the text and revision of definitions, one file, or multiple files in one call. Pass the revision to rift_edit.","inputSchema":{"type":"object","properties":{"symbols":{"type":"array","items":{"type":"string"},"description":"Definitions as module.name."},"file":{"type":"string","description":"A file path relative to the project root."},"files":{"type":"array","items":{"type":"string"},"description":"Multiple file paths relative to the project root to read in one call."}},"additionalProperties":false}},
 {"name":"rift_context","description":"Return a definition, the signatures of everything it uses, and the names of the definitions that use it.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_search","description":"Find definitions by name, kind, parameter type, return type, or effect.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Part of the name, or a name with a typing error."},"kind":{"type":"string","enum":["function","type","law"]},"returns":{"type":"string","description":"The return type as written, for example Option<I64>."},"takes":{"type":"string","description":"A parameter type as written."},"effect":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]},"limit":{"type":"integer","description":"The most results to return. The default is 20."}},"additionalProperties":false}},
 {"name":"rift_references","description":"Return every place that names a definition.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text (one or more definitions for replace and add). For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"reject_failed_laws":{"type":"boolean","description":"Commit only if no law in the project fails."},"reject_unproved_laws":{"type":"boolean","description":"Commit only if every law in the project is statically proved."},"reject_open_stops":{"type":"boolean","description":"Commit only if every stop site in the project is proved."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
-{"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
+{"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics, or pass `all: true` to apply every unambiguous repair across the project (optionally scoped to `file`).","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics (omit when `all: true`)."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"all":{"type":"boolean","description":"Apply all unambiguous (single-repair) fixes across user files in one call."},"file":{"type":"string","description":"With `all: true`: only fix diagnostics in this file."},"dry_run":{"type":"boolean"}},"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."},"sandbox":{"type":"object","description":"Optional runtime capability sandbox (deny_effects, fs_root, net_allow, net_deny_private, deny_listen, env_allow).","properties":{"deny_effects":{"type":"array","items":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]}},"fs_root":{"type":"string"},"net_allow":{"type":"array","items":{"type":"string"}},"net_deny_private":{"type":"boolean"},"deny_listen":{"type":"boolean"},"env_allow":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}},"additionalProperties":false}},
 {"name":"rift_stops","description":"Return each place where a run-time error can start (an overflow, a division by zero, an index outside a list, a false requires, and the rest) and whether it is proved that the error cannot happen. A site is proved, open, or fails. An open site has the condition that would prove it, as Rift source.","inputSchema":{"type":"object","properties":{"fn":{"type":"string","description":"Only the sites of this function, as name or module.name."},"kind":{"type":"string","enum":["overflow","zero_division","shift","index","range","separator","requires","ensures","argument"]},"open":{"type":"boolean","description":"Only the sites that are not proved."},"prelude":{"type":"boolean","description":"The sites of the prelude's own code too."},"limit":{"type":"integer","description":"The most sites to return. The default is 200."}},"additionalProperties":false}},
@@ -46,12 +46,12 @@ fn compact_tool_description(name: &str, fallback: &str) -> String {
         "rift_guide" => "Read Rift guide (brief by default, or pass section/built-in module like web_http, web_webhook, std_time, channels, laws).".into(),
         "rift_status" => "Project root, snapshot, and file/definition/error/law/stop counts.".into(),
         "rift_diagnostics" => "Current errors with ids and repairs (optional file, symbol, limit).".into(),
-        "rift_read" => "Read text and revision of symbols (module.name) or a file. Pass revision to rift_edit.".into(),
+        "rift_read" => "Read text and revision of symbols (module.name), one file, or `files` array in one call. Pass revision to rift_edit.".into(),
         "rift_context" => "Read one symbol (module.name), signatures it uses, and its callers.".into(),
         "rift_search" => "Find workspace, prelude, and built-in std/web module definitions by query, kind, returns, takes, or effect.".into(),
         "rift_references" => "Find every place that names a symbol (module.name).".into(),
-        "rift_edit" => "Atomic transaction (replace|add|remove|rename|write_file|change_signature); existing files/symbols require expected_revision from rift_read. Supports dry_run and behavior.".into(),
-        "rift_fix" => "Apply one repair from rift_diagnostics by diagnostic id.".into(),
+        "rift_edit" => "Atomic multi-file transaction (replace|add|remove|rename|write_file|change_signature); existing files/symbols require expected_revision from rift_read. Supports dry_run and behavior.".into(),
+        "rift_fix" => "Apply one repair by diagnostic id, or pass `all: true` (optional `file`) to apply all unambiguous repairs in one call.".into(),
         "rift_migrations" => "List old function versions and definitions still calling them.".into(),
         "rift_run" => "Run zero-arg main (or entry); returns output or stop error. Supports record, replay, stdin, sandbox.".into(),
         "rift_stops" => "List static stop proof sites (proved, open, fails); filter by fn, kind, or open.".into(),
@@ -425,8 +425,47 @@ fn def_json(p: &Project, symbol: &str, id: SymbolId) -> Json {
     obj(f)
 }
 
+fn read_file_json(p: &Project, path: &str) -> Result<Json, String> {
+    let fid =
+        p.ws.file_id(path)
+            .ok_or_else(|| format!("there is no file `{path}`"))?;
+    let defs = p.ws.files[fid as usize]
+        .chunks
+        .iter()
+        .filter(|&&c| p.ws.headers[c as usize].is_some())
+        .map(|&c| {
+            let sym = p.ws.qualified_name(c);
+            let line =
+                p.ws.locate_span(c, crate::span::Span::default())
+                    .map_or(0, |l| l.line);
+            obj(vec![
+                ("symbol", s(sym.clone())),
+                ("line", n(line)),
+                ("revision", opt_num(p.revision(&sym))),
+            ])
+        })
+        .collect();
+    Ok(obj(vec![
+        ("path", s(path)),
+        ("revision", opt_num(p.file_revision(path))),
+        ("definitions", Json::Array(defs)),
+        ("text", s(p.ws.file_text(fid))),
+    ]))
+}
+
 fn read(p: &Project, args: &Json) -> Result<Json, String> {
     let file = arg_str(args, "file")?;
+    let files: Vec<&str> = match args.get("files") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|i| match i {
+                Json::Str(v) => Ok(v.as_str()),
+                _ => Err("`files` must be a list of strings".to_string()),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("`files` must be a list of strings".into()),
+    };
     let symbols: Vec<&str> = match args.get("symbols") {
         None | Some(Json::Null) => Vec::new(),
         Some(Json::Array(items)) => items
@@ -438,8 +477,8 @@ fn read(p: &Project, args: &Json) -> Result<Json, String> {
             .collect::<Result<_, _>>()?,
         Some(_) => return Err("`symbols` must be a list of strings".into()),
     };
-    if file.is_none() && symbols.is_empty() {
-        return Err("pass `symbols` or `file`".into());
+    if file.is_none() && files.is_empty() && symbols.is_empty() {
+        return Err("pass `symbols`, `file`, or `files`".into());
     }
     let mut out = Vec::new();
     if !symbols.is_empty() {
@@ -456,34 +495,17 @@ fn read(p: &Project, args: &Json) -> Result<Json, String> {
         out.push(("definitions", Json::Array(defs)));
     }
     if let Some(path) = file {
-        let fid =
-            p.ws.file_id(path)
-                .ok_or(format!("there is no file `{path}`"))?;
-        let defs = p.ws.files[fid as usize]
-            .chunks
+        out.push(("file", read_file_json(p, path)?));
+    }
+    if !files.is_empty() {
+        let items = files
             .iter()
-            .filter(|&&c| p.ws.headers[c as usize].is_some())
-            .map(|&c| {
-                let sym = p.ws.qualified_name(c);
-                let line =
-                    p.ws.locate_span(c, crate::span::Span::default())
-                        .map_or(0, |l| l.line);
-                obj(vec![
-                    ("symbol", s(sym.clone())),
-                    ("line", n(line)),
-                    ("revision", opt_num(p.revision(&sym))),
-                ])
+            .map(|path| match read_file_json(p, path) {
+                Ok(v) => v,
+                Err(e) => obj(vec![("path", s(*path)), ("error", s(e))]),
             })
             .collect();
-        out.push((
-            "file",
-            obj(vec![
-                ("path", s(path)),
-                ("revision", opt_num(p.file_revision(path))),
-                ("definitions", Json::Array(defs)),
-                ("text", s(p.ws.file_text(fid))),
-            ]),
-        ));
+        out.push(("files", Json::Array(items)));
     }
     Ok(obj(out))
 }
@@ -1209,7 +1231,162 @@ fn cut_text(text: String) -> String {
 }
 
 fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
-    let id = need_str(args, "diagnostic")?;
+    let apply_all = arg_bool(args, "all")?;
+    let dry_run = arg_bool(args, "dry_run")?;
+    let file_filter = arg_str(args, "file")?;
+    if apply_all {
+        if arg_str(args, "diagnostic")?.is_some() {
+            return Err("pass either `diagnostic` or `all: true`, not both".into());
+        }
+        let mut applied: Vec<Json> = Vec::new();
+        let mut skipped: Vec<Json> = Vec::new();
+        let mut warnings: Vec<Json> = Vec::new();
+        let mut truncated = false;
+        if dry_run {
+            for d in p.diagnostics() {
+                if d.file_kind == FileKind::User
+                    && d.repairs.len() == 1
+                    && file_filter.is_none_or(|f| d.at.file == f)
+                {
+                    applied.push(obj(vec![
+                        ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
+                        ("code", s(d.code)),
+                        ("title", s(&d.repairs[0].title)),
+                    ]));
+                }
+            }
+        } else {
+            type RepairKey = (String, u32, u32, Option<String>, &'static str, String);
+            let mut seen: std::collections::HashSet<RepairKey> = std::collections::HashSet::new();
+            let mut steps = 0usize;
+            let mut last_applied_key: Option<RepairKey> = None;
+            loop {
+                let next = p.diagnostics().into_iter().find(|d| {
+                    d.file_kind == FileKind::User
+                        && d.repairs.len() == 1
+                        && file_filter.is_none_or(|f| d.at.file == f)
+                        && !seen.contains(&(
+                            d.at.file.clone(),
+                            d.at.line,
+                            d.at.col,
+                            d.symbol.clone(),
+                            d.code,
+                            d.repairs[0].title.clone(),
+                        ))
+                });
+                let Some(d) = next else {
+                    break;
+                };
+                if steps >= 1024 {
+                    truncated = true;
+                    break;
+                }
+                steps += 1;
+                let title = d.repairs[0].title.clone();
+                let key = (
+                    d.at.file.clone(),
+                    d.at.line,
+                    d.at.col,
+                    d.symbol.clone(),
+                    d.code,
+                    title.clone(),
+                );
+                if last_applied_key.as_ref() == Some(&key) {
+                    seen.insert(key);
+                    skipped.push(obj(vec![
+                        ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
+                        ("code", s(d.code)),
+                        ("reason", s("repair repeated without resolving diagnostic")),
+                    ]));
+                    continue;
+                }
+                let ops = match p.repair_ops(&d.repairs[0].edits) {
+                    Ok(ops) => ops,
+                    Err(reason) => {
+                        seen.insert(key);
+                        skipped.push(obj(vec![
+                            ("file", s(d.at.file)),
+                            ("line", n(d.at.line)),
+                            ("column", n(d.at.col)),
+                            ("code", s(d.code)),
+                            ("reason", s(reason)),
+                        ]));
+                        continue;
+                    }
+                };
+                let opts = TxOptions {
+                    author: client.to_string(),
+                    ..TxOptions::default()
+                };
+                let tx = match p.transact_synced(ops, &opts) {
+                    Ok(tx) => tx,
+                    Err(err) => {
+                        skipped.push(obj(vec![
+                            ("file", s(d.at.file)),
+                            ("line", n(d.at.line)),
+                            ("column", n(d.at.col)),
+                            ("code", s(d.code)),
+                            ("reason", s(err)),
+                        ]));
+                        break;
+                    }
+                };
+                if tx.committed {
+                    last_applied_key = Some(key);
+                    for w in tx.warnings {
+                        warnings.push(s(w));
+                    }
+                    applied.push(obj(vec![
+                        ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
+                        ("code", s(d.code)),
+                        ("title", s(title)),
+                    ]));
+                } else {
+                    seen.insert(key);
+                    skipped.push(obj(vec![
+                        ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
+                        ("code", s(d.code)),
+                        (
+                            "reason",
+                            s(tx.reason.unwrap_or_else(|| "transaction rejected".into())),
+                        ),
+                    ]));
+                }
+            }
+        }
+        let all_diags = p.diagnostics();
+        let mut fields = vec![
+            ("snapshot", n(p.snapshot)),
+            ("dry_run", Json::Bool(dry_run)),
+            ("applied", Json::Array(applied)),
+            ("skipped", Json::Array(skipped)),
+            (
+                "errors",
+                n(all_diags.iter().filter(|d| is_error(d.code)).count()),
+            ),
+            (
+                "lints",
+                n(all_diags.iter().filter(|d| is_lint(d.code)).count()),
+            ),
+        ];
+        if !warnings.is_empty() {
+            fields.push(("warnings", Json::Array(warnings)));
+        }
+        if truncated {
+            fields.push(("truncated", Json::Bool(true)));
+        }
+        return Ok(obj(fields));
+    }
+
+    let id = arg_str(args, "diagnostic")?.ok_or("pass `diagnostic` or `all: true`")?;
     let index = arg_u64(args, "repair")?.unwrap_or(0) as usize;
     let (snap, i) = id
         .split_once('-')
@@ -1229,7 +1406,7 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
         .ok_or(format!("`{id}` has no repair {index}"))?;
     let ops = p.repair_ops(&repair.edits)?;
     let opts = TxOptions {
-        dry_run: arg_bool(args, "dry_run")?,
+        dry_run,
         author: client.to_string(),
         ..TxOptions::default()
     };
