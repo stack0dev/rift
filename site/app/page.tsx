@@ -187,7 +187,7 @@ export default function Home() {
             ))}
           </div>
           <p className="foot">
-            <span>one counted run per task per arm. on the 4 hard backend tasks, <code>rift mcp --compact</code> lifted Rift +25 pp to tie TypeScript &amp; Typed Python (3/4) and cut output tokens 21%.</span>
+            <span>one counted run per task per arm. on the 4 hard backend tasks, <code>rift mcp --compact</code> lifted Rift +25 pp to tie TypeScript &amp; Typed Python (3/4) and cut output tokens per success 21%.</span>
             <Out href={SCORECARD + "#cheap-model-success"}>full 3-language results</Out>
             <Out href={SCORECARD + "#concurrency"}>97k req/s · 78 MB @ 10k conns</Out>
           </p>
