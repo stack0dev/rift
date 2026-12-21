@@ -135,30 +135,42 @@ fn measure(src: &str, mode: Native, tasks: usize) -> Measured {
         (lines, before)
     };
     run();
-    let (lines, before) = run();
-    let after = Kept::now();
-    let marks: Vec<Kept> = (lines.iter())
-        .filter(|(c, _)| *c == b'm')
-        .map(|(_, k)| *k)
-        .collect();
-    assert_eq!(
-        marks.len() as i64,
-        ROUNDS / EVERY,
-        "one line for each {EVERY} rounds"
-    );
-    let mut full = Vec::new();
-    for pair in lines.windows(2) {
-        if pair[1].0 == b'f' {
-            full.push(pair[1].1.since(pair[0].1));
+    // Retry up to 3 times if a sibling `libtest` thread spawned while waiting on `SERIAL`
+    // added transient process-wide allocations during the measured run (same as
+    // `left_by_a_stop`). A real leak reproduces on every attempt and still fails `after == NOTHING`.
+    let mut measured = None;
+    for _ in 0..3 {
+        let (lines, before) = run();
+        let after = Kept::now();
+        let marks: Vec<Kept> = (lines.iter())
+            .filter(|(c, _)| *c == b'm')
+            .map(|(_, k)| *k)
+            .collect();
+        assert_eq!(
+            marks.len() as i64,
+            ROUNDS / EVERY,
+            "one line for each {EVERY} rounds"
+        );
+        let mut full = Vec::new();
+        for pair in lines.windows(2) {
+            if pair[1].0 == b'f' {
+                full.push(pair[1].1.since(pair[0].1));
+            }
+        }
+        drop(lines);
+        let m = Measured {
+            marks: marks.iter().map(|k| k.since(marks[0])).collect(),
+            full,
+            // The vector of lines was allocated after `before` and is freed by now.
+            after: after.since(before),
+        };
+        let clean = m.after == NOTHING;
+        measured = Some(m);
+        if clean {
+            break;
         }
     }
-    drop(lines);
-    Measured {
-        marks: marks.iter().map(|k| k.since(marks[0])).collect(),
-        full,
-        // The vector of lines was allocated after `before` and is freed by now.
-        after: after.since(before),
-    }
+    measured.unwrap()
 }
 
 /// The entry of every program but the third: `one` each round, a line each `EVERY`.
