@@ -394,6 +394,13 @@ enum Undo {
     Remove(SymbolId),
     /// Puts a removed definition back under its old id.
     Insert(SymbolId, FileId, usize, String),
+    /// Restores a file's preamble text/parse when `Add` appended a separating newline.
+    Preamble(
+        FileId,
+        String,
+        crate::parser::Preamble,
+        Vec<crate::diag::Diag>,
+    ),
 }
 
 /// Whether a workspace file path belongs to a read-only locked package in `.rift/store/`.
@@ -2578,19 +2585,7 @@ impl Project {
             ));
         }
         let before = self.errors();
-        let rewrites_files = ops.iter().any(|op| match op {
-            Op::WriteFile { .. } => true,
-            // Adding after `module`/`import` lines without a final newline changes them.
-            Op::Add {
-                file,
-                module,
-                after,
-                ..
-            } => self
-                .add_target(file, module, after)
-                .is_ok_and(|(fid, pos)| pos == 0 && self.preamble_needs_newline(fid)),
-            _ => false,
-        });
+        let rewrites_files = ops.iter().any(|op| matches!(op, Op::WriteFile { .. }));
         // After a rebuild every name can have changed; an incremental edit knows what it touched.
         let names_before = if rewrites_files {
             self.all_names()
@@ -3200,7 +3195,7 @@ impl Project {
                         "`add_field` requires a record type; `{symbol}` is not a record"
                     ));
                 };
-                if !is_lower_snake(field) {
+                if !is_valid_field_name(field) {
                     return Err(format!(
                         "`{field}` is not a valid field name; use lower_snake_case"
                     ));
@@ -3264,14 +3259,21 @@ impl Project {
                             continue;
                         }
                         let end = expr.span.end as usize;
-                        let Some(close_rel) = text[expr.span.start as usize..end].rfind('}') else {
+                        let slice = &text[expr.span.start as usize..end];
+                        let (toks, _) = crate::lexer::lex(slice);
+                        let Some(close_idx) = toks
+                            .iter()
+                            .rposition(|t| t.tok == crate::lexer::Tok::RBrace)
+                        else {
                             continue;
                         };
-                        let close_at = expr.span.start as usize + close_rel;
-                        let before = text[expr.span.start as usize..close_at].trim_end();
+                        let close_at =
+                            expr.span.start as usize + toks[close_idx].span.start as usize;
+                        let has_trailing_comma =
+                            close_idx > 0 && toks[close_idx - 1].tok == crate::lexer::Tok::Comma;
                         let insertion = if lit_fields.is_empty() {
                             format!(" {field}: {default} ")
-                        } else if before.ends_with(',') {
+                        } else if has_trailing_comma {
                             format!(" {field}: {default}")
                         } else {
                             format!(", {field}: {default}")
@@ -3295,7 +3297,7 @@ impl Project {
                 else {
                     return Err(format!("`{symbol}` has no field `{field}`"));
                 };
-                if !is_lower_snake(new_name) {
+                if !is_valid_field_name(new_name) {
                     return Err(format!(
                         "`{new_name}` is not a valid field name; use lower_snake_case"
                     ));
@@ -4001,9 +4003,18 @@ impl Project {
                         self.replace_touching(prev, fixed, undo, touched);
                     }
                 } else if self.preamble_needs_newline(fid) {
-                    return Err(
-                        "internal: an add after an unterminated preamble needs a rebuild".into(),
-                    );
+                    let file_entry = &mut self.ws.files[fid as usize];
+                    let old_text = file_entry.preamble_text.clone();
+                    let old_pre = file_entry.preamble.clone();
+                    let old_diags = file_entry.preamble_diags.clone();
+                    let mut fixed = body_of(&old_text).to_string();
+                    fixed.push_str("\n\n");
+                    let (new_pre, new_diags) = crate::parser::parse_preamble(&fixed);
+                    file_entry.preamble_text = fixed;
+                    file_entry.preamble = new_pre;
+                    file_entry.preamble_diags = new_diags;
+                    undo.push(Undo::Preamble(fid, old_text, old_pre, old_diags));
+                    touched.files.push(fid);
                 }
                 for def in defs {
                     let (id, _) = self.ws.insert_def(fid, pos, separated(&def));
@@ -4395,6 +4406,19 @@ fn formatted(op: Op) -> Op {
         },
         other => other,
     }
+}
+
+/// Whether `name` is both `lower_snake_case` and a single non-keyword identifier token.
+fn is_valid_field_name(name: &str) -> bool {
+    if !is_lower_snake(name) {
+        return false;
+    }
+    let (toks, diags) = crate::lexer::lex(name);
+    diags.is_empty()
+        && matches!(
+            toks.as_slice(),
+            [t, eof] if t.tok == crate::lexer::Tok::Ident && eof.tok == crate::lexer::Tok::Eof
+        )
 }
 
 /// Computes the byte span to remove for field index `k` in a record literal/update with
@@ -4795,6 +4819,12 @@ impl Applied {
                         }
                         Undo::Insert(id, file, pos, text) => {
                             p.ws.revive_def(id, file, pos, text);
+                        }
+                        Undo::Preamble(fid, text, pre, diags) => {
+                            let f = &mut p.ws.files[fid as usize];
+                            f.preamble_text = text;
+                            f.preamble = pre;
+                            f.preamble_diags = diags;
                         }
                     }
                 }

@@ -622,3 +622,86 @@ effects { io }
     let mut reloaded = Project::load(&dir, 1).unwrap();
     assert_eq!(run(&mut reloaded), "42\n");
 }
+
+#[test]
+fn change_type_rejects_keywords_handles_commented_literals_and_combines_with_unterminated_add() {
+    let model = "module model
+
+type Item = record {
+  id: I64
+}
+
+function build() -> Item
+{
+  const a = (Item { id: 1 } // }\n)
+  const b = Item {
+    id: a.id, // note
+  }
+  return b
+}
+";
+    let app = "module app";
+    let dir = project_dir(&[("model.rift", model), ("app.rift", app)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+
+    // Keywords like `if` must be rejected by both `add_field` and `rename_field`.
+    let rev = p.revision("model.Item").unwrap();
+    let bad_add = p
+        .transact(
+            vec![Op::ChangeType {
+                symbol: "model.Item".into(),
+                expected: rev,
+                change: rift::project::TypeChange::AddField {
+                    field: "if".into(),
+                    field_type: "I64".into(),
+                    default: "0".into(),
+                },
+            }],
+            &opts(),
+        )
+        .unwrap();
+    assert!(!bad_add.committed, "{bad_add:?}");
+
+    let bad_ren = p
+        .transact(
+            vec![Op::ChangeType {
+                symbol: "model.Item".into(),
+                expected: rev,
+                change: rift::project::TypeChange::RenameField {
+                    field: "id".into(),
+                    new_name: "return".into(),
+                },
+            }],
+            &opts(),
+        )
+        .unwrap();
+    assert!(!bad_ren.committed, "{bad_ren:?}");
+
+    // Combine `change_type` (with commented record literals & trailing comma before comment)
+    // and `add` into a file whose `module app` preamble has no trailing newline.
+    let res = p
+        .transact(
+            vec![
+                Op::ChangeType {
+                    symbol: "model.Item".into(),
+                    expected: rev,
+                    change: rift::project::TypeChange::AddField {
+                        field: "qty".into(),
+                        field_type: "I64".into(),
+                        default: "7".into(),
+                    },
+                },
+                Op::Add {
+                    file: Some("app.rift".into()),
+                    module: None,
+                    after: None,
+                    text: "function main() -> Unit\neffects { io }\n{\n  print(\"ok\")\n}\n".into(),
+                },
+            ],
+            &opts(),
+        )
+        .unwrap();
+    assert!(res.committed, "{:?}", res.reason);
+    assert_eq!(res.errors, 0, "{:#?}", res.new_errors);
+    assert_eq!(run(&mut p), "ok\n");
+}
