@@ -265,6 +265,9 @@ _RIFT_FORBIDDEN_FLAGS = frozenset(
 _RIFT_PATH_VALUE_FLAGS = frozenset({"--record", "--replay"})
 _RIFT_NONPATH_VALUE_FLAGS = frozenset(
     {
+        "-e",
+        "--eval",
+        "--section",
         "--entry",
         "--max-steps",
         "--tasks",
