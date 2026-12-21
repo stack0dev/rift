@@ -63,6 +63,12 @@ const MAX_BOUNDS: usize = 4;
 /// The most `Bool` names read again one inside another (`const b = !a`, `const c = !b`):
 /// each level is a level of recursion in `cond`. Past it a name says nothing.
 const MAX_REREADS: u32 = 8;
+/// The most distinct integer constants tracked in an `AInt::exact_set`.
+const MAX_EXACT_SET: usize = 4;
+/// The most `Bool` local constant values tracked per conjunctive state.
+const MAX_BOOL_VALS: usize = 16;
+/// The most explicitly-verified narrowing steps after widening reaches a post-fixpoint.
+const MAX_NARROW: usize = 2;
 
 /// The largest length of a list, bytes, text, or map. An allocation is at most
 /// `isize::MAX` bytes (the rule of `std::alloc::Layout`), every element takes at least
@@ -89,6 +95,9 @@ pub(super) struct AInt {
     hi: i128,
     lows: Vec<Bound>,
     ups: Vec<Bound>,
+    /// When `Some`, the integer is known to be one of these `2..=MAX_EXACT_SET` sorted,
+    /// distinct constants (a singleton constant uses `lo == hi` with `exact_set: None`).
+    exact_set: Option<Box<[i128]>>,
 }
 
 impl AInt {
@@ -102,6 +111,7 @@ impl AInt {
             hi,
             lows: Vec::new(),
             ups: Vec::new(),
+            exact_set: None,
         }
     }
 
@@ -132,6 +142,7 @@ impl AInt {
             hi: add_hi(self.hi, c),
             lows: self.lows.iter().map(shift).collect(),
             ups: self.ups.iter().map(shift).collect(),
+            exact_set: None,
         }
     }
 
@@ -141,8 +152,45 @@ impl AInt {
         }
         self.lo = self.lo.max(lo);
         self.hi = self.hi.min(hi);
+        if let Some(xs) = self.exact_set.take() {
+            let kept: Vec<i128> = xs
+                .iter()
+                .copied()
+                .filter(|&x| x >= self.lo && x <= self.hi)
+                .collect();
+            match kept.as_slice() {
+                [] => return AInt::none(),
+                [c] => {
+                    self.lo = *c;
+                    self.hi = *c;
+                }
+                _ => {
+                    self.lo = kept[0];
+                    self.hi = *kept.last().expect("non-empty");
+                    self.exact_set = Some(kept.into_boxed_slice());
+                }
+            }
+        }
         self
     }
+}
+
+/// Unions the finite constant sets of `a` and `b` when both are finite and their union
+/// has `2..=MAX_EXACT_SET` distinct elements.
+fn union_exact(a: &AInt, b: &AInt) -> Option<Box<[i128]>> {
+    let mut vals: Vec<i128> = Vec::new();
+    for x in [a, b] {
+        if let Some(c) = x.as_constant() {
+            vals.push(c);
+        } else if let Some(xs) = &x.exact_set {
+            vals.extend_from_slice(xs);
+        } else {
+            return None;
+        }
+    }
+    vals.sort_unstable();
+    vals.dedup();
+    (vals.len() >= 2 && vals.len() <= MAX_EXACT_SET).then(|| vals.into_boxed_slice())
 }
 
 fn add_lo(a: i128, b: i128) -> i128 {
@@ -291,6 +339,7 @@ fn join_int(a: &AInt, b: &AInt) -> AInt {
         hi: a.hi.max(b.hi),
         lows: both(&a.lows, &b.lows, i128::min),
         ups: both(&a.ups, &b.ups, i128::max),
+        exact_set: union_exact(a, b),
     }
 }
 
@@ -335,8 +384,21 @@ fn int_within(a: &AInt, b: &AInt) -> bool {
         mine.iter()
             .any(|p| p.slot == q.slot && p.generation == q.generation && tighter(p.k, q.k))
     };
+    let exact_ok = match &b.exact_set {
+        None => true,
+        Some(bs) => {
+            if let Some(c) = a.as_constant() {
+                bs.binary_search(&c).is_ok()
+            } else if let Some(as_) = &a.exact_set {
+                as_.iter().all(|c| bs.binary_search(c).is_ok())
+            } else {
+                false
+            }
+        }
+    };
     a.lo >= b.lo
         && a.hi <= b.hi
+        && exact_ok
         && b.lows.iter().all(|q| has(&a.lows, q, |p, q| p >= q))
         && b.ups.iter().all(|q| has(&a.ups, q, |p, q| p <= q))
 }
@@ -376,6 +438,17 @@ struct State {
     lemma_facts: Vec<LemmaFact>,
     /// Locals known in this state to equal a pure call `target(args)`, by `Local::id`.
     call_origins: BTreeMap<u32, Rc<CallOrigin>>,
+    /// Known constant values of `Bool` locals (`Local::id -> bool`).
+    bool_vals: BTreeMap<u32, bool>,
+    /// Optional 2-way partition of this state by a single live `Bool` local `id`:
+    /// `Some((id, (state_when_false, state_when_true)))`.
+    /// Invariants:
+    /// - Neither sub-state has a nested `split`, and neither is dead.
+    /// - `state_when_false.bool_vals.get(&id) == Some(&false)` and
+    ///   `state_when_true.bool_vals.get(&id) == Some(&true)`.
+    /// - The outer fields are always the flat join of the two sub-states, so reading
+    ///   them or dropping `split` is always a sound over-approximation.
+    split: Option<(u32, Box<(State, State)>)>,
 }
 
 /// The most `term != c` facts a state keeps.
@@ -444,6 +517,8 @@ impl State {
             apart: BTreeSet::new(),
             lemma_facts: Vec::new(),
             call_origins: BTreeMap::new(),
+            bool_vals: BTreeMap::new(),
+            split: None,
         }
     }
 
@@ -459,14 +534,121 @@ impl State {
 
     fn kill(&mut self) {
         self.zone.kill();
+        self.split = None;
     }
 
-    fn join(&mut self, other: &State) {
+    /// Drops any boolean-flag partition, reverting to the sound outer flat join.
+    fn flatten(&mut self) {
+        self.split = None;
+    }
+
+    /// Builds a partitioned state on `flag_id` from `(sf, st)` while enforcing every
+    /// invariant of `State::split`. Collapses cleanly when either branch is dead or
+    /// `flag_id` no longer distinguishes them.
+    fn make_split(flag_id: u32, mut sf: State, mut st: State) -> State {
+        sf.split = None;
+        st.split = None;
+        if sf.is_dead() {
+            return st;
+        }
+        if st.is_dead() {
+            return sf;
+        }
+        if sf.bool_vals.get(&flag_id) != Some(&false) || st.bool_vals.get(&flag_id) != Some(&true) {
+            sf.join_flat(&st);
+            return sf;
+        }
+        let mut flat = sf.clone();
+        flat.join_flat(&st);
+        flat.split = Some((flag_id, Box::new((sf, st))));
+        flat
+    }
+
+    fn set_bool(&mut self, id: u32, val: bool) {
+        if self.is_dead() {
+            return;
+        }
+        if let Some((flag_id, mut pair)) = self.split.take() {
+            if flag_id == id {
+                // Reassigning the split flag itself collapses the partition to the flat
+                // join, where the new constant value holds uniformly.
+                if self.bool_vals.len() < MAX_BOOL_VALS || self.bool_vals.contains_key(&id) {
+                    self.bool_vals.insert(id, val);
+                } else {
+                    self.bool_vals.remove(&id);
+                }
+            } else {
+                pair.0.set_bool(id, val);
+                pair.1.set_bool(id, val);
+                *self = State::make_split(flag_id, pair.0, pair.1);
+            }
+            return;
+        }
+        if self.bool_vals.len() < MAX_BOOL_VALS || self.bool_vals.contains_key(&id) {
+            self.bool_vals.insert(id, val);
+        }
+    }
+
+    fn forget_slot(&mut self, slot: u16) {
+        self.zone.forget(slot as usize);
+        if let Some((_, pair)) = &mut self.split {
+            pair.0.zone.forget(slot as usize);
+            pair.1.zone.forget(slot as usize);
+        }
+    }
+
+    fn add_zone(&mut self, a: usize, b: usize, c: i128) {
+        if self.is_dead() {
+            return;
+        }
+        if let Some((flag_id, mut pair)) = self.split.take() {
+            pair.0.zone.add(a, b, c);
+            pair.1.zone.add(a, b, c);
+            *self = State::make_split(flag_id, pair.0, pair.1);
+            return;
+        }
+        self.zone.add(a, b, c);
+    }
+
+    fn shift_zone(&mut self, a: usize, c: i128) {
+        if self.is_dead() {
+            return;
+        }
+        if let Some((flag_id, mut pair)) = self.split.take() {
+            pair.0.zone.shift(a, c);
+            pair.1.zone.shift(a, c);
+            *self = State::make_split(flag_id, pair.0, pair.1);
+            return;
+        }
+        self.zone.shift(a, c);
+    }
+
+    fn remove_local(&mut self, id: u32) {
+        if let Some((flag_id, mut pair)) = self.split.take() {
+            if flag_id == id {
+                self.shapes.remove(&id);
+                self.call_origins.remove(&id);
+                self.bool_vals.remove(&id);
+            } else {
+                pair.0.remove_local(id);
+                pair.1.remove_local(id);
+                *self = State::make_split(flag_id, pair.0, pair.1);
+            }
+            return;
+        }
+        self.shapes.remove(&id);
+        self.call_origins.remove(&id);
+        self.bool_vals.remove(&id);
+    }
+
+    fn join_flat(&mut self, other: &State) {
+        self.split = None;
         if other.is_dead() {
             return;
         }
         if self.is_dead() {
             *self = other.clone();
+            self.split = None;
             return;
         }
         self.zone.join(&other.zone);
@@ -474,6 +656,8 @@ impl State {
         self.lemma_facts.retain(|f| other.lemma_facts.contains(f));
         self.call_origins
             .retain(|id, o| other.call_origins.get(id) == Some(o));
+        self.bool_vals
+            .retain(|id, v| other.bool_vals.get(id) == Some(v));
         self.shapes.retain(|id, mine| {
             let Some(other) = other.shapes.get(id) else {
                 return false;
@@ -489,12 +673,87 @@ impl State {
         });
     }
 
+    fn join(&mut self, other: &State) {
+        if other.is_dead() {
+            return;
+        }
+        if self.is_dead() {
+            *self = other.clone();
+            return;
+        }
+        match (self.split.take(), &other.split) {
+            (Some((id1, mut sp)), Some((id2, op))) if id1 == *id2 => {
+                sp.0.join_flat(&op.0);
+                sp.1.join_flat(&op.1);
+                *self = State::make_split(id1, sp.0, sp.1);
+            }
+            (Some((id, mut sp)), None) if other.bool_vals.get(&id) == Some(&false) => {
+                sp.0.join_flat(other);
+                *self = State::make_split(id, sp.0, sp.1);
+            }
+            (Some((id, mut sp)), None) if other.bool_vals.get(&id) == Some(&true) => {
+                sp.1.join_flat(other);
+                *self = State::make_split(id, sp.0, sp.1);
+            }
+            (None, Some((id, op))) if self.bool_vals.get(id) == Some(&false) => {
+                let mut sf = self.clone();
+                sf.join_flat(&op.0);
+                *self = State::make_split(*id, sf, op.1.clone());
+            }
+            (None, Some((id, op))) if self.bool_vals.get(id) == Some(&true) => {
+                let mut st = self.clone();
+                st.join_flat(&op.1);
+                *self = State::make_split(*id, op.0.clone(), st);
+            }
+            (None, None) => {
+                let split_id =
+                    self.bool_vals.iter().rev().find_map(|(&id, &v)| {
+                        (other.bool_vals.get(&id) == Some(&!v)).then_some(id)
+                    });
+                if let Some(id) = split_id {
+                    let (sf, st) = if self.bool_vals.get(&id) == Some(&false) {
+                        (self.clone(), other.clone())
+                    } else {
+                        (other.clone(), self.clone())
+                    };
+                    *self = State::make_split(id, sf, st);
+                } else {
+                    self.join_flat(other);
+                }
+            }
+            _ => {
+                self.join_flat(other);
+            }
+        }
+    }
+
     fn shape(&self, id: u32) -> Option<&AVal> {
         self.shapes.get(&id).map(Rc::as_ref)
     }
 
     fn set_shape(&mut self, id: u32, shape: AVal) {
         self.shapes.insert(id, Rc::new(shape));
+    }
+
+    fn widen_flat(&mut self, next: &State) {
+        self.split = None;
+        if next.is_dead() {
+            return;
+        }
+        if self.is_dead() {
+            *self = next.clone();
+            self.split = None;
+            return;
+        }
+        self.zone.widen(&next.zone);
+        self.apart.retain(|a| next.apart.contains(a));
+        self.lemma_facts.retain(|f| next.lemma_facts.contains(f));
+        self.call_origins
+            .retain(|id, o| next.call_origins.get(id) == Some(o));
+        self.bool_vals
+            .retain(|id, v| next.bool_vals.get(id) == Some(v));
+        self.shapes
+            .retain(|id, mine| next.shapes.get(id).is_some_and(|n| val_within(n, mine)));
     }
 
     fn widen(&mut self, next: &State) {
@@ -505,18 +764,59 @@ impl State {
             *self = next.clone();
             return;
         }
-        self.zone.widen(&next.zone);
-        self.apart.retain(|a| next.apart.contains(a));
-        self.lemma_facts.retain(|f| next.lemma_facts.contains(f));
-        self.call_origins
-            .retain(|id, o| next.call_origins.get(id) == Some(o));
-        self.shapes
-            .retain(|id, mine| next.shapes.get(id).is_some_and(|n| val_within(n, mine)));
+        match (self.split.take(), &next.split) {
+            (Some((id1, mut sp)), Some((id2, np))) if id1 == *id2 => {
+                sp.0.widen_flat(&np.0);
+                sp.1.widen_flat(&np.1);
+                *self = State::make_split(id1, sp.0, sp.1);
+            }
+            (None, Some((id, np))) if self.bool_vals.get(id) == Some(&false) => {
+                let mut sf = self.clone();
+                sf.widen_flat(&np.0);
+                *self = State::make_split(*id, sf, np.1.clone());
+            }
+            (None, Some((id, np))) if self.bool_vals.get(id) == Some(&true) => {
+                let mut st = self.clone();
+                st.widen_flat(&np.1);
+                *self = State::make_split(*id, np.0.clone(), st);
+            }
+            (Some((id, mut sp)), None) if next.bool_vals.get(&id) == Some(&false) => {
+                sp.0.widen_flat(next);
+                *self = State::make_split(id, sp.0, sp.1);
+            }
+            (Some((id, mut sp)), None) if next.bool_vals.get(&id) == Some(&true) => {
+                sp.1.widen_flat(next);
+                *self = State::make_split(id, sp.0, sp.1);
+            }
+            (None, None) => {
+                let split_id = self
+                    .bool_vals
+                    .iter()
+                    .rev()
+                    .find_map(|(&id, &v)| (next.bool_vals.get(&id) == Some(&!v)).then_some(id));
+                if let Some(id) = split_id {
+                    let (sf, st) = if self.bool_vals.get(&id) == Some(&false) {
+                        (self.clone(), next.clone())
+                    } else {
+                        (next.clone(), self.clone())
+                    };
+                    *self = State::make_split(id, sf, st);
+                } else {
+                    self.widen_flat(next);
+                }
+            }
+            _ => {
+                self.widen_flat(next);
+            }
+        }
     }
 
-    fn within(&self, other: &State) -> bool {
+    fn within_flat(&self, other: &State) -> bool {
         if self.is_dead() {
             return true;
+        }
+        if other.is_dead() {
+            return false;
         }
         self.zone.within(&other.zone)
             && other.apart.is_subset(&self.apart)
@@ -529,9 +829,38 @@ impl State {
                 .iter()
                 .all(|(id, o)| self.call_origins.get(id) == Some(o))
             && other
+                .bool_vals
+                .iter()
+                .all(|(id, v)| self.bool_vals.get(id) == Some(v))
+            && other
                 .shapes
                 .iter()
                 .all(|(id, b)| self.shapes.get(id).is_some_and(|a| val_within(a, b)))
+    }
+
+    fn within(&self, other: &State) -> bool {
+        if self.is_dead() {
+            return true;
+        }
+        if other.is_dead() {
+            return false;
+        }
+        match (&self.split, &other.split) {
+            (_, None) => match &self.split {
+                Some((_, sp)) => sp.0.within_flat(other) && sp.1.within_flat(other),
+                None => self.within_flat(other),
+            },
+            (Some((sid, sp)), Some((oid, op))) if sid == oid => {
+                sp.0.within_flat(&op.0) && sp.1.within_flat(&op.1)
+            }
+            (None, Some((oid, op))) if self.bool_vals.get(oid) == Some(&false) => {
+                self.within_flat(&op.0)
+            }
+            (None, Some((oid, op))) if self.bool_vals.get(oid) == Some(&true) => {
+                self.within_flat(&op.1)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -640,6 +969,8 @@ struct CallInputs {
 struct Engine<'a> {
     ws: &'a Workspace,
     frames: Vec<Frame<'a>>,
+    /// Active call stack of definition symbols (prevents recursive unfolding).
+    frame_syms: Vec<SymbolId>,
     locals: Vec<Local<'a>>,
     /// The generation of each slot, and whether a local holds it.
     gens: Vec<u32>,
@@ -676,9 +1007,9 @@ struct Engine<'a> {
     bools: BTreeMap<u32, BoolDef<'a>>,
     /// How many `Bool` names are being read again, one inside another.
     rereads: u32,
-    /// When symbolically unfolding a pure direct callee inside a `law`, the caller's
-    /// local mark and collected `(returned_value, return_state)` pairs.
-    inlined_mark: Option<usize>,
+    /// When symbolically unfolding a pure direct callee, `(target_frame_depth, mark)`
+    /// and the collected `(returned_value, return_state)` pairs.
+    inlined_mark: Option<(usize, usize)>,
     inlined_returns: Option<Vec<(AVal, State)>>,
     /// Active well-founded induction hypothesis when unfolding a recursive callee in a `law`.
     induction: Option<Induction<'a>>,
@@ -725,6 +1056,7 @@ fn run_inner(ws: &Workspace, id: SymbolId, lemma_stack: &[SymbolId]) -> Option<s
             text: &e.text,
             base: 0,
         }],
+        frame_syms: vec![id],
         locals: Vec::new(),
         gens: vec![0],
         live: vec![true],
@@ -1163,7 +1495,7 @@ impl<'a> Engine<'a> {
             if !self.live[i] {
                 self.live[i] = true;
                 self.gens[i] = self.fresh();
-                s.zone.forget(i);
+                s.forget_slot(i as u16);
                 return Some(i as u16);
             }
         }
@@ -1171,7 +1503,7 @@ impl<'a> Engine<'a> {
     }
 
     fn release(&mut self, slot: u16, s: &mut State) {
-        s.zone.forget(slot as usize);
+        s.forget_slot(slot);
         self.live[slot as usize] = false;
         self.gens[slot as usize] = self.fresh();
     }
@@ -1181,8 +1513,13 @@ impl<'a> Engine<'a> {
     fn scrub(&self, s: &mut State) {
         for (i, &live) in self.live.iter().enumerate().skip(1) {
             if !live {
-                s.zone.forget(i);
+                s.forget_slot(i as u16);
             }
+        }
+        if let Some((flag_id, _)) = &s.split
+            && !self.locals.iter().any(|l| l.id == *flag_id)
+        {
+            s.flatten();
         }
     }
 
@@ -1324,6 +1661,25 @@ impl<'a> Engine<'a> {
             a.lo.max(self.best_low(s, a, zero)),
             a.hi.min(self.best_up(s, a, zero)),
         );
+        if let Some(xs) = &a.exact_set {
+            let kept: Vec<i128> = xs
+                .iter()
+                .copied()
+                .filter(|&x| x >= out.lo && x <= out.hi)
+                .collect();
+            match kept.as_slice() {
+                [] => return AInt::none(),
+                [c] => {
+                    out.lo = *c;
+                    out.hi = *c;
+                }
+                _ => {
+                    out.lo = kept[0];
+                    out.hi = *kept.last().expect("non-empty");
+                    out.exact_set = Some(kept.into_boxed_slice());
+                }
+            }
+        }
         for l in &self.locals[..mark] {
             for slot in l.all_slots() {
                 let bound = |k| Bound {
@@ -1384,9 +1740,26 @@ impl<'a> Engine<'a> {
             return AInt::none();
         };
         let mut out = AInt::range(first.0.lo, first.0.hi);
+        let mut exact_vals: Option<Vec<i128>> = Some(Vec::new());
         for (a, _) in &live {
             out.lo = out.lo.min(a.lo);
             out.hi = out.hi.max(a.hi);
+            if let Some(vals) = exact_vals.as_mut() {
+                if let Some(c) = a.as_constant() {
+                    vals.push(c);
+                } else if let Some(xs) = &a.exact_set {
+                    vals.extend_from_slice(xs);
+                } else {
+                    exact_vals = None;
+                }
+            }
+        }
+        if let Some(mut vals) = exact_vals {
+            vals.sort_unstable();
+            vals.dedup();
+            if vals.len() >= 2 && vals.len() <= MAX_EXACT_SET {
+                out.exact_set = Some(vals.into_boxed_slice());
+            }
         }
         let ints: Vec<&AInt> = live.iter().map(|(a, _)| *a).collect();
         for slot in self.slots_of(&ints) {
@@ -1510,6 +1883,7 @@ impl<'a> Engine<'a> {
             hi: s.zone.hi(slot as usize),
             lows: vec![b],
             ups: vec![b],
+            exact_set: None,
         }
     }
 
@@ -1574,34 +1948,33 @@ impl<'a> Engine<'a> {
         Some((*rec_id, tys))
     }
 
-    /// A new local. An integer, a container, or an accessed integer/container field of a
-    /// record gets a term while there is one free.
-    fn declare(&mut self, name: &'a str, ty: &Ty, v: AVal, s: &mut State) {
-        let ty = self.refined_base(ty).unwrap_or(ty);
-        let id = self.next_id;
-        self.next_id += 1;
-        let mut slot = None;
-        let mut field_slots = Vec::new();
+    /// Binds a value `v` to a local's already-allocated `(id, slot, field_slots)` in a
+    /// flat state `s`.
+    fn bind_declared(
+        &self,
+        id: u32,
+        ty: &Ty,
+        slot: Option<u16>,
+        field_slots: &[Option<(u16, Ty)>],
+        v: AVal,
+        s: &mut State,
+    ) {
         if matches!(v, AVal::Never) {
             s.kill();
-        } else if matches!(ty, Ty::Int(_)) {
+            return;
+        }
+        if matches!(ty, Ty::Int(_)) {
             let a = self.int_of(&v, ty);
-            match self.alloc(s) {
-                Some(t) => {
-                    self.bind(t, &a, s);
-                    slot = Some(t);
-                }
-                None => {
-                    s.set_shape(id, AVal::Int(a));
-                }
+            match slot {
+                Some(t) => self.bind(t, &a, s),
+                None => s.set_shape(id, AVal::Int(a)),
             }
         } else if is_seq(ty) {
             let len = len_of(&v);
             let elem = if int_list(ty) { elem_of(&v) } else { None };
-            match self.alloc(s) {
+            match slot {
                 Some(t) => {
                     self.bind(t, &len, s);
-                    slot = Some(t);
                     if let Some(e) = elem {
                         s.set_shape(
                             id,
@@ -1622,69 +1995,44 @@ impl<'a> Engine<'a> {
                     );
                 }
             }
-        } else if let Some((rec_id, field_tys)) = self.record_field_tys(ty)
-            && field_tys.iter().enumerate().any(|(idx, fty)| {
-                self.used_rec_fields.contains(&(rec_id, idx as u16))
-                    && (matches!(fty, Ty::Int(_)) || is_seq(fty))
-            })
-        {
+        } else if !field_slots.is_empty() {
+            let n = field_slots.len();
+            let field_tys: Vec<Ty> = match self.record_field_tys(ty) {
+                Some((_, ftys)) if ftys.len() == n => ftys,
+                _ => vec![Ty::Error; n],
+            };
             let init_fields: Vec<AVal> = match v {
-                AVal::Rec(fs) if fs.len() == field_tys.len() => fs,
+                AVal::Rec(fs) if fs.len() == n => fs,
                 _ => field_tys.iter().map(top_of).collect(),
             };
-            let mut slots = Vec::with_capacity(field_tys.len());
-            let mut shape_fields = Vec::with_capacity(field_tys.len());
-            for (idx, (fty, fval)) in field_tys.into_iter().zip(init_fields).enumerate() {
-                if self.used_rec_fields.contains(&(rec_id, idx as u16))
-                    && (matches!(fty, Ty::Int(_)) || is_seq(&fty))
-                {
+            let mut shape_fields = Vec::with_capacity(n);
+            for ((slot_info, fty), fval) in
+                field_slots.iter().zip(field_tys.iter()).zip(init_fields)
+            {
+                if let Some((t, _)) = slot_info {
                     if matches!(fval, AVal::Never) {
                         s.kill();
+                        return;
                     }
                     if matches!(fty, Ty::Int(_)) {
-                        let a = self.int_of(&fval, &fty);
-                        match self.alloc(s) {
-                            Some(t) => {
-                                self.bind(t, &a, s);
-                                slots.push(Some((t, fty)));
-                                shape_fields.push(AVal::Top);
-                            }
-                            None => {
-                                slots.push(None);
-                                shape_fields.push(AVal::Int(a));
-                            }
-                        }
+                        let a = self.int_of(&fval, fty);
+                        self.bind(*t, &a, s);
+                        shape_fields.push(AVal::Top);
                     } else {
                         let len = len_of(&fval);
-                        let elem = if int_list(&fty) { elem_of(&fval) } else { None };
-                        match self.alloc(s) {
-                            Some(t) => {
-                                self.bind(t, &len, s);
-                                slots.push(Some((t, fty)));
-                                shape_fields.push(match elem {
-                                    Some(e) => AVal::Seq {
-                                        len: AInt::range(0, MAX_LEN),
-                                        elem: Some(Box::new(e)),
-                                    },
-                                    None => AVal::Top,
-                                });
-                            }
-                            None => {
-                                slots.push(None);
-                                shape_fields.push(AVal::Seq {
-                                    len,
-                                    elem: elem.map(Box::new),
-                                });
-                            }
-                        }
+                        let elem = if int_list(fty) { elem_of(&fval) } else { None };
+                        self.bind(*t, &len, s);
+                        shape_fields.push(match elem {
+                            Some(e) => AVal::Seq {
+                                len: AInt::range(0, MAX_LEN),
+                                elem: Some(Box::new(e)),
+                            },
+                            None => AVal::Top,
+                        });
                     }
                 } else {
-                    slots.push(None);
                     shape_fields.push(fval);
                 }
-            }
-            if slots.iter().any(Option::is_some) {
-                field_slots = slots;
             }
             if shape_fields.iter().any(|f| *f != AVal::Top) {
                 s.set_shape(id, AVal::Rec(shape_fields));
@@ -1692,6 +2040,39 @@ impl<'a> Engine<'a> {
         } else if v != AVal::Top {
             s.set_shape(id, v);
         }
+    }
+
+    /// Allocates slot(s) for a new local of type `ty` and pushes it onto `self.locals`,
+    /// without binding its value yet.
+    fn alloc_local(&mut self, name: &'a str, ty: &Ty, s: &mut State) -> usize {
+        let ty = self.refined_base(ty).unwrap_or(ty);
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut slot = None;
+        let mut field_slots = Vec::new();
+        if matches!(ty, Ty::Int(_)) || is_seq(ty) {
+            slot = self.alloc(s);
+        } else if let Some((rec_id, field_tys)) = self.record_field_tys(ty)
+            && field_tys.iter().enumerate().any(|(idx, fty)| {
+                self.used_rec_fields.contains(&(rec_id, idx as u16))
+                    && (matches!(fty, Ty::Int(_)) || is_seq(fty))
+            })
+        {
+            let mut slots = Vec::with_capacity(field_tys.len());
+            for (idx, fty) in field_tys.into_iter().enumerate() {
+                if self.used_rec_fields.contains(&(rec_id, idx as u16))
+                    && (matches!(fty, Ty::Int(_)) || is_seq(&fty))
+                {
+                    slots.push(self.alloc(s).map(|t| (t, fty)));
+                } else {
+                    slots.push(None);
+                }
+            }
+            if slots.iter().any(Option::is_some) {
+                field_slots = slots;
+            }
+        }
+        let idx = self.locals.len();
         self.locals.push(Local {
             name,
             ty: ty.clone(),
@@ -1700,6 +2081,54 @@ impl<'a> Engine<'a> {
             id,
             version: 0,
         });
+        idx
+    }
+
+    /// A new local. An integer, a container, or an accessed integer/container field of a
+    /// record gets a term while there is one free.
+    fn declare(&mut self, name: &'a str, ty: &Ty, v: AVal, s: &mut State) {
+        if let Some((flag_id, pair)) = s.split.take() {
+            let (sf, st) = *pair;
+            *s = self.declare_pair(name, ty, v.clone(), v, flag_id, sf, st);
+            return;
+        }
+        let ty = self.refined_base(ty).unwrap_or(ty);
+        let idx = self.alloc_local(name, ty, s);
+        let (id, slot, field_slots) = {
+            let l = &self.locals[idx];
+            (l.id, l.slot, l.field_slots.clone())
+        };
+        self.bind_declared(id, ty, slot, &field_slots, v, s);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn declare_pair(
+        &mut self,
+        name: &'a str,
+        ty: &Ty,
+        vf: AVal,
+        vt: AVal,
+        flag_id: u32,
+        mut sf: State,
+        mut st: State,
+    ) -> State {
+        sf.flatten();
+        st.flatten();
+        let ty = self.refined_base(ty).unwrap_or(ty);
+        let idx = self.alloc_local(name, ty, &mut sf);
+        let (id, slot, field_slots) = {
+            let l = &self.locals[idx];
+            (l.id, l.slot, l.field_slots.clone())
+        };
+        if let Some(t) = slot {
+            st.forget_slot(t);
+        }
+        for (t, _) in field_slots.iter().flatten() {
+            st.forget_slot(*t);
+        }
+        self.bind_declared(id, ty, slot, &field_slots, vf, &mut sf);
+        self.bind_declared(id, ty, slot, &field_slots, vt, &mut st);
+        State::make_split(flag_id, sf, st)
     }
 
     fn pop_locals(&mut self, mark: usize, s: &mut State) {
@@ -1711,8 +2140,28 @@ impl<'a> Engine<'a> {
             for (t, _) in l.field_slots.into_iter().flatten() {
                 self.release(t, s);
             }
-            s.shapes.remove(&l.id);
-            s.call_origins.remove(&l.id);
+            s.remove_local(l.id);
+            self.bools.remove(&l.id);
+        }
+    }
+
+    fn pop_locals_pair(&mut self, mark: usize, a: &mut State, b: &mut State) {
+        while self.locals.len() > mark {
+            let l = self.locals.pop().expect("checked above");
+            if let Some(t) = l.slot {
+                a.forget_slot(t);
+                b.forget_slot(t);
+                self.live[t as usize] = false;
+                self.gens[t as usize] = self.fresh();
+            }
+            for (t, _) in l.field_slots.into_iter().flatten() {
+                a.forget_slot(t);
+                b.forget_slot(t);
+                self.live[t as usize] = false;
+                self.gens[t as usize] = self.fresh();
+            }
+            a.remove_local(l.id);
+            b.remove_local(l.id);
             self.bools.remove(&l.id);
         }
     }
@@ -1769,6 +2218,41 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn havoc_flat(
+        &self,
+        id: u32,
+        ty: &Ty,
+        slot: Option<u16>,
+        field_slots: &[Option<(u16, Ty)>],
+        s: &mut State,
+    ) {
+        s.shapes.remove(&id);
+        s.call_origins.remove(&id);
+        s.bool_vals.remove(&id);
+        if let Some(t) = slot {
+            s.zone.forget(t as usize);
+            let a = match ty {
+                Ty::Int(k) => {
+                    let (lo, hi) = range_of(*k);
+                    AInt::range(lo, hi)
+                }
+                _ => AInt::range(0, MAX_LEN),
+            };
+            self.bind(t, &a, s);
+        }
+        for (t, fty) in field_slots.iter().flatten() {
+            s.zone.forget(*t as usize);
+            let a = match fty {
+                Ty::Int(k) => {
+                    let (lo, hi) = range_of(*k);
+                    AInt::range(lo, hi)
+                }
+                _ => AInt::range(0, MAX_LEN),
+            };
+            self.bind(*t, &a, s);
+        }
+    }
+
     /// Drops every fact about a local: a loop assigns it.
     fn havoc(&mut self, i: usize, s: &mut State) {
         self.touch(i);
@@ -1776,41 +2260,33 @@ impl<'a> Engine<'a> {
             let l = &self.locals[i];
             (l.slot, l.field_slots.clone(), l.id, l.ty.clone())
         };
-        s.shapes.remove(&id);
-        s.call_origins.remove(&id);
         if let Some(t) = slot {
-            s.zone.forget(t as usize);
             self.gens[t as usize] = self.fresh();
-            let a = match &ty {
-                Ty::Int(k) => {
-                    let (lo, hi) = range_of(*k);
-                    AInt::range(lo, hi)
-                }
-                _ => AInt::range(0, MAX_LEN),
-            };
-            self.bind(t, &a, s);
         }
-        for (t, fty) in field_slots.into_iter().flatten() {
-            s.zone.forget(t as usize);
-            self.gens[t as usize] = self.fresh();
-            let a = match &fty {
-                Ty::Int(k) => {
-                    let (lo, hi) = range_of(*k);
-                    AInt::range(lo, hi)
-                }
-                _ => AInt::range(0, MAX_LEN),
-            };
-            self.bind(t, &a, s);
+        for (t, _) in field_slots.iter().flatten() {
+            self.gens[*t as usize] = self.fresh();
         }
+        if let Some((flag_id, pair)) = s.split.take() {
+            if flag_id == id {
+                self.havoc_flat(id, &ty, slot, &field_slots, s);
+            } else {
+                let (mut sf, mut st) = *pair;
+                self.havoc_flat(id, &ty, slot, &field_slots, &mut sf);
+                self.havoc_flat(id, &ty, slot, &field_slots, &mut st);
+                *s = State::make_split(flag_id, sf, st);
+            }
+            return;
+        }
+        self.havoc_flat(id, &ty, slot, &field_slots, s);
     }
 
-    fn assign(&mut self, i: usize, v: AVal, s: &mut State) {
-        self.touch(i);
+    fn assign_flat(&mut self, i: usize, v: AVal, s: &mut State, bump_gens: bool) {
         let (slot, field_slots, id, ty) = {
             let l = &self.locals[i];
             (l.slot, l.field_slots.clone(), l.id, l.ty.clone())
         };
         s.call_origins.remove(&id);
+        s.bool_vals.remove(&id);
         if slot.is_none() && !field_slots.is_empty() {
             if mutant(83) {
                 return;
@@ -1902,11 +2378,15 @@ impl<'a> Engine<'a> {
                     FieldUpdate::Temp(t, tmp) => {
                         s.zone.copy_term(tmp as usize, t as usize);
                         self.release(tmp, s);
-                        self.gens[t as usize] = self.fresh();
+                        if bump_gens {
+                            self.gens[t as usize] = self.fresh();
+                        }
                     }
                     FieldUpdate::Fallback(t, a) => {
                         s.zone.forget(t as usize);
-                        self.gens[t as usize] = self.fresh();
+                        if bump_gens {
+                            self.gens[t as usize] = self.fresh();
+                        }
                         self.bind(t, &a, s);
                     }
                 }
@@ -1954,7 +2434,9 @@ impl<'a> Engine<'a> {
                 if !mutant(24) {
                     s.zone.shift(t as usize, k);
                 }
-                self.gens[t as usize] = self.fresh();
+                if bump_gens {
+                    self.gens[t as usize] = self.fresh();
+                }
                 self.bind(t, &AInt::range(a.lo, a.hi), s);
             }
             _ => match self.alloc(s) {
@@ -1964,11 +2446,15 @@ impl<'a> Engine<'a> {
                     self.bind(tmp, &a, s);
                     s.zone.copy_term(tmp as usize, t as usize);
                     self.release(tmp, s);
-                    self.gens[t as usize] = self.fresh();
+                    if bump_gens {
+                        self.gens[t as usize] = self.fresh();
+                    }
                 }
                 None => {
                     s.zone.forget(t as usize);
-                    self.gens[t as usize] = self.fresh();
+                    if bump_gens {
+                        self.gens[t as usize] = self.fresh();
+                    }
                     self.bind(t, &a, s);
                 }
             },
@@ -1987,6 +2473,47 @@ impl<'a> Engine<'a> {
                 s.shapes.remove(&id);
             }
         }
+    }
+
+    fn bump_local_gens(&mut self, i: usize) {
+        let (slot, field_slots) = {
+            let l = &self.locals[i];
+            (l.slot, l.field_slots.clone())
+        };
+        if let Some(t) = slot {
+            self.gens[t as usize] = self.fresh();
+        }
+        for (t, _) in field_slots.into_iter().flatten() {
+            self.gens[t as usize] = self.fresh();
+        }
+    }
+
+    fn assign(&mut self, i: usize, v: AVal, s: &mut State) {
+        if let Some((flag_id, pair)) = s.split.take() {
+            let (sf, st) = *pair;
+            *s = self.assign_pair(i, v.clone(), v, flag_id, sf, st);
+            return;
+        }
+        self.touch(i);
+        self.assign_flat(i, v, s, true);
+    }
+
+    fn assign_pair(
+        &mut self,
+        i: usize,
+        vf: AVal,
+        vt: AVal,
+        flag_id: u32,
+        mut sf: State,
+        mut st: State,
+    ) -> State {
+        sf.flatten();
+        st.flatten();
+        self.touch(i);
+        self.assign_flat(i, vf, &mut sf, false);
+        self.assign_flat(i, vt, &mut st, false);
+        self.bump_local_gens(i);
+        State::make_split(flag_id, sf, st)
     }
 
     // Sites.
@@ -2448,8 +2975,83 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// If `pat` binds a single integer (directly or inside `Some`/`Ok`/`Err`) whose
+    /// abstract value is a small finite set of constants (`exact_set`), returns one
+    /// `AVal` per constant so the arm can be analysed per concrete value.
+    fn split_match_values(pat: &Pattern, v: &AVal, ty: &Ty) -> Option<Vec<AVal>> {
+        match &pat.kind {
+            PatKind::Bind(_) => {
+                if let (AVal::Int(a), Ty::Int(_)) = (v, ty)
+                    && let Some(xs) = &a.exact_set
+                {
+                    return Some(xs.iter().map(|&c| AVal::Int(AInt::constant(c))).collect());
+                }
+                None
+            }
+            PatKind::Ctor { path, args }
+                if args.len() == 1
+                    && path.len() == 1
+                    && matches!(args[0].kind, PatKind::Bind(_)) =>
+            {
+                let name = path.last().map_or("", |i| &*i.text);
+                match (v, ty, name) {
+                    (AVal::Opt(p), Ty::Option(t), "Some") => {
+                        if let (AVal::Int(a), Ty::Int(_)) = (p.as_ref(), t.as_ref())
+                            && let Some(xs) = &a.exact_set
+                        {
+                            return Some(
+                                xs.iter()
+                                    .map(|&c| AVal::Opt(Box::new(AVal::Int(AInt::constant(c)))))
+                                    .collect(),
+                            );
+                        }
+                        None
+                    }
+                    (AVal::Res(o, e), Ty::Result(t, _), "Ok") => {
+                        if let (AVal::Int(a), Ty::Int(_)) = (o.as_ref(), t.as_ref())
+                            && let Some(xs) = &a.exact_set
+                        {
+                            return Some(
+                                xs.iter()
+                                    .map(|&c| {
+                                        AVal::Res(Box::new(AVal::Int(AInt::constant(c))), e.clone())
+                                    })
+                                    .collect(),
+                            );
+                        }
+                        None
+                    }
+                    (AVal::Res(o, e), Ty::Result(_, t), "Err") => {
+                        if let (AVal::Int(a), Ty::Int(_)) = (e.as_ref(), t.as_ref())
+                            && let Some(xs) = &a.exact_set
+                        {
+                            return Some(
+                                xs.iter()
+                                    .map(|&c| {
+                                        AVal::Res(o.clone(), Box::new(AVal::Int(AInt::constant(c))))
+                                    })
+                                    .collect(),
+                            );
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// The states in which a `Bool` expression is true and in which it is false.
     fn cond(&mut self, id: ExprId, mut s: State) -> (State, State) {
+        if let Some((_, pair)) = s.split.take() {
+            let (sf, st) = *pair;
+            let (mut tf, mut ff) = self.cond(id, sf);
+            let (tt, ft) = self.cond(id, st);
+            tf.join(&tt);
+            ff.join(&ft);
+            return (tf, ff);
+        }
         self.tick();
         let fr = self.frame();
         let e = &fr.f.exprs[id.0 as usize];
@@ -2517,20 +3119,78 @@ impl<'a> Engine<'a> {
                 }
                 (at, af)
             }
-            // A `Bool` name is what its expression was, while the names the expression
-            // reads are what they were: the expression is read again here, for its
-            // facts only.
-            ExprKind::Name(n) if self.law => match self.bool_source(&n.text) {
-                Some(source) if self.rereads < MAX_REREADS => {
+            // `match scrut { pat => arm, ... }` in a law: true where the matching arm is.
+            ExprKind::Match(scrut, arms) if self.law => {
+                let v = self.value(*scrut, &mut s);
+                let sty = &fr.ann.tys[scrut.0 as usize];
+                let mut rest = s;
+                let mut t = State::dead();
+                let mut f = State::dead();
+                for (pat, arm) in arms {
+                    if let Some(cases) = Self::split_match_values(pat, &v, sty) {
+                        for cv in cases {
+                            let mut a = rest.clone();
+                            let mark = self.locals.len();
+                            self.pattern(pat, &cv, sty, &mut a, None);
+                            let (mut at, mut af) = self.cond(*arm, a);
+                            self.pop_locals_pair(mark, &mut at, &mut af);
+                            t.join(&at);
+                            f.join(&af);
+                        }
+                    } else {
+                        let mut a = rest.clone();
+                        let mark = self.locals.len();
+                        self.pattern(pat, &v, sty, &mut a, Some(&mut rest));
+                        let (mut at, mut af) = self.cond(*arm, a);
+                        self.pop_locals_pair(mark, &mut at, &mut af);
+                        t.join(&at);
+                        f.join(&af);
+                    }
+                }
+                (t, f)
+            }
+            // A `Bool` local: in a law, re-read its defining expression while its inputs
+            // are unchanged (also intersecting with any known constant value); in all
+            // functions, use its tracked constant value or branch on `true` vs `false`.
+            ExprKind::Name(n) => {
+                let local_info = self
+                    .lookup(&n.text)
+                    .filter(|&i| self.locals[i].ty == Ty::Bool)
+                    .map(|i| self.locals[i].id);
+                if self.law
+                    && let Some(source) = self.bool_source(&n.text)
+                    && self.rereads < MAX_REREADS
+                {
+                    let known = local_info.and_then(|lid| s.bool_vals.get(&lid).copied());
                     self.quiet += 1;
                     self.rereads += 1;
-                    let out = self.cond(source, s);
+                    let (mut t, mut f) = self.cond(source, s);
                     self.rereads -= 1;
                     self.quiet -= 1;
-                    out
+                    if let Some(lid) = local_info {
+                        match known {
+                            Some(true) => f.kill(),
+                            Some(false) => t.kill(),
+                            None => {}
+                        }
+                        t.set_bool(lid, true);
+                        f.set_bool(lid, false);
+                    }
+                    return (t, f);
                 }
-                _ => (s.clone(), s),
-            },
+                if let Some(lid) = local_info {
+                    if let Some(&b) = s.bool_vals.get(&lid) {
+                        let mut other = s.clone();
+                        other.kill();
+                        return if b { (s, other) } else { (other, s) };
+                    }
+                    let mut t = s.clone();
+                    t.set_bool(lid, true);
+                    s.set_bool(lid, false);
+                    return (t, s);
+                }
+                (s.clone(), s)
+            }
             ExprKind::Call { .. } => {
                 self.true_when = None;
                 self.value(id, &mut s);
@@ -2625,35 +3285,136 @@ impl<'a> Engine<'a> {
         let fr = self.frame();
         match st {
             Stmt::Let { name, value, .. } => {
-                self.last_call_origin = None;
-                let v = self.value(*value, s);
-                let origin = self
-                    .last_call_origin
-                    .take()
-                    .filter(|(oid, _)| *oid == *value)
-                    .map(|(_, o)| o);
                 let ty = &fr.ann.tys[value.0 as usize];
                 if *ty == Ty::Bool {
+                    self.last_call_origin = None;
+                    let (mut t, mut f) = self.cond(*value, std::mem::replace(s, State::dead()));
+                    let origin = self
+                        .last_call_origin
+                        .take()
+                        .filter(|(oid, _)| *oid == *value)
+                        .map(|(_, o)| o);
                     self.keep_bool(*value);
-                }
-                self.declare(&name.text, ty, v, s);
-                if let Some(origin) = origin {
+                    let idx = self.alloc_local(&name.text, ty, &mut t);
+                    let lid = self.locals[idx].id;
+                    t.set_bool(lid, true);
+                    f.set_bool(lid, false);
+                    t.join(&f);
+                    *s = t;
+                    if let Some(origin) = origin {
+                        self.record_call_origin(idx, origin, s);
+                    }
+                } else if let Some((flag_id, pair)) = s.split.take() {
+                    let (mut sf, mut st) = *pair;
+                    self.last_call_origin = None;
+                    let vf = self.value(*value, &mut sf);
+                    let of = self
+                        .last_call_origin
+                        .take()
+                        .filter(|(oid, _)| *oid == *value)
+                        .map(|(_, o)| o);
+                    self.last_call_origin = None;
+                    let vt = self.value(*value, &mut st);
+                    let ot = self
+                        .last_call_origin
+                        .take()
+                        .filter(|(oid, _)| *oid == *value)
+                        .map(|(_, o)| o);
+                    *s = self.declare_pair(&name.text, ty, vf, vt, flag_id, sf, st);
                     let idx = self.locals.len() - 1;
-                    self.record_call_origin(idx, origin, s);
+                    if let Some((fid, mut p)) = s.split.take() {
+                        if let Some(o) = of {
+                            self.record_call_origin(idx, o, &mut p.0);
+                        }
+                        if let Some(o) = ot {
+                            self.record_call_origin(idx, o, &mut p.1);
+                        }
+                        *s = State::make_split(fid, p.0, p.1);
+                    } else if let Some(o) = of.filter(|o| ot.as_ref() == Some(o)) {
+                        self.record_call_origin(idx, o, s);
+                    }
+                } else {
+                    self.last_call_origin = None;
+                    let v = self.value(*value, s);
+                    let origin = self
+                        .last_call_origin
+                        .take()
+                        .filter(|(oid, _)| *oid == *value)
+                        .map(|(_, o)| o);
+                    self.declare(&name.text, ty, v, s);
+                    if let Some(origin) = origin {
+                        let idx = self.locals.len() - 1;
+                        self.record_call_origin(idx, origin, s);
+                    }
                 }
             }
             Stmt::Assign { target, value, .. } => {
-                self.last_call_origin = None;
-                let v = self.value(*value, s);
-                let origin = self
-                    .last_call_origin
-                    .take()
-                    .filter(|(oid, _)| *oid == *value)
-                    .map(|(_, o)| o);
-                if let Some(i) = self.lookup(&target.text) {
-                    self.assign(i, v, s);
+                if let Some(i) = self.lookup(&target.text)
+                    && self.locals[i].ty == Ty::Bool
+                {
+                    self.last_call_origin = None;
+                    let (mut t, mut f) = self.cond(*value, std::mem::replace(s, State::dead()));
+                    let origin = self
+                        .last_call_origin
+                        .take()
+                        .filter(|(oid, _)| *oid == *value)
+                        .map(|(_, o)| o);
+                    self.touch(i);
+                    let lid = self.locals[i].id;
+                    t.remove_local(lid);
+                    f.remove_local(lid);
+                    t.set_bool(lid, true);
+                    f.set_bool(lid, false);
+                    t.join(&f);
+                    *s = t;
                     if let Some(origin) = origin {
                         self.record_call_origin(i, origin, s);
+                    }
+                } else if let Some((flag_id, pair)) = s.split.take() {
+                    let (mut sf, mut st) = *pair;
+                    self.last_call_origin = None;
+                    let vf = self.value(*value, &mut sf);
+                    let of = self
+                        .last_call_origin
+                        .take()
+                        .filter(|(oid, _)| *oid == *value)
+                        .map(|(_, o)| o);
+                    self.last_call_origin = None;
+                    let vt = self.value(*value, &mut st);
+                    let ot = self
+                        .last_call_origin
+                        .take()
+                        .filter(|(oid, _)| *oid == *value)
+                        .map(|(_, o)| o);
+                    if let Some(i) = self.lookup(&target.text) {
+                        *s = self.assign_pair(i, vf, vt, flag_id, sf, st);
+                        if let Some((fid, mut p)) = s.split.take() {
+                            if let Some(o) = of {
+                                self.record_call_origin(i, o, &mut p.0);
+                            }
+                            if let Some(o) = ot {
+                                self.record_call_origin(i, o, &mut p.1);
+                            }
+                            *s = State::make_split(fid, p.0, p.1);
+                        } else if let Some(o) = of.filter(|o| ot.as_ref() == Some(o)) {
+                            self.record_call_origin(i, o, s);
+                        }
+                    } else {
+                        *s = State::make_split(flag_id, sf, st);
+                    }
+                } else {
+                    self.last_call_origin = None;
+                    let v = self.value(*value, s);
+                    let origin = self
+                        .last_call_origin
+                        .take()
+                        .filter(|(oid, _)| *oid == *value)
+                        .map(|(_, o)| o);
+                    if let Some(i) = self.lookup(&target.text) {
+                        self.assign(i, v, s);
+                        if let Some(origin) = origin {
+                            self.record_call_origin(i, origin, s);
+                        }
                     }
                 }
             }
@@ -2672,20 +3433,77 @@ impl<'a> Engine<'a> {
                 }
                 *s = t;
             }
-            Stmt::While { cond, body, .. } => self.looping(Some(*cond), None, body, s),
+            Stmt::While { cond, body, .. } => self.looping(Some(*cond), None, None, body, s),
             Stmt::For {
                 name, iter, body, ..
             } => {
-                let it = self.value(*iter, s);
                 let elem_ty = match &fr.ann.tys[iter.0 as usize] {
                     Ty::List(t) => (**t).clone(),
                     _ => Ty::Error,
                 };
-                let v = match elem_of(&it) {
-                    Some(e) if matches!(elem_ty, Ty::Int(_)) => AVal::Int(e),
-                    _ => top_of(&elem_ty),
+                let (v, iter_len) = if let Some((flag_id, pair)) = s.split.take() {
+                    let (mut sf, mut st) = *pair;
+                    let it_f = self.value(*iter, &mut sf);
+                    let it_t = self.value(*iter, &mut st);
+                    let lf = len_of(&it_f);
+                    let lt = len_of(&it_t);
+                    let vf = match elem_of(&it_f) {
+                        Some(e) if matches!(elem_ty, Ty::Int(_)) => AVal::Int(e),
+                        _ => top_of(&elem_ty),
+                    };
+                    let vt = match elem_of(&it_t) {
+                        Some(e) if matches!(elem_ty, Ty::Int(_)) => AVal::Int(e),
+                        _ => top_of(&elem_ty),
+                    };
+                    let (f_dead, t_dead) = (sf.is_dead(), st.is_dead());
+                    *s = State::make_split(flag_id, sf, st);
+                    let len_pair = match (f_dead, t_dead) {
+                        (true, _) => (lt.clone(), lt),
+                        (_, true) => (lf.clone(), lf),
+                        _ => (lf, lt),
+                    };
+                    (join_val(&vf, &vt), len_pair)
+                } else {
+                    let it = self.value(*iter, s);
+                    let l = len_of(&it);
+                    let v = match elem_of(&it) {
+                        Some(e) if matches!(elem_ty, Ty::Int(_)) => AVal::Int(e),
+                        _ => top_of(&elem_ty),
+                    };
+                    (v, (l.clone(), l))
                 };
-                self.looping(None, Some((&name.text, elem_ty, v)), body, s);
+                let for_loop = if !s.is_dead() {
+                    if let Some(len_slot) = self.alloc(s) {
+                        if let Some(k_slot) = self.alloc(s) {
+                            let zero = AInt::constant(0);
+                            if let Some((flag_id, pair)) = s.split.take() {
+                                let (mut sf, mut st) = *pair;
+                                self.bind(len_slot, &iter_len.0, &mut sf);
+                                self.bind(len_slot, &iter_len.1, &mut st);
+                                self.bind(k_slot, &zero, &mut sf);
+                                self.bind(k_slot, &zero, &mut st);
+                                *s = State::make_split(flag_id, sf, st);
+                            } else {
+                                let l = join_int(&iter_len.0, &iter_len.1);
+                                self.bind(len_slot, &l, s);
+                                self.bind(k_slot, &zero, s);
+                            }
+                            Some((k_slot, len_slot))
+                        } else {
+                            self.release(len_slot, s);
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                self.looping(None, Some((&name.text, elem_ty, v)), for_loop, body, s);
+                if let Some((k_slot, len_slot)) = for_loop {
+                    self.release(k_slot, s);
+                    self.release(len_slot, s);
+                }
             }
             Stmt::Break { .. } => {
                 if let Some(l) = self.loops.last_mut() {
@@ -2700,16 +3518,35 @@ impl<'a> Engine<'a> {
                 s.kill();
             }
             Stmt::Match { scrut, arms, .. } => {
+                if let Some((_, pair)) = s.split.take() {
+                    let (mut sf, mut st_true) = *pair;
+                    self.stmt(st, &mut sf);
+                    self.stmt(st, &mut st_true);
+                    sf.join(&st_true);
+                    *s = sf;
+                    return;
+                }
                 let v = self.value(*scrut, s);
                 let ty = &fr.ann.tys[scrut.0 as usize];
                 let mut rest = std::mem::replace(s, State::dead());
                 for arm in arms {
-                    let mut a = rest.clone();
-                    let mark = self.locals.len();
-                    self.pattern(&arm.pat, &v, ty, &mut a, Some(&mut rest));
-                    self.block(&arm.body, &mut a);
-                    self.pop_locals(mark, &mut a);
-                    s.join(&a);
+                    if let Some(cases) = Self::split_match_values(&arm.pat, &v, ty) {
+                        for cv in cases {
+                            let mut a = rest.clone();
+                            let mark = self.locals.len();
+                            self.pattern(&arm.pat, &cv, ty, &mut a, None);
+                            self.block(&arm.body, &mut a);
+                            self.pop_locals(mark, &mut a);
+                            s.join(&a);
+                        }
+                    } else {
+                        let mut a = rest.clone();
+                        let mark = self.locals.len();
+                        self.pattern(&arm.pat, &v, ty, &mut a, Some(&mut rest));
+                        self.block(&arm.body, &mut a);
+                        self.pop_locals(mark, &mut a);
+                        s.join(&a);
+                    }
                 }
             }
             Stmt::Return { value: Some(v), .. }
@@ -2719,6 +3556,13 @@ impl<'a> Engine<'a> {
                 s.kill();
             }
             Stmt::Return { value, .. } => {
+                if let Some((_, pair)) = s.split.take() {
+                    let (mut sf, mut st_true) = *pair;
+                    self.stmt(st, &mut sf);
+                    self.stmt(st, &mut st_true);
+                    s.kill();
+                    return;
+                }
                 let v = match value {
                     Some(v) => self.value(*v, s),
                     None => AVal::Top,
@@ -2727,9 +3571,24 @@ impl<'a> Engine<'a> {
                 s.kill();
             }
             Stmt::Expr { expr, .. } => {
+                if let Some((flag_id, pair)) = s.split.take() {
+                    let (mut sf, mut st_true) = *pair;
+                    self.value(*expr, &mut sf);
+                    self.value(*expr, &mut st_true);
+                    *s = State::make_split(flag_id, sf, st_true);
+                    return;
+                }
                 self.value(*expr, s);
             }
             Stmt::Select { select, .. } => {
+                if let Some((_, pair)) = s.split.take() {
+                    let (mut sf, mut st_true) = *pair;
+                    self.stmt(st, &mut sf);
+                    self.stmt(st, &mut st_true);
+                    sf.join(&st_true);
+                    *s = sf;
+                    return;
+                }
                 let results = self.select_heads(select, s);
                 let entry = std::mem::replace(s, State::dead());
                 for (arm, v) in select.arms.iter().zip(results) {
@@ -2743,6 +3602,13 @@ impl<'a> Engine<'a> {
             }
             Stmt::Consume { .. } => {}
             Stmt::Lemma { args, span, .. } => {
+                if let Some((flag_id, pair)) = s.split.take() {
+                    let (mut sf, mut st_true) = *pair;
+                    self.apply_lemma(*span, args, &mut sf);
+                    self.apply_lemma(*span, args, &mut st_true);
+                    *s = State::make_split(flag_id, sf, st_true);
+                    return;
+                }
                 self.apply_lemma(*span, args, s);
             }
         }
@@ -2826,11 +3692,14 @@ impl<'a> Engine<'a> {
         self.declare(&name.text, &ty, v, s);
     }
 
-    /// A loop. `cond` is the condition of a `while`; `var` is the variable of a `for`.
+    /// A loop. `cond` is the condition of a `while`; `var` is the variable of a `for`;
+    /// `for_loop` is `Some((k_slot, len_slot))` for a `for` loop tracking its implicit
+    /// iteration counter `0 <= k <= len`.
     fn looping(
         &mut self,
         cond: Option<ExprId>,
         var: Option<LoopVar<'a>>,
+        for_loop: Option<(u16, u16)>,
         body: &'a Block,
         s: &mut State,
     ) {
@@ -2852,10 +3721,21 @@ impl<'a> Engine<'a> {
         let entry = std::mem::replace(s, State::dead());
         let mut head = entry.clone();
         let mut stable = entry.is_dead();
+        let saved_versions: Option<Vec<u32>> =
+            mutant(85).then(|| self.locals.iter().map(|l| l.version).collect());
         if !stable && !self.gave_up {
             self.quiet += 1;
+            // Suppress collecting `inlined_returns` during fixpoint search and narrowing
+            // passes so only the final verified pass contributes return values.
+            let saved_rets = self.inlined_returns.take();
+            let mut last_next: Option<State> = None;
             for pass in 0..MAX_PASSES {
-                let (back, _) = self.pass(&head, cond, &var, body);
+                if let Some(vs) = &saved_versions {
+                    for (l, &v) in self.locals.iter_mut().zip(vs) {
+                        l.version = v;
+                    }
+                }
+                let (back, _) = self.pass(&head, cond, &var, for_loop, body);
                 if self.gave_up {
                     break;
                 }
@@ -2863,6 +3743,7 @@ impl<'a> Engine<'a> {
                 next.join(&back);
                 if next.within(&head) {
                     stable = true;
+                    last_next = Some(next);
                     break;
                 }
                 if pass == 0 {
@@ -2871,6 +3752,29 @@ impl<'a> Engine<'a> {
                     head.widen(&next);
                 }
             }
+            // Post-fixpoint-verified narrowing: if `next = entry ⊔ pass(head)` is
+            // strictly tighter than `head`, adopt `next` only after verifying that
+            // `entry ⊔ pass(next) ⊑ next` holds as well.
+            if stable && let Some(mut next) = last_next {
+                for _ in 0..MAX_NARROW {
+                    if self.gave_up || head.within(&next) {
+                        break;
+                    }
+                    let (nback, _) = self.pass(&next, cond, &var, for_loop, body);
+                    if self.gave_up {
+                        break;
+                    }
+                    let mut nnext = entry.clone();
+                    nnext.join(&nback);
+                    if nnext.within(&next) {
+                        head = next;
+                        next = nnext;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.inlined_returns = saved_rets;
             self.quiet -= 1;
         }
         if !stable {
@@ -2888,11 +3792,16 @@ impl<'a> Engine<'a> {
                     self.havoc(i, &mut head);
                 }
             }
+            if let Some((k_slot, len_slot)) = for_loop {
+                head.forget_slot(k_slot);
+                head.add_zone(ZERO, k_slot as usize, 0);
+                head.add_zone(k_slot as usize, len_slot as usize, 0);
+            }
         }
         if mutant(19) {
             head = entry;
         }
-        *s = self.pass(&head, cond, &var, body).1;
+        *s = self.pass(&head, cond, &var, for_loop, body).1;
     }
 
     /// One pass over a loop from `head`: the state at the end of the body (and at each
@@ -2902,11 +3811,21 @@ impl<'a> Engine<'a> {
         head: &State,
         cond: Option<ExprId>,
         var: &Option<LoopVar<'a>>,
+        for_loop: Option<(u16, u16)>,
         body: &'a Block,
     ) -> (State, State) {
         let (mut t, f) = match cond {
             Some(c) => self.cond(c, head.clone()),
-            None => (head.clone(), head.clone()),
+            None => {
+                let mut t = head.clone();
+                let mut f = head.clone();
+                if let Some((k_slot, len_slot)) = for_loop {
+                    // Entering a `for` iteration requires `k < len`; normal exit has `k >= len`.
+                    t.add_zone(k_slot as usize, len_slot as usize, -1);
+                    f.add_zone(len_slot as usize, k_slot as usize, 0);
+                }
+                (t, f)
+            }
         };
         self.loops.push(Loop::default());
         let mark = self.locals.len();
@@ -2922,6 +3841,9 @@ impl<'a> Engine<'a> {
                 self.scrub(&mut c);
                 back.join(&c);
             }
+        }
+        if let Some((k_slot, _)) = for_loop {
+            back.shift_zone(k_slot as usize, 1);
         }
         let mut exit = f;
         if mutant(46) && cond.is_none() {
@@ -3042,8 +3964,8 @@ impl<'a> Engine<'a> {
         if self.lambdas > 0 {
             return;
         }
-        if let Some(mark) = self.inlined_mark
-            && self.frames.len() == 2
+        if let Some((depth, mark)) = self.inlined_mark
+            && self.frames.len() == depth
         {
             if !s.is_dead() {
                 let settled = self.settle(v, mark, s);
@@ -3088,6 +4010,7 @@ impl<'a> Engine<'a> {
     /// What is known about the value of an expression. The state moves past the
     /// expression: its sites are recorded and their checks are assumed.
     fn value(&mut self, id: ExprId, s: &mut State) -> AVal {
+        s.flatten();
         self.tick();
         let fr = self.frame();
         let e = &fr.f.exprs[id.0 as usize];
@@ -3750,6 +4673,7 @@ impl<'a> Engine<'a> {
                     lows: a.lows,
                     hi: b.hi,
                     ups: b.ups,
+                    exact_set: None,
                 }
             }
             Num::AtLeast(a) => {
@@ -3762,6 +4686,7 @@ impl<'a> Engine<'a> {
                     lows: a.lows,
                     hi: INF,
                     ups: Vec::new(),
+                    exact_set: None,
                 }
             }
             Num::AtMost(b) => {
@@ -3774,6 +4699,7 @@ impl<'a> Engine<'a> {
                     lows: Vec::new(),
                     hi: b.hi,
                     ups: b.ups,
+                    exact_set: None,
                 }
             }
         }
@@ -4120,6 +5046,7 @@ impl<'a> Engine<'a> {
                     } else {
                         Vec::new()
                     },
+                    exact_set: None,
                 };
                 let top = b.plus(if mutant(22) { -2 } else { -1 });
                 let elem = AInt {
@@ -4127,6 +5054,7 @@ impl<'a> Engine<'a> {
                     lows: a.lows,
                     hi: top.hi,
                     ups: top.ups,
+                    exact_set: None,
                 };
                 Some(AVal::Seq {
                     len: len.clamp(0, MAX_LEN),
@@ -4216,12 +5144,19 @@ impl<'a> Engine<'a> {
         f.body.as_ref().is_some_and(check_block)
     }
 
-    /// Whether `f`'s body directly calls `sym`.
-    fn calls_self(f: &FnDef, ann: &Annotations, sym: SymbolId) -> bool {
-        ann.res
+    /// Walks `f`'s body (excluding `example`, `requires`, and `ensures` lines) and returns
+    /// `(body_expr_count, calls_self)`.
+    fn body_info(f: &FnDef, ann: &Annotations, sym: SymbolId) -> (usize, bool) {
+        let Some(body) = f.body.as_ref() else {
+            return (0, false);
+        };
+        let mut exprs = Vec::new();
+        let mut assigned = Vec::new();
+        walk_block(f, body, &mut exprs, &mut assigned);
+        let calls_self = exprs
             .iter()
-            .any(|r| matches!(r, Res::Call(target) if *target == sym))
-            && f.body.is_some()
+            .any(|id| matches!(ann.res[id.0 as usize], Res::Call(target) if target == sym));
+        (exprs.len(), calls_self)
     }
 
     /// Detects whether the current top-level `law` has an inductive form over `target`
@@ -4410,9 +5345,61 @@ impl<'a> Engine<'a> {
         result
     }
 
+    /// Unfolds `callee`'s body once to over-approximate its return value without mutating
+    /// caller state `s`. `mark` is the caller's local mark before `callee`'s parameters
+    /// were declared.
+    fn unfold_callee(
+        &mut self,
+        sym: SymbolId,
+        callee: Frame<'a>,
+        mark: usize,
+        ind: Option<Induction<'a>>,
+        s: &State,
+    ) -> Option<AVal> {
+        let cbody = callee.f.body.as_ref()?;
+        if s.is_dead() || self.gave_up {
+            return None;
+        }
+        let depth = self.frames.len() + 1;
+        let prev_mark = self.inlined_mark.replace((depth, mark));
+        let prev_rets = self.inlined_returns.replace(Vec::new());
+        let prev_ind = std::mem::replace(&mut self.induction, ind);
+        let prev_lambdas = std::mem::replace(&mut self.lambdas, 0);
+        let prev_loops = std::mem::take(&mut self.loops);
+        self.frames.push(callee);
+        self.frame_syms.push(sym);
+        self.quiet += 1;
+        let mut body_s = s.clone();
+        self.block(cbody, &mut body_s);
+        if !body_s.is_dead()
+            && let Some(rets) = self.inlined_returns.as_mut()
+        {
+            rets.push((AVal::Top, body_s));
+        }
+        self.quiet -= 1;
+        self.frame_syms.pop();
+        self.frames.pop();
+        self.loops = prev_loops;
+        self.lambdas = prev_lambdas;
+        let used_ind = std::mem::replace(&mut self.induction, prev_ind);
+        let ind_valid = used_ind
+            .as_ref()
+            .is_none_or(|i| !i.common_measures.is_empty());
+        self.inlined_mark = prev_mark;
+        let rets = std::mem::replace(&mut self.inlined_returns, prev_rets).unwrap_or_default();
+        if ind_valid && !rets.is_empty() && !self.gave_up {
+            let joined = self.join_in(&rets);
+            if joined != AVal::Never {
+                return Some(joined);
+            }
+        }
+        None
+    }
+
     /// A call of a function with a body: each `requires` line is a site, and each
     /// `ensures` line is a fact about the result. Unfold small pure helpers for
-    /// refined results and laws. Only laws can use induction for recursion.
+    /// refined results, regular functions, and laws. Only laws can use induction for
+    /// recursion.
     #[allow(clippy::too_many_arguments)]
     fn call_user(
         &mut self,
@@ -4434,6 +5421,23 @@ impl<'a> Engine<'a> {
             return top_of(&ty);
         };
         let is_pure = sig.effects.0 == 0 && sig.inout.is_empty();
+        let direct_call = matches!(self.frame().ann.res[id.0 as usize], Res::Call(_));
+        let (body_exprs, is_self_recursive) = if direct_call && is_pure && callee.f.body.is_some() {
+            Self::body_info(callee.f, callee.ann, sym)
+        } else {
+            (usize::MAX, false)
+        };
+        let non_recursive = !self.frame_syms.contains(&sym) && !is_self_recursive;
+        let small_helper = direct_call
+            && is_pure
+            && !self.gave_up
+            && self.budget > 1000
+            && sig.tparams.is_empty()
+            && sig.spread.is_empty()
+            && callee.f.body.is_some()
+            && body_exprs <= 64
+            && !Self::has_loops(callee.f)
+            && non_recursive;
         let call_lemma_args: Vec<LemmaArg> =
             if is_pure && (!s.lemma_facts.is_empty() || self.frames.len() == 1) {
                 vals.iter()
@@ -4455,6 +5459,40 @@ impl<'a> Engine<'a> {
                 if self.apply_lemma_facts_to_call(sym, &call_lemma_args, &ty, &mut out, s) {
                     return out;
                 }
+            }
+            if self.frames.len() == 2 && small_helper && callee.f.requires.is_empty() {
+                self.note_rec_fields(callee.f, callee.ann);
+                let mark = self.locals.len();
+                callee.base = mark;
+                for ((p, _), (v, (_, pt))) in callee
+                    .f
+                    .params
+                    .iter()
+                    .zip(vals.into_iter().zip(&sig.params))
+                {
+                    self.declare(&p.text, pt, v, s);
+                }
+                let mut out = self
+                    .unfold_callee(sym, callee, mark, None, s)
+                    .unwrap_or_else(|| top_of(&ty));
+                if !callee.f.ensures.is_empty() && sig.inout.is_empty() {
+                    self.declare("result", &ty, out, s);
+                    let result = self.locals.len() - 1;
+                    self.frames.push(callee);
+                    self.frame_syms.push(sym);
+                    self.quiet += 1;
+                    for &line in &callee.f.ensures {
+                        let t = self.cond(line, s.clone()).0;
+                        *s = t;
+                    }
+                    self.quiet -= 1;
+                    self.frame_syms.pop();
+                    self.frames.pop();
+                    out = self.export(result, mark, s);
+                }
+                self.pop_locals(mark, s);
+                self.true_when = None;
+                return out;
             }
             let name = self.symbol_name(sym);
             for i in 0..callee.f.requires.len() {
@@ -4479,17 +5517,29 @@ impl<'a> Engine<'a> {
             t => t,
         };
         let refined_helper = self.refined_base(result).is_some()
-            && matches!(self.frame().ann.res[id.0 as usize], Res::Call(_))
+            && direct_call
             && sig.tparams.is_empty()
             && sig.spread.is_empty();
-        let can_unfold = (self.law || refined_helper)
+        let law_loop_callee = self.law
+            && direct_call
+            && is_pure
+            && !self.gave_up
+            && self.budget > 1000
+            && sig.tparams.is_empty()
+            && sig.spread.is_empty()
+            && callee.f.body.is_some()
+            && body_exprs <= 128
+            && non_recursive;
+        let can_unfold = ((self.law || refined_helper)
             && !self.gave_up
             && is_pure
-            && callee.f.exprs.len() <= 128
+            && body_exprs <= 128
             && callee.f.body.is_some()
-            && !Self::has_loops(callee.f);
+            && !Self::has_loops(callee.f))
+            || small_helper
+            || law_loop_callee;
         let unfold_ind = if can_unfold {
-            if Self::calls_self(callee.f, callee.ann, sym) {
+            if is_self_recursive {
                 self.detect_induction(sym, id, args).map(Some)
             } else {
                 Some(None)
@@ -4527,9 +5577,11 @@ impl<'a> Engine<'a> {
         }
         for (i, &line) in callee.f.requires.iter().enumerate() {
             self.frames.push(callee);
+            self.frame_syms.push(sym);
             self.quiet += 1;
             let (t, f) = self.cond(line, s.clone());
             self.quiet -= 1;
+            self.frame_syms.pop();
             self.frames.pop();
             let proved = f.is_dead() || mutant(26);
             let text = if self.quiet == 0 && !proved && !s.is_dead() {
@@ -4551,46 +5603,22 @@ impl<'a> Engine<'a> {
         }
         let mut out = top_of(&ty);
         if let Some(ind) = unfold_ind
-            && !s.is_dead()
-            && let Some(cbody) = &callee.f.body
+            && let Some(unfolded) = self.unfold_callee(sym, callee, mark, ind, s)
         {
-            let prev_mark = self.inlined_mark.replace(mark);
-            let prev_rets = self.inlined_returns.replace(Vec::new());
-            let prev_ind = std::mem::replace(&mut self.induction, ind);
-            self.frames.push(callee);
-            self.quiet += 1;
-            let mut body_s = s.clone();
-            self.block(cbody, &mut body_s);
-            if !body_s.is_dead()
-                && let Some(rets) = self.inlined_returns.as_mut()
-            {
-                rets.push((AVal::Top, body_s));
-            }
-            self.quiet -= 1;
-            self.frames.pop();
-            let used_ind = std::mem::replace(&mut self.induction, prev_ind);
-            let ind_valid = used_ind
-                .as_ref()
-                .is_none_or(|i| !i.common_measures.is_empty());
-            self.inlined_mark = prev_mark;
-            let rets = std::mem::replace(&mut self.inlined_returns, prev_rets).unwrap_or_default();
-            if ind_valid && !rets.is_empty() && !self.gave_up {
-                let joined = self.join_in(&rets);
-                if joined != AVal::Never {
-                    out = joined;
-                }
-            }
+            out = unfolded;
         }
         if !callee.f.ensures.is_empty() && sig.inout.is_empty() {
             self.declare("result", &ty, out, s);
             let result = self.locals.len() - 1;
             self.frames.push(callee);
+            self.frame_syms.push(sym);
             self.quiet += 1;
             for &line in &callee.f.ensures {
                 let t = self.cond(line, s.clone()).0;
                 *s = t;
             }
             self.quiet -= 1;
+            self.frame_syms.pop();
             self.frames.pop();
             out = self.export(result, mark, s);
         }

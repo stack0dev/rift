@@ -724,7 +724,7 @@ fn cases() -> Vec<(&'static str, Expect, Case)> {
         ),
         (
             "a Bool variable assigned again",
-            Refuted,
+            Fails,
             case(
                 "",
                 i,
@@ -1024,11 +1024,10 @@ fn cases() -> Vec<(&'static str, Expect, Case)> {
                 "  const ys = list_push<I64>(xs, x)\n  return ys[list_length<I64>(xs)] == x",
             ),
         ),
-        // Induction over a list: an invariant that names the part of the list read so
-        // far (`total <= 99 * i`), and an `ensures` of the function to carry it out.
+        // A pure non-recursive looping function unfolded in a law proves `sum(xs) >= 0`.
         (
             "induction over a list",
-            Tried,
+            Proved,
             case(SUM, "xs: List<I64>", &[], "  return sum(xs) >= 0"),
         ),
         // A product of two names: the engine keeps differences, not products.
@@ -1539,8 +1538,8 @@ fn sites_decided_before_an_edit_say_nothing_about_the_law_after_it() {
 
 #[test]
 fn a_law_gives_no_stop_diagnostic_and_its_sites_are_in_the_report() {
-    // `open` is true, and the engine proves neither its `+` nor its claim.
-    let src = "law open(xs: List<I64>) {\n  var n = 0\n  for x in xs {\n    n = n + 1\n  }\n  return n == list_length<I64>(xs)\n}\nlaw wrong(a: I64) {\n  return a < a\n}\nlaw right(a: I64) {\n  return a <= a\n}";
+    // `open` is true, and the engine proves neither its `+` nor its parity claim.
+    let src = "law open(xs: List<I64>) {\n  var n = 0\n  for _ in xs {\n    n = n + 2\n  }\n  return n % 2 == 0\n}\nlaw wrong(a: I64) {\n  return a < a\n}\nlaw right(a: I64) {\n  return a <= a\n}";
     let files = vec![("t.rift".to_string(), format!("module t\nproved\n{src}\n"))];
     let mut ws = Workspace::build(files, 1).0;
     ws.no_audit_of_proofs();
@@ -1581,6 +1580,97 @@ fn a_law_gives_no_stop_diagnostic_and_its_sites_are_in_the_report() {
     assert!(json.contains(r#""law":"t.right""#), "{json}");
     assert!(json.contains(r#""verdict":"proved""#), "{json}");
     assert!(json.contains(r#""why":"overflow `+` at t.rift:"#), "{json}");
+}
+
+#[test]
+fn boolean_correlated_parse_length_law_is_proved_and_mutations_stay_tried() {
+    let base = r#"
+function body_limit() -> I64
+example body_limit() == 1048576
+{
+  return 1048576
+}
+
+function digit(b: U8) -> I64
+example digit(b'0') == 0
+example digit(b'9') == 9
+{
+  if b >= b'0' && b <= b'9' {
+    return int_of_u8(b) - 48
+  }
+  return -1
+}
+
+function parse_length(b: Bytes) -> Result<I64, I64>
+example parse_length(b"0") == Ok(0)
+example parse_length(b"1048577") == Err(413)
+{
+  if bytes_length(b) == 0 {
+    return Err(400)
+  }
+  var n = 0
+  var large = false
+  for i in list_range(0, bytes_length(b)) {
+    const d = digit(b[i])
+    if d < 0 {
+      return Err(400)
+    }
+    if !large {
+      n = n * 10 + d
+      large = n > body_limit()
+    }
+  }
+  if large {
+    return Err(413)
+  }
+  return Ok(n)
+}
+
+law in_range_or_refused(b: Bytes) {
+  return match parse_length(b) {
+    Ok(n) => n >= 0 && n <= body_limit()
+    Err(s) => s == 400 || s == 413
+  }
+}
+"#;
+    let p = build(base).unwrap();
+    assert_eq!(verdict_of(&p, "in_range_or_refused"), LawVerdict::Proved);
+
+    // Negative 1: limit off by +1 -> `Ok(n)` may exceed `body_limit()`, must not prove.
+    let off_by_one = base.replace("large = n > body_limit()", "large = n > body_limit() + 1");
+    let p_off = build(&off_by_one).unwrap();
+    assert!(
+        matches!(
+            verdict_of(&p_off, "in_range_or_refused"),
+            LawVerdict::Tried(_)
+        ),
+        "expected Tried when limit is off by +1"
+    );
+
+    // Negative 2: unexpected error status 404 -> `Err(s)` must not prove `s == 400 || s == 413`.
+    let bad_status = base.replace(
+        "if bytes_length(b) == 0 {\n    return Err(400)\n  }",
+        "if bytes_length(b) == 0 {\n    return Err(404)\n  }",
+    );
+    let p_bad = build(&bad_status).unwrap();
+    assert!(
+        matches!(
+            verdict_of(&p_bad, "in_range_or_refused"),
+            LawVerdict::Tried(_)
+        ),
+        "expected Tried when Err(404) is reachable"
+    );
+
+    // Negative 3: flag update removed -> overflow in `parse_length` stays open, law stays Tried.
+    let no_update = base.replace("large = n > body_limit()", "");
+    let p_no = build(&no_update).unwrap();
+    assert!(
+        matches!(
+            verdict_of(&p_no, "in_range_or_refused"),
+            LawVerdict::Tried(_)
+        ),
+        "expected Tried when flag update is removed"
+    );
 }
 
 /// The verdict of every law under `examples/` and of the guide, printed:

@@ -1338,7 +1338,7 @@ function t2() -> Text {
     // stops on some arguments, and the value may be called with any.
     assert_eq!(
         verdicts(&p, "t1"),
-        ["requires text_slice open", "range text_slice open"]
+        ["requires text_slice open", "range text_slice fails"]
     );
     assert_eq!(
         verdicts(&p, "fine"),
@@ -1392,7 +1392,7 @@ function mapped(xs: List<I64>) -> I64 {
   return 0
 }",
     );
-    assert_eq!(verdicts(&p, "t1")[0], "argument int_abs open");
+    assert_eq!(verdicts(&p, "t1")[0], "argument int_abs fails");
     assert!(
         verdicts(&p, "guarded").contains(&"argument int_abs proved".to_string()),
         "{:?}",
@@ -1648,6 +1648,319 @@ function mixed(n: I64, other: Size) -> Option<I64> {
             (-1..=65)
                 .map(|n| vec![Value::Int(n), Value::Int(0)])
                 .collect()
+        ),
+        1
+    );
+}
+
+#[test]
+fn boolean_correlated_loop_invariants_prove_parse_length_and_reject_weakened_mutations() {
+    let p = program(
+        r#"
+function body_limit() -> I64
+example body_limit() == 1048576
+{
+  return 1048576
+}
+
+function digit(b: U8) -> I64
+example digit(b'0') == 0
+example digit(b'9') == 9
+{
+  if b >= b'0' && b <= b'9' {
+    return int_of_u8(b) - 48
+  }
+  return -1
+}
+
+function parse_length_ok(b: Bytes) -> Result<I64, I64> {
+  if bytes_length(b) == 0 {
+    return Err(400)
+  }
+  var n = 0
+  var large = false
+  for i in list_range(0, bytes_length(b)) {
+    const d = digit(b[i])
+    if d < 0 {
+      return Err(400)
+    }
+    if !large {
+      n = n * 10 + d
+      large = n > body_limit()
+    }
+  }
+  if large {
+    return Err(413)
+  }
+  return Ok(n)
+}
+
+function parse_length_missing_flag_update(b: Bytes) -> Result<I64, I64> {
+  if bytes_length(b) == 0 {
+    return Err(400)
+  }
+  var n = 0
+  var large = false
+  for i in list_range(0, bytes_length(b)) {
+    const d = digit(b[i])
+    if d < 0 {
+      return Err(400)
+    }
+    if !large {
+      n = n * 10 + d
+    }
+  }
+  if large {
+    return Err(413)
+  }
+  return Ok(n)
+}
+
+function parse_length_limit_too_high(b: Bytes) -> Result<I64, I64> {
+  if bytes_length(b) == 0 {
+    return Err(400)
+  }
+  var n = 0
+  var large = false
+  for i in list_range(0, bytes_length(b)) {
+    const d = digit(b[i])
+    if d < 0 {
+      return Err(400)
+    }
+    if !large {
+      n = n * 10 + d
+      large = n > 1000000000000000000
+    }
+  }
+  if large {
+    return Err(413)
+  }
+  return Ok(n)
+}
+
+function parse_length_inverted_guard(b: Bytes) -> Result<I64, I64> {
+  if bytes_length(b) == 0 {
+    return Err(400)
+  }
+  var n = 1048577
+  var large = true
+  for i in list_range(0, bytes_length(b)) {
+    const d = digit(b[i])
+    if d < 0 {
+      return Err(400)
+    }
+    if large {
+      n = n * 10 + d
+      large = n > body_limit()
+    }
+  }
+  return Ok(n)
+}
+
+function parse_length_unconditional_mul(b: Bytes) -> Result<I64, I64> {
+  if bytes_length(b) == 0 {
+    return Err(400)
+  }
+  var n = 0
+  var large = false
+  for i in list_range(0, bytes_length(b)) {
+    const d = digit(b[i])
+    if d < 0 {
+      return Err(400)
+    }
+    n = n * 10 + d
+    large = n > body_limit()
+  }
+  if large {
+    return Err(413)
+  }
+  return Ok(n)
+}
+"#,
+    );
+    assert_eq!(
+        verdicts(&p, "parse_length_ok"),
+        ["index [] proved", "overflow * proved", "overflow + proved"]
+    );
+    for bad in [
+        "parse_length_missing_flag_update",
+        "parse_length_limit_too_high",
+        "parse_length_inverted_guard",
+        "parse_length_unconditional_mul",
+    ] {
+        let vs = verdicts(&p, bad);
+        assert!(
+            vs.contains(&"overflow * open".to_string())
+                && vs.contains(&"overflow + open".to_string()),
+            "{bad}: expected open overflow sites, got {vs:?}"
+        );
+    }
+    let inputs: Vec<Vec<Value>> = [
+        b"".as_slice(),
+        b"0",
+        b"1048576",
+        b"1048577",
+        b"99999999999999999999999999999",
+    ]
+    .into_iter()
+    .map(|bs| vec![Value::Bytes(crate::value::Bytes::from_slice(bs))])
+    .collect();
+    assert_eq!(run_all(&p, "parse_length_ok", inputs.clone()), 0);
+    assert!(run_all(&p, "parse_length_missing_flag_update", inputs.clone()) > 0);
+    assert!(run_all(&p, "parse_length_limit_too_high", inputs.clone()) > 0);
+    assert!(run_all(&p, "parse_length_inverted_guard", inputs.clone()) > 0);
+    assert!(run_all(&p, "parse_length_unconditional_mul", inputs) > 0);
+}
+
+#[test]
+fn for_loop_iteration_counter_and_push_length_correlation() {
+    let p = program(
+        r#"
+function map_and_index(files: List<Text>) -> I64 {
+  var copies: List<Text> = []
+  for f in files {
+    copies = list_push<Text>(copies, f)
+  }
+  var i = 0
+  var total = 0
+  for c in copies {
+    if files[i] == c {
+      if total < 1000000 {
+        total = total + 1
+      }
+    }
+    i = i + 1
+  }
+  return total
+}
+
+function sort_parallel_keys(xs: List<I64>) -> List<I64> {
+  var keys: List<I64> = []
+  for x in xs {
+    keys = list_push<I64>(keys, x)
+  }
+  return list_sort_by_keys<I64, I64>(xs, keys)
+}
+
+function with_break_stays_open(files: List<Text>, stop_early: Bool) -> Text {
+  var copies: List<Text> = []
+  for f in files {
+    if stop_early {
+      break
+    }
+    copies = list_push<Text>(copies, f)
+  }
+  if list_length<Text>(files) > 0 {
+    return copies[list_length<Text>(files) - 1]
+  }
+  return ""
+}
+
+function with_continue_stays_open(files: List<Text>, skip: Bool) -> Text {
+  var copies: List<Text> = []
+  for f in files {
+    if skip {
+      continue
+    }
+    copies = list_push<Text>(copies, f)
+  }
+  if list_length<Text>(files) > 0 {
+    return copies[list_length<Text>(files) - 1]
+  }
+  return ""
+}
+
+function with_conditional_push_stays_open(files: List<Text>, keep: Bool) -> Text {
+  var copies: List<Text> = []
+  for f in files {
+    if keep {
+      copies = list_push<Text>(copies, f)
+    }
+  }
+  if list_length<Text>(files) > 0 {
+    return copies[list_length<Text>(files) - 1]
+  }
+  return ""
+}
+
+function mutating_iterated_list_stays_open(xs: List<I64>) -> I64 {
+  var ys = xs
+  var n = 0
+  for x in ys {
+    ys = list_push<I64>(ys, x)
+    n = n + 1
+  }
+  return ys[n]
+}
+"#,
+    );
+    assert_eq!(
+        verdicts(&p, "map_and_index"),
+        ["index [] proved", "overflow + proved", "overflow + proved"]
+    );
+    assert_eq!(
+        verdicts(&p, "sort_parallel_keys"),
+        ["argument list_sort_by_keys proved"]
+    );
+    for bad in [
+        "with_break_stays_open",
+        "with_continue_stays_open",
+        "with_conditional_push_stays_open",
+    ] {
+        assert_eq!(
+            verdicts(&p, bad),
+            ["index [] open", "overflow - proved"],
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        verdicts(&p, "mutating_iterated_list_stays_open"),
+        ["overflow + proved", "index [] open"]
+    );
+    let text_list = |xs: &[&str]| {
+        let mut l = crate::items::Items::new();
+        for s in xs {
+            l.push(Value::text(s));
+        }
+        Value::List(l)
+    };
+    assert_eq!(
+        run_all(
+            &p,
+            "map_and_index",
+            vec![vec![text_list(&[])], vec![text_list(&["a", "b"])]]
+        ),
+        0
+    );
+    assert_eq!(
+        run_all(
+            &p,
+            "with_break_stays_open",
+            vec![vec![text_list(&["a"]), Value::Bool(true)]]
+        ),
+        1
+    );
+    assert_eq!(
+        run_all(
+            &p,
+            "with_continue_stays_open",
+            vec![vec![text_list(&["a"]), Value::Bool(true)]]
+        ),
+        1
+    );
+    assert_eq!(
+        run_all(
+            &p,
+            "with_conditional_push_stays_open",
+            vec![vec![text_list(&["a"]), Value::Bool(false)]]
+        ),
+        1
+    );
+    assert_eq!(
+        run_all(
+            &p,
+            "mutating_iterated_list_stays_open",
+            vec![vec![ints(&[])]]
         ),
         1
     );
