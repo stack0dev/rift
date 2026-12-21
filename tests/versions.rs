@@ -349,3 +349,276 @@ fn replaced_by_is_checked() {
     assert_eq!(codes(&f("old_one")), vec!["VER003"]);
     assert_eq!(codes(&f("print")), vec!["VER001"]);
 }
+
+#[test]
+fn change_type_add_rename_and_remove_record_fields_across_modules() {
+    let models = "module models
+
+type Order = record {
+  id: I64
+  total: I64
+}
+
+function make(id: I64, total: I64) -> Order
+{
+  return Order { id: id, total: total }
+}
+
+function bump(o: Order, extra: I64) -> Order
+{
+  return Order { ..o, total: o.total + extra }
+}
+";
+    // Notice `summarize` never writes the name `Order`: its receiver type is inferred!
+    let app = "module app
+import models
+
+function summarize(id: I64) -> I64
+{
+  const o = models.bump(models.make(id, 10), 5)
+  return o.id + o.total
+}
+
+function main() -> Unit
+effects { io }
+{
+  const direct = models.Order { id: 1, total: 20 }
+  print(text_of_int(summarize(2) + direct.total))
+}
+";
+    let dir = project_dir(&[("models.rift", models), ("app.rift", app)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    assert_eq!(run(&mut p), "37\n");
+
+    // 1. Add field `priority: I64` with default `1` via MCP `rift_edit`: updates both
+    //    `models.make` and `app.main` full literals while leaving `models.bump`'s `..o`
+    //    update untouched!
+    let rev = p.revision("models.Order").unwrap();
+    let add_args = json::parse(&format!(
+        r#"{{"changes":[{{"op":"change_type","symbol":"models.Order","expected_revision":{rev},"action":"add_field","field":"priority","field_type":"I64","default":"1"}}]}}"#
+    ))
+    .unwrap();
+    let res = rift::tools::call(&mut p, "rift_edit", &add_args, "agent-a").unwrap();
+    assert_eq!(res.get("committed"), Some(&Json::Bool(true)), "{res}");
+    assert_eq!(res.get("errors"), Some(&Json::Num("0".into())), "{res}");
+    assert_eq!(run(&mut p), "37\n");
+    let models_disk = fs::read_to_string(dir.join("models.rift")).unwrap();
+    assert!(models_disk.contains("priority: I64"), "{models_disk}");
+    assert!(
+        models_disk.contains("Order { id: id, total: total, priority: 1 }"),
+        "{models_disk}"
+    );
+    assert!(
+        models_disk.contains("Order { ..o, total: o.total + extra }"),
+        "record update should inherit new field from base: {models_disk}"
+    );
+
+    // 2. Rename field `total` -> `amount_cents`: updates declaration, literals, `..o`
+    //    update, AND the inferred-type `o.total` in `app.summarize`!
+    let rev = p.revision("models.Order").unwrap();
+    let rename_args = json::parse(&format!(
+        r#"{{"changes":[{{"op":"change_type","symbol":"models.Order","expected_revision":{rev},"action":"rename_field","field":"total","new_name":"amount_cents"}}]}}"#
+    ))
+    .unwrap();
+    let res = rift::tools::call(&mut p, "rift_edit", &rename_args, "agent-a").unwrap();
+    assert_eq!(res.get("committed"), Some(&Json::Bool(true)), "{res}");
+    assert_eq!(res.get("errors"), Some(&Json::Num("0".into())), "{res}");
+    assert_eq!(run(&mut p), "37\n");
+    let app_disk = fs::read_to_string(dir.join("app.rift")).unwrap();
+    assert!(app_disk.contains("o.amount_cents"), "{app_disk}");
+    assert!(app_disk.contains("direct.amount_cents"), "{app_disk}");
+    assert!(!app_disk.contains(".total"), "{app_disk}");
+
+    // 3. Attempting to remove `amount_cents` while still read MUST be refused with locations.
+    let rev = p.revision("models.Order").unwrap();
+    let bad_remove = json::parse(&format!(
+        r#"{{"changes":[{{"op":"change_type","symbol":"models.Order","expected_revision":{rev},"action":"remove_field","field":"amount_cents"}}]}}"#
+    ))
+    .unwrap();
+    let res = rift::tools::call(&mut p, "rift_edit", &bad_remove, "agent-a").unwrap();
+    assert_eq!(res.get("committed"), Some(&Json::Bool(false)), "{res}");
+    assert!(
+        res.to_string().contains("still read at"),
+        "expected reader refusal: {res}"
+    );
+
+    // 4. Remove unused field `priority`: succeeds atomically and leaves 0 errors.
+    let rev = p.revision("models.Order").unwrap();
+    let ok_remove = json::parse(&format!(
+        r#"{{"changes":[{{"op":"change_type","symbol":"models.Order","expected_revision":{rev},"action":"remove_field","field":"priority"}}]}}"#
+    ))
+    .unwrap();
+    let res = rift::tools::call(&mut p, "rift_edit", &ok_remove, "agent-a").unwrap();
+    assert_eq!(res.get("committed"), Some(&Json::Bool(true)), "{res}");
+    assert_eq!(res.get("errors"), Some(&Json::Num("0".into())), "{res}");
+    assert_eq!(run(&mut p), "37\n");
+    let models_disk = fs::read_to_string(dir.join("models.rift")).unwrap();
+    assert!(!models_disk.contains("priority"), "{models_disk}");
+}
+
+#[test]
+fn change_type_rename_variant_updates_constructors_and_nested_matches_and_dry_run_rolls_back() {
+    let status = "module status
+
+type State = union {
+  Pending(I64)
+  Done
+}
+
+function start(n: I64) -> State
+{
+  return State.Pending(n)
+}
+";
+    let main_src = "module app
+import status
+
+function describe(opt: Option<status.State>) -> I64
+{
+  return match opt {
+    Some(status.State.Pending(n)) => n + 10
+    Some(status.State.Done) => 0
+    None => -1
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const a = describe(Some(status.start(5)))
+  const b = describe(Some(status.State.Done))
+  print(text_of_int(a + b))
+}
+";
+    let dir = project_dir(&[("status.rift", status), ("app.rift", main_src)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    assert_eq!(run(&mut p), "15\n");
+
+    // Dry run first: verifies 0 errors and rolls back completely.
+    let rev = p.revision("status.State").unwrap();
+    let dry_args = json::parse(&format!(
+        r#"{{"dry_run":true,"changes":[{{"op":"change_type","symbol":"status.State","expected_revision":{rev},"action":"rename_variant","variant":"Pending","new_name":"Queued"}}]}}"#
+    ))
+    .unwrap();
+    let dry = rift::tools::call(&mut p, "rift_edit", &dry_args, "agent-a").unwrap();
+    assert_eq!(dry.get("committed"), Some(&Json::Bool(false)), "{dry}");
+    assert_eq!(dry.get("errors"), Some(&Json::Num("0".into())), "{dry}");
+    assert!(
+        fs::read_to_string(dir.join("app.rift"))
+            .unwrap()
+            .contains("Pending"),
+        "dry_run must not mutate disk"
+    );
+
+    // Commit rename_variant for both payload (`Pending` -> `Queued`) and nullary (`Done` -> `Finished`).
+    let commit1 = json::parse(&format!(
+        r#"{{"changes":[{{"op":"change_type","symbol":"status.State","expected_revision":{rev},"action":"rename_variant","variant":"Pending","new_name":"Queued"}}]}}"#
+    ))
+    .unwrap();
+    let res1 = rift::tools::call(&mut p, "rift_edit", &commit1, "agent-a").unwrap();
+    assert_eq!(res1.get("committed"), Some(&Json::Bool(true)), "{res1}");
+    assert_eq!(res1.get("errors"), Some(&Json::Num("0".into())), "{res1}");
+
+    let rev2 = p.revision("status.State").unwrap();
+    let commit2 = json::parse(&format!(
+        r#"{{"changes":[{{"op":"change_type","symbol":"status.State","expected_revision":{rev2},"action":"rename_variant","variant":"Done","new_name":"Finished"}}]}}"#
+    ))
+    .unwrap();
+    let res2 = rift::tools::call(&mut p, "rift_edit", &commit2, "agent-a").unwrap();
+    assert_eq!(res2.get("committed"), Some(&Json::Bool(true)), "{res2}");
+    assert_eq!(res2.get("errors"), Some(&Json::Num("0".into())), "{res2}");
+
+    assert_eq!(run(&mut p), "15\n");
+    let app_disk = fs::read_to_string(dir.join("app.rift")).unwrap();
+    assert!(app_disk.contains("Queued(n)"), "{app_disk}");
+    assert!(app_disk.contains("Finished"), "{app_disk}");
+    assert!(
+        !app_disk.contains("Pending") && !app_disk.contains("Done"),
+        "{app_disk}"
+    );
+}
+
+#[test]
+fn change_type_remove_field_refuses_live_readers_and_handles_single_line_and_nested_updates() {
+    let model = "module model
+
+type Tag = record { id: I64, label: Text }
+
+function make(id: I64) -> Tag
+{
+  const base = Tag { id: id, label: \"init\" }
+  return Tag { ..Tag { ..base, label: \"mid\" }, label: \"end\" }
+}
+
+function read_label(t: Tag) -> Text
+{
+  return t.label
+}
+";
+    let app = "module app
+import model
+
+function main() -> Unit
+effects { io }
+{
+  const t = model.make(42)
+  print(text_of_int(t.id))
+}
+";
+    let dir = project_dir(&[("model.rift", model), ("app.rift", app)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    assert_eq!(run(&mut p), "42\n");
+
+    // Removing `label` while `read_label` still reads `t.label` must fail cleanly.
+    let rev = p.revision("model.Tag").unwrap();
+    let refused = p
+        .transact(
+            vec![Op::ChangeType {
+                symbol: "model.Tag".into(),
+                expected: rev,
+                change: rift::project::TypeChange::RemoveField {
+                    field: "label".into(),
+                },
+            }],
+            &opts(),
+        )
+        .unwrap();
+    assert!(!refused.committed, "{refused:?}");
+    let reason = refused.reason.as_deref().unwrap_or("");
+    assert!(reason.contains("still read"), "{reason}");
+
+    // Remove the reader, then remove `label` from single-line record + nested updates.
+    let rrev = p.revision("model.read_label").unwrap();
+    let remove_reader = p
+        .transact(
+            vec![Op::Remove {
+                symbol: "model.read_label".into(),
+                expected: rrev,
+            }],
+            &opts(),
+        )
+        .unwrap();
+    assert!(remove_reader.committed);
+
+    let rev2 = p.revision("model.Tag").unwrap();
+    let res = p
+        .transact(
+            vec![Op::ChangeType {
+                symbol: "model.Tag".into(),
+                expected: rev2,
+                change: rift::project::TypeChange::RemoveField {
+                    field: "label".into(),
+                },
+            }],
+            &opts(),
+        )
+        .unwrap();
+    assert!(res.committed, "{:?}", res.reason);
+    assert_eq!(res.errors, 0, "{:#?}", res.new_errors);
+    assert_eq!(run(&mut p), "42\n");
+
+    // Project reloads cleanly from disk after WAL + file writes.
+    drop(p);
+    let mut reloaded = Project::load(&dir, 1).unwrap();
+    assert_eq!(run(&mut reloaded), "42\n");
+}

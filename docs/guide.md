@@ -207,10 +207,11 @@ Rift replays at most 20 traces and at most 50 MiB of trace text. It counts the o
 `timed_out: true` and only the runs that finished. If the changed code has errors, `behavior` is
 `{"runnable": false, "errors": N}`. If the dry run has conflicts, `behavior` is `null`.
 
-Changes are `replace`, `add`, `remove`, `rename`, `change_signature`, and `write_file`.
-A `rename` changes every reference in every module. Use `write_file` to create a file or to change
-`module` and `import` lines; it is slower than the other changes. One transaction
-cannot contain `write_file` together with `rename` or `change_signature`.
+Changes are `replace`, `add`, `remove`, `rename`, `change_signature`, `change_type`, and
+`write_file`. A `rename` changes every reference in every module. Use `write_file` to create
+a file or to change `module` and `import` lines; it is slower than the other changes. One
+transaction cannot contain `write_file` together with `rename`, `change_signature`, or
+`change_type`.
 
 ### Changing a function's signature
 
@@ -228,7 +229,22 @@ not add a call to an old version unless it sets `allow_old_versions: true`.
 `rift_migrations` lists each old version and its remaining callers. When an old version
 has no callers, remove it.
 
-Only functions have versions. Change a type with `replace`.
+### Evolving a record or union type
+
+Use `change_type` to migrate a `record` or `union` across every user module in one atomic
+transaction (with `dry_run`, `behavior`, and rollback):
+
+- `action: "add_field"` (`field`, `field_type`, `default`): appends the field to the record
+  declaration and inserts `field: default` into every full record literal (record updates
+  `T { ..base, ... }` inherit the field automatically).
+- `action: "rename_field"` (`field`, `new_name`): renames the field in the record
+  declaration, every construction literal and update, and every `.field` access resolving to
+  the record (even when the variable's type was inferred).
+- `action: "remove_field"` (`field`): removes the field from the record declaration and all
+  literals/updates, refusing if any expression still reads `.field`.
+- `action: "rename_variant"` (`variant`, `new_name`): renames the union variant in the type
+  declaration, every constructor expression, and every `match` pattern (including nested
+  patterns such as `Some(Status.Pending)`).
 
 Every committed change is first saved in `.rift/wal.log`, then written to the files
 and recorded in `.rift/journal.jsonl`. A transaction is committed when the disk has
