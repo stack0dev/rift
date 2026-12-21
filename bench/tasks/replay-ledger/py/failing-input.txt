@@ -1,0 +1,299 @@
+open acct1
+open acct2
+open acct3
+open acct4
+open acct5
+open acct6
+open acct7
+open acct8
+withdraw acct8 1851
+withdraw acct4 757
+transfer acct8 acct6 1258
+transfer acct2 acct5 622
+deposit acct1 4878
+transfer acct8 acct6 1514
+withdraw acct3 2553
+deposit acct2 488
+deposit acct4 4913
+deposit acct8 2673
+withdraw acct4 2127
+deposit acct5 4095
+deposit acct2 3747
+withdraw acct7 2258
+transfer acct2 acct7 521
+deposit acct4 4202
+deposit acct2 4614
+transfer acct7 acct1 1734
+deposit acct2 139
+transfer acct1 acct3 430
+transfer acct1 acct5 769
+transfer acct7 acct4 150
+withdraw acct4 2765
+deposit acct2 2550
+deposit acct7 967
+deposit acct2 90
+deposit acct8 1456
+withdraw acct4 1833
+withdraw acct3 1718
+withdraw acct2 1618
+withdraw acct4 2
+deposit acct5 161
+deposit acct7 4932
+withdraw acct2 173
+transfer acct4 acct5 529
+deposit acct6 2428
+deposit acct2 739
+deposit acct4 128
+withdraw acct6 2549
+withdraw acct8 2354
+deposit acct7 1498
+withdraw acct5 936
+transfer acct4 acct7 389
+deposit acct4 3181
+transfer acct2 acct5 98
+deposit acct1 4198
+transfer acct4 acct7 1443
+deposit acct7 4887
+withdraw acct3 2951
+transfer acct3 acct2 982
+withdraw acct2 1148
+deposit acct4 136
+deposit acct7 3652
+deposit acct1 1444
+deposit acct3 756
+deposit acct8 2712
+withdraw acct3 2417
+deposit acct1 3890
+transfer acct5 acct1 44
+withdraw acct2 1976
+deposit acct5 2613
+deposit acct2 617
+withdraw acct6 183
+transfer acct3 acct8 1974
+transfer acct6 acct1 1404
+withdraw acct2 1709
+transfer acct1 acct8 1024
+withdraw acct7 1554
+withdraw acct2 329
+deposit acct2 2108
+transfer acct6 acct4 1914
+transfer acct8 acct4 948
+transfer acct2 acct6 1537
+withdraw acct5 2463
+deposit acct1 1886
+transfer acct2 acct5 1598
+withdraw acct8 1048
+transfer acct6 acct3 294
+withdraw acct4 2124
+deposit acct6 3621
+withdraw acct4 1340
+withdraw acct5 814
+withdraw acct4 878
+deposit acct6 1720
+deposit acct8 2874
+transfer acct1 acct7 132
+transfer acct5 acct8 347
+deposit acct8 2255
+transfer acct7 acct4 1282
+withdraw acct6 2934
+transfer acct8 acct3 153
+transfer acct5 acct8 1245
+deposit acct5 4675
+deposit acct1 1114
+withdraw acct4 102
+transfer acct5 acct2 1596
+deposit acct1 945
+withdraw acct6 320
+withdraw acct4 1947
+deposit acct1 3869
+withdraw acct1 734
+deposit acct6 4422
+withdraw acct3 1612
+transfer acct4 acct1 841
+transfer acct7 acct2 923
+withdraw acct1 1544
+withdraw acct6 1900
+deposit acct4 811
+transfer acct2 acct3 497
+transfer acct2 acct4 1100
+transfer acct6 acct3 1864
+transfer acct1 acct4 1034
+deposit acct8 2803
+withdraw acct5 1997
+transfer acct4 acct8 1777
+deposit acct1 1417
+withdraw acct3 1928
+deposit acct8 4036
+withdraw acct2 907
+withdraw acct5 2986
+withdraw acct3 2142
+withdraw acct5 1277
+withdraw acct4 1248
+transfer acct5 acct6 1020
+deposit acct2 4123
+deposit acct7 228
+withdraw acct1 2114
+transfer acct2 acct5 191
+withdraw acct2 2207
+withdraw acct7 1103
+deposit acct8 1041
+deposit acct8 4301
+deposit acct4 3437
+withdraw acct5 531
+transfer acct1 acct2 398
+deposit acct1 2328
+deposit acct6 2003
+withdraw acct2 2047
+transfer acct2 acct8 1046
+withdraw acct4 2873
+withdraw acct7 96
+deposit acct7 4337
+withdraw acct4 2586
+withdraw acct4 2170
+deposit acct3 1906
+transfer acct6 acct2 647
+withdraw acct4 894
+transfer acct4 acct1 275
+transfer acct3 acct7 181
+deposit acct2 3562
+transfer acct7 acct5 1618
+transfer acct4 acct5 1287
+withdraw acct1 394
+deposit acct6 2960
+deposit acct6 4119
+transfer acct4 acct8 145
+withdraw acct1 154
+transfer acct8 acct2 389
+deposit acct4 1414
+transfer acct5 acct7 196
+withdraw acct3 2790
+withdraw acct2 1339
+deposit acct7 4222
+deposit acct4 4923
+deposit acct1 1641
+deposit acct8 2946
+transfer acct7 acct2 1239
+deposit acct1 2652
+transfer acct7 acct5 1228
+deposit acct6 2116
+deposit acct2 1312
+transfer acct7 acct2 1837
+deposit acct6 3537
+transfer acct7 acct2 1480
+deposit acct6 2472
+withdraw acct1 1457
+transfer acct1 acct3 560
+transfer acct5 acct3 443
+withdraw acct3 2184
+deposit acct8 1747
+transfer acct7 acct5 47
+deposit acct2 1942
+deposit acct7 4136
+deposit acct4 3078
+deposit acct5 2056
+deposit acct6 4507
+withdraw acct7 2133
+withdraw acct2 2614
+withdraw acct2 2251
+withdraw acct1 1583
+transfer acct3 acct5 967
+transfer acct8 acct5 1252
+withdraw acct7 2026
+withdraw acct7 2449
+deposit acct5 3959
+withdraw acct5 2719
+transfer acct5 acct1 29
+transfer acct1 acct7 321
+withdraw acct7 217
+transfer acct7 acct1 1192
+transfer acct6 acct1 1634
+transfer acct7 acct6 979
+deposit acct4 373
+deposit acct5
+withdraw acct8 592
+transfer acct4 acct6 1447
+deposit acct7 3734
+deposit acct1 2923
+withdraw acct2 1489
+withdraw acct7 1866
+withdraw acct7 1492
+transfer acct3 acct4 1504
+deposit acct8 933
+withdraw acct5 2079
+withdraw acct6 1126
+deposit acct4 2283
+transfer acct4 acct2 1029
+transfer acct4 acct7 81
+withdraw acct1 1110
+deposit acct1 312
+deposit acct5 594
+transfer acct3 acct6 481
+withdraw acct6 1983
+withdraw acct4 1386
+deposit acct3 610
+transfer acct8 acct7 1684
+withdraw acct4 1821
+withdraw acct5 1598
+transfer acct6 acct2 1339
+transfer acct6 acct3 1124
+transfer acct3 acct5 1339
+deposit acct2 3785
+transfer acct2 acct6 171
+withdraw acct8 2808
+withdraw acct1 312
+deposit acct2 2489
+withdraw acct6 1159
+transfer acct4 acct3 1347
+transfer acct6 acct1 661
+transfer acct5 acct4 1086
+transfer acct5 acct4 651
+deposit acct4 691
+deposit acct6 198
+deposit acct7 4791
+deposit acct4 4619
+deposit acct7 4429
+deposit acct3 1447
+deposit acct8 2306
+transfer acct4 acct6 119
+withdraw acct5 92
+withdraw acct7 263
+withdraw acct5 2235
+deposit acct2 2242
+transfer acct6 acct1 54
+withdraw acct3 400
+transfer acct7 acct2 1459
+deposit acct6 3761
+deposit acct6 2728
+withdraw acct8 2000
+withdraw acct2 2901
+withdraw acct1 1682
+transfer acct6 acct8 8
+transfer acct2 acct5 1962
+withdraw acct1 2146
+deposit acct1 901
+withdraw acct7 599
+deposit acct3 3077
+withdraw acct6 838
+deposit acct5 2245
+transfer acct1 acct5 632
+transfer acct5 acct7 319
+transfer acct3 acct1 1543
+withdraw acct8 149
+deposit acct4 1512
+deposit acct4 4916
+transfer acct4 acct5 379
+transfer acct7 acct2 1866
+transfer acct5 acct7 1123
+transfer acct8 acct7 534
+withdraw acct7 1402
+withdraw acct2 1977
+transfer acct7 acct1 446
+transfer acct7 acct5 1628
+withdraw acct5 238
+withdraw acct4 45
+transfer acct6 acct4 1632
+deposit acct7 4965
+transfer acct7 acct2 1581
+deposit acct5 4229
+deposit acct5 4227
+withdraw acct3 2343
