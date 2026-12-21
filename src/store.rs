@@ -1865,10 +1865,9 @@ impl Workspace {
             }
         }
         // The flags of a typed form come from the sites of its definition (plan 097),
-        // which read direct callees' contracts and can inspect the bodies of
-        // helpers that return refined values. A definition whose signature
-        // changed is checked again, and so are its users, so one step of users is
-        // every form whose sites can differ now.
+        // which read direct callees' contracts and can unfold small pure helpers up to
+        // two calls deep. Drop cached typed forms and proof analyses for two steps of
+        // users so a body edit of a helper never leaves stale proved flags behind.
         let made = |u: SymbolId| {
             self.typed
                 .get()
@@ -1878,13 +1877,27 @@ impl Workspace {
                     .get()
                     .is_some_and(|v| v[u as usize].get().is_some())
         };
-        let mut users: Vec<SymbolId> = [&self.iface_dependents, &self.body_dependents]
+        let hop1: Vec<SymbolId> = [&self.iface_dependents, &self.body_dependents]
             .into_iter()
             .filter_map(|d| d.get(id as usize))
             .flat_map(IdSet::iter)
             .copied()
-            .filter(|&u| u != id && made(u))
+            .filter(|&u| u != id)
             .collect();
+        let mut users: Vec<SymbolId> = hop1.iter().copied().filter(|&u| made(u)).collect();
+        for &u in &hop1 {
+            for deps in [&self.iface_dependents, &self.body_dependents] {
+                if let Some(set) = deps.get(u as usize) {
+                    for &caller in set.iter() {
+                        if caller != id && made(caller) {
+                            users.push(caller);
+                        }
+                    }
+                }
+            }
+        }
+        users.sort_unstable();
+        users.dedup();
         // A definition using `lemma` depends on the proofs of every definition reachable
         // from its lemmas (which may be multiple hops away), and a direct caller of that
         // definition can evaluate a `lemma` inside its `requires` contract. Drop any
