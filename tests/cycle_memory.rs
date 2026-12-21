@@ -714,3 +714,82 @@ fn a_recorded_run_that_stops_and_its_replays_free_the_channels_and_the_trace_is_
         assert_eq!(Kept::now().since(before), NOTHING, "{mode:?}");
     }
 }
+
+/// Runs `src`, whose clock is the real one, and gives what the run left.
+fn left_by_a_run(src: &str, mode: Native, tasks: usize) -> Kept {
+    let ws = workspace(&[("t.rift", &program(src))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let limits = Limits {
+        max_steps: None,
+        native: mode,
+        tasks,
+    };
+    let run = || {
+        let mut host = LiveHost::new(std::io::sink(), false);
+        let before = Kept::now();
+        let result = vm::run(&ws, main, Vec::new(), &mut host, limits);
+        assert!(result.is_ok(), "{mode:?} on {tasks}: {result:?}");
+        drop(result);
+        Kept::now().since(before)
+    };
+    run();
+    run();
+    // As in `measure`: the least of three, since the counts are those of the process.
+    (0..3).map(|_| run()).min_by_key(|k| k.allocations).unwrap()
+}
+
+#[test]
+fn a_stack_run_does_not_keep_the_task_that_was_last_suspended_on_it() {
+    let _s = serial();
+    // `hold` is suspended in its `receive`, since the task it waits for comes late, and
+    // then returns its own task. In the first program it runs on a stack run of its own,
+    // which the pool keeps as a spare. In the second the entry's `wait` runs it nested
+    // on one thread, on the stack run of the entry.
+    let hold = "type Me = record {
+  me: Option<Task<Me>>
+}
+
+function hold(c: Channel<Task<Me>>) -> Me {
+  return Me { me: receive<Task<Me>>(c) }
+}
+";
+    let own = format!(
+        "{hold}
+function main() -> Unit
+effects {{ clock }}
+{{
+  const c = channel<Task<Me>>(1)
+  const t = spawn hold(c)
+  sleep_ms(20)
+  send<Task<Me>>(c, t)
+  const _ = wait<Me>(t)
+}}
+"
+    );
+    let nested = format!(
+        "{hold}
+function feed(c: Channel<Task<Me>>, t: Task<Me>) -> Unit {{
+  send<Task<Me>>(c, t)
+}}
+
+function main() -> Unit {{
+  const c = channel<Task<Me>>(1)
+  const t = spawn hold(c)
+  const f = spawn feed(c, t)
+  const _ = wait<Me>(t)
+  wait<Unit>(f)
+}}
+"
+    );
+    for (what, src) in [("a stack run of its own", &own), ("nested", &nested)] {
+        for mode in MODES {
+            for tasks in [1, 2, 8] {
+                assert_eq!(
+                    left_by_a_run(src, mode, tasks),
+                    NOTHING,
+                    "{what}, {mode:?} on {tasks}"
+                );
+            }
+        }
+    }
+}

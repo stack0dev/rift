@@ -1114,8 +1114,8 @@ pub struct StackRun {
     /// When machine code fell back to a separate `RunStack`, holds a conservative low
     /// address on this `StackRun`'s slot below all live Rust + entry-stub frames.
     foreign_sp: u64,
-    /// The `TaskTree` of the task currently suspending on this stack run (set by
-    /// `Here::suspend_with` before switching to `Run::park`), and whether cancellation
+    /// The `TaskTree` of the task suspended on this stack run (set by `Here::suspend_with`
+    /// before switching to `Run::park` and cleared once resumed), and whether cancellation
     /// may wake it immediately (`false` in replay while `taken < cap` or `NotCancelled`).
     task_tree: TaskTree,
     cancel_ready: bool,
@@ -2283,6 +2283,14 @@ impl Leave {
             (*self.0.as_ptr()).task_tree = tree;
             (*self.0.as_ptr()).cancel_ready = cancel_ready;
         }
+    }
+
+    /// Lets go of the task `set_task` recorded, once this stack run is resumed. The pool
+    /// keeps a finished stack run as a spare, and a reference to its last task there would
+    /// hide a cycle through that task from the cycle collector.
+    fn clear_task(self) {
+        // SAFETY: the task that runs on the stack run holds it exclusively.
+        unsafe { (*self.0.as_ptr()).task_tree = TaskTree::root() };
     }
 
     /// Sets the timer of the wait this stack run is about to be suspended in, or clears
@@ -5229,6 +5237,7 @@ impl Here<'_, '_> {
             }
             // SAFETY: as the caller guarantees.
             unsafe { leave.suspend(waits) };
+            leave.clear_task();
             return;
         };
         let serve = self
@@ -5245,6 +5254,7 @@ impl Here<'_, '_> {
         // SAFETY: as the caller guarantees; the queue is the pool's; `serve` lives until
         // the caller of the run calls `hand_over` (`vm::run_alone`).
         unsafe { self.run.start_scheduler(s, leave, waits, serve) };
+        leave.clear_task();
     }
 
     /// Notes what this task waited for when the run stopped because every task waited, or
