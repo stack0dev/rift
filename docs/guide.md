@@ -301,7 +301,8 @@ that point. `output` holds at most 64 KiB of what the program printed, and
 `stderr` holds what it wrote with `eprint`. `record: true` writes a trace and
 returns its path as `trace_file`; pass that path as `replay` to run it again.
 `stdin` is the text the program reads with `read_line`; without it the program sees
-the end of input at once. `tasks` is the most threads the program's tasks run on, as
+the end of input at once. `args` is a list of strings passed to `program_args()`; the
+default is an empty list. `tasks` is the most threads the program's tasks run on, as
 `rift run --tasks`; the default is the number of cores, and a replay uses 1.
 Other sessions can read and edit while a program runs; the program runs the
 code as it was when the call arrived.

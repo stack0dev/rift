@@ -331,6 +331,7 @@ fn a_run_snapshot_outside_its_own_group_stops_only_itself() {
             program("process", "  const _ = process_run(\"sleep\", [\"2\"])"),
         )],
         entry: None,
+        args: Vec::new(),
         max_steps: 1_000_000,
         record: false,
         replay: None,
@@ -391,4 +392,15 @@ fn rift_trace_events_replays_through_the_daemon_and_returns_the_events_it_chose(
     );
     let (is_error, text) = s.tool_text("rift_trace_events", r#"{"replay":"none.trace"}"#);
     assert!(is_error, "{text}");
+}
+
+#[test]
+fn rift_run_passes_args_through_the_daemon() {
+    let src = program("io, env", "  print(text_join(program_args(), \",\"))");
+    let dir = project_dir(&[("app.rift", &src)]);
+    let mut s = Session::start(&dir, "agent");
+    let run = s.tool("rift_run", r#"{"args":["--dir","tmp","get","k1"]}"#);
+    assert_eq!(run.get("ok"), Some(&Json::Bool(true)), "{run}");
+    assert_eq!(text_field(&run, "output"), "--dir,tmp,get,k1\n", "{run}");
+    drop(s);
 }

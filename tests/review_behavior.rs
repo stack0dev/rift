@@ -630,6 +630,7 @@ fn behavior_request(
     tools::RunRequest {
         files,
         entry: None,
+        args: Vec::new(),
         max_steps: 100_000_000,
         record: false,
         replay: None,

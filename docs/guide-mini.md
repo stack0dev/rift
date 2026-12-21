@@ -71,4 +71,4 @@ example add(2, 3) == 5
 4. `Option`/`Result` have NO `.unwrap()` or `.value` — use `match` or `?`.
 5. Records have no methods (`p.x` reads fields; pass `p` to standalone functions).
 6. `Map<K, V>` keys must be primitives (or nominal primitives), not records/unions.
-7. Call MCP tools (`rift_read`, `rift_edit`, `rift_diagnostics`, `rift_run`, `rift_search`, `rift_guide`) directly; `rift_edit` requires `expected_revision` from `rift_read` on existing files/symbols.
+7. MCP: `rift_read({"files":[...]})` batches files; `rift_edit` needs `expected_revision` from `rift_read`; `rift_fix({"all":true})` clears unambiguous fixes; `rift_run` accepts `args`/`stdin`; pass `section` to `rift_guide`.

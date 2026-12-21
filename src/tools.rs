@@ -28,7 +28,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text (one or more definitions for replace and add). For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"reject_failed_laws":{"type":"boolean","description":"Commit only if no law in the project fails."},"reject_unproved_laws":{"type":"boolean","description":"Commit only if every law in the project is statically proved."},"reject_open_stops":{"type":"boolean","description":"Commit only if every stop site in the project is proved."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics, or pass `all: true` to apply every unambiguous repair across the project (optionally scoped to `file`).","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics (omit when `all: true`)."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"all":{"type":"boolean","description":"Apply all unambiguous (single-repair) fixes across user files in one call."},"file":{"type":"string","description":"With `all: true`: only fix diagnostics in this file."},"dry_run":{"type":"boolean"}},"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."},"sandbox":{"type":"object","description":"Optional runtime capability sandbox (deny_effects, fs_root, net_allow, net_deny_private, deny_listen, env_allow).","properties":{"deny_effects":{"type":"array","items":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]}},"fs_root":{"type":"string"},"net_allow":{"type":"array","items":{"type":"string"}},"net_deny_private":{"type":"boolean"},"deny_listen":{"type":"boolean"},"env_allow":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}},"additionalProperties":false}},
+{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"args":{"type":"array","items":{"type":"string"},"description":"Command-line arguments passed to program_args(). The default is an empty list."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."},"sandbox":{"type":"object","description":"Optional runtime capability sandbox (deny_effects, fs_root, net_allow, net_deny_private, deny_listen, env_allow).","properties":{"deny_effects":{"type":"array","items":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]}},"fs_root":{"type":"string"},"net_allow":{"type":"array","items":{"type":"string"}},"net_deny_private":{"type":"boolean"},"deny_listen":{"type":"boolean"},"env_allow":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}},"additionalProperties":false}},
 {"name":"rift_stops","description":"Return each place where a run-time error can start (an overflow, a division by zero, an index outside a list, a false requires, and the rest) and whether it is proved that the error cannot happen. A site is proved, open, or fails. An open site has the condition that would prove it, as Rift source.","inputSchema":{"type":"object","properties":{"fn":{"type":"string","description":"Only the sites of this function, as name or module.name."},"kind":{"type":"string","enum":["overflow","zero_division","shift","index","range","separator","requires","ensures","argument"]},"open":{"type":"boolean","description":"Only the sites that are not proved."},"prelude":{"type":"boolean","description":"The sites of the prelude's own code too."},"limit":{"type":"integer","description":"The most sites to return. The default is 200."}},"additionalProperties":false}},
 {"name":"rift_trace_events","description":"Replay a trace file and return what each task did, one event per item: effects, channel operations with their values, spawns, waits, the end of each task, and the error that ended the run. Each event has seq, task, fn, kind, and at. The filters narrow the events. An event must match every filter given.","inputSchema":{"type":"object","properties":{"replay":{"type":"string","description":"The trace file, relative to the project root."},"entry":{"type":"string","description":"The function the trace was recorded for, as module.name. The default is the only main."},"tasks":{"type":"integer","description":"Replay on up to this many threads. The default is 1. The events are the same on any number."},"task":{"type":"array","items":{"type":"string"},"description":"Only the events of these tasks. The entry's id is the empty text."},"fn":{"type":"string","description":"Only the tasks spawned with this function, as module.name or name."},"channel":{"type":"string","description":"Only the operations on this channel, such as #2."},"effect":{"type":"string","description":"Only the calls of this effect, such as print."},"from":{"type":"integer","description":"Only the events from this seq."},"to":{"type":"integer","description":"Only the events up to this seq."},"grep":{"type":"string","description":"Only the events whose JSON text holds this text."},"around":{"type":"integer","description":"Only the events near the event with this seq, of the tasks that took part in it."},"context":{"type":"integer","description":"How many events before and after around. The default is 5."},"message":{"type":"string","description":"Only the send and the receive of one message, as CHANNEL:N, such as #2:5."},"summary":{"type":"boolean","description":"Return counts per task and per channel instead of events."},"limit":{"type":"integer","description":"The most events to return. The default is 100 and the most is 10000."},"value_bytes":{"type":"integer","description":"Cut each value to this many bytes. The default is 200."},"timeout_ms":{"type":"integer","description":"Stop the replay after this many milliseconds. The default is 60000 and the most is 600000."}},"required":["replay"],"additionalProperties":false}},
 {"name":"rift_verify","description":"Run a complete project verification gate in one call: static checks, examples, laws, stop proofs, .rift/policy.json gates, unambiguous repair counts, optional formatting check, optional package authority audit, and optional recorded-trace behavior replay. Returns one ok verdict and next_actions.","inputSchema":{"type":"object","properties":{"strict":{"type":"boolean","description":"Enforce all proof gates (no failed laws, no unproved laws, no open stop sites) even if .rift/policy.json leaves them off."},"check_fmt":{"type":"boolean","description":"Also check whether every .rift file matches `rift fmt` without modifying files."},"audit_deps":{"type":"boolean","description":"Also verify rift.json/rift.lock integrity and dependency authorities (read-only). Defaults to true when rift.json or rift.lock exists."},"behavior":{"type":"boolean","description":"Also replay recorded runs in .rift/traces and fail on behavioral regressions."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"limit":{"type":"integer","description":"The most diagnostics to include. The default is 50."}},"additionalProperties":false}}
@@ -43,7 +43,7 @@ pub fn definitions() -> Json {
 
 fn compact_tool_description(name: &str, fallback: &str) -> String {
     match name {
-        "rift_guide" => "Read Rift guide (brief by default, or pass section/built-in module like web_http, web_webhook, std_time, channels, laws).".into(),
+        "rift_guide" => "Read one Rift guide section or built-in module API (pass section like json, bytes, channels, laws, prelude, web_http, std_time; omit only if you need the full brief guide).".into(),
         "rift_status" => "Project root, snapshot, and file/definition/error/law/stop counts.".into(),
         "rift_diagnostics" => "Current errors with ids and repairs (optional file, symbol, limit).".into(),
         "rift_read" => "Read text and revision of symbols (module.name), one file, or `files` array in one call. Pass revision to rift_edit.".into(),
@@ -53,7 +53,7 @@ fn compact_tool_description(name: &str, fallback: &str) -> String {
         "rift_edit" => "Atomic multi-file transaction (replace|add|remove|rename|write_file|change_signature); existing files/symbols require expected_revision from rift_read. Supports dry_run and behavior.".into(),
         "rift_fix" => "Apply one repair by diagnostic id, or pass `all: true` (optional `file`) to apply all unambiguous repairs in one call.".into(),
         "rift_migrations" => "List old function versions and definitions still calling them.".into(),
-        "rift_run" => "Run zero-arg main (or entry); returns output or stop error. Supports record, replay, stdin, sandbox.".into(),
+        "rift_run" => "Run zero-arg main (or entry); returns output or stop error. Supports args, stdin, record, replay, sandbox.".into(),
         "rift_stops" => "List static stop proof sites (proved, open, fails); filter by fn, kind, or open.".into(),
         "rift_trace_events" => "Replay a trace file and filter events (task, fn, channel, effect, from/to, grep, around, message, summary).".into(),
         "rift_verify" => "Full verification gate (checks, examples, laws, stops, policy; optional strict, check_fmt, audit_deps, behavior).".into(),
@@ -874,10 +874,18 @@ fn parse_op(j: &Json) -> Result<Op, String> {
             after: arg_str(j, "after")?.map(str::to_string),
             text: need_str(j, "text")?.to_string(),
         },
-        "remove" => Op::Remove {
-            symbol: need_str(j, "symbol")?.to_string(),
-            expected: expected()?,
-        },
+        "remove" => {
+            if j.get("symbol").is_none() && j.get("file").is_some() {
+                return Err(
+                    "`remove` removes a definition by `symbol` (module.name), not a whole file"
+                        .into(),
+                );
+            }
+            Op::Remove {
+                symbol: need_str(j, "symbol")?.to_string(),
+                expected: expected()?,
+            }
+        }
         "rename" => Op::Rename {
             symbol: need_str(j, "symbol")?.to_string(),
             new_name: need_str(j, "new_name")?.to_string(),
@@ -1067,6 +1075,7 @@ pub fn behavior_preview(
         preview.request = Some(RunRequest {
             files,
             entry: None,
+            args: Vec::new(),
             max_steps: BEHAVIOR_STEPS,
             record: false,
             replay: None,
@@ -1418,6 +1427,8 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
 pub struct RunRequest {
     pub files: Vec<(String, String)>,
     pub entry: Option<String>,
+    /// Command-line arguments passed to `program_args()`.
+    pub args: Vec<String>,
     pub max_steps: u64,
     pub record: bool,
     /// The trace to replay: its path as the caller gave it, and its text.
@@ -1460,6 +1471,10 @@ impl RunRequest {
         obj(vec![
             ("files", Json::Array(files)),
             ("entry", self.entry.clone().map_or(Json::Null, s)),
+            (
+                "args",
+                Json::Array(self.args.iter().cloned().map(Json::Str).collect()),
+            ),
             ("max_steps", n(self.max_steps)),
             ("record", Json::Bool(self.record)),
             ("replay", replay),
@@ -1504,9 +1519,21 @@ impl RunRequest {
             None | Some(Json::Null) => None,
             Some(v) => Some(crate::sandbox::Sandbox::from_json(v, None)?),
         };
+        let args = match j.get("args") {
+            None | Some(Json::Null) => Vec::new(),
+            Some(Json::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    Json::Str(v) => Ok(v.clone()),
+                    _ => Err("`args` must be a list of strings".to_string()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err("`args` must be a list of strings".into()),
+        };
         Ok(RunRequest {
             files,
             entry: arg_str(j, "entry")?.map(str::to_string),
+            args,
             max_steps: arg_u64(j, "max_steps")?.ok_or("`max_steps` is required")?,
             record: arg_bool(j, "record")?,
             replay,
@@ -1581,6 +1608,17 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
     }
     let entry = arg_str(args, "entry")?;
     vm::find_entry(&p.ws, entry)?;
+    let prog_args: Vec<String> = match args.get("args") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Json::Str(v) => Ok(v.clone()),
+                _ => Err("`args` must be a list of strings".to_string()),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err("`args` must be a list of strings".into()),
+    };
     let max_steps = arg_u64(args, "max_steps")?
         .unwrap_or(DEFAULT_STEPS)
         .min(MAX_STEPS);
@@ -1608,6 +1646,7 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
     Ok(RunRequest {
         files: p.all_source_texts(),
         entry: entry.map(str::to_string),
+        args: prog_args,
         max_steps,
         record,
         replay,
@@ -1730,6 +1769,7 @@ pub fn trace_request(p: &mut Project, args: &Json) -> Result<TraceRequest, Strin
     let run = RunRequest {
         files: p.all_source_texts(),
         entry: entry.map(str::to_string),
+        args: Vec::new(),
         max_steps: MAX_STEPS,
         record: false,
         replay,
@@ -1837,7 +1877,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         entry,
         CapturedRun {
             limits,
-            args: Vec::new(),
+            args: req.args.clone(),
             stdin: req.stdin.clone().unwrap_or_default(),
             sandbox: req.sandbox.as_ref(),
             record: req.record,
@@ -2576,6 +2616,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
             preview.request = Some(RunRequest {
                 files: p.all_source_texts(),
                 entry: None,
+                args: Vec::new(),
                 max_steps: BEHAVIOR_STEPS,
                 record: false,
                 replay: None,

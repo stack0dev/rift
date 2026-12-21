@@ -935,3 +935,43 @@ fn rift_read_files_batch_and_rift_fix_all_work() {
     );
     assert!(err.is_err());
 }
+
+#[test]
+fn rift_run_passes_args_and_remove_file_gives_clear_error() {
+    let dir = project_dir(&[(
+        "app.rift",
+        "module app\n\nfunction main() -> Unit\neffects { io, env }\n{\n  const args = program_args()\n  print(text_join(args, \"|\"))\n}\n",
+    )]);
+    let mut p = load(&dir);
+
+    let out = tool(
+        &mut p,
+        "rift_run",
+        r#"{"args":["--dir","data","put","doc1"]}"#,
+    );
+    assert_eq!(out.get("ok"), Some(&Json::Bool(true)), "{out}");
+    assert_eq!(
+        out.get("output"),
+        Some(&Json::Str("--dir|data|put|doc1\n".into())),
+        "{out}"
+    );
+
+    // Non-string args are rejected cleanly.
+    let bad = rift::tools::call(
+        &mut p,
+        "rift_run",
+        &json::parse(r#"{"args":[123]}"#).unwrap(),
+        "test",
+    );
+    assert!(bad.is_err());
+
+    // Calling op: "remove" with `file` instead of `symbol` returns an actionable message.
+    let rem_err = rift::tools::call(
+        &mut p,
+        "rift_edit",
+        &json::parse(r#"{"changes":[{"op":"remove","file":"app.rift"}]}"#).unwrap(),
+        "test",
+    )
+    .unwrap_err();
+    assert!(rem_err.contains("not a whole file"), "{rem_err}");
+}
