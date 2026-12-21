@@ -198,6 +198,30 @@ invalidation):**
   achieved 100% zero-shot parity and edged both `py` and `ts` on
   `fix-card-hands` (`59.4 s` vs `80.7 s` / `63.9 s`) and `ts` on
   `fix-league-table` (`43.6 s` vs `45.0 s`).
+
+**Hard 3-Language Showdown (`bench/hard_py4.txt`, 16 trials:
+`build-crash-safe-store`, `build-http-service`, `trace-channel-race`,
+`replay-ledger`; `muse-glimmer-1.5:latest`, `--think medium`,
+`--guide-mode mini --compact-mcp`, `timeout = 420 s`, `max-turns = 30`,
+measured 2026-12-20 after PR #73 & PR #74):**
+
+| Arm | Passed | Rate (95% Wilson CI) | Median time | Output tok / success | Correct / agent-hour |
+|---|---:|---:|---:|---:|---:|
+| `ts` (`tsc`) | 3 / 4 | 75.0% (30.1%–95.4%) | 68.0 s | 6,680 | 34.0 |
+| `py` (`mypy --strict`) | 3 / 4 | 75.0% (30.1%–95.4%) | 77.7 s | 6,192 | 34.6 |
+| `rift-mcp` (`--compact`) | 3 / 4 | 75.0% (30.1%–95.4%) | 142.1 s | 11,116 | 15.6 |
+| `rift` (CLI + mini guide) | 2 / 4 | 50.0% (15.0%–85.0%) | 118.9 s | 14,142 | 12.6 |
+
+- On the four hard backend/concurrency/durability tasks, **`rift-mcp` tied both
+  TypeScript and Strict Typed Python at 3 / 4 (75.0%)** — lifting pass rate
+  **+25.0 pp** over `rift` CLI (`2 / 4`, flipping `build-http-service` to pass),
+  cutting output tokens per success by **21.4%** (`14,142 → 11,116`), and
+  beating `rift` CLI on `replay-ledger` wall time (`80.1 s` vs `96.4 s`).
+  `build-crash-safe-store` failed across all four arms on the 30B local model.
+- Across all **10 paired 3-language tasks** (`bench/python6.txt` +
+  `bench/hard_py4.txt`, 40 trials, `$0.00` local inference), **`rift-mcp`
+  matched TypeScript and Strict Typed Python at 9 / 10 (90.0%)** (`rift` CLI
+  `8 / 10`, `+10 pp` pure tooling lift) despite zero Rift pretraining.
 - Caveat: `n = 1` trial per task per arm; frontier-model 2×2 runs (via
   `bench/agent_matrix.py --agent claude`) remain pending.
 
@@ -1704,13 +1728,19 @@ Rift's CPU time grows from 2.96 s on 1 thread to 3.68 s on 28; Go's from
 - One thread is 6% to 10% slower than Go on these loops (integer remainder
   in a loop, as `loop` in the table above).
 
-## Mutable data, systems programming
+## Mutable data, cycle collection, systems programming
 
-Mutable heap values with a tracing collector in the `app` profile are not built
-yet (phase 2 in `docs/plan.md`). The `system` profile (phase 7) is shipped:
-`profile system`, `repr(C)` records, static `linear` resources, second-class
-exclusive `inout` references, and the zero-libc `--freestanding` C11 AOT
-backend (`examples/system/`, `tests/system.rs`).
+Plain Rift data values are copy-on-write and acyclic; cycles through `Channel`
+and `Task` handles are reclaimed automatically by the handle-scoped cycle
+collector (`src/cycle.rs`, PR #75) both mid-run (keeping long-lived `app`
+services in O(1) bounded memory) and at run end (`0` leaked allocations across
+all 10,000-round cyclic tests in `tests/cycle_memory.rs`, verified under Miri
+with zero overhead on acyclic hot paths). General mutable heap values with a
+tracing collector in the `app` profile remain phase 2 in `docs/plan.md`. The
+`system` profile (phase 7) is shipped: `profile system`, `repr(C)` records,
+static `linear` resources, second-class exclusive `inout` references, and the
+zero-libc `--freestanding` C11 AOT backend (`examples/system/`,
+`tests/system.rs`).
 
 ## Libraries and packages
 

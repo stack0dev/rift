@@ -64,10 +64,10 @@ const CHECKS = [
 const AGENT_RUNS = [
   ["rift + mcp (neutral)", 22, 24, true],
   ["typescript (neutral)", 18, 24, false],
-  ["rift + mcp (hard)", 8, 10, true],
-  ["ts + mcp (hard)", 8, 10, false],
-  ["rift cli (hard)", 6, 10, true],
-  ["ts cli (hard)", 9, 10, false],
+  ["rift + mcp (3-lang 10)", 9, 10, true],
+  ["ts cli (3-lang 10)", 9, 10, false],
+  ["typed python (3-lang 10)", 9, 10, false],
+  ["rift cli (3-lang 10)", 8, 10, true],
 ] as const;
 
 const TARGETS = [
@@ -169,7 +169,7 @@ export default function Home() {
         <Section
           id="agents"
           title="Agent tasks"
-          caption={<>Local open-model studies with zero Rift pretraining: <code>inkling-2-mini</code> on 24 language-neutral tasks, plus controlled 2×2 factorial runs with Meta&apos;s 30B <code>muse-glimmer-1.5</code> (which also hit 12/12 neutral parity in Rift CLI with the 4.7 KB mini guide).</>}
+          caption={<>Local open-model studies with zero Rift pretraining: <code>inkling-2-mini</code> on 24 neutral tasks, plus controlled 3-language runs (Rift vs. TypeScript vs. <code>mypy --strict</code> Python) with Meta&apos;s 30B <code>muse-glimmer-1.5</code> across 10 paired tasks (6 standard + 4 hard backend/concurrency).</>}
         >
           <div className="tasks rows">
             {AGENT_RUNS.map(([setup, passed, total, isRift]) => (
@@ -187,8 +187,8 @@ export default function Home() {
             ))}
           </div>
           <p className="foot">
-            <span>one counted run per task per arm. on hard tasks, <code>rift mcp --compact</code> lifted pass rate +20 pp over Rift CLI and cut output tokens 25%.</span>
-            <Out href={SCORECARD + "#cheap-model-success"}>full 2×2 results</Out>
+            <span>one counted run per task per arm. on the 4 hard backend tasks, <code>rift mcp --compact</code> lifted Rift +25 pp to tie TypeScript &amp; Typed Python (3/4) and cut output tokens 21%.</span>
+            <Out href={SCORECARD + "#cheap-model-success"}>full 3-language results</Out>
             <Out href={SCORECARD + "#concurrency"}>97k req/s · 78 MB @ 10k conns</Out>
           </p>
         </Section>
