@@ -19,9 +19,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::ast::{DefKind, Shape, is_lower_snake, is_upper_camel};
-use crate::check::Iface;
-use crate::check::SymbolId;
+use crate::ast::{
+    Block, DefKind, Else, ExprId, ExprKind, FnDef, Ident, PatKind, Pattern, Select, Shape, Stmt,
+    is_lower_snake, is_upper_camel,
+};
+use crate::check::{Annotations, Iface, Res, SymbolId, Ty, subst};
 use crate::format;
 use crate::fsafe::{Dir, Kind, Lock, Taken};
 use crate::json::{self, Json};
@@ -73,6 +75,28 @@ fn now_ms() -> u64 {
 
 /// One change in a transaction. Symbols are written `module.name`; files are paths
 /// relative to the project root.
+/// Transactional evolution of a `record` or `union` type across all user modules.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypeChange {
+    /// Appends `field: field_type` to a `record` type and inserts `field: default` into
+    /// every full record construction literal (`base.is_none()`). Record updates
+    /// (`Type { ..base, ... }`) inherit the field automatically.
+    AddField {
+        field: String,
+        field_type: String,
+        default: String,
+    },
+    /// Renames `field` to `new_name` on a `record` type, in every construction literal,
+    /// record update, and `.field` access resolving to that type.
+    RenameField { field: String, new_name: String },
+    /// Removes `field` from a `record` type and every construction literal or update.
+    /// Refuses if any expression still reads `.field` on that type.
+    RemoveField { field: String },
+    /// Renames `variant` to `new_name` on a `union` type, in every constructor
+    /// expression and `match` pattern across the project.
+    RenameVariant { variant: String, new_name: String },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     Replace {
@@ -107,6 +131,13 @@ pub enum Op {
         text: String,
         expected: u64,
         keep_old: bool,
+    },
+    /// Evolves a `record` or `union` type and migrates every literal, update, field
+    /// access, constructor, or pattern match across all user modules in one transaction.
+    ChangeType {
+        symbol: String,
+        expected: u64,
+        change: TypeChange,
     },
     /// Replaces a whole file, including its `module` and `import` lines, or creates it.
     /// `expected` is the file's revision, or `None` for a new file.
@@ -178,6 +209,44 @@ impl Op {
                 ("keep_old", Json::Bool(*keep_old)),
                 ("text", s(text)),
             ],
+            Op::ChangeType {
+                symbol,
+                expected,
+                change,
+            } => {
+                let mut f = vec![
+                    ("op", s("change_type")),
+                    ("symbol", s(symbol)),
+                    ("expected_revision", n(*expected)),
+                ];
+                match change {
+                    TypeChange::AddField {
+                        field,
+                        field_type,
+                        default,
+                    } => {
+                        f.push(("action", s("add_field")));
+                        f.push(("field", s(field)));
+                        f.push(("field_type", s(field_type)));
+                        f.push(("default", s(default)));
+                    }
+                    TypeChange::RenameField { field, new_name } => {
+                        f.push(("action", s("rename_field")));
+                        f.push(("field", s(field)));
+                        f.push(("new_name", s(new_name)));
+                    }
+                    TypeChange::RemoveField { field } => {
+                        f.push(("action", s("remove_field")));
+                        f.push(("field", s(field)));
+                    }
+                    TypeChange::RenameVariant { variant, new_name } => {
+                        f.push(("action", s("rename_variant")));
+                        f.push(("variant", s(variant)));
+                        f.push(("new_name", s(new_name)));
+                    }
+                }
+                f
+            }
             Op::WriteFile {
                 file,
                 text,
@@ -325,6 +394,13 @@ enum Undo {
     Remove(SymbolId),
     /// Puts a removed definition back under its old id.
     Insert(SymbolId, FileId, usize, String),
+    /// Restores a file's preamble text/parse when `Add` appended a separating newline.
+    Preamble(
+        FileId,
+        String,
+        crate::parser::Preamble,
+        Vec<crate::diag::Diag>,
+    ),
 }
 
 /// Whether a workspace file path belongs to a read-only locked package in `.rift/store/`.
@@ -2327,6 +2403,9 @@ impl Project {
                 | Op::ChangeSignature {
                     symbol, expected, ..
                 }
+                | Op::ChangeType {
+                    symbol, expected, ..
+                }
                 | Op::Remove { symbol, expected }
                 | Op::Rename {
                     symbol, expected, ..
@@ -2452,6 +2531,7 @@ impl Project {
             match op {
                 Op::Replace { symbol, .. }
                 | Op::ChangeSignature { symbol, .. }
+                | Op::ChangeType { symbol, .. }
                 | Op::Remove { symbol, .. }
                 | Op::Rename { symbol, .. } => {
                     if self
@@ -2505,19 +2585,7 @@ impl Project {
             ));
         }
         let before = self.errors();
-        let rewrites_files = ops.iter().any(|op| match op {
-            Op::WriteFile { .. } => true,
-            // Adding after `module`/`import` lines without a final newline changes them.
-            Op::Add {
-                file,
-                module,
-                after,
-                ..
-            } => self
-                .add_target(file, module, after)
-                .is_ok_and(|(fid, pos)| pos == 0 && self.preamble_needs_newline(fid)),
-            _ => false,
-        });
+        let rewrites_files = ops.iter().any(|op| matches!(op, Op::WriteFile { .. }));
         // After a rebuild every name can have changed; an incremental edit knows what it touched.
         let names_before = if rewrites_files {
             self.all_names()
@@ -3081,6 +3149,444 @@ impl Project {
         Ok(())
     }
 
+    fn change_type(
+        &mut self,
+        symbol: &str,
+        change: &TypeChange,
+        undo: &mut Vec<Undo>,
+        touched: &mut Touched,
+    ) -> Result<(), String> {
+        let id = self.symbol_id(symbol)?;
+        for (holder, _) in self.ws.references_to(id) {
+            if self.is_prelude(holder) {
+                return Err(format!(
+                    "`{symbol}` is referenced by the prelude, which cannot be edited"
+                ));
+            }
+            if self.ws.is_std_def(holder) {
+                return Err(format!(
+                    "`{symbol}` is referenced by built-in standard module `{}`, which cannot be edited",
+                    self.ws.qualified_name(holder)
+                ));
+            }
+            if self.is_locked_pkg(holder) {
+                return Err(format!(
+                    "`{symbol}` is referenced by locked package `{}`, which cannot be edited",
+                    self.ws.qualified_name(holder)
+                ));
+            }
+        }
+        let type_text = self.ws.def_text(id).to_string();
+        let current = self.ws.defs[id as usize]
+            .as_ref()
+            .and_then(|e| e.parsed.as_ref())
+            .ok_or(format!("`{symbol}` does not parse now; use replace"))?
+            .clone();
+
+        let mut edits_by_holder: HashMap<SymbolId, Vec<(usize, usize, String)>> = HashMap::new();
+        match change {
+            TypeChange::AddField {
+                field,
+                field_type,
+                default,
+            } => {
+                let DefKind::Record { fields, .. } = &current.kind else {
+                    return Err(format!(
+                        "`add_field` requires a record type; `{symbol}` is not a record"
+                    ));
+                };
+                if !is_valid_field_name(field) {
+                    return Err(format!(
+                        "`{field}` is not a valid field name; use lower_snake_case"
+                    ));
+                }
+                if fields
+                    .iter()
+                    .any(|(f, _)| f.text.as_ref() == field.as_str())
+                {
+                    return Err(format!("`{symbol}` already has field `{field}`"));
+                }
+                let ty_check = format!("type __Check = record {{\n  f: {field_type}\n}}\n");
+                let parsed_ty = parse_def(&ty_check);
+                if parsed_ty.def.is_none() || !parsed_ty.diags.is_empty() {
+                    let why = parsed_ty
+                        .diags
+                        .first()
+                        .map_or(String::new(), |d| format!(": {}", d.message));
+                    return Err(format!("`{field_type}` is not a valid field type{why}"));
+                }
+                let expr_check =
+                    format!("function __check() -> Unit {{\n  const _x = ({default})\n}}\n");
+                let parsed_expr = parse_def(&expr_check);
+                if parsed_expr.def.is_none() || !parsed_expr.diags.is_empty() {
+                    let why = parsed_expr
+                        .diags
+                        .first()
+                        .map_or(String::new(), |d| format!(": {}", d.message));
+                    return Err(format!(
+                        "`{default}` is not a valid default expression{why}"
+                    ));
+                }
+                let close = crate::lexer::lex(&type_text)
+                    .0
+                    .iter()
+                    .rev()
+                    .find(|t| t.tok == crate::lexer::Tok::RBrace)
+                    .map(|t| t.span.start as usize)
+                    .ok_or(format!("could not find closing `}}` in `{symbol}`"))?;
+                let prefix = if type_text[..close].ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                edits_by_holder.entry(id).or_default().push((
+                    close,
+                    close,
+                    format!("{prefix}  {field}: {field_type}\n"),
+                ));
+
+                for (holder, fn_def, ann, text) in self.user_bodies() {
+                    for (idx, expr) in fn_def.exprs.iter().enumerate() {
+                        let ExprKind::Record {
+                            base: None,
+                            fields: lit_fields,
+                            ..
+                        } = &expr.kind
+                        else {
+                            continue;
+                        };
+                        if !matches!(ann.tys.get(idx), Some(Ty::Named(sym, _)) if *sym == id) {
+                            continue;
+                        }
+                        let end = expr.span.end as usize;
+                        let slice = &text[expr.span.start as usize..end];
+                        let (toks, _) = crate::lexer::lex(slice);
+                        let Some(close_idx) = toks
+                            .iter()
+                            .rposition(|t| t.tok == crate::lexer::Tok::RBrace)
+                        else {
+                            continue;
+                        };
+                        let close_at =
+                            expr.span.start as usize + toks[close_idx].span.start as usize;
+                        let has_trailing_comma =
+                            close_idx > 0 && toks[close_idx - 1].tok == crate::lexer::Tok::Comma;
+                        let insertion = if lit_fields.is_empty() {
+                            format!(" {field}: {default} ")
+                        } else if has_trailing_comma {
+                            format!(" {field}: {default}")
+                        } else {
+                            format!(", {field}: {default}")
+                        };
+                        edits_by_holder
+                            .entry(holder)
+                            .or_default()
+                            .push((close_at, close_at, insertion));
+                    }
+                }
+            }
+            TypeChange::RenameField { field, new_name } => {
+                let DefKind::Record { fields, .. } = &current.kind else {
+                    return Err(format!(
+                        "`rename_field` requires a record type; `{symbol}` is not a record"
+                    ));
+                };
+                let Some(field_idx) = fields
+                    .iter()
+                    .position(|(f, _)| f.text.as_ref() == field.as_str())
+                else {
+                    return Err(format!("`{symbol}` has no field `{field}`"));
+                };
+                if !is_valid_field_name(new_name) {
+                    return Err(format!(
+                        "`{new_name}` is not a valid field name; use lower_snake_case"
+                    ));
+                }
+                if fields
+                    .iter()
+                    .any(|(f, _)| f.text.as_ref() == new_name.as_str())
+                {
+                    return Err(format!("`{symbol}` already has field `{new_name}`"));
+                }
+                let decl_span = fields[field_idx].0.span;
+                edits_by_holder.entry(id).or_default().push((
+                    decl_span.start as usize,
+                    decl_span.end as usize,
+                    new_name.clone(),
+                ));
+
+                for (holder, fn_def, ann, _) in self.user_bodies() {
+                    for (idx, expr) in fn_def.exprs.iter().enumerate() {
+                        match &expr.kind {
+                            ExprKind::Record {
+                                fields: lit_fields, ..
+                            } if matches!(ann.tys.get(idx), Some(Ty::Named(sym, _)) if *sym == id) => {
+                                for (fname, _) in lit_fields {
+                                    if fname.text.as_ref() == field.as_str() {
+                                        edits_by_holder.entry(holder).or_default().push((
+                                            fname.span.start as usize,
+                                            fname.span.end as usize,
+                                            new_name.clone(),
+                                        ));
+                                    }
+                                }
+                            }
+                            ExprKind::Field(recv, fname)
+                                if matches!(ann.res.get(idx), Some(Res::Field(pos)) if *pos as usize == field_idx)
+                                    && matches!(ann.tys.get(recv.0 as usize), Some(Ty::Named(sym, _)) if *sym == id) =>
+                            {
+                                edits_by_holder.entry(holder).or_default().push((
+                                    fname.span.start as usize,
+                                    fname.span.end as usize,
+                                    new_name.clone(),
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            TypeChange::RemoveField { field } => {
+                let DefKind::Record { fields, .. } = &current.kind else {
+                    return Err(format!(
+                        "`remove_field` requires a record type; `{symbol}` is not a record"
+                    ));
+                };
+                let Some(field_idx) = fields
+                    .iter()
+                    .position(|(f, _)| f.text.as_ref() == field.as_str())
+                else {
+                    return Err(format!("`{symbol}` has no field `{field}`"));
+                };
+                if fields.len() <= 1 {
+                    return Err(format!(
+                        "cannot remove the only field `{field}` of `{symbol}`"
+                    ));
+                }
+                let mut readers = Vec::new();
+                for (holder, fn_def, ann, _) in self.user_bodies() {
+                    for (idx, expr) in fn_def.exprs.iter().enumerate() {
+                        if let ExprKind::Field(recv, fname) = &expr.kind
+                            && matches!(ann.res.get(idx), Some(Res::Field(pos)) if *pos as usize == field_idx)
+                            && matches!(ann.tys.get(recv.0 as usize), Some(Ty::Named(sym, _)) if *sym == id)
+                        {
+                            let loc = self.ws.locate_span(holder, fname.span).map_or_else(
+                                || self.ws.qualified_name(holder),
+                                |a| format!("{}:{}:{}", a.file, a.line, a.col),
+                            );
+                            readers.push(loc);
+                        }
+                    }
+                }
+                if !readers.is_empty() {
+                    let preview: Vec<&str> = readers.iter().take(5).map(String::as_str).collect();
+                    let extra = if readers.len() > 5 {
+                        format!(" (+{} more)", readers.len() - 5)
+                    } else {
+                        String::new()
+                    };
+                    return Err(format!(
+                        "cannot remove field `{field}` of `{symbol}`: still read at {}{extra}",
+                        preview.join(", ")
+                    ));
+                }
+
+                let decl_start = fields[field_idx].0.span.start as usize;
+                let mut decl_end = fields[field_idx].1.span.end as usize;
+                let bytes = type_text.as_bytes();
+                let mut line_start = decl_start;
+                while line_start > 0 && matches!(bytes[line_start - 1], b' ' | b'\t') {
+                    line_start -= 1;
+                }
+                let own_line_start = line_start == 0 || bytes[line_start - 1] == b'\n';
+                while decl_end < bytes.len()
+                    && matches!(bytes[decl_end], b' ' | b'\t' | b',' | b'\r')
+                {
+                    decl_end += 1;
+                }
+                let own_line_end = decl_end < bytes.len() && bytes[decl_end] == b'\n';
+                let (rem_start, rem_end) = if own_line_start && own_line_end {
+                    (line_start, decl_end + 1)
+                } else if field_idx + 1 < fields.len() {
+                    (decl_start, fields[field_idx + 1].0.span.start as usize)
+                } else {
+                    (fields[field_idx - 1].1.span.end as usize, decl_end)
+                };
+                edits_by_holder
+                    .entry(id)
+                    .or_default()
+                    .push((rem_start, rem_end, String::new()));
+
+                for (holder, fn_def, ann, text) in self.user_bodies() {
+                    for (idx, expr) in fn_def.exprs.iter().enumerate() {
+                        let ExprKind::Record {
+                            base,
+                            fields: lit_fields,
+                            ..
+                        } = &expr.kind
+                        else {
+                            continue;
+                        };
+                        if !matches!(ann.tys.get(idx), Some(Ty::Named(sym, _)) if *sym == id) {
+                            continue;
+                        }
+                        let Some(k) = lit_fields
+                            .iter()
+                            .position(|(f, _)| f.text.as_ref() == field.as_str())
+                        else {
+                            continue;
+                        };
+                        if let Some(base_id) = base
+                            && lit_fields.len() == 1
+                        {
+                            let base_expr = &fn_def.exprs[base_id.0 as usize];
+                            let bs = base_expr.span;
+                            let (open, close) = match base_expr.kind {
+                                ExprKind::Name(_)
+                                | ExprKind::Field(_, _)
+                                | ExprKind::Call { .. }
+                                | ExprKind::Record { .. } => ("", ""),
+                                _ => ("(", ")"),
+                            };
+                            edits_by_holder.entry(holder).or_default().push((
+                                expr.span.start as usize,
+                                bs.start as usize,
+                                open.to_string(),
+                            ));
+                            edits_by_holder.entry(holder).or_default().push((
+                                bs.end as usize,
+                                expr.span.end as usize,
+                                close.to_string(),
+                            ));
+                            continue;
+                        }
+                        let (rem_start, rem_end) =
+                            record_field_removal_span(text, fn_def, lit_fields, k);
+                        edits_by_holder.entry(holder).or_default().push((
+                            rem_start,
+                            rem_end,
+                            String::new(),
+                        ));
+                    }
+                }
+            }
+            TypeChange::RenameVariant { variant, new_name } => {
+                let DefKind::Union { variants, .. } = &current.kind else {
+                    return Err(format!(
+                        "`rename_variant` requires a union type; `{symbol}` is not a union"
+                    ));
+                };
+                let Some(var_idx) = variants
+                    .iter()
+                    .position(|(v, _)| v.text.as_ref() == variant.as_str())
+                else {
+                    return Err(format!("`{symbol}` has no variant `{variant}`"));
+                };
+                if !is_upper_camel(new_name) {
+                    return Err(format!(
+                        "`{new_name}` is not a valid variant name; use UpperCamelCase"
+                    ));
+                }
+                if variants
+                    .iter()
+                    .any(|(v, _)| v.text.as_ref() == new_name.as_str())
+                {
+                    return Err(format!("`{symbol}` already has variant `{new_name}`"));
+                }
+                let decl_span = variants[var_idx].0.span;
+                edits_by_holder.entry(id).or_default().push((
+                    decl_span.start as usize,
+                    decl_span.end as usize,
+                    new_name.clone(),
+                ));
+
+                for (holder, fn_def, ann, _) in self.user_bodies() {
+                    for (idx, expr) in fn_def.exprs.iter().enumerate() {
+                        match &expr.kind {
+                            ExprKind::Field(_, vname) | ExprKind::Name(vname)
+                                if matches!(ann.res.get(idx), Some(Res::Variant(tag)) if *tag as usize == var_idx)
+                                    && matches!(ann.tys.get(idx), Some(Ty::Named(sym, _)) if *sym == id) =>
+                            {
+                                edits_by_holder.entry(holder).or_default().push((
+                                    vname.span.start as usize,
+                                    vname.span.end as usize,
+                                    new_name.clone(),
+                                ));
+                            }
+                            ExprKind::Call { callee, .. }
+                                if matches!(ann.res.get(idx), Some(Res::Variant(tag)) if *tag as usize == var_idx)
+                                    && matches!(ann.tys.get(idx), Some(Ty::Named(sym, _)) if *sym == id) =>
+                            {
+                                let span = match &fn_def.exprs[callee.0 as usize].kind {
+                                    ExprKind::Field(_, vname) => Some(vname.span),
+                                    ExprKind::Name(vname) => Some(vname.span),
+                                    _ => None,
+                                };
+                                if let Some(s) = span {
+                                    edits_by_holder.entry(holder).or_default().push((
+                                        s.start as usize,
+                                        s.end as usize,
+                                        new_name.clone(),
+                                    ));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut pat_spans = Vec::new();
+                    collect_variant_pattern_spans(
+                        &self.ws,
+                        fn_def,
+                        ann,
+                        id,
+                        var_idx as u16,
+                        &mut pat_spans,
+                    );
+                    for s in pat_spans {
+                        edits_by_holder.entry(holder).or_default().push((
+                            s.start as usize,
+                            s.end as usize,
+                            new_name.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+
+        let mut holders: Vec<SymbolId> = edits_by_holder.keys().copied().collect();
+        holders.sort_unstable();
+        for holder in holders {
+            let mut edits = edits_by_holder.remove(&holder).unwrap();
+            let text = apply_span_edits(self.ws.def_text(holder), &mut edits);
+            let formatted = format::format_def(&text);
+            self.replace_touching(holder, formatted, undo, touched);
+        }
+        Ok(())
+    }
+
+    /// All user-defined functions and laws with parsed ASTs and type annotations.
+    fn user_bodies(&self) -> Vec<(SymbolId, &FnDef, &Annotations, &str)> {
+        let mut out = Vec::new();
+        for (i, entry) in self.ws.defs.iter().enumerate() {
+            let holder = i as SymbolId;
+            let Some(e) = entry else {
+                continue;
+            };
+            if self.is_prelude(holder) || self.ws.is_std_def(holder) || self.is_locked_pkg(holder) {
+                continue;
+            }
+            let (Some(def), Some(ann)) = (&e.parsed, &e.ann) else {
+                continue;
+            };
+            let fn_def = match &def.kind {
+                DefKind::Function(f) | DefKind::Law(f) => f.as_ref(),
+                _ => continue,
+            };
+            out.push((holder, fn_def, ann.as_ref(), e.text.as_str()));
+        }
+        out
+    }
+
     fn is_old_version(&self, id: SymbolId) -> bool {
         matches!(&self.ws.ifaces[id as usize], Some(Iface::Function(sig)) if sig.replaced_by.is_some())
     }
@@ -3497,9 +4003,18 @@ impl Project {
                         self.replace_touching(prev, fixed, undo, touched);
                     }
                 } else if self.preamble_needs_newline(fid) {
-                    return Err(
-                        "internal: an add after an unterminated preamble needs a rebuild".into(),
-                    );
+                    let file_entry = &mut self.ws.files[fid as usize];
+                    let old_text = file_entry.preamble_text.clone();
+                    let old_pre = file_entry.preamble.clone();
+                    let old_diags = file_entry.preamble_diags.clone();
+                    let mut fixed = body_of(&old_text).to_string();
+                    fixed.push_str("\n\n");
+                    let (new_pre, new_diags) = crate::parser::parse_preamble(&fixed);
+                    file_entry.preamble_text = fixed;
+                    file_entry.preamble = new_pre;
+                    file_entry.preamble_diags = new_diags;
+                    undo.push(Undo::Preamble(fid, old_text, old_pre, old_diags));
+                    touched.files.push(fid);
                 }
                 for def in defs {
                     let (id, _) = self.ws.insert_def(fid, pos, separated(&def));
@@ -3545,6 +4060,9 @@ impl Project {
                 keep_old,
                 ..
             } => self.change_signature(symbol, text, *keep_old, undo, touched)?,
+            Op::ChangeType { symbol, change, .. } => {
+                self.change_type(symbol, change, undo, touched)?
+            }
             Op::WriteFile { .. } => unreachable!("handled by apply_by_rebuild"),
         }
         Ok(())
@@ -3645,6 +4163,12 @@ impl Project {
                 Op::ChangeSignature { .. } => {
                     return Err(
                         "`change_signature` cannot be combined with `write_file` in one transaction"
+                            .into(),
+                    );
+                }
+                Op::ChangeType { .. } => {
+                    return Err(
+                        "`change_type` cannot be combined with `write_file` in one transaction"
                             .into(),
                     );
                 }
@@ -3884,6 +4408,239 @@ fn formatted(op: Op) -> Op {
     }
 }
 
+/// Whether `name` is both `lower_snake_case` and a single non-keyword identifier token.
+fn is_valid_field_name(name: &str) -> bool {
+    if !is_lower_snake(name) {
+        return false;
+    }
+    let (toks, diags) = crate::lexer::lex(name);
+    diags.is_empty()
+        && matches!(
+            toks.as_slice(),
+            [t, eof] if t.tok == crate::lexer::Tok::Ident && eof.tok == crate::lexer::Tok::Eof
+        )
+}
+
+/// Computes the byte span to remove for field index `k` in a record literal/update with
+/// at least 2 fields (or 1 field on a `base: Some` update is handled separately), taking
+/// care of the separating comma and whitespace cleanly.
+fn record_field_removal_span(
+    text: &str,
+    fn_def: &FnDef,
+    lit_fields: &[(Ident, ExprId)],
+    k: usize,
+) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let fstart = lit_fields[k].0.span.start as usize;
+    let fend = fn_def.exprs[lit_fields[k].1.0 as usize].span.end as usize;
+    if k + 1 < lit_fields.len() {
+        let next_start = lit_fields[k + 1].0.span.start as usize;
+        (fstart, next_start)
+    } else if k > 0 {
+        let prev_end = fn_def.exprs[lit_fields[k - 1].1.0 as usize].span.end as usize;
+        let mut end = fend;
+        while end < bytes.len() && matches!(bytes[end], b' ' | b'\t' | b',' | b'\r') {
+            end += 1;
+        }
+        (prev_end, end)
+    } else {
+        // Only field in a record update with `..base` was handled by caller, or empty-after-remove.
+        let mut end = fend;
+        while end < bytes.len() && matches!(bytes[end], b' ' | b'\t' | b',' | b'\r') {
+            end += 1;
+        }
+        (fstart, end)
+    }
+}
+
+/// Applies non-overlapping text replacements `(start, end, replacement)` safely even when
+/// nested edits exist (an edit strictly inside an outer replacement is dropped).
+fn apply_span_edits(src: &str, edits: &mut Vec<(usize, usize, String)>) -> String {
+    edits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let mut kept: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
+    for edit in edits.drain(..) {
+        if let Some(prev) = kept.last() {
+            if edit.0 == prev.0 && edit.1 == prev.1 && edit.2 == prev.2 {
+                continue;
+            }
+            if edit.0 >= prev.0 && edit.1 <= prev.1 && prev.0 < prev.1 {
+                // Strictly contained inside an outer replacement (e.g., nested record
+                // update collapsed into its base).
+                continue;
+            }
+        }
+        kept.push(edit);
+    }
+    let mut out = src.to_string();
+    for (start, end, repl) in kept.into_iter().rev() {
+        out.replace_range(start..end, &repl);
+    }
+    out
+}
+
+/// Collects every `PatKind::Ctor` variant-name span inside `fn_def` (in both `Stmt::Match`
+/// and `ExprKind::Match`, including nested patterns such as `Some(Status.Pending)`).
+fn collect_variant_pattern_spans(
+    ws: &Workspace,
+    fn_def: &FnDef,
+    ann: &Annotations,
+    union_id: SymbolId,
+    var_tag: u16,
+    out: &mut Vec<Span>,
+) {
+    if let Some(body) = &fn_def.body {
+        walk_block_for_patterns(ws, fn_def, ann, union_id, var_tag, body, out);
+    }
+    for expr in &fn_def.exprs {
+        match &expr.kind {
+            ExprKind::Match(scrut, arms) => {
+                let ty = ann.tys.get(scrut.0 as usize).cloned().unwrap_or(Ty::Error);
+                for (pat, _) in arms {
+                    walk_pattern(ws, ann, pat, &ty, union_id, var_tag, out);
+                }
+            }
+            ExprKind::Block(block, _) => {
+                walk_block_for_patterns(ws, fn_def, ann, union_id, var_tag, block, out);
+            }
+            ExprKind::Lambda(lam) => {
+                walk_block_for_patterns(ws, fn_def, ann, union_id, var_tag, &lam.body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn walk_block_for_patterns(
+    ws: &Workspace,
+    fn_def: &FnDef,
+    ann: &Annotations,
+    union_id: SymbolId,
+    var_tag: u16,
+    block: &Block,
+    out: &mut Vec<Span>,
+) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Match { scrut, arms, .. } => {
+                let ty = ann.tys.get(scrut.0 as usize).cloned().unwrap_or(Ty::Error);
+                for arm in arms {
+                    walk_pattern(ws, ann, &arm.pat, &ty, union_id, var_tag, out);
+                    walk_block_for_patterns(ws, fn_def, ann, union_id, var_tag, &arm.body, out);
+                }
+            }
+            Stmt::If { then, els, .. } => {
+                walk_block_for_patterns(ws, fn_def, ann, union_id, var_tag, then, out);
+                if let Some(e) = els {
+                    walk_else_for_patterns(ws, fn_def, ann, union_id, var_tag, e, out);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                walk_block_for_patterns(ws, fn_def, ann, union_id, var_tag, body, out);
+            }
+            Stmt::Select { select, .. } => {
+                walk_select_for_patterns(ws, fn_def, ann, union_id, var_tag, select, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn walk_else_for_patterns(
+    ws: &Workspace,
+    fn_def: &FnDef,
+    ann: &Annotations,
+    union_id: SymbolId,
+    var_tag: u16,
+    els: &Else,
+    out: &mut Vec<Span>,
+) {
+    match els {
+        Else::Block(b) => walk_block_for_patterns(ws, fn_def, ann, union_id, var_tag, b, out),
+        Else::If(Stmt::If { then, els, .. }) => {
+            walk_block_for_patterns(ws, fn_def, ann, union_id, var_tag, then, out);
+            if let Some(next) = els {
+                walk_else_for_patterns(ws, fn_def, ann, union_id, var_tag, next, out);
+            }
+        }
+        Else::If(_) => {}
+    }
+}
+
+fn walk_select_for_patterns(
+    ws: &Workspace,
+    fn_def: &FnDef,
+    ann: &Annotations,
+    union_id: SymbolId,
+    var_tag: u16,
+    select: &Select<Block>,
+    out: &mut Vec<Span>,
+) {
+    for arm in &select.arms {
+        walk_block_for_patterns(ws, fn_def, ann, union_id, var_tag, &arm.body, out);
+    }
+}
+
+fn walk_pattern(
+    ws: &Workspace,
+    ann: &Annotations,
+    pat: &Pattern,
+    ty: &Ty,
+    union_id: SymbolId,
+    var_tag: u16,
+    out: &mut Vec<Span>,
+) {
+    match &pat.kind {
+        PatKind::Or(alts) => {
+            for a in alts {
+                walk_pattern(ws, ann, a, ty, union_id, var_tag, out);
+            }
+        }
+        PatKind::Ctor { path, args } => {
+            let tag = ann.patterns.get(&pat.span.start).copied();
+            match ty {
+                Ty::Named(sym, targs) => {
+                    if *sym == union_id
+                        && tag == Some(var_tag)
+                        && let Some(last) = path.last()
+                    {
+                        out.push(last.span);
+                    }
+                    if let Some(t) = tag
+                        && let Some(Some(Iface::Union { variants, .. })) =
+                            ws.ifaces.get(*sym as usize)
+                        && let Some((_, payload_tys)) = variants.get(t as usize)
+                    {
+                        for (arg, pty) in args.iter().zip(payload_tys) {
+                            let concrete = subst(pty, targs);
+                            walk_pattern(ws, ann, arg, &concrete, union_id, var_tag, out);
+                        }
+                    }
+                }
+                Ty::Option(inner) => {
+                    if tag == Some(0)
+                        && let Some(arg) = args.first()
+                    {
+                        walk_pattern(ws, ann, arg, inner, union_id, var_tag, out);
+                    }
+                }
+                Ty::Result(ok_ty, err_ty) => {
+                    if tag == Some(0)
+                        && let Some(arg) = args.first()
+                    {
+                        walk_pattern(ws, ann, arg, ok_ty, union_id, var_tag, out);
+                    } else if tag == Some(1)
+                        && let Some(arg) = args.first()
+                    {
+                        walk_pattern(ws, ann, arg, err_ty, union_id, var_tag, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Whether the text lexes. Text that does not may end inside a token (an unfinished
 /// text literal, even one ending in `\`), so none of the whitespace at its end is
 /// spacing.
@@ -4062,6 +4819,12 @@ impl Applied {
                         }
                         Undo::Insert(id, file, pos, text) => {
                             p.ws.revive_def(id, file, pos, text);
+                        }
+                        Undo::Preamble(fid, text, pre, diags) => {
+                            let f = &mut p.ws.files[fid as usize];
+                            f.preamble_text = text;
+                            f.preamble = pre;
+                            f.preamble_diags = diags;
                         }
                     }
                 }
