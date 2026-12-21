@@ -10,6 +10,12 @@
 //! - Inbound listener denial (`deny_listen`)
 //! - Environment variable allowlist (`env_allow`)
 //! - Wall-clock execution timeout (`timeout_ms`)
+//! - Write protection of one project's `.rift` directory, source files, and package files
+//!   (`protect_project`), which `rift_run` always sets
+//!
+//! A child process and a C function act outside the runtime, so none of these limits holds
+//! for them. A run with a limit on files, the network, or the environment therefore refuses
+//! `process` and `ffi`, unless `allow_effects` names them.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
@@ -336,6 +342,8 @@ fn is_private_or_reserved_v6(v6: Ipv6Addr) -> bool {
 pub struct Sandbox {
     /// Denied effect categories (`io`, `net`, `fs`, `clock`, `random`, `env`, `process`, `ffi`).
     pub deny_effects: Effects,
+    /// `process` and `ffi`, when they may run beside limits that do not hold for them.
+    pub allow_effects: Effects,
     /// Canonicalized root directory confining all `fs`, TLS PEM, Unix socket, and `process_run_in` paths.
     pub fs_root: Option<PathBuf>,
     /// Allowed outbound network destinations (`None` = unrestricted unless `net` denied or `net_deny_private`).
@@ -348,7 +356,13 @@ pub struct Sandbox {
     pub env_allow: Option<Vec<String>>,
     /// Hard wall-clock timeout in milliseconds (`None` = unlimited).
     pub timeout_ms: Option<u64>,
+    /// Canonical root of a project whose `.rift` directory, `.rift` source files,
+    /// `rift.json`, and `rift.lock` the program must not write, create, or remove.
+    pub protect_project: Option<PathBuf>,
 }
+
+/// The effects whose code runs outside the runtime.
+const UNCONFINED: [&str; 2] = ["process", "ffi"];
 
 impl Sandbox {
     /// Returns `true` if no sandbox restriction is configured.
@@ -360,6 +374,75 @@ impl Sandbox {
             && !self.deny_listen
             && self.env_allow.is_none()
             && self.timeout_ms.is_none()
+            && self.protect_project.is_none()
+    }
+
+    /// The first configured limit that a child process or a C function would not be held
+    /// to, by the name of its setting.
+    pub fn limit_on_runtime(&self) -> Option<&'static str> {
+        let denies = |name| Effects::from_name(name).is_some_and(|e| self.deny_effects.contains(e));
+        if self.fs_root.is_some() {
+            Some("fs_root")
+        } else if self.net_allow.is_some() {
+            Some("net_allow")
+        } else if self.net_deny_private {
+            Some("net_deny_private")
+        } else if self.deny_listen {
+            Some("deny_listen")
+        } else if self.env_allow.is_some() {
+            Some("env_allow")
+        } else if self.protect_project.is_some() {
+            Some("protect_project")
+        } else if ["fs", "net", "env"].into_iter().any(denies) {
+            Some("deny_effects")
+        } else {
+            None
+        }
+    }
+
+    /// Refuses `process` or `ffi` (`category`) beside a limit it would not be held to.
+    fn check_unconfined(&self, category: &str, effect_fn: &str) -> Result<(), String> {
+        match self.limit_on_runtime() {
+            Some(limit) if !self.allows(category) => {
+                let who = match self.protect_project {
+                    Some(_) => format!(
+                        "in `rift_run` the project's owner allows it with `allow_run_{category}` in .rift/policy.json"
+                    ),
+                    None => format!("`allow_effects` (`--allow-effect {category}`) allows it"),
+                };
+                Err(format!(
+                    "sandbox denied `{category}` effect (`{effect_fn}`): `{limit}` does not hold for it; {who}"
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Allows `process` or `ffi` beside limits that do not hold for it.
+    pub fn allow_effect_name(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        match Effects::from_name(name) {
+            Some(eff) if UNCONFINED.contains(&name) => {
+                self.allow_effects = Effects(self.allow_effects.0 | eff.0);
+                Ok(())
+            }
+            _ => Err(format!(
+                "cannot allow effect `{name}` (expected process or ffi)"
+            )),
+        }
+    }
+
+    /// Whether `allow_effects` names `name`.
+    pub fn allows(&self, name: &str) -> bool {
+        Effects::from_name(name).is_some_and(|e| self.allow_effects.contains(e))
+    }
+
+    /// Protects the files of the project at `root` (see `protect_project`).
+    pub fn set_protect_project(&mut self, root: &Path) -> Result<(), String> {
+        let canon = std::fs::canonicalize(root)
+            .map_err(|e| format!("cannot protect project `{}`: {e}", root.display()))?;
+        self.protect_project = Some(canon);
+        Ok(())
     }
 
     /// Sets and canonicalizes `fs_root` (failing closed if the directory does not exist).
@@ -395,9 +478,6 @@ impl Sandbox {
 
     /// Checks whether a named prelude effect call is blocked by `deny_effects`.
     pub fn check_effect_allowed(&self, effect_fn: &str) -> Result<(), String> {
-        if self.deny_effects.0 == 0 {
-            return Ok(());
-        }
         let Some(cat) = effect_category(effect_fn) else {
             return Ok(());
         };
@@ -405,7 +485,13 @@ impl Sandbox {
             let cname = cat.names().first().copied().unwrap_or("unknown");
             return Err(format!("sandbox denied `{cname}` effect (`{effect_fn}`)"));
         }
-        Ok(())
+        match UNCONFINED
+            .into_iter()
+            .find(|name| Effects::from_name(name) == Some(cat))
+        {
+            Some(name) => self.check_unconfined(name, effect_fn),
+            None => Ok(()),
+        }
     }
 
     /// Checks whether an `extern "C"` FFI call is allowed.
@@ -415,7 +501,7 @@ impl Sandbox {
         {
             return Err(format!("sandbox denied `ffi` effect (`{effect_name}`)"));
         }
-        Ok(())
+        self.check_unconfined("ffi", effect_name)
     }
 
     /// Checks whether `env_get(name)` is permitted. Returns `Err` if `env` is denied,
@@ -436,6 +522,9 @@ impl Sandbox {
     /// Relative paths resolve under `fs_root`; `..` and symlinks escaping `fs_root` are rejected.
     pub fn resolve_fs_path(&self, effect_fn: &str, raw: &str) -> Result<PathBuf, String> {
         self.check_effect_allowed(effect_fn)?;
+        if WRITES_FILES.contains(&effect_fn) {
+            return self.writable_path(effect_fn, raw, false);
+        }
         self.confine_path(effect_fn, raw, false)
     }
 
@@ -443,7 +532,7 @@ impl Sandbox {
     /// following a final symlink component so removing a link inside the sandbox is checked safely).
     pub fn resolve_fs_remove_path(&self, raw: &str) -> Result<PathBuf, String> {
         self.check_effect_allowed("file_remove")?;
-        self.confine_path("file_remove", raw, true)
+        self.writable_path("file_remove", raw, true)
     }
 
     /// Confines a Unix domain socket path under `fs_root` (if configured) and checks `net`.
@@ -464,7 +553,43 @@ impl Sandbox {
                 "sandbox denied unix socket `{raw}` while `net_allow` egress allowlist is active"
             ));
         }
+        if self.net_deny_private && !is_listen {
+            return Err(format!(
+                "sandbox denied unix socket `{raw}` (`{effect_fn}`: `net_deny_private`)"
+            ));
+        }
+        if is_listen {
+            return self.writable_path(effect_fn, raw, false);
+        }
         self.confine_path(effect_fn, raw, false)
+    }
+
+    /// `confine_path` for an effect that creates, changes, or removes the file: also
+    /// refuses the files of `protect_project`. The path it returns has no symbolic link
+    /// before its last name, so what was checked is what the effect opens.
+    fn writable_path(
+        &self,
+        effect_fn: &str,
+        raw: &str,
+        allow_final_symlink: bool,
+    ) -> Result<PathBuf, String> {
+        let confined = self.confine_path(effect_fn, raw, allow_final_symlink)?;
+        let Some(project) = &self.protect_project else {
+            return Ok(confined);
+        };
+        let resolved = if self.fs_root.is_some() {
+            confined
+        } else {
+            let base = std::env::current_dir()
+                .map_err(|e| format!("sandbox cannot resolve path `{raw}` (`{effect_fn}`): {e}"))?;
+            resolve_links(&base.join(&confined), raw, effect_fn, allow_final_symlink)?
+        };
+        if is_project_file(project, &resolved) {
+            return Err(format!(
+                "sandbox denied `{effect_fn}` on `{raw}`: a program cannot change the project's `.rift` directory, `.rift` files, `rift.json`, or `rift.lock`; use `rift_edit`"
+            ));
+        }
+        Ok(resolved)
     }
 
     /// Confines a path inside `self.fs_root` (when set).
@@ -496,78 +621,15 @@ impl Sandbox {
             ));
         }
 
-        // Resolve symlinks via canonicalize on the longest existing prefix (or parent for remove).
-        let (check_target, trailing_leaf) = if allow_final_symlink {
-            match normalized.file_name() {
-                Some(leaf) => (
-                    normalized.parent().unwrap_or(root).to_path_buf(),
-                    Some(leaf.to_os_string()),
-                ),
-                None => (normalized.clone(), None),
-            }
-        } else {
-            (normalized.clone(), None)
-        };
-
-        let mut existing = check_target.as_path();
-        let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
-        loop {
-            match std::fs::symlink_metadata(existing) {
-                Ok(meta) => {
-                    // Reject dangling symlinks rather than ascending past them.
-                    if meta.file_type().is_symlink() && !existing.exists() {
-                        return Err(format!(
-                            "sandbox denied dangling symlink `{raw}` (`{effect_fn}`)"
-                        ));
-                    }
-                    break;
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    let Some(name) = existing.file_name() else {
-                        break;
-                    };
-                    missing_tail.push(name.to_os_string());
-                    let Some(parent) = existing.parent() else {
-                        break;
-                    };
-                    existing = parent;
-                }
-                Err(err) => {
-                    return Err(format!(
-                        "sandbox cannot resolve path `{raw}` (`{effect_fn}`): {err}"
-                    ));
-                }
-            }
-        }
-        let canon = std::fs::canonicalize(existing)
-            .map_err(|e| format!("sandbox cannot resolve path `{raw}` (`{effect_fn}`): {e}"))?;
-        if !canon.starts_with(root) {
+        let resolved = resolve_links(&joined, raw, effect_fn, allow_final_symlink)?;
+        if !resolved.starts_with(root) {
             return Err(format!(
                 "sandbox denied path `{raw}` resolving outside fs_root `{}` (`{effect_fn}`)",
                 root.display()
             ));
         }
-        let mut resolved = canon;
-        for part in missing_tail.into_iter().rev() {
-            resolved.push(part);
-        }
-        if let Some(leaf) = trailing_leaf {
-            resolved.push(leaf);
-        }
-        if !resolved.starts_with(root) {
-            return Err(format!(
-                "sandbox denied path `{raw}` outside fs_root `{}` (`{effect_fn}`)",
-                root.display()
-            ));
-        }
-        if resolved.to_str().is_none() {
-            return Err(format!(
-                "sandbox denied non-UTF-8 canonical path for `{raw}` (`{effect_fn}`)"
-            ));
-        }
         Ok(resolved)
     }
-
     /// Checks whether binding/listening on `address` is allowed before DNS resolution.
     pub fn check_listen_allowed(&self, effect_fn: &str, address: &str) -> Result<(), String> {
         self.check_effect_allowed(effect_fn)?;
@@ -688,6 +750,24 @@ impl Sandbox {
                 ),
             ));
         }
+        if self.allow_effects.0 != 0 {
+            fields.push((
+                "allow_effects".into(),
+                Json::Array(
+                    self.allow_effects
+                        .names()
+                        .into_iter()
+                        .map(|n| Json::Str(n.into()))
+                        .collect(),
+                ),
+            ));
+        }
+        if let Some(root) = &self.protect_project {
+            fields.push((
+                "protect_project".into(),
+                Json::Str(root.display().to_string()),
+            ));
+        }
         if let Some(root) = &self.fs_root {
             fields.push(("fs_root".into(), Json::Str(root.display().to_string())));
         }
@@ -737,6 +817,30 @@ impl Sandbox {
                         sb.deny_effect_name(name)?;
                     }
                 }
+                "allow_effects" => {
+                    let Json::Array(items) = v else {
+                        return Err(
+                            "sandbox `allow_effects` must be an array of effect names".into()
+                        );
+                    };
+                    for item in items {
+                        let Json::Str(name) = item else {
+                            return Err("sandbox `allow_effects` entries must be strings".into());
+                        };
+                        sb.allow_effect_name(name)?;
+                    }
+                }
+                "protect_project" => match v {
+                    Json::Str(p) => {
+                        let base = base_dir.unwrap_or(Path::new(""));
+                        sb.set_protect_project(&base.join(p))?;
+                    }
+                    _ => {
+                        return Err(
+                            "sandbox `protect_project` must be a directory path string".into()
+                        );
+                    }
+                },
                 "fs_root" => match v {
                     Json::Null => sb.fs_root = None,
                     Json::Str(p) => {
@@ -814,6 +918,124 @@ impl Sandbox {
         let val = json::parse(text).map_err(|e| format!("invalid sandbox JSON: {e}"))?;
         Self::from_json(&val, base_dir)
     }
+}
+
+/// The effects on paths that create or change what the path names. `file_remove` and
+/// `unix_listen` have checks of their own.
+const WRITES_FILES: [&str; 5] = [
+    "file_write",
+    "file_append",
+    "file_write_bytes",
+    "file_append_bytes",
+    "dir_create",
+];
+
+/// `joined`, an absolute path, with `.` and `..` taken out by name and then every symbolic
+/// link of its longest existing part resolved. With `allow_final_symlink` the last name is
+/// kept as it is, for an effect that acts on a link itself. A link to nothing is refused.
+fn resolve_links(
+    joined: &Path,
+    raw: &str,
+    effect_fn: &str,
+    allow_final_symlink: bool,
+) -> Result<PathBuf, String> {
+    let normalized = lexical_normalize(joined);
+    let (check_target, trailing_leaf) = if allow_final_symlink {
+        match normalized.file_name() {
+            Some(leaf) => (
+                normalized.parent().unwrap_or(&normalized).to_path_buf(),
+                Some(leaf.to_os_string()),
+            ),
+            None => (normalized.clone(), None),
+        }
+    } else {
+        (normalized.clone(), None)
+    };
+
+    let mut existing = check_target.as_path();
+    let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(existing) {
+            Ok(meta) => {
+                // Reject dangling symlinks rather than ascending past them.
+                if meta.file_type().is_symlink() && !existing.exists() {
+                    return Err(format!(
+                        "sandbox denied dangling symlink `{raw}` (`{effect_fn}`)"
+                    ));
+                }
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name() else {
+                    break;
+                };
+                missing_tail.push(name.to_os_string());
+                let Some(parent) = existing.parent() else {
+                    break;
+                };
+                existing = parent;
+            }
+            Err(err) => {
+                return Err(format!(
+                    "sandbox cannot resolve path `{raw}` (`{effect_fn}`): {err}"
+                ));
+            }
+        }
+    }
+    let canon = std::fs::canonicalize(existing)
+        .map_err(|e| format!("sandbox cannot resolve path `{raw}` (`{effect_fn}`): {e}"))?;
+    let mut resolved = canon;
+    for part in missing_tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    if let Some(leaf) = trailing_leaf {
+        resolved.push(leaf);
+    }
+    if resolved.to_str().is_none() {
+        return Err(format!(
+            "sandbox denied non-UTF-8 canonical path for `{raw}` (`{effect_fn}`)"
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Whether `resolved`, from `resolve_links`, names a file that `protect_project` covers for
+/// the project at `project`, or a place where one would be.
+fn is_project_file(project: &Path, resolved: &Path) -> bool {
+    let Some(dir) = resolved.ancestors().find(|dir| same_dir(dir, project)) else {
+        return false;
+    };
+    let Ok(below) = resolved.strip_prefix(dir) else {
+        return false;
+    };
+    let names: Vec<String> = (below.components())
+        .map(|c| fold_name(c.as_os_str()))
+        .collect();
+    names.iter().any(|name| name == ".rift")
+        || names.last().is_some_and(|last| {
+            last.ends_with(".rift") || last == "rift.json" || last == "rift.lock"
+        })
+}
+
+/// A file name as a file system that ignores case compares it, for the letters of the
+/// protected names: `\u{17f}` is the one other character that folds to one of them.
+fn fold_name(name: &std::ffi::OsStr) -> String {
+    name.to_string_lossy()
+        .to_lowercase()
+        .replace('\u{17f}', "s")
+}
+
+/// Whether two paths are one directory. On Unix this compares the directories and not
+/// their names, which can differ in case or go through another mount of one volume.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return a.dev() == b.dev() && a.ino() == b.ino();
+        }
+    }
+    a == b
 }
 
 fn split_address_host_port(address: &str) -> Option<(&str, u16)> {

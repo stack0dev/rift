@@ -13,6 +13,7 @@ use crate::observe;
 use crate::par::default_threads;
 use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
 use crate::report;
+use crate::sandbox::Sandbox;
 use crate::store::{FileKind, Located, Location, Workspace};
 use crate::vm::{self, Limits};
 
@@ -28,7 +29,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text (one or more definitions for replace and add). For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"reject_failed_laws":{"type":"boolean","description":"Commit only if no law in the project fails."},"reject_unproved_laws":{"type":"boolean","description":"Commit only if every law in the project is statically proved."},"reject_open_stops":{"type":"boolean","description":"Commit only if every stop site in the project is proved."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics, or pass `all: true` to apply every unambiguous repair across the project (optionally scoped to `file`).","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics (omit when `all: true`)."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"all":{"type":"boolean","description":"Apply all unambiguous (single-repair) fixes across user files in one call."},"file":{"type":"string","description":"With `all: true`: only fix diagnostics in this file."},"dry_run":{"type":"boolean"}},"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"args":{"type":"array","items":{"type":"string"},"description":"Command-line arguments passed to program_args(). The default is an empty list."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."},"sandbox":{"type":"object","description":"Optional runtime capability sandbox (deny_effects, fs_root, net_allow, net_deny_private, deny_listen, env_allow).","properties":{"deny_effects":{"type":"array","items":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]}},"fs_root":{"type":"string"},"net_allow":{"type":"array","items":{"type":"string"}},"net_deny_private":{"type":"boolean"},"deny_listen":{"type":"boolean"},"env_allow":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}},"additionalProperties":false}},
+{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"args":{"type":"array","items":{"type":"string"},"description":"Command-line arguments passed to program_args(). The default is an empty list."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."},"sandbox":{"type":"object","description":"More limits for this run (deny_effects, fs_root, net_allow, net_deny_private, deny_listen, env_allow). Every run is refused changes to .rift, .rift files, rift.json and rift.lock, and process and ffi unless the owner sets allow_run_process or allow_run_ffi in .rift/policy.json. With a limit on files, network or environment, process and ffi need allow_effects too.","properties":{"allow_effects":{"type":"array","items":{"type":"string","enum":["process","ffi"]}},"deny_effects":{"type":"array","items":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]}},"fs_root":{"type":"string"},"net_allow":{"type":"array","items":{"type":"string"}},"net_deny_private":{"type":"boolean"},"deny_listen":{"type":"boolean"},"env_allow":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}},"additionalProperties":false}},
 {"name":"rift_stops","description":"Return each place where a run-time error can start (an overflow, a division by zero, an index outside a list, a false requires, and the rest) and whether it is proved that the error cannot happen. A site is proved, open, or fails. An open site has the condition that would prove it, as Rift source.","inputSchema":{"type":"object","properties":{"fn":{"type":"string","description":"Only the sites of this function, as name or module.name."},"kind":{"type":"string","enum":["overflow","zero_division","shift","index","range","separator","requires","ensures","argument"]},"open":{"type":"boolean","description":"Only the sites that are not proved."},"prelude":{"type":"boolean","description":"The sites of the prelude's own code too."},"limit":{"type":"integer","description":"The most sites to return. The default is 200."}},"additionalProperties":false}},
 {"name":"rift_trace_events","description":"Replay a trace file and return what each task did, one event per item: effects, channel operations with their values, spawns, waits, the end of each task, and the error that ended the run. Each event has seq, task, fn, kind, and at. The filters narrow the events. An event must match every filter given.","inputSchema":{"type":"object","properties":{"replay":{"type":"string","description":"The trace file, relative to the project root."},"entry":{"type":"string","description":"The function the trace was recorded for, as module.name. The default is the only main."},"tasks":{"type":"integer","description":"Replay on up to this many threads. The default is 1. The events are the same on any number."},"task":{"type":"array","items":{"type":"string"},"description":"Only the events of these tasks. The entry's id is the empty text."},"fn":{"type":"string","description":"Only the tasks spawned with this function, as module.name or name."},"channel":{"type":"string","description":"Only the operations on this channel, such as #2."},"effect":{"type":"string","description":"Only the calls of this effect, such as print."},"from":{"type":"integer","description":"Only the events from this seq."},"to":{"type":"integer","description":"Only the events up to this seq."},"grep":{"type":"string","description":"Only the events whose JSON text holds this text."},"around":{"type":"integer","description":"Only the events near the event with this seq, of the tasks that took part in it."},"context":{"type":"integer","description":"How many events before and after around. The default is 5."},"message":{"type":"string","description":"Only the send and the receive of one message, as CHANNEL:N, such as #2:5."},"summary":{"type":"boolean","description":"Return counts per task and per channel instead of events."},"limit":{"type":"integer","description":"The most events to return. The default is 100 and the most is 10000."},"value_bytes":{"type":"integer","description":"Cut each value to this many bytes. The default is 200."},"timeout_ms":{"type":"integer","description":"Stop the replay after this many milliseconds. The default is 60000 and the most is 600000."}},"required":["replay"],"additionalProperties":false}},
 {"name":"rift_verify","description":"Run a complete project verification gate in one call: static checks, examples, laws, stop proofs, .rift/policy.json gates, unambiguous repair counts, optional formatting check, optional package authority audit, and optional recorded-trace behavior replay. Returns one ok verdict and next_actions.","inputSchema":{"type":"object","properties":{"strict":{"type":"boolean","description":"Enforce all proof gates (no failed laws, no unproved laws, no open stop sites) even if .rift/policy.json leaves them off."},"check_fmt":{"type":"boolean","description":"Also check whether every .rift file matches `rift fmt` without modifying files."},"audit_deps":{"type":"boolean","description":"Also verify rift.json/rift.lock integrity and dependency authorities (read-only). Defaults to true when rift.json or rift.lock exists."},"behavior":{"type":"boolean","description":"Also replay recorded runs in .rift/traces and fail on behavioral regressions."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"limit":{"type":"integer","description":"The most diagnostics to include. The default is 50."}},"additionalProperties":false}}
@@ -282,12 +283,10 @@ fn packages_json(p: &Project) -> Json {
 /// Active `.rift/policy.json` commit gates, or an error string if the file is invalid.
 fn policy_json(p: &Project) -> Json {
     match p.policy() {
-        Ok(pol) => obj(vec![
-            ("lock_laws", Json::Bool(pol.lock_laws)),
-            ("block_failed_laws", Json::Bool(pol.block_failed_laws)),
-            ("block_unproved_laws", Json::Bool(pol.block_unproved_laws)),
-            ("block_open_stops", Json::Bool(pol.block_open_stops)),
-        ]),
+        Ok(pol) => obj(pol
+            .settings()
+            .map(|(name, on)| (name, Json::Bool(on)))
+            .into()),
         Err(e) => obj(vec![("error", s(e))]),
     }
 }
@@ -1639,10 +1638,7 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
         Some(n) => n.min(MAX_TASKS) as usize,
         None => default_threads(),
     };
-    let sandbox = match args.get("sandbox") {
-        None | Some(Json::Null) => None,
-        Some(v) => Some(crate::sandbox::Sandbox::from_json(v, Some(&p.root))?),
-    };
+    let (sandbox, timeout_ms) = run_sandbox(p, args.get("sandbox"), timeout_ms)?;
     Ok(RunRequest {
         files: p.all_source_texts(),
         entry: entry.map(str::to_string),
@@ -1655,8 +1651,47 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
         tasks,
         replays: Vec::new(),
         behavior: false,
-        sandbox,
+        sandbox: Some(sandbox),
     })
+}
+
+/// The sandbox of a `rift_run`, and its time limit. A program gets no more than the
+/// project's owner allows: it cannot change the policy, the source files, or the package
+/// files, and starts a process or calls C only when `.rift/policy.json` allows that, since
+/// neither would be held to the first rule.
+fn run_sandbox(
+    p: &Project,
+    asked: Option<&Json>,
+    timeout_ms: u64,
+) -> Result<(Sandbox, u64), String> {
+    let policy = p.policy()?;
+    let mut sandbox = match asked {
+        None | Some(Json::Null) => Sandbox::default(),
+        Some(v) => Sandbox::from_json(v, Some(&p.root))?,
+    };
+    // One limit, which ends the whole process: a child under a limit of the sandbox's own
+    // would lead a group that the end of this one does not reach.
+    let timeout_ms = sandbox
+        .timeout_ms
+        .take()
+        .map_or(timeout_ms, |ms| ms.min(timeout_ms));
+    let own_limit = sandbox.limit_on_runtime().is_some();
+    for (name, allowed) in [
+        ("process", policy.allow_run_process),
+        ("ffi", policy.allow_run_ffi),
+    ] {
+        if !allowed && sandbox.allows(name) {
+            return Err(format!(
+                "`sandbox.allow_effects` names `{name}`, which `.rift/policy.json` does not allow; only the project's owner can set `allow_run_{name}` there"
+            ));
+        }
+        // A limit that this call asked for still needs its own `allow_effects`.
+        if allowed && !own_limit {
+            sandbox.allow_effect_name(name)?;
+        }
+    }
+    sandbox.set_protect_project(&p.root)?;
+    Ok((sandbox, timeout_ms))
 }
 
 /// The most events `rift_trace_events` returns by default, and at most.
@@ -2367,7 +2402,13 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
             &undecided_laws,
         ),
     };
-    let _ = &mut policy_violations;
+    if policy_val.lock_laws {
+        match p.law_lock() {
+            Ok(Some(lock)) => policy_violations.extend(lock.violation(&p.ws)),
+            Ok(None) => policy_violations.push(crate::law_lock::NO_RECORD.into()),
+            Err(e) => policy_violations.push(e),
+        }
+    }
 
     let mut unformatted: Vec<String> = Vec::new();
     if check_fmt {

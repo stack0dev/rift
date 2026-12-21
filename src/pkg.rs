@@ -1200,6 +1200,7 @@ impl TempDirGuard {
         let mut name = [0u8; 16];
         ed25519::fill_random_bytes(&mut name)?;
         let dir = std::env::temp_dir().join(format!("{prefix}-{}", ed25519::to_hex(&name)));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

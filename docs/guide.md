@@ -29,7 +29,8 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift check --deny-open` reports each site that is not proved as `STP001` (see
   "Proved sites").
 - `rift check --policy` loads `.rift/policy.json` from the nearest enclosing `.rift`
-  project root (failing closed if malformed) and enforces `block_failed_laws`,
+  project root (failing closed if it is missing or malformed) and enforces `lock_laws`
+  (against `.rift/laws.json`), `block_failed_laws`,
   `block_unproved_laws` (including laws left undecided by errors), and
   `block_open_stops` for CI. Like `rift verify`, paths passed to `rift check --policy`
   must belong to a single project root.
@@ -51,13 +52,14 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
-- `rift run --timeout-ms N` applies a cooperative wall-clock deadline of N milliseconds (stopping the VM, cancelling in-flight waits/sleeps, and terminating active child process trees; applies to both live runs and `--replay`). Pair with an OS process/cgroup boundary for hard kernel-level reclamation.
+- `rift run --timeout-ms N` applies a cooperative wall-clock deadline of N milliseconds (stopping the VM, cancelling in-flight waits/sleeps, and killing the processes the program started, also those in a process group or session of their own; applies to both live runs and `--replay`). A built-in that runs when the time ends, such as a concatenation of very long texts, finishes first. A process that left both its parent and its process group (a daemon that forks twice) is not found. Pair with an OS process/cgroup boundary for hard kernel-level reclamation.
 - `rift run --fs-root DIR` confines `fs`, TLS PEM, Unix socket, and `process_run_in` path arguments inside `DIR` (blocking `..` and symlink escapes assuming a stable workspace namespace; pair with an OS mount namespace or container if concurrent external actors can mutate directory entries).
 - `rift run --net-allow RULE` restricts outbound `net`/`tls`/`udp` connections to matching rules (`host`, `*.domain`, IP, or CIDR with optional `:port`; repeatable or comma-separated).
-- `rift run --net-deny-private` blocks outbound connections/sends to private, loopback, link-local, cloud metadata (`169.254.169.254`), and IPv4-mapped IPv6 private IPs after DNS resolution.
+- `rift run --net-deny-private` blocks outbound connections/sends to private, loopback, link-local, cloud metadata (`169.254.169.254`), and IPv4-mapped IPv6 private IPs after DNS resolution. It also blocks `unix_connect`.
 - `rift run --deny-listen` blocks `net_listen`, `udp_bind`, and `unix_listen`.
 - `rift run --env-allow VAR` hides every environment variable except those named from `env_get` (repeatable or comma-separated).
 - `rift run --deny-effect EFFECT` denies an effect category at run time (`io`, `net`, `fs`, `clock`, `random`, `env`, `process`, or `ffi`; repeatable or comma-separated).
+- `rift run --allow-effect EFFECT` allows `process` or `ffi` together with a limit on files, the network, or the environment. A child process and a C function are not held to `--fs-root`, `--net-allow`, `--net-deny-private`, `--deny-listen`, `--env-allow`, or `--deny-effect fs`, `net` or `env`, so a run with one of these refuses `process` and `ffi` unless you allow them.
 - `rift run --sandbox-json FILE` loads runtime sandbox settings from a JSON file (CLI flags layer on top).
 - `rift run --tasks N` runs tasks on up to N threads, the main thread included. The
   default is the number of cores. With 1, the tasks run in one order that the program
@@ -134,11 +136,14 @@ Print it with `rift guide`. It always matches the installed compiler.
   escalation unless `--allow-new-authority` is passed. The project daemon (`rift mcp`)
   automatically loads locked packages read-only, reloads when `rift.lock` changes, refuses
   `rift_edit` changes to locked packages, and reports them under `packages` in `rift_status`.
-- `rift policy <init|show> [DIR]` creates or inspects `.rift/policy.json` commit gates.
+- `rift policy <init|lock|show> [DIR]` creates or inspects `.rift/policy.json` commit gates.
   `rift policy init [DIR]` writes a starter policy (`lock_laws` + `block_failed_laws` by
   default, or `--strict` for all four gates, or explicit `--lock-laws` /
   `--block-failed-laws` / `--block-unproved-laws` / `--block-open-stops`; pass `--force`
-  to overwrite). `rift policy show [DIR] [--json]` prints the active gates.
+  to overwrite). `--allow-run-process` and `--allow-run-ffi` set what `rift_run` may do
+  (see "Commit gates"). With `lock_laws`, `init` also records the laws in
+  `.rift/laws.json`. `rift policy lock [DIR]` records them again after the owner changes a
+  law or accepts a new one. `rift policy show [DIR] [--json]` prints the active gates.
 - `rift guide` prints this guide. Pass `--brief` for a brief quick-reference (~5k tokens),
   `--mini` for an ultra-compact cheat sheet (~1.2k tokens, ideal for local/small-context models),
   or `--section NAME` to print matching section(s) from the full guide (case-insensitive) or the
@@ -255,8 +260,10 @@ for `main.rift`.
 ### Commit gates and locked laws (`.rift/policy.json`)
 
 A project can place a `.rift/policy.json` file on disk to turn laws and proved sites into
-hard commit gates for `rift_edit` (because `.rift/` cannot be edited through `rift_edit`,
-agents cannot weaken or disable the policy):
+hard commit gates for `rift_edit`. Neither `rift_edit` nor a program that `rift_run` runs
+can change `.rift/`. The policy holds for an agent that has only these tools. An agent
+with a shell or another way to write files can change it, so run `rift check --policy` in
+CI and review changes to `.rift/policy.json` and `.rift/laws.json`:
 
 ```json
 {
@@ -269,7 +276,11 @@ agents cannot weaken or disable the policy):
 
 - `lock_laws`: rolls back any transaction that modifies, renames, or removes an existing
   `law` definition (including through `write_file` or a sibling `rename`). Adding a new
-  law and editing non-law definitions stay allowed.
+  law and editing non-law definitions stay allowed. `.rift/laws.json` records the laws, and
+  `rift_edit`, `rift check --policy`, and `rift verify` also refuse a law that differs from
+  the record, such as one changed on disk. `rift policy lock` writes the record.
+  Only the text of the law is locked: an edit of a function that the law calls, also in
+  its `requires`, can make the law say less. Write the condition in the law itself.
 - `block_failed_laws`: rolls back any transaction while any law fails (`LAW001`, `LAW002`,
   `LAW006`). Also available per transaction as `reject_failed_laws: true` on `rift_edit`.
 - `block_unproved_laws`: rolls back any transaction while any law is not statically
@@ -277,10 +288,13 @@ agents cannot weaken or disable the policy):
 - `block_open_stops`: rolls back any transaction while any stop site in the project is
   `open` or `fails` (or while errors prevent deciding stops). Also available per
   transaction as `reject_open_stops: true`.
+- `allow_run_process` and `allow_run_ffi`: let a program that `rift_run` runs start
+  processes or call C. Both are off without a policy. A program with either can change
+  every file of the project, the policy included.
 
 `rift_status` reports the active `policy` and locked `packages` (name, hash, file count,
 effects, and `extern "C"` bindings from `rift.lock`). An invalid `.rift/policy.json` fails
-closed.
+closed, and so does a missing one while `.rift/laws.json` exists.
 
 Rift formats every text it commits, so you do not need to format code. The format:
 
@@ -294,11 +308,18 @@ the daemon holds `.rift/lock`. A daemon that starts while another process holds 
 lock waits up to 30 seconds for it, so a session can start a new daemon while the old
 one stops. `rift daemon` exits with status 3 when another daemon serves the project.
 
-`rift_run` runs the program in its own process. It reports a nonzero
+`rift_run` runs the program in its own process. The program cannot write, create, or
+remove the project's `.rift` directory, `.rift` files, `rift.json`, or `rift.lock`; use
+`rift_edit`. It cannot start processes or call C unless `.rift/policy.json` sets
+`allow_run_process` or `allow_run_ffi`. `sandbox` adds more limits to one run. With a
+limit on files, the network, or the environment, name `process` and `ffi` in
+`sandbox.allow_effects` too. The program can still write other files, in the project and
+outside it, unless `sandbox.fs_root` names the one directory it may use or
+`sandbox.deny_effects` names `fs`. `rift_run` reports a nonzero
 `exit_status` even if the program made no `Err`. The working directory is the
 project root, so a relative path in `file_read` or `process_run_in` starts
 there. `timeout_ms` (default 60000, at most 600000) stops the program and every
-process it started; the result then has `timed_out: true` and the output up to
+process it started, except one that left both its parent and its process group; the result then has `timed_out: true` and the output up to
 that point. `output` holds at most 64 KiB of what the program printed, and
 `stderr` holds what it wrote with `eprint`. `record: true` writes a trace and
 returns its path as `trace_file`; pass that path as `replay` to run it again.

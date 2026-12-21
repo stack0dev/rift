@@ -428,3 +428,206 @@ fn cli_policy_init_show_and_check_policy_enforce_gates() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Runs `rift` with `args` and returns its exit status and output.
+fn rift(args: &[&str]) -> (Option<i32>, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(args)
+        .output()
+        .unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+/// `PROVED_APP` with a `main` that runs `body`.
+fn app_that(effects: &str, body: &str) -> String {
+    format!(
+        "{PROVED_APP}\nfunction main() -> Result<Unit, Text>\neffects {{ {effects} }}\n{{\n{body}\n  return Ok(())\n}}\n"
+    )
+}
+
+/// Calls `rift_run` with `args` and returns the reply or the error as text.
+fn rift_run(dir: &TestDir, args: &str) -> String {
+    let mut p = Project::load(dir, 1).unwrap();
+    // Relative paths of the program start in the project, as in the process of a real run.
+    match rift::tools::call(&mut p, "rift_run", &json::parse(args).unwrap(), "test") {
+        Ok(reply) => reply.to_string(),
+        Err(e) => e,
+    }
+}
+
+#[test]
+fn a_program_that_rift_run_runs_cannot_change_the_policy_or_a_law() {
+    for (name, call) in [
+        ("remove", "file_remove(\"@/.rift/policy.json\")?"),
+        ("rewrite", "file_write(\"@/.rift/policy.json\", \"\")?"),
+        ("law", "file_write(\"@/bank.rift\", \"module bank\")?"),
+        ("record", "file_remove(\"@/.rift/laws.json\")?"),
+    ] {
+        let dir = TestDir::new(&format!("policy-run-{name}"));
+        let root = dir.display().to_string().replace('\\', "\\\\");
+        let source = app_that("fs", &format!("  {}", call.replace('@', &root)));
+        std::fs::write(dir.join("bank.rift"), &source).unwrap();
+        let (status, text) = rift(&["policy", "init", dir.to_str().unwrap()]);
+        assert_eq!(status, Some(0), "{text}");
+        let policy = std::fs::read_to_string(dir.join(".rift/policy.json")).unwrap();
+        for args in [
+            "{}",
+            r#"{"sandbox":null}"#,
+            r#"{"sandbox":{"fs_root":"."}}"#,
+        ] {
+            let reply = rift_run(&dir, args);
+            assert!(reply.contains("cannot change the project's"), "{reply}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".rift/policy.json")).unwrap(),
+            policy
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("bank.rift")).unwrap(),
+            source
+        );
+        assert!(dir.join(".rift/laws.json").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_policy_lets_rift_run_start_processes_and_call_c() {
+    let dir = TestDir::with_files(
+        "policy-run-effects",
+        &[(
+            "bank.rift",
+            &app_that(
+                "process, ffi",
+                "  c_free(c_alloc(8))\n  const _ = process_run(\"true\", [])?",
+            ),
+        )],
+    );
+    assert!(rift_run(&dir, "{}").contains("denied `ffi` effect"));
+    // The call cannot allow what the policy does not.
+    let asks = r#"{"sandbox":{"allow_effects":["process","ffi"]}}"#;
+    assert!(rift_run(&dir, asks).contains("only the project's owner"));
+
+    write_policy(&dir, r#"{"allow_run_ffi": true}"#);
+    assert!(rift_run(&dir, "{}").contains("denied `process` effect"));
+    write_policy(
+        &dir,
+        r#"{"allow_run_ffi": true, "allow_run_process": true}"#,
+    );
+    assert!(rift_run(&dir, "{}").contains(r#""ok":true"#));
+    // A limit that the call asks for does not hold for them, so it has to say so.
+    let limit = r#"{"sandbox":{"deny_listen":true}}"#;
+    assert!(rift_run(&dir, limit).contains("`deny_listen` does not hold"));
+    let both = r#"{"sandbox":{"deny_listen":true,"allow_effects":["process","ffi"]}}"#;
+    assert!(rift_run(&dir, both).contains(r#""ok":true"#));
+
+    write_policy(&dir, "{");
+    assert!(rift_run(&dir, "{}").contains("invalid .rift/policy.json"));
+}
+
+#[test]
+fn check_policy_fails_without_a_policy_and_every_gate_notices_a_removed_one() {
+    let dir = TestDir::with_files("policy-missing", &[("bank.rift", PROVED_APP)]);
+    let root = dir.to_str().unwrap();
+    let (status, text) = rift(&["check", "--policy", root]);
+    assert_eq!(status, Some(2), "{text}");
+    assert!(text.contains("has no .rift/policy.json"), "{text}");
+    assert_eq!(rift(&["verify", root]).0, Some(0));
+
+    assert_eq!(rift(&["policy", "init", root]).0, Some(0));
+    assert_eq!(rift(&["check", "--policy", root]).0, Some(0));
+    assert_eq!(rift(&["verify", root]).0, Some(0));
+    std::fs::remove_file(dir.join(".rift/policy.json")).unwrap();
+    for args in [&["check", "--policy", root][..], &["verify", root][..]] {
+        let (status, text) = rift(args);
+        assert_ne!(status, Some(0), "{text}");
+    }
+    let mut p = Project::load(&dir, 1).unwrap();
+    let expected = p.revision("bank.withdraw").unwrap();
+    let remove = Op::Remove {
+        symbol: "bank.withdraw".into(),
+        expected,
+    };
+    let e = p.transact(vec![remove], &TxOptions::default()).unwrap_err();
+    assert!(e.contains("policy.json` is missing"), "{e}");
+}
+
+#[test]
+fn a_locked_law_changed_on_disk_stops_edits_and_checks_until_the_owner_records_it() {
+    let dir = TestDir::with_files(
+        "policy-law-record",
+        &[
+            ("bank.rift", PROVED_APP),
+            ("sub/other.rift", "module other\n"),
+        ],
+    );
+    let root = dir.to_str().unwrap();
+    let other = dir.join("sub").display().to_string();
+    assert_eq!(rift(&["policy", "init", root]).0, Some(0));
+    // The layout of a law is not part of the record.
+    let spaced = PROVED_APP.replace(
+        "return withdraw(balance, amount)",
+        "return  withdraw(balance,amount)",
+    );
+    assert_ne!(spaced, PROVED_APP);
+    std::fs::write(dir.join("bank.rift"), &spaced).unwrap();
+    assert_eq!(rift(&["check", "--policy", root]).0, Some(0));
+
+    let edit = |p: &mut Project| {
+        let expected = p.revision("bank.withdraw").unwrap();
+        p.transact(
+            vec![Op::Replace {
+                symbol: "bank.withdraw".into(),
+                text: "function withdraw(balance: I64, amount: I64) -> I64\nrequires balance >= 0\nrequires amount >= 0\nrequires balance >= amount\n{\n  const left = balance - amount\n  return left\n}\n".into(),
+                expected,
+            }],
+            &TxOptions::default(),
+        )
+        .unwrap()
+    };
+    for (what, text) in [
+        (
+            "was changed",
+            PROVED_APP.replace("return withdraw(balance, amount) >= 0", "return true"),
+        ),
+        (
+            "is missing",
+            PROVED_APP.replace("law withdraw_non_negative", "law weaker"),
+        ),
+    ] {
+        std::fs::write(dir.join("bank.rift"), text).unwrap();
+        // A part of the project is checked against the record of all of it.
+        for args in [
+            &["check", "--policy", root][..],
+            &["check", "--policy", &other][..],
+            &["verify", root][..],
+        ] {
+            let (status, text) = rift(args);
+            assert_eq!(status, Some(1), "{args:?}: {text}");
+        }
+        let (_, text) = rift(&["check", "--policy", "--json", root]);
+        assert!(text.contains(what), "{text}");
+        let mut p = Project::load(&dir, 1).unwrap();
+        let r = edit(&mut p);
+        assert!(!r.committed);
+        assert!(r.reason.as_deref().unwrap().contains(what), "{r:?}");
+        let verdict = rift::tools::call(&mut p, "rift_verify", &json::parse("{}").unwrap(), "test")
+            .unwrap()
+            .to_string();
+        assert!(verdict.contains(what), "{verdict}");
+    }
+    let (status, text) = rift(&["policy", "lock", root]);
+    assert_eq!(status, Some(0), "{text}");
+    assert_eq!(rift(&["check", "--policy", root]).0, Some(0));
+    assert!(edit(&mut Project::load(&dir, 1).unwrap()).committed);
+
+    // The record is part of `lock_laws`.
+    std::fs::remove_file(dir.join(".rift/laws.json")).unwrap();
+    let (status, text) = rift(&["check", "--policy", "--json", root]);
+    assert_eq!(status, Some(1), "{text}");
+    assert!(text.contains("rift policy lock"), "{text}");
+}

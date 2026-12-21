@@ -3943,6 +3943,7 @@ fn run_all(
     if run.timed_out()
         && let Some(ms) = timeout_ms
     {
+        run.host(|h| h.timed_out());
         let msg = format!("run timed out after {ms} ms");
         result = Err(match result {
             Err(mut trap) => {

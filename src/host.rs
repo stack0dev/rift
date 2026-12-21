@@ -47,6 +47,7 @@ use crate::handle;
 use crate::json::{self, Json};
 use crate::net;
 use crate::observe::Seen;
+use crate::proc_tree::LeftBehind;
 use crate::tasks::TaskId;
 use crate::value::{Items, Key, Map, Value};
 
@@ -229,6 +230,10 @@ pub trait Host: Send {
     fn timeout_ms(&self) -> Option<u64> {
         self.sandbox().and_then(|s| s.timeout_ms)
     }
+
+    /// The run's time limit ended it: ends the processes that finished children of the
+    /// program left running.
+    fn timed_out(&mut self) {}
 
     /// In a replay: whether a channel operation that has no line left and waits
     /// (`Turn::Never`) waits as a call that never ends (`Begun::Never`): the recorded
@@ -904,6 +909,7 @@ impl Cancel {
                 // uses `WNOWAIT` until it clears `s.child`, so `pid` is still this child.
                 unsafe {
                     if s.own_pgrp {
+                        crate::proc_tree::kill_descendants(pid);
                         libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
                     }
                     libc::kill(pid as libc::pid_t, libc::SIGKILL);
@@ -956,7 +962,13 @@ impl Cancel {
     }
 
     /// Waits until `child`, which `spawn` started, exits, and reaps it.
-    fn wait(&self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+    /// A child that led a group of its own and left other processes in it is given to
+    /// `left` in place of being reaped.
+    fn wait(
+        &self,
+        child: &mut std::process::Child,
+        #[cfg_attr(not(unix), allow(unused_variables))] left: &LeftBehind,
+    ) -> std::io::Result<std::process::ExitStatus> {
         #[cfg(unix)]
         loop {
             // SAFETY: `siginfo_t` is a C struct of integers and pointers, for which all
@@ -974,13 +986,35 @@ impl Cancel {
                 )
             };
             // On an error other than an interrupt, `Child::wait` below reports it.
-            if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            if r == 0 {
+                let mut s = lock(&self.state);
+                if s.own_pgrp && !s.stopped && LeftBehind::has_others(child.id()) {
+                    s.child = None;
+                    left.keep(child.id());
+                    return Ok(child_status(&info));
+                }
+                break;
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
                 break;
             }
         }
         lock(&self.state).child = None;
         child.wait()
     }
+}
+
+/// The status that `info`, which `waitid` wrote for a child that ended, stands for: the
+/// word of `wait` has the exit code in its second byte, or the signal in its first.
+#[cfg(unix)]
+fn child_status(info: &libc::siginfo_t) -> std::process::ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    // SAFETY: `waitid` wrote `info` for a child, so it has the fields of `SIGCHLD`.
+    let status = unsafe { info.si_status() };
+    std::process::ExitStatus::from_raw(match info.si_code {
+        libc::CLD_EXITED => (status & 0xff) << 8,
+        _ => status & 0x7f,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1092,6 +1126,8 @@ pub struct LiveHost<W: Write> {
     raw_mode: RawModeGuard,
     /// Optional runtime capability sandbox.
     sandbox: Option<Arc<crate::sandbox::Sandbox>>,
+    /// What finished child processes left running, for a run with a time limit.
+    left: Arc<LeftBehind>,
     pub recorded: Option<Vec<TraceEntry>>,
     /// How the tasks stood when the run stopped (`Host::stopped`), when it records and
     /// did not end well.
@@ -1112,6 +1148,7 @@ impl<W: Write> LiveHost<W> {
             exit_status: 0,
             raw_mode: RawModeGuard::default(),
             sandbox: None,
+            left: Arc::default(),
             recorded: record.then(Vec::new),
             stop: None,
         }
@@ -1313,9 +1350,17 @@ impl<W: Write> LiveHost<W> {
             Input::Stdin | Input::Text(_) => None,
         };
         let sandbox = self.sandbox.clone();
+        let left = Arc::clone(&self.left);
         let args = args.to_vec();
         Begun::Perform(Perform::new(kind, move |cancel| {
-            perform_slow(slow, &args, reader.as_deref(), sandbox.as_deref(), cancel)
+            perform_slow(
+                slow,
+                &args,
+                reader.as_deref(),
+                sandbox.as_deref(),
+                &left,
+                cancel,
+            )
         }))
     }
 
@@ -1391,6 +1436,7 @@ fn perform_slow(
     args: &[Value],
     reader: Option<&Mutex<Box<dyn BufRead + Send>>>,
     sandbox: Option<&crate::sandbox::Sandbox>,
+    left: &LeftBehind,
     cancel: &Cancel,
 ) -> Result<Value, String> {
     if let Some(sb) = sandbox {
@@ -1501,6 +1547,7 @@ fn perform_slow(
                 args[1].as_list().values(),
                 cwd_override,
                 own_pgrp,
+                left,
                 cancel,
             ))
         }
@@ -1517,6 +1564,7 @@ fn perform_slow(
                 args[2].as_list().values(),
                 Some(dir.as_path()),
                 own_pgrp,
+                left,
                 cancel,
             ))
         }
@@ -2587,6 +2635,7 @@ fn run_process(
     args: &[Value],
     dir: Option<&std::path::Path>,
     own_pgrp: bool,
+    left: &LeftBehind,
     cancel: &Cancel,
 ) -> Result<Value, String> {
     let mut command = match dir {
@@ -2631,7 +2680,7 @@ fn run_process(
             });
         }
     }
-    let out = output(&mut command, own_pgrp, cancel).map_err(|e| match dir {
+    let out = output(&mut command, own_pgrp, left, cancel).map_err(|e| match dir {
         Some(d) => format!(
             "cannot run `{program}` in `{}`: {}",
             d.display(),
@@ -2669,6 +2718,7 @@ fn run_process(
 fn output(
     command: &mut std::process::Command,
     own_pgrp: bool,
+    left: &LeftBehind,
     cancel: &Cancel,
 ) -> std::io::Result<std::process::Output> {
     let mut child = cancel.spawn(command, own_pgrp)?;
@@ -2678,7 +2728,7 @@ fn output(
         _ => unreachable!("the command's standard output and error are pipes"),
     };
     // Reaped also when a read failed, so that no child is left.
-    let status = cancel.wait(&mut child)?;
+    let status = cancel.wait(&mut child, left)?;
     let (stdout, stderr) = read?;
     Ok(std::process::Output {
         status,
@@ -2815,6 +2865,10 @@ impl<W: Write + Send> Host for LiveHost<W> {
 
     fn sandbox(&self) -> Option<Arc<crate::sandbox::Sandbox>> {
         self.sandbox.clone()
+    }
+
+    fn timed_out(&mut self) {
+        self.left.kill();
     }
 
     fn orders_channels(&self) -> bool {

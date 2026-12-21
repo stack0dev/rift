@@ -4,9 +4,9 @@
 - `rift new DIR [--template basic|web|fullstack|worker|ui] [--name PKG] [--json]` creates a project.
 - `rift verify [PATH] [--json] [--strict] [--check-fmt] [--audit-deps] [--behavior]` runs all selected checks without edits.
 - `rift check [PATH] [--json] [--deny-open] [--policy]` checks types, effects, examples, laws, stops and policy.
-- `rift policy init|show [DIR]` — create or inspect `.rift/policy.json` (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`).
+- `rift policy init|lock|show [DIR]` — create or inspect `.rift/policy.json` (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`, `allow_run_process`, `allow_run_ffi`). `rift_run` programs cannot change project sources or `.rift/`.
 - `rift stops [PATH] [--format json]` lists stop sites (`proved`, `open`, `fails`).
-- `rift run [PATH] [--entry mod.fn] [--record F] [--replay F] [--fs-root D] [--net-allow R] [--net-deny-private] [--deny-listen] [--env-allow V] [--deny-effect E] [--timeout-ms N] [-- ARG...]` runs a program.
+- `rift run [PATH] [--entry mod.fn] [--record F] [--replay F] [--fs-root D] [--net-allow R] [--net-deny-private] [--deny-listen] [--env-allow V] [--deny-effect E] [--allow-effect E] [--timeout-ms N] [-- ARG...]` runs a program.
 - `rift run -e 'print("hi")'` runs statements in an implicit `script.main() -> Unit`. Use `-` for stdin or give one file. `check`, `stops`, and `trace` accept the same inputs. `rift run --script FILE` passes all remaining arguments to `program_args()`.
 - `rift run --batch FILE` reuses unchanged code. Send one JSON object per line, such as `{"args":["Ada"],"stdin":"hi\n"}`. Read one JSON reply per line.
 - `rift build [PATH] -o FILE [--entry mod.fn] [--deny-open] [--aot-c] [--emit-c F] [--freestanding] [--wasm] [--js]` builds a native bundle, C99, freestanding C11 or WASM.

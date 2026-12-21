@@ -25,6 +25,7 @@ use crate::check::SymbolId;
 use crate::format;
 use crate::fsafe::{Dir, Kind, Lock, Taken};
 use crate::json::{self, Json};
+use crate::law_lock::LawLock;
 use crate::lexer::Fnv;
 use crate::parser::{parse_def, split_file};
 use crate::span::{Span, count_newlines, offset_of};
@@ -226,6 +227,11 @@ pub struct Policy {
     /// Refuse transactions while any stop site in the project is `open` or `fails`
     /// (or while errors prevent deciding stops).
     pub block_open_stops: bool,
+    /// Let a program that `rift_run` runs start processes. They can change every file of
+    /// the project, this one included.
+    pub allow_run_process: bool,
+    /// Let a program that `rift_run` runs call C functions, with the same consequence.
+    pub allow_run_ffi: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -340,7 +346,7 @@ fn lock_stamp(root: &Path) -> Option<Stamp> {
 }
 
 /// Snapshot of every project `law` definition as `(file, module.name) -> trimmed text`.
-fn law_snapshots(ws: &Workspace) -> BTreeMap<(String, String), String> {
+pub(crate) fn law_snapshots(ws: &Workspace) -> BTreeMap<(String, String), String> {
     let mut out = BTreeMap::new();
     for f in &ws.files {
         if f.kind != FileKind::User || is_locked_pkg_path(&f.path) {
@@ -385,6 +391,9 @@ fn locked_law_violation(
     None
 }
 
+/// The project has a record of locked laws and no policy.
+const POLICY_REMOVED: &str = "`.rift/policy.json` is missing, but `.rift/laws.json` shows that the project had one; the owner restores it, or removes `.rift/laws.json` too";
+
 /// Parses `.rift/policy.json`, failing closed on invalid JSON, unknown keys, or wrong types.
 pub fn parse_policy(text: &str) -> Result<Policy, String> {
     let val = json::parse(text).map_err(|e| format!("invalid .rift/policy.json: {e}"))?;
@@ -403,6 +412,8 @@ pub fn parse_policy(text: &str) -> Result<Policy, String> {
             "block_failed_laws" => p.block_failed_laws = b,
             "block_unproved_laws" => p.block_unproved_laws = b,
             "block_open_stops" => p.block_open_stops = b,
+            "allow_run_process" => p.allow_run_process = b,
+            "allow_run_ffi" => p.allow_run_ffi = b,
             _ => return Err(format!("invalid .rift/policy.json: unknown key `{k}`")),
         }
     }
@@ -415,7 +426,10 @@ impl Policy {
         let path = dir.join(".rift").join("policy.json");
         match std::fs::read_to_string(&path) {
             Ok(text) => Ok((parse_policy(&text)?, true)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Policy::default(), false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match LawLock::load(dir)? {
+                Some(_) => Err(POLICY_REMOVED.into()),
+                None => Ok((Policy::default(), false)),
+            },
             Err(e) => Err(format!("cannot read `{}`: {e}", path.display())),
         }
     }
@@ -434,9 +448,23 @@ impl Policy {
     /// Renders this policy as pretty-printed JSON with a trailing newline.
     pub fn to_json_pretty(&self) -> String {
         format!(
-            "{{\n  \"lock_laws\": {},\n  \"block_failed_laws\": {},\n  \"block_unproved_laws\": {},\n  \"block_open_stops\": {}\n}}\n",
-            self.lock_laws, self.block_failed_laws, self.block_unproved_laws, self.block_open_stops
+            "{{\n{}\n}}\n",
+            self.settings()
+                .map(|(name, on)| format!("  \"{name}\": {on}"))
+                .join(",\n")
         )
+    }
+
+    /// Every setting by its key in `policy.json`.
+    pub fn settings(&self) -> [(&'static str, bool); 6] {
+        [
+            ("lock_laws", self.lock_laws),
+            ("block_failed_laws", self.block_failed_laws),
+            ("block_unproved_laws", self.block_unproved_laws),
+            ("block_open_stops", self.block_open_stops),
+            ("allow_run_process", self.allow_run_process),
+            ("allow_run_ffi", self.allow_run_ffi),
+        ]
     }
 
     /// Returns whether any gate is enabled.
@@ -2387,8 +2415,20 @@ impl Project {
     pub fn policy_status(&self) -> Result<(Policy, bool), String> {
         match self.rift.read_text("policy.json") {
             Ok(text) => Ok((parse_policy(&text)?, true)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Policy::default(), false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match self.law_lock()? {
+                Some(_) => Err(POLICY_REMOVED.into()),
+                None => Ok((Policy::default(), false)),
+            },
             Err(e) => Err(format!("cannot read .rift/policy.json: {e}")),
+        }
+    }
+
+    /// Reads `.rift/laws.json` as `policy_status` reads the policy.
+    pub fn law_lock(&self) -> Result<Option<LawLock>, String> {
+        match self.rift.read_text(crate::law_lock::FILE) {
+            Ok(text) => LawLock::parse(&text).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read .rift/{}: {e}", crate::law_lock::FILE)),
         }
     }
 
@@ -2439,6 +2479,12 @@ impl Project {
         }
         let policy = self.policy()?;
         let locked_before = policy.lock_laws.then(|| law_snapshots(&self.ws));
+        // Without a record the comparison with the project before the edit is all there
+        // is; `rift check --policy` asks for the record.
+        let recorded = match policy.lock_laws {
+            true => self.law_lock()?,
+            false => None,
+        };
         // Every text a transaction writes is in Rift's one layout.
         let ops: Vec<Op> = ops.into_iter().map(formatted).collect();
         if ops.is_empty() {
@@ -2596,6 +2642,13 @@ impl Project {
                 result.reason = Some(reason);
                 return Ok(result);
             }
+        }
+
+        // A law that was changed on disk, where the comparison above does not see it.
+        if let Some(reason) = recorded.and_then(|lock| lock.violation(&self.ws)) {
+            applied.roll_back(self);
+            result.reason = Some(format!("{reason}; the transaction was rolled back"));
+            return Ok(result);
         }
 
         // Code may move away from old versions, never toward them.
