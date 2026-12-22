@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use rift::host::{LiveHost, Trace, TraceEntry, read_trace, write_trace};
+use rift::host::{LiveHost, Trace, TraceArg, TraceEntry, read_trace, write_trace};
 use rift::tasks::TaskId;
 use rift::value::Value;
 use rift::vm::{self, Limits};
@@ -67,7 +67,7 @@ fn trace_text_flags_match_the_decoded_contents() {
                 channel: None,
                 task: TaskId::root(),
                 effect: "sample".into(),
-                args: vec![Value::text(s)],
+                args: vec![TraceArg::Value(Value::text(s))],
                 result: Ok(Value::List(vec![Value::text(s)].into())),
             })
             .collect(),
@@ -75,7 +75,7 @@ fn trace_text_flags_match_the_decoded_contents() {
     let decoded = read_trace(&write_trace(&trace)).unwrap();
     for (entry, expected) in decoded.entries.iter().zip(samples) {
         let listed = entry.result.as_ref().unwrap().as_list().get(0).unwrap();
-        for value in [&entry.args[0], &listed] {
+        for value in [entry.args[0].value().unwrap(), &listed] {
             let (s, ascii) = value.as_text_ascii();
             assert_eq!(s, expected);
             assert_eq!(ascii, s.is_ascii());

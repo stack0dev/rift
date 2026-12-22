@@ -1,0 +1,84 @@
+module sample
+
+import grid
+import sheet_app
+
+// The sheets of the first start.
+
+function look(tone: Text, bold: Bool, format: Text) -> grid.Style {
+  return grid.Style { bold: bold, align: "", tone: tone, format: format }
+}
+
+function status_tone(status: Text) -> Text {
+  match status {
+    "Done" => return "success"
+    "In progress" => return "warning"
+    "Blocked" => return "danger"
+    _ => return "muted"
+  }
+}
+
+/// Puts rows of text in a new sheet, with a bold first row.
+function filled(id: I64, name: Text, text: Text, widths: List<I64>) -> grid.Sheet {
+  var s = grid.new_sheet(id, name)
+  var changes: List<grid.Change> = []
+  for c in grid.changes_of_text(s, text, 0, 0) {
+    if c.input != "" { changes = list_push(changes, if grid.row_of(c.at) == 0 { grid.Change { ..c, style: look("", true, "") } } else { c }) }
+  }
+  s = grid.apply(s, changes)
+  var own = map_empty<I64, I64>()
+  for col in list_range(0, list_length(widths)) { own = map_set(own, col, widths[col]) }
+  return grid.Sheet { ..s, widths: own }
+}
+
+/// Gives the cells of a column a style, from the second row to `last`.
+function styled(s: grid.Sheet, col: I64, last: I64, f: fn(grid.Cell) -> grid.Style) -> grid.Sheet {
+  var changes: List<grid.Change> = []
+  for row in list_range(1, last + 1) {
+    const at = grid.key(row, col)
+    changes = list_push(changes, grid.Change { ..grid.change_of(s, at), style: f(grid.cell_at(s, at)) })
+  }
+  return grid.apply(s, changes)
+}
+
+function right(s: grid.Sheet, at: I64) -> grid.Sheet {
+  const c = grid.change_of(s, at)
+  return grid.apply(s, [grid.Change { ..c, style: grid.Style { ..c.style, align: "flex-end" } }])
+}
+
+function trip() -> grid.Sheet {
+  const text = "Task\tOwner\tStatus\tDue\tBudget\tSpent\tLeft\n" + "Book the flights\tMara\tDone\t12 Jan\t1,200.00\t1,148.50\t=E2-F2\n" +
+  "Reserve the house\tJonas\tDone\t18 Jan\t2,400.00\t2,400.00\t=E3-F3\n" + "Rent two cars\tMara\tIn progress\t2 Feb\t640.00\t120.00\t=E4-F4\n" +
+  "Plan the hikes\tIda\tIn progress\t10 Feb\t80.00\t0.00\t=E5-F5\n" + "Renew the passports\tTom\tBlocked\t14 Feb\t150.00\t0.00\t=E6-F6\n" +
+  "Buy the rail passes\tJonas\tNot started\t20 Feb\t520.00\t0.00\t=E7-F7\n" + "Order the ski gear\tIda\tNot started\t24 Feb\t760.00\t0.00\t=E8-F8\n" +
+  "\n" + "Total\t\t\t\t=SUM(E2:E8)\t=SUM(F2:F8)\t=SUM(G2:G8)"
+  var s = filled(1, "Winter trip", text, [180, 88, 116, 84, 108, 108, 108])
+  s = styled(s, 2, 7, fn(c: grid.Cell) -> grid.Style { return grid.Style { ..look(status_tone(c.input), false, ""), align: "center" } })
+  for col in [4, 5, 6] { s = styled(s, col, 7, fn(_: grid.Cell) -> grid.Style { return look("", false, "number") }) }
+  for col in [4, 5, 6] { s = right(s, grid.key(0, col)) }
+  for col in [0, 4, 5, 6] {
+    const at = grid.key(9, col)
+    s = grid.apply(s, [grid.Change { ..grid.change_of(s, at), style: look("", true, if col == 0 { "" } else { "number" }) }])
+  }
+  return s
+}
+
+function groceries() -> grid.Sheet {
+  const text = "Item\tAmount\tPrice\tCost\n" + "Oat milk\t4\t2.10\t=B2*C2\n" + "Coffee\t2\t8.90\t=B3*C3\n" + "Tomatoes\t6\t0.45\t=B4*C4\n" +
+  "Rice\t1\t3.20\t=B5*C5\n" + "Total\t=SUM(B2:B5)\t\t=SUM(D2:D5)"
+  var s = filled(2, "Groceries", text, [160, 90, 90, 90])
+  for col in [1, 2, 3] { s = right(s, grid.key(0, col)) }
+  return styled(s, 3, 5, fn(_: grid.Cell) -> grid.Style { return look("", false, "number") })
+}
+
+function running() -> grid.Sheet {
+  const text = "Week\tDistance\tMinutes\tPace\n" + "1\t12\t74\t=C2/B2\n" + "2\t15\t91\t=C3/B3\n" + "3\t18\t106\t=C4/B4\n" + "4\t14\t82\t=C5/B5\n" +
+  "Average\t=AVERAGE(B2:B5)\t=AVERAGE(C2:C5)\t=ROUND(AVERAGE(D2:D5),2)"
+  var s = filled(3, "Running log", text, [])
+  for col in [0, 1, 2, 3] { s = right(s, grid.key(0, col)) }
+  return s
+}
+
+function start() -> sheet_app.State {
+  return sheet_app.state_of([trip(), groceries(), running()], 0)
+}

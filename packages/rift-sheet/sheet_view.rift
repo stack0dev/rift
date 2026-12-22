@@ -1,0 +1,314 @@
+module sheet_view
+
+import formula
+import geometry
+import grid
+import node
+import sheet_app
+import style
+
+function tone_of(name: Text) -> style.Tone {
+  match name {
+    "success" => return style.Tone.Success
+    "warning" => return style.Tone.Warning
+    "danger" => return style.Tone.Danger
+    "muted" => return style.Tone.Muted
+    _ => return style.Tone.Neutral
+  }
+}
+
+function align_of(c: grid.Cell) -> style.Align {
+  match c.style.align {
+    "flex-start" => return style.Align.Start
+    "center" => return style.Align.Center
+    "flex-end" => return style.Align.End
+    _ => {}
+  }
+  return match c.value {
+    formula.Value.Number(_) => style.Align.End
+    formula.Value.Truth(_) => style.Align.Center
+    formula.Value.Failed(_) => style.Align.Center
+    _ => style.Align.Start
+  }
+}
+
+/// The columns that show, with their left edges on the surface.
+type Column = record {
+  col: I64
+  x: I64
+  w: I64
+}
+
+function columns(s: sheet_app.State) -> List<Column> {
+  const widths = sheet_app.sheet(s).widths
+  const count = sheet_app.cols_shown(s)
+  var col = geometry.col_at(widths, s.x)
+  var x = geometry.head_width() + geometry.left_of(widths, col) - s.x
+  var out: List<Column> = []
+  while x < s.w && col < count {
+    const w = geometry.width_of(widths, col)
+    out = list_push(out, Column { col: col, x: x, w: w })
+    x += w
+    col += 1
+  }
+  return out
+}
+
+/// The rectangle of a part of the cells on the surface: x, y, width, height. A part that is far
+/// away ends just outside of the surface.
+function frame_of(s: sheet_app.State, span: formula.Span) -> List<I64> {
+  const widths = sheet_app.sheet(s).widths
+  const h = geometry.row_height()
+  const left = int_max(-20, geometry.head_width() + geometry.left_of(widths, span.left) - s.x)
+  const right = int_min(s.w + 20, geometry.head_width() + geometry.left_of(widths, span.right + 1) - s.x)
+  const top = int_max(-20, geometry.head_height() + span.top * h - s.y)
+  const bottom = int_min(s.h + 20, geometry.head_height() + (span.bottom + 1) * h - s.y)
+  // The lines of the cells are at their right and bottom, so the frame starts on the line before.
+  return [left - 1, top - 1, right - left + 1, bottom - top + 1]
+}
+
+function one_cell(p: sheet_app.Place) -> formula.Span {
+  return formula.Span { top: p.row, left: p.col, bottom: p.row, right: p.col }
+}
+
+/// The cells of one row that show. A long text goes on over the empty cells at its right.
+function add_row(inout out: List<node.Node>, s: grid.Sheet, row: I64, y: I64, shown: List<Column>) -> Unit {
+  const n = list_length(shown)
+  const h = geometry.row_height()
+  var i = 0
+  while i < n {
+    const c = shown[i]
+    const at = grid.key(row, c.col)
+    var w = c.w
+    var next = i + 1
+    match map_get(s.cells, at) {
+      Some(cell) => {
+        const text = grid.shown(cell)
+        const goes_on = !cell_is_number(cell) && align_of(cell) == style.Align.Start && cell.style.tone == ""
+        const need = if goes_on { geometry.about_width(text) } else { 0 }
+        while w < need && next < n && !map_has(s.cells, grid.key(row, shown[next].col)) {
+          w += shown[next].w
+          next += 1
+        }
+        const looks = node.Cell {
+          text: text,
+          align: align_of(cell),
+          tone: tone_of(cell.style.tone),
+          strong: cell.style.bold,
+          filled: cell.style.tone != "",
+        }
+        out = list_push(out, node.place(c.x, y, w, h, node.cell(text_of_int(at), looks)))
+      }
+      None => out = list_push(out, node.place(c.x, y, w, h, node.cell(text_of_int(at), node.plain_cell(""))))
+    }
+    i = next
+  }
+}
+
+function cell_is_number(c: grid.Cell) -> Bool {
+  return match c.value {
+    formula.Value.Number(_) => true
+    _ => false
+  }
+}
+
+function outline_of(s: sheet_app.State, key: Text, span: formula.Span, filled: Bool) -> node.Node {
+  const r = frame_of(s, span)
+  return node.place(r[0], r[1], r[2], r[3], node.outline(key, filled))
+}
+
+function cells(s: sheet_app.State) -> node.Node {
+  const sheet = sheet_app.sheet(s)
+  const row_h = geometry.row_height()
+  const head_w = geometry.head_width()
+  const head_h = geometry.head_height()
+  const count = sheet_app.rows_shown(s)
+  const cols = sheet_app.cols_shown(s)
+  const surface = node.Surface {
+    id: "grid",
+    aria_label: sheet_app.title(sheet),
+    width: head_w + geometry.left_of(sheet.widths, cols),
+    height: head_h + count * row_h,
+    x: s.x,
+    y: s.y,
+  }
+  var out: List<node.Node> = []
+  if s.w == 0 || s.h == 0 { return node.surface("grid", surface, out) }
+
+  const shown = columns(s)
+  const first = s.y / row_h
+  const last = int_min(count - 1, (s.y + s.h - head_h) / row_h)
+  const rows = list_range(first, int_max(first, last + 1))
+  for row in rows { add_row(inout out, sheet, row, head_h + row * row_h - s.y, shown) }
+
+  const chosen = sheet_app.selection(s)
+  const one = chosen.top == chosen.bottom && chosen.left == chosen.right
+  if !one { out = list_push(out, outline_of(s, "active", one_cell(s.anchor), false)) }
+  out = list_push(out, outline_of(s, "selection", chosen, !one))
+  match s.editing {
+    Some(e) => {
+      match e.pointed {
+        Some(p) => {
+          const span = formula.span_of(formula.cell_ref(p.anchor.row, p.anchor.col), formula.cell_ref(p.head.row, p.head.col))
+          out = list_push(out, outline_of(s, "reference", span, true))
+        }
+        None => {}
+      }
+      const r = frame_of(s, one_cell(e.at))
+      const w = int_max(r[2], int_min(geometry.about_width(e.text) + 16, int_max(r[2], s.w - r[0])))
+      const name = formula.ref_name(formula.cell_ref(e.at.row, e.at.col))
+      out = list_push(out, node.place(r[0], r[1], w, r[3], node.cell_input("cell", "cell", e.text, name, e.quick)))
+    }
+    None => {}
+  }
+
+  // The heads come last, so they are above the cells that scroll below them.
+  for c in shown {
+    const on = c.col >= chosen.left && c.col <= chosen.right
+    out = list_push(out, node.place(c.x, 0, c.w, head_h, node.head_cell(f"col{c.col}", formula.column_name(c.col), on)))
+  }
+  for c in shown {
+    const name = formula.column_name(c.col)
+    out = list_push(out, node.place(c.x + c.w - 4, 0, 7, head_h, node.grip(f"grip{c.col}", f"width:{c.col}", f"Width of column {name}")))
+  }
+  for row in rows {
+    const on = row >= chosen.top && row <= chosen.bottom
+    out = list_push(out, node.place(0, head_h + row * row_h - s.y, head_w, row_h, node.head_cell(f"row{row}", text_of_int(row + 1), on)))
+  }
+  out = list_push(out, node.place(0, 0, head_w, head_h, node.head_cell("corner", "", false)))
+  return node.surface("grid", surface, out)
+}
+
+/// `room` is the width at the left of the top bar that the buttons of the window take.
+function side(s: sheet_app.State, room: I64) -> node.Node {
+  var items: List<node.Node> = []
+  for each in s.sheets {
+    if list_contains(s.found, each.id) {
+      items = list_push(items, node.nav_item(f"sheet{each.id}", f"sheet:{each.id}", "table", sheet_app.title(each), each.id == sheet_app.sheet(s).id))
+    }
+  }
+  if list_length(items) == 0 { items = [node.paragraph("none", style.Tone.Muted, "No sheet has this text.")] }
+  return node.pane("side", style.Tone.Muted, style.Space.None, style.Space.None, [
+    node.stack("side-head", style.Space.None, style.Space.Sm, [
+      node.row("side-buttons", style.Space.Xs, style.Align.Center, style.Justify.Between, [
+        node.space("side-room", room),
+        node.row("side-actions", style.Space.Xs, style.Align.Center, style.Justify.Start, [
+          node.icon_button("sidebar", "sidebar", "sidebar", "Hide the sidebar", false),
+          node.icon_button("new", "new", "plus", "New sheet", false),
+        ]),
+      ]),
+    ]),
+    node.stack("side-search", style.Space.None, style.Space.Sm, [
+      node.text_input("search", "search", s.search, "Search", "Search the sheets"),
+    ]),
+    node.scroll_view("sheets", style.Space.None, style.Space.Sm, items),
+  ])
+}
+
+function tools(s: sheet_app.State, room: I64) -> node.Node {
+  const now = sheet_app.active_style(s)
+  var out: List<node.Node> = []
+  if !s.sidebar {
+    out = [
+      node.space("room", room),
+      node.icon_button("sidebar", "sidebar", "sidebar", "Show the sidebar", false),
+      node.icon_button("new", "new", "plus", "New sheet", false),
+    ]
+  }
+  out = list_concat(out, [
+    node.title_input("title", "title", sheet_app.sheet(s).name, "Untitled"),
+    node.icon_button("undo", "undo", "undo", "Undo", false),
+    node.icon_button("redo", "redo", "redo", "Redo", false),
+    node.space("gap1", 6),
+    node.icon_button("bold", "bold", "bold", "Bold", now.bold),
+    node.icon_button("left", "align:flex-start", "left", "Align left", now.align == "flex-start"),
+    node.icon_button("center", "align:center", "center", "Align center", now.align == "center"),
+    node.icon_button("right", "align:flex-end", "right", "Align right", now.align == "flex-end"),
+    node.space("gap2", 6),
+    node.swatch("green", "tone:success", style.Tone.Success, "Green fill", now.tone == "success"),
+    node.swatch("amber", "tone:warning", style.Tone.Warning, "Amber fill", now.tone == "warning"),
+    node.swatch("red", "tone:danger", style.Tone.Danger, "Red fill", now.tone == "danger"),
+    node.swatch("gray", "tone:muted", style.Tone.Muted, "Gray fill", now.tone == "muted"),
+    node.space("gap3", 6),
+    node.icon_button("percent", "format:percent", "percent", "Percent", now.format == "percent"),
+    node.icon_button("sum", "sum", "sum", "Sum", false),
+    node.icon_button("delete", "delete", "trash", "Delete the sheet", false),
+  ])
+  return node.toolbar("tools", "Tools", out)
+}
+
+function bar(s: sheet_app.State) -> node.Node {
+  return node.stack("bar", style.Space.None, style.Space.Xs, [
+    node.row("bar-row", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+      node.space("bar-start", 4),
+      node.fixed("place", 76, node.label("place-name", style.Tone.Muted, sheet_app.selection_name(s))),
+      node.bare_input("bar", "bar", sheet_app.active_input(s), "Content of the cell"),
+    ]),
+  ])
+}
+
+/// The number of a total, with at most two digits after the point.
+function total_text(x: F64) -> Text
+example total_text(1234.5) == "1,234.50"
+example total_text(1200.0) == "1,200"
+{
+  if f64_abs(x) >= 1000000000000000.0 { return formula.show_number(x) }
+  return grid.with_commas(x, if x == f64_floor(x) { 0 } else { 2 })
+}
+
+function status(s: sheet_app.State) -> node.Node {
+  const filled = map_size(sheet_app.sheet(s).cells)
+  const text = match s.totals {
+    Some(t) => if t.filled < 2 { "" } else if t.numbers == 0 { f"Count {t.filled}" } else {
+      f"Average {total_text(t.sum / f64_of_int(t.numbers))}    Count {t.filled}    Sum {total_text(t.sum)}"
+    }
+    None => ""
+  }
+  return node.stack("status", style.Space.None, style.Space.Xs, [
+    node.row("status-row", style.Space.Lg, style.Align.Center, style.Justify.Between, [
+      node.row("status-left", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+        node.space("status-start", 0),
+        node.label("filled", style.Tone.Muted, if filled == 1 { "1 cell" } else { f"{grid.with_commas(f64_of_int(filled), 0)} cells" }),
+      ]),
+      node.row("status-right", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+        node.label("totals", style.Tone.Muted, text),
+        node.space("status-end", 0),
+      ]),
+    ]),
+  ])
+}
+
+/// The app in a window that has no title bar of its own.
+function view(s: sheet_app.State) -> node.Node {
+  return view_beside(s, 70)
+}
+
+/// The app in a web page.
+function page_view(s: sheet_app.State) -> node.Node {
+  return view_beside(s, 0)
+}
+
+function view_beside(s: sheet_app.State, room: I64) -> node.Node {
+  const main = node.pane("main", style.Tone.Neutral, style.Space.None, style.Space.None, [
+    tools(s, room),
+    bar(s),
+    node.divider("bar-line"),
+    node.pane("grid-pane", style.Tone.Neutral, style.Space.None, style.Space.None, [cells(s)]),
+    node.divider("status-line"),
+    status(s),
+  ])
+  const name = sheet_app.title(sheet_app.sheet(s))
+  return node.safe_area("sheets", style.Space.None, [
+    if s.sidebar { node.split("split", 220, side(s, room), main) } else { main },
+    node.modal("ask", "Delete this sheet?", "delete:no", s.asks, [
+      node.stack("ask-text", style.Space.Sm, style.Space.None, [
+        node.heading("ask-title", 3, "Delete this sheet?"),
+        node.paragraph("ask-detail", style.Tone.Muted, f"You cannot get \"{name}\" back."),
+      ]),
+      node.row("ask-actions", style.Space.Sm, style.Align.Center, style.Justify.End, [
+        node.button("ask-no", "delete:no", style.Tone.Neutral, "Cancel", false),
+        node.button("ask-yes", "delete:yes", style.Tone.Danger, "Delete", false),
+      ]),
+    ]),
+  ])
+}

@@ -60,6 +60,7 @@ export interface RiftExpoOptions {
   theme?: "light" | "dark" | Partial<RiftUiTheme>;
   onFocus?: (targetId: string, ref: unknown | null) => void;
   onNavigate?: (url: string) => void;
+  onCopy?: (text: string) => void;
   onEmit?: (name: string, payload: string) => void;
 }
 

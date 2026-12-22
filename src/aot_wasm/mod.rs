@@ -11,6 +11,8 @@
 //!   when the entry takes no arguments.
 //! - Imports `wasi_snapshot_preview1.fd_write` only when `print`/`eprint` is reachable,
 //!   so pure Rift libraries require zero host imports in browsers and Node.js.
+//! - Turns each reachable `extern "C"` function into an import: the module is the name of the
+//!   library, and the name is the C symbol (`CImport`). The host that starts the module gives it.
 //! - Supports `Text` (Boyer-Moore-Horspool `text_contains`, `text_join`, `text_split`,
 //!   `text_slice`, `text_upper`/`text_lower`, `text_length`), COW `List<T>` (flat & generic
 //!   boxed interop, LSD radix `list_sort`, `list_range`), `Bytes` (`BytesGet`, `BytesRead`,
@@ -29,8 +31,9 @@ mod text_ext;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::check::{Iface, IntKind, SymbolId, Ty};
+use crate::check::{FnSig, Iface, IntKind, SymbolId, Ty};
 use crate::compile::{Arith, BitOp, Rel};
+use crate::ffi::{self, CRet, CType};
 use crate::store::Workspace;
 use crate::tir::{self, Builtin, Const, End, Func, Kind, Op, Part, Target, Val};
 use crate::value::Value;
@@ -51,6 +54,7 @@ struct EmitCtx<'a> {
     funcs: &'a BTreeMap<SymbolId, &'a Func>,
     fn_indices: &'a BTreeMap<SymbolId, u32>,
     lam_indices: &'a BTreeMap<(SymbolId, u32), u32>,
+    c_functions: &'a BTreeMap<SymbolId, (u32, CRet)>,
     boxed_targets: &'a BTreeMap<BoxedTarget, i32>,
     task_run: Option<u32>,
     boxed_fn_ty: Option<u32>,
@@ -76,6 +80,34 @@ fn is_unsigned_sort_ty(ws: &Workspace, ty: &Ty) -> bool {
     false
 }
 
+/// Which functions the module exports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exports {
+    /// Every user function that the roots can call.
+    Reachable,
+    /// The roots alone.
+    Roots,
+}
+
+/// A C function that the module imports.
+struct CImport<'a> {
+    lib: &'a str,
+    name: &'a str,
+    sig: &'a FnSig,
+    params: Vec<CType>,
+    ret: CRet,
+    ty_idx: u32,
+}
+
+/// A module, and what its JavaScript wrapper is made from.
+struct Module<'a> {
+    wasm: Vec<u8>,
+    exported: Vec<js::ExportedFn<'a>>,
+    imported: Vec<CImport<'a>>,
+    has_start: bool,
+    feat: Features,
+}
+
 /// Output of `rift build --wasm --js`: the `.wasm` binary plus its typed ESM/TS wrapper.
 pub struct WasmBundle {
     pub wasm: Vec<u8>,
@@ -85,7 +117,7 @@ pub struct WasmBundle {
 
 /// Emits a standalone WebAssembly 1.0 (`.wasm`) binary for `entry` and its reachable call graph.
 pub fn emit_wasm(ws: &Workspace, entry: SymbolId) -> Result<Vec<u8>, String> {
-    emit_wasm_roots(ws, &[entry], Some(entry))
+    emit_wasm_roots(ws, &[entry], Some(entry), Exports::Reachable)
 }
 
 /// Emits a standalone WebAssembly 1.0 (`.wasm`) binary for one or more root functions and
@@ -95,9 +127,9 @@ pub fn emit_wasm_roots(
     ws: &Workspace,
     roots: &[SymbolId],
     start_entry: Option<SymbolId>,
+    exports: Exports,
 ) -> Result<Vec<u8>, String> {
-    let (wasm, _, _, _) = emit_wasm_inner(ws, roots, start_entry, false)?;
-    Ok(wasm)
+    Ok(emit_wasm_inner(ws, roots, start_entry, exports, false)?.wasm)
 }
 
 /// Emits a `.wasm` binary (with internal JS-marshaling ABI exports) together with a
@@ -107,10 +139,15 @@ pub fn emit_wasm_with_js(
     roots: &[SymbolId],
     start_entry: Option<SymbolId>,
     wasm_filename: &str,
+    exports: Exports,
 ) -> Result<WasmBundle, String> {
-    let (wasm, exported_fns, has_start, feat) = emit_wasm_inner(ws, roots, start_entry, true)?;
-    let (js, dts) = js::emit_js_and_dts(ws, wasm_filename, &exported_fns, has_start, feat);
-    Ok(WasmBundle { wasm, js, dts })
+    let module = emit_wasm_inner(ws, roots, start_entry, exports, true)?;
+    let (js, dts) = js::emit_js_and_dts(ws, wasm_filename, &module);
+    Ok(WasmBundle {
+        wasm: module.wasm,
+        js,
+        dts,
+    })
 }
 
 fn ty_mentions_map(ws: &Workspace, ty: &crate::check::Ty, seen: &mut BTreeSet<SymbolId>) -> bool {
@@ -142,8 +179,9 @@ fn emit_wasm_inner<'a>(
     ws: &'a Workspace,
     roots: &[SymbolId],
     start_entry: Option<SymbolId>,
+    exports_of: Exports,
     export_abi: bool,
-) -> Result<(Vec<u8>, Vec<js::ExportedFn<'a>>, bool, Features), String> {
+) -> Result<Module<'a>, String> {
     if roots.is_empty() {
         return Err("`--wasm` found no functions to compile".into());
     }
@@ -154,15 +192,15 @@ fn emit_wasm_inner<'a>(
     let mut feat = Features::default();
     let mut boxed_set: BTreeSet<BoxedTarget> = BTreeSet::new();
 
+    let mut c_symbols: BTreeSet<SymbolId> = BTreeSet::new();
+
     for (&id, &f) in &funcs {
         for e in &f.externs {
             if let Some(Iface::Function(sig)) = &ws.ifaces[e.symbol as usize]
                 && sig.extern_c.is_some()
             {
-                return Err(format!(
-                    "`--wasm` cannot link native `extern \"C\"` function `{}`",
-                    ws.qualified_name(e.symbol)
-                ));
+                c_symbols.insert(e.symbol);
+                continue;
             }
             let name = ws.headers[e.symbol as usize]
                 .as_ref()
@@ -240,6 +278,19 @@ fn emit_wasm_inner<'a>(
     if feat.wasi_exit {
         wasi.proc_exit = Some(add_wasi("proc_exit", vec![TY_I32], vec![]));
     }
+
+    // 1b. The C functions, which the host of the module gives.
+    let mut c_imports: Vec<CImport<'a>> = Vec::new();
+    let mut c_functions: BTreeMap<SymbolId, (u32, CRet)> = BTreeMap::new();
+    let first_c = next_fn_idx;
+    for id in c_symbols {
+        let (new, at) = c_import(ws, id, &mut types, &c_imports)?;
+        c_functions.insert(id, (first_c + at as u32, new.ret));
+        if at == c_imports.len() {
+            c_imports.push(new);
+        }
+    }
+    next_fn_idx += c_imports.len() as u32;
 
     let helpers = emit_helpers(
         feat,
@@ -324,6 +375,7 @@ fn emit_wasm_inner<'a>(
             funcs: &funcs,
             fn_indices: &fn_indices,
             lam_indices: &lam_indices,
+            c_functions: &c_functions,
             boxed_targets: &boxed_targets,
             task_run,
             boxed_fn_ty,
@@ -566,6 +618,9 @@ fn emit_wasm_inner<'a>(
         if Some(hdr.module) == ws.prelude || (ws.is_std_def(id) && !roots.contains(&id)) {
             continue;
         }
+        if exports_of == Exports::Roots && !roots.contains(&id) {
+            continue;
+        }
         let short_name = hdr.name.to_string();
         let mut params = Vec::with_capacity(f.params.len());
         for &p in &f.params {
@@ -582,19 +637,8 @@ fn emit_wasm_inner<'a>(
             c.local_get(i as u32);
         }
         c.call(fn_indices[&id]);
-        let fn_sig = match &ws.ifaces[id as usize] {
-            Some(Iface::Function(sig)) => Some(sig),
-            _ => None,
-        };
-        let drop_borrowed = |i: usize, p: Val| -> bool {
-            f.kind(p) == Kind::Value
-                && f.borrows.has(i)
-                && fn_sig.is_some_and(|sig| {
-                    sig.params
-                        .get(i)
-                        .is_some_and(|(_, ty)| js::fully_decoded(ws, ty))
-                })
-        };
+        // The caller of an export gives every value away, whether the function takes it or not.
+        let drop_borrowed = |i: usize, p: Val| f.kind(p) == Kind::Value && f.borrows.has(i);
         let has_borrowed_val = f
             .params
             .iter()
@@ -640,7 +684,12 @@ fn emit_wasm_inner<'a>(
         };
         exports.push((export_name.clone(), 0x00, wrap_idx));
         if let Some(Iface::Function(sig)) = &ws.ifaces[id as usize] {
-            exported_fns.push(js::ExportedFn { export_name, sig });
+            exported_fns.push(js::ExportedFn {
+                export_name,
+                sig,
+                values: f.params.iter().map(|&p| f.kind(p) == Kind::Value).collect(),
+                returns_value: f.ret == Kind::Value,
+            });
         }
     }
 
@@ -662,15 +711,21 @@ fn emit_wasm_inner<'a>(
         push_section(&mut wasm, 1, &sec);
     }
 
-    // Section 2: Import section (only if any WASI function is used)
-    if !wasi_imports.is_empty() {
+    // Section 2: Import section (only for the WASI and C functions that are used)
+    if !wasi_imports.is_empty() || !c_imports.is_empty() {
         let mut sec = Vec::new();
-        push_uleb(&mut sec, wasi_imports.len() as u32);
+        push_uleb(&mut sec, (wasi_imports.len() + c_imports.len()) as u32);
         for &(name, ty_idx) in &wasi_imports {
             push_str(&mut sec, "wasi_snapshot_preview1");
             push_str(&mut sec, name);
             sec.push(0x00); // func import
             push_uleb(&mut sec, ty_idx);
+        }
+        for import in &c_imports {
+            push_str(&mut sec, import.lib);
+            push_str(&mut sec, import.name);
+            sec.push(0x00); // func import
+            push_uleb(&mut sec, import.ty_idx);
         }
         push_section(&mut wasm, 2, &sec);
     }
@@ -685,8 +740,9 @@ fn emit_wasm_inner<'a>(
         push_section(&mut wasm, 3, &sec);
     }
 
-    // Section 4: Table section (only if closures / FuncRef are used)
-    if !table_funcs.is_empty() {
+    // Section 4: Table section. Every `call_indirect` names table 0, also in a program that
+    // calls a function value and makes none, whose table is empty.
+    if boxed_fn_ty.is_some() {
         let mut sec = Vec::new();
         push_uleb(&mut sec, 1); // 1 table
         sec.push(0x70); // funcref
@@ -777,7 +833,13 @@ fn emit_wasm_inner<'a>(
         push_section(&mut wasm, 11, &sec);
     }
 
-    Ok((wasm, exported_fns, has_start, feat))
+    Ok(Module {
+        wasm,
+        exported: exported_fns,
+        imported: c_imports,
+        has_start,
+        feat,
+    })
 }
 
 fn scan_extern_feature(name: &str, feat: &mut Features) {
@@ -859,6 +921,150 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
     }
 }
 
+/// The import of the C function `id`, and its place among `known`. Two declarations of one C
+/// function share an import, so they must have the same types.
+fn c_import<'a>(
+    ws: &'a Workspace,
+    id: SymbolId,
+    types: &mut TypePool,
+    known: &[CImport<'a>],
+) -> Result<(CImport<'a>, usize), String> {
+    let Some(Iface::Function(sig)) = &ws.ifaces[id as usize] else {
+        unreachable!("a C function has a signature");
+    };
+    let ext = sig.extern_c.as_ref().expect("a C function has a library");
+    // The checker lets only these types pass.
+    let params: Vec<CType> = sig
+        .params
+        .iter()
+        .map(|(_, ty)| ffi::c_param_type(ty).expect("a type of a C parameter"))
+        .collect();
+    let ret = ffi::c_ret_type(&sig.ret).expect("a type of a C result");
+    let ty_idx = types.intern(
+        params.iter().map(|&p| c_param_ty(p)).collect(),
+        c_ret_ty(ret).into_iter().collect(),
+    );
+    let new = CImport {
+        lib: &ext.lib,
+        name: &ext.symbol,
+        sig,
+        params,
+        ret,
+        ty_idx,
+    };
+    let at = known
+        .iter()
+        .position(|k| k.lib == new.lib && k.name == new.name)
+        .unwrap_or(known.len());
+    if let Some(old) = known.get(at)
+        && (old.params != new.params || old.ret != new.ret)
+    {
+        return Err(format!(
+            "`--wasm` found two declarations of the C function `{}` of `{}` with different types",
+            new.name, new.lib
+        ));
+    }
+    Ok((new, at))
+}
+
+fn c_param_ty(ty: CType) -> u8 {
+    match ty {
+        CType::I64 | CType::U64 => TY_I64,
+        CType::F64 => TY_F64,
+        CType::I32 | CType::U32 | CType::U8 | CType::Bool | CType::Text | CType::Bytes => TY_I32,
+    }
+}
+
+fn c_ret_ty(ret: CRet) -> Option<u8> {
+    match ret {
+        CRet::Unit => None,
+        CRet::I64 | CRet::U64 => Some(TY_I64),
+        CRet::F64 => Some(TY_F64),
+        CRet::I32 | CRet::U32 | CRet::U8 | CRet::Bool | CRet::Text | CRet::OptionText => {
+            Some(TY_I32)
+        }
+    }
+}
+
+/// Calls an imported C function. A `Text` or a `Bytes` passes as the address of the value, which
+/// stays the caller's. A `Text` result is a new value that the host made with
+/// `__rift_alloc_text`, and 0 is NULL.
+fn emit_c_call(
+    c: &mut Code,
+    ctx: &EmitCtx<'_>,
+    f: &Func,
+    lay: &LocalLayout,
+    (index, ret): (u32, CRet),
+    args: &[Val],
+    dst: Option<Val>,
+) {
+    let helpers = ctx.helpers;
+    for &a in args {
+        c.local_get(lay.loc(a));
+    }
+    c.call(index);
+    match ret {
+        CRet::Unit => c.i32_const(0),
+        CRet::U8 => {
+            c.i32_const(0xff);
+            c.op(OP_I32_AND);
+        }
+        CRet::Bool => {
+            c.i32_const(0);
+            c.op(OP_I32_NE);
+        }
+        CRet::Text => {
+            c.local_tee(lay.tmp_i32_a);
+            c.op(OP_I32_EQZ);
+            c.if_(TY_VOID);
+            c.op(OP_UNREACHABLE);
+            c.op(OP_END);
+            c.local_get(lay.tmp_i32_a);
+        }
+        CRet::OptionText => {
+            // Some is the variant 0 with one value, and None is the variant 1 with none.
+            c.local_set(lay.tmp_i32_b);
+            c.i32_const(20);
+            c.i32_const(16);
+            c.local_get(lay.tmp_i32_b);
+            c.op(OP_SELECT);
+            c.call(helpers.alloc);
+            c.local_set(lay.tmp_i32_a);
+            let store = |c: &mut Code, at: u32, value: &dyn Fn(&mut Code)| {
+                c.local_get(lay.tmp_i32_a);
+                value(c);
+                c.store(OP_I32_STORE, 2, at);
+            };
+            store(c, 0, &|c| c.i32_const(1));
+            store(c, 4, &|c| c.i32_const(TAG_VARIANT));
+            store(c, 8, &|c| {
+                c.local_get(lay.tmp_i32_b);
+                c.op(OP_I32_EQZ);
+            });
+            store(c, 12, &|c| {
+                c.local_get(lay.tmp_i32_b);
+                c.i32_const(0);
+                c.op(OP_I32_NE);
+            });
+            c.local_get(lay.tmp_i32_b);
+            c.if_(TY_VOID);
+            store(c, 16, &|c| c.local_get(lay.tmp_i32_b));
+            c.op(OP_END);
+            c.local_get(lay.tmp_i32_a);
+        }
+        CRet::I64 | CRet::I32 | CRet::U32 | CRet::U64 | CRet::F64 => {}
+    }
+    match dst {
+        Some(d) => c.local_set(lay.loc(d)),
+        None => c.op(OP_DROP),
+    }
+    for &a in args {
+        if f.kind(a) == Kind::Value {
+            emit_inline_drop(c, lay, lay.loc(a), helpers.drop);
+        }
+    }
+}
+
 fn scan_func_features(
     ws: &Workspace,
     owner: SymbolId,
@@ -901,7 +1107,8 @@ fn scan_func_features(
                     boxed.insert(BoxedTarget::Func(*func));
                 }
                 Op::CallExtern { func, .. } => {
-                    if let Some(h) = &ws.headers[*func as usize] {
+                    let is_c = matches!(&ws.ifaces[*func as usize], Some(Iface::Function(sig)) if sig.extern_c.is_some());
+                    if !is_c && let Some(h) = &ws.headers[*func as usize] {
                         scan_extern_feature(&h.name, feat);
                     }
                 }
@@ -3033,6 +3240,10 @@ fn emit_call_extern(
     dst: Option<Val>,
     data: &mut DataPool,
 ) -> Result<(), String> {
+    if let Some(&import) = ctx.c_functions.get(&func) {
+        emit_c_call(c, ctx, f, lay, import, args, dst);
+        return Ok(());
+    }
     let helpers = ctx.helpers;
     let name = ctx.ws.headers[func as usize]
         .as_ref()
@@ -3117,6 +3328,16 @@ fn emit_call_extern(
             c.i32_const(msg);
             c.store(OP_I32_STORE, 2, 16);
             c.local_get(lay.tmp_i32_a);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        // `f"..."` calls these for a narrow integer.
+        "int_of_u8" | "int_of_u32" | "int_of_i32" => {
+            c.local_get(lay.loc(args[0]));
+            c.op(if name == "int_of_i32" {
+                OP_I64_EXTEND_I32_S
+            } else {
+                OP_I64_EXTEND_I32_U
+            });
             c.local_set(lay.loc(dst.unwrap()));
         }
         "int_of_text" | "int_of_bytes" => {

@@ -1,5 +1,6 @@
 module ssr
 
+import app
 import diff
 import node
 import style
@@ -213,4 +214,40 @@ function patches_to_json(patches: List<diff.Patch>) -> Json {
     arr = list_push<Json>(arr, patch_to_json(p))
   }
   return Json.Array(arr)
+}
+
+/// Serializes a command for the page, which runs it.
+function command_to_json(cmd: app.Command) -> Json {
+  var m = map_empty<Text, Json>()
+  match cmd {
+    app.Command.NoOp => {
+      m = map_set<Text, Json>(m, "op", Json.Text("noop"))
+    }
+    app.Command.Focus(target) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("focus"))
+      m = map_set<Text, Json>(m, "target", Json.Text(target))
+    }
+    app.Command.Emit(name, payload) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("emit"))
+      m = map_set<Text, Json>(m, "name", Json.Text(name))
+      m = map_set<Text, Json>(m, "payload", Json.Text(payload))
+    }
+    app.Command.Navigate(url) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("navigate"))
+      m = map_set<Text, Json>(m, "url", Json.Text(url))
+    }
+    app.Command.Copy(text) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("copy"))
+      m = map_set<Text, Json>(m, "text", Json.Text(text))
+    }
+    app.Command.Batch(cmds) => {
+      var arr: List<Json> = []
+      for c in cmds {
+        arr = list_push<Json>(arr, command_to_json(c))
+      }
+      m = map_set<Text, Json>(m, "op", Json.Text("batch"))
+      m = map_set<Text, Json>(m, "commands", Json.Array(arr))
+    }
+  }
+  return Json.Object(m)
 }

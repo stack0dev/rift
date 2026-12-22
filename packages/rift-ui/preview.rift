@@ -188,8 +188,6 @@ function draw_stroke_rrect(
   const cx = x + hw
   const cy = y + hh
   const half_sw = stroke_w * 0.5
-  const skip_x0 = int_of_f64(f64_ceil(x + stroke_w + 2.0))
-  const skip_x1 = int_of_f64(f64_floor(x + w - stroke_w - 2.0))
   const skip_y0 = int_of_f64(f64_ceil(y + stroke_w + 2.0))
   const skip_y1 = int_of_f64(f64_floor(y + h - stroke_w - 2.0))
 
@@ -199,6 +197,11 @@ function draw_stroke_rrect(
     const fpy = f64_of_int(py) + 0.5
     const row_base = py * c.width
     const in_skip_y = py >= skip_y0 && py < skip_y1
+    // The stroke is farther from the side in a row that crosses the round corners.
+    const in_corner = fpy < y + rad || fpy > y + h - rad
+    const side = (if in_corner { f64_max(rad, stroke_w) } else { stroke_w }) + 2.0
+    const skip_x0 = int_of_f64(f64_ceil(x + side))
+    const skip_x1 = int_of_f64(f64_floor(x + w - side))
     var px = x0
     while px < x1 {
       if in_skip_y && px == skip_x0 && skip_x1 > skip_x0 {
@@ -483,7 +486,8 @@ function draw_bitmap_text(
   return Canvas { ..c, rgb: buf }
 }
 
-/// Renders anti-aliased TrueType `.ttf` text using a shared glyph cache.
+/// Renders anti-aliased TrueType `.ttf` text using a shared glyph cache. `spacing` is the space
+/// after each glyph, in pixels.
 function draw_ttf_text(
   c: Canvas,
   clip: ClipRect,
@@ -493,6 +497,7 @@ function draw_ttf_text(
   y: F64,
   text: Text,
   px_size: I64,
+  spacing: F64,
   col: display.Color,
   max_x: F64
 ) -> Canvas {
@@ -500,12 +505,13 @@ function draw_ttf_text(
   var cursor_x = x
   var buf = c.rgb
   for cp in text_codes(text) {
-    const g = ttf.cached_glyph(font, inout cache, cp, px_size)
+    const at = ttf.pen(cursor_x)
+    const g = ttf.cached_glyph(font, inout cache, cp, px_size, at.quarter)
     if cursor_x + g.advance_px > max_x + 2.0 {
       break
     }
     if g.width > 0 && g.height > 0 {
-      const gx0 = int_of_f64(f64_round(cursor_x)) + g.offset_x
+      const gx0 = at.pixel + g.offset_x
       const gy0 = int_of_f64(f64_round(baseline_y)) + g.offset_y
       var gy = 0
       while gy < g.height {
@@ -528,7 +534,7 @@ function draw_ttf_text(
         gy += 1
       }
     }
-    cursor_x += g.advance_px
+    cursor_x += g.advance_px + spacing
   }
   return Canvas { ..c, rgb: buf }
 }
@@ -577,10 +583,11 @@ function rasterize_with_cache(
       display.DrawCmd.DrawLine(x0, y0, x1, y1, th, col, a) => {
         c = draw_aa_line(c, cur_clip, x0 * fsc, y0 * fsc, x1 * fsc, y1 * fsc, th * fsc, col, a)
       }
-      display.DrawCmd.DrawText(x, y, txt, px, col, mw) => {
+      display.DrawCmd.DrawText(x, y, txt, px, weight, col, mw) => {
         match font_opt {
           Some(font) => {
-            c = draw_ttf_text(c, cur_clip, font, inout cache, x * fsc, y * fsc, txt, px * sc, col, (x + mw) * fsc)
+            const spacing = ttf.tracking(font, f64_of_int(px)) * ttf.scale_for_px(font, f64_of_int(px * sc))
+            c = draw_ttf_text(c, cur_clip, ttf.face(font, weight, px), inout cache, x * fsc, y * fsc, txt, px * sc, spacing, col, (x + mw) * fsc)
           }
           None => {
             const bsc = if px >= 20 { 2 * sc } else { sc }
@@ -669,7 +676,7 @@ function compose_sheet_with_font(
   for p in panels {
     match font_opt {
       Some(font) => {
-        out = draw_ttf_text(out, full_clip, font, inout cache, f64_of_int(cx + 2), f64_of_int(outer + 4), p.title, 18, pal.text, f64_of_int(cx + p.canvas.width))
+        out = draw_ttf_text(out, full_clip, font, inout cache, f64_of_int(cx + 2), f64_of_int(outer + 4), p.title, 18, 0.0, pal.text, f64_of_int(cx + p.canvas.width))
       }
       None => {
         out = draw_bitmap_text(out, full_clip, cx + 2, outer + 10, p.title, 1, pal.text, cx + p.canvas.width)

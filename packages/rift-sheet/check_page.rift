@@ -1,0 +1,30 @@
+module check_page
+
+import display
+import page
+import preview
+import sheet_app
+import sheet_page
+import sheet_view
+
+/// The surface of the page as the CPU renderer draws it, for `web/check.html` to compare with
+/// WebGPU. The arguments are the font and the folder of the web build.
+function main() -> Result<Unit, Text>
+effects { env, ffi, fs }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("expected the font and the folder of the web build") }
+  const font = file_read_bytes(args[0])?
+  for dark in [false, true] {
+    const first = sheet_page.start(font, None, true, dark, 2.0)?
+    const p = page.with_layout(page.resized(first, "grid", 860, 600, sheet_app.update, sheet_view.page_view), "grid")
+    const none = display.Interaction { focus: "", focus_visible: false, hover: "", pressed: "", field: None }
+    const tree = match map_get(p.laid, "grid") {
+      Some(laid) => laid
+      None => { return Err("failed: the page has no grid") }
+    }
+    const list = display.build_with_interaction(tree, dark, none, false, Some(p.font))
+    file_write_bytes(args[1] + (if dark { "/dark.rgb" } else { "/light.rgb" }), preview.rasterize(list, Some(p.font), 2).rgb)?
+  }
+  return Ok(())
+}

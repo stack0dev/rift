@@ -3,12 +3,14 @@ module headless
 import app
 import demo
 import display
+import edit
 import layout
 import node
 import preview
 import spring
 import ssr
 import std_json
+import style
 import ttf
 
 /// Complete stateful headless driver for any `rift-ui` app (Rune-style agent control loop).
@@ -18,9 +20,34 @@ type HeadlessSession<S> = record {
   dark: Bool
   scroll_y: I64
   focus_action: Text
+  /// Whether the focus shows a ring. A click on a button gives it the focus without one.
+  focus_visible: Bool
+  /// The controls under the pointer and under a pressed pointer.
+  hover_action: Text
+  pressed_action: Text
+  /// The text input with the action `edit_action` while the user edits it. It counts only while
+  /// the app shows the same text.
+  edit: edit.Edit
+  edit_action: Text
+  edit_scroll: F64
+  /// A caret blinks, so it does not always show.
+  caret_shown: Bool
+  clipboard: Text
+  /// How many times something was put on the clipboard.
+  copies: I64
   clock_ms: I64
   springs: Map<Text, spring.SpringState>
+  /// The size of each surface that the app was told.
+  surfaces: Map<Text, layout.Size>
   font: Option<ttf.Font>
+  /// The last layout, with the viewport and the scroll offset that it was made for.
+  laid: Option<Laid>
+}
+
+type Laid = record {
+  viewport: layout.Viewport
+  scroll_y: I64
+  tree: layout.LayoutTree
 }
 
 /// Starts a new headless interactive session for any `(initial, view)` `rift-ui` app.
@@ -31,26 +58,313 @@ function start<S>(
   dark: Bool,
   font_opt: Option<ttf.Font>
 ) -> HeadlessSession<S> {
-  return HeadlessSession<S> {
+  return with_layout(HeadlessSession<S> {
     app_session: app.start_session(initial, view),
     viewport: vp,
     dark: dark,
     scroll_y: 0,
     focus_action: "",
+    focus_visible: true,
+    hover_action: "",
+    pressed_action: "",
+    edit: edit.at_end(""),
+    edit_action: "",
+    edit_scroll: 0.0,
+    caret_shown: true,
+    clipboard: "",
+    copies: 0,
     clock_ms: 0,
     springs: map_empty(),
+    surfaces: map_empty(),
     font: font_opt,
-  }
+    laid: None,
+  })
 }
 
 /// Computes the current pixel `LayoutTree` with font metrics and scroll offset.
 function current_layout<S>(hs: HeadlessSession<S>) -> layout.LayoutTree {
+  match hs.laid {
+    Some(l) => { if l.viewport == hs.viewport && l.scroll_y == hs.scroll_y { return l.tree } }
+    None => {}
+  }
   return layout.compute_with_font(hs.app_session.tree, hs.viewport, hs.font, hs.scroll_y)
+}
+
+/// Keeps the layout of the session. Each change of the tree must come here.
+function with_layout<S>(hs: HeadlessSession<S>) -> HeadlessSession<S> {
+  const tree = layout.compute_with_font(hs.app_session.tree, hs.viewport, hs.font, hs.scroll_y)
+  return HeadlessSession<S> { ..hs, laid: Some(Laid { viewport: hs.viewport, scroll_y: hs.scroll_y, tree: tree }) }
 }
 
 /// Builds the current backend-agnostic `display.DisplayList` (shared by CPU PNG & native Metal host).
 function current_display_list<S>(hs: HeadlessSession<S>, highlight_issues: Bool) -> display.DisplayList {
-  return display.build_with_font(current_layout(hs), hs.dark, hs.focus_action, highlight_issues, hs.font)
+  const still = display.Interaction {
+    focus: hs.focus_action,
+    focus_visible: hs.focus_visible,
+    hover: hs.hover_action,
+    pressed: hs.pressed_action,
+    field: None,
+  }
+  const tree = current_layout(hs)
+  const pointer = match field_in(hs, tree) {
+    Some(b) => {
+      const e = edit_of(hs, b)
+      const kept = hs.edit_action == b.action_id
+      display.Interaction {
+        ..still,
+        field: Some(display.Field {
+          anchor: e.anchor,
+          caret: e.caret,
+          marked_start: e.marked_start,
+          marked_end: e.marked_end,
+          scroll: scroll_to_caret(if kept { hs.edit_scroll } else { 0.0 }, e, b, hs.font),
+          caret_shown: hs.caret_shown,
+        }),
+      }
+    }
+    None => still
+  }
+  return display.build_with_interaction(tree, hs.dark, pointer, highlight_issues, hs.font)
+}
+
+// --- Editing the text input that has the focus ---
+
+function field_in<S>(hs: HeadlessSession<S>, tree: layout.LayoutTree) -> Option<layout.LayoutBox> {
+  if hs.focus_action == "" { return None }
+  for b in tree.boxes {
+    if b.action_id == hs.focus_action && layout.is_text_input(b) { return if b.disabled { None } else { Some(b) } }
+  }
+  return None
+}
+
+/// The text input that has the focus.
+function field<S>(hs: HeadlessSession<S>) -> Option<layout.LayoutBox> {
+  if hs.focus_action == "" { return None }
+  return field_in(hs, current_layout(hs))
+}
+
+function edit_of<S>(hs: HeadlessSession<S>, b: layout.LayoutBox) -> edit.Edit {
+  return if hs.edit_action == b.action_id && hs.edit.text == b.text { hs.edit } else { edit.at_end(b.text) }
+}
+
+/// The scroll offset of a text input, moved as little as needed to show the caret.
+function scroll_to_caret(scroll: F64, e: edit.Edit, b: layout.LayoutBox, font: Option<ttf.Font>) -> F64 {
+  const room = f64_of_int(b.rect.w - 2 * layout.input_pad(b))
+  const width = layout.text_width(e.text, b.font_px, b.weight, font) + 1.0
+  const caret = layout.text_width(text_slice(e.text, 0, e.caret), b.font_px, b.weight, font)
+  const limited = f64_max(0.0, f64_min(scroll, width - room))
+  return f64_max(0.0, f64_min(caret, f64_max(limited, caret + 1.0 - room)))
+}
+
+/// Where the caret is in the window.
+function caret_rect<S>(hs: HeadlessSession<S>, b: layout.LayoutBox) -> layout.Rect {
+  const e = edit_of(hs, b)
+  const scroll = scroll_to_caret(if hs.edit_action == b.action_id { hs.edit_scroll } else { 0.0 }, e, b, hs.font)
+  const x = layout.text_width(text_slice(e.text, 0, e.caret), b.font_px, b.weight, hs.font) - scroll
+  return layout.Rect { x: b.rect.x + layout.input_pad(b) + int_of_f64(f64_floor(x)), y: b.rect.y + b.rect.h / 2 - 8, w: 1, h: 16 }
+}
+
+/// Keeps `e` for the input `b`, and tells the app when the text changed.
+function set_edit<S>(
+  hs: HeadlessSession<S>,
+  b: layout.LayoutBox,
+  e: edit.Edit,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  const scroll = scroll_to_caret(if hs.edit_action == b.action_id { hs.edit_scroll } else { 0.0 }, e, b, hs.font)
+  const next = HeadlessSession<S> { ..hs, edit: e, edit_action: b.action_id, edit_scroll: scroll, caret_shown: true }
+  return if e.text == b.text { next } else { dispatch(next, app.UiEvent.Input(b.action_id, e.text), update, view) }
+}
+
+/// Whether the surface that has the focus gets the text that the user types. The app gets an
+/// `Input` event of the surface, and can then show a text input and give the focus to it.
+function surface_types<S>(hs: HeadlessSession<S>) -> Option<layout.LayoutBox> {
+  if hs.focus_action == "" { return None }
+  for b in current_layout(hs).boxes {
+    if b.action_id == hs.focus_action { return if b.role == "surface" { Some(b) } else { None } }
+  }
+  return None
+}
+
+/// Where text that the user types shows in the surface `b`: its outline, or its corner.
+function typing_rect<S>(hs: HeadlessSession<S>, b: layout.LayoutBox) -> layout.Rect {
+  const boxes = current_layout(hs).boxes
+  for id in b.children {
+    if boxes[id].role == "outline" { return boxes[id].rect }
+  }
+  return layout.Rect { ..b.rect, w: 1, h: 16 }
+}
+
+/// Types `text` at the caret of the input that has the focus.
+function insert_text<S>(
+  hs: HeadlessSession<S>,
+  text: Text,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  match field(hs) {
+    Some(b) => return set_edit(hs, b, edit.insert(edit_of(hs, b), edit.one_line_part(text)), update, view)
+    None => {
+      match surface_types(hs) {
+        Some(b) => return dispatch(hs, app.UiEvent.Input(b.action_id, edit.one_line_part(text)), update, view)
+        None => return hs
+      }
+    }
+  }
+}
+
+/// Shows the text that an input method composes.
+function compose_text<S>(
+  hs: HeadlessSession<S>,
+  text: Text,
+  from: I64,
+  to: I64,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  match field(hs) {
+    Some(b) => return set_edit(hs, b, edit.compose(edit_of(hs, b), text, from, to), update, view)
+    None => {}
+  }
+  if text == "" { return hs }
+  match surface_types(hs) {
+    Some(on) => {
+      const ready = dispatch(hs, app.UiEvent.Input(on.action_id, ""), update, view)
+      match field(ready) {
+        Some(b) => return set_edit(ready, b, edit.compose(edit_of(ready, b), text, from, to), update, view)
+        None => return ready
+      }
+    }
+    None => return hs
+  }
+}
+
+/// Puts the caret of the input `b` at the point `x` of the window. Two clicks select a word, and
+/// three select the text.
+function point_in_field<S>(hs: HeadlessSession<S>, b: layout.LayoutBox, x: F64, clicks: I64, extend: Bool) -> HeadlessSession<S> {
+  const known = hs.edit_action == b.action_id && hs.focus_action == b.action_id
+  const e = if known { edit_of(hs, b) } else { edit.at_end(b.text) }
+  const scroll = if known { hs.edit_scroll } else { 0.0 }
+  const inside = x - f64_of_int(b.rect.x + layout.input_pad(b)) + scroll
+  const at = layout.position_at(b.text, inside, b.font_px, b.weight, hs.font)
+  const next = if clicks >= 3 {
+    edit.select_all(e)
+  } else if clicks == 2 {
+    const left = layout.text_width(text_slice(b.text, 0, at), b.font_px, b.weight, hs.font)
+    edit.select_word(e, if inside < left { at - 1 } else { at })
+  } else {
+    edit.move_to(e, at, extend && known)
+  }
+  return HeadlessSession<S> {
+    ..hs,
+    focus_action: b.action_id,
+    focus_visible: true,
+    edit: next,
+    edit_action: b.action_id,
+    edit_scroll: scroll_to_caret(scroll, next, b, hs.font),
+    caret_shown: true,
+  }
+}
+
+function copy<S>(hs: HeadlessSession<S>, text: Text) -> HeadlessSession<S> {
+  return HeadlessSession<S> { ..hs, clipboard: text, copies: hs.copies + 1 }
+}
+
+/// Handles a key of the text input `b`. The result is None when the input does not use the key.
+function press_in_field<S>(
+  hs: HeadlessSession<S>,
+  b: layout.LayoutBox,
+  key: Text,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> Option<HeadlessSession<S>> {
+  const e = edit_of(hs, b)
+  if b.arrows && text_starts_with(key, "Arrow") { return None }
+  match key {
+    "Command+c" | "Command+x" => {
+      const chosen = edit.selected(e)
+      if chosen == "" { return Some(hs) }
+      const next = copy(hs, chosen)
+      return Some(if key == "Command+c" { next } else { set_edit(next, b, edit.replace(e, edit.start(e), edit.end(e), ""), update, view) })
+    }
+    "Command+v" => return Some(set_edit(hs, b, edit.replace(e, edit.start(e), edit.end(e), edit.one_line(hs.clipboard)), update, view))
+    _ => {}
+  }
+  match edit.press(e, key) {
+    Some(next) => return Some(set_edit(hs, b, next, update, view))
+    None => return None
+  }
+}
+
+// --- Surfaces ---
+
+/// Tells the app the size of each surface that is new or that changed. Call it after an event and
+/// before a frame.
+function settle<S>(
+  hs: HeadlessSession<S>,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  var next = hs
+  // A view can change its layout with the size of a surface. Two rounds are enough for one that
+  // does not go back and forth.
+  for _ in list_range(0, 2) {
+    var same = true
+    for b in current_layout(next).boxes {
+      if b.role == "surface" {
+        const size = layout.Size { w: b.rect.w, h: b.rect.h }
+        if map_get(next.surfaces, b.action_id) != Some(size) {
+          same = false
+          next = HeadlessSession<S> { ..next, surfaces: map_set(next.surfaces, b.action_id, size) }
+          next = dispatch(next, app.UiEvent.Surface(b.action_id, app.SurfaceEvent.Shown(size.w, size.h)), update, view)
+        }
+      }
+    }
+    if same { break }
+  }
+  return next
+}
+
+/// Moves the content of the surface `b`, up to its ends. The result is None at the end.
+function scroll_surface<S>(
+  hs: HeadlessSession<S>,
+  b: layout.LayoutBox,
+  dx: I64,
+  dy: I64,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> Option<HeadlessSession<S>> {
+  const limit = layout.surface_limit(b)
+  const x = int_clamp(b.content.x + dx, 0, limit.w)
+  const y = int_clamp(b.content.y + dy, 0, limit.h)
+  if x == b.content.x && y == b.content.y { return None }
+  return Some(dispatch(hs, app.UiEvent.Surface(b.action_id, app.SurfaceEvent.Scrolled(x, y)), update, view))
+}
+
+/// The surface with this id, or the surface around the grip with this id.
+function surface_of(tree: layout.LayoutTree, id: Text) -> Option<layout.LayoutBox> {
+  for b in tree.boxes {
+    if b.action_id == id {
+      if b.role == "surface" { return Some(b) }
+      if b.role == "grip" { return Some(tree.boxes[b.parent]) }
+    }
+  }
+  return None
+}
+
+/// A point of the window as a point of the surface `b`.
+function spot_on(b: layout.LayoutBox, x: I64, y: I64) -> app.Spot {
+  return app.Spot { x: x - b.rect.x, y: y - b.rect.y, clicks: 1, shift: false, command: false }
+}
+
+/// Whether the control with the focus wants every key, Tab and Escape too.
+function takes_all_keys<S>(hs: HeadlessSession<S>) -> Bool {
+  if hs.focus_action == "" { return false }
+  for b in current_layout(hs).boxes {
+    if b.action_id == hs.focus_action { return b.role == "surface" || b.variant == "cell" || layout.is_quiet(b) }
+  }
+  return false
 }
 
 /// Collects enabled interactive focus targets in tab order.
@@ -67,7 +381,7 @@ function focusable_actions<S>(hs: HeadlessSession<S>) -> List<Text> {
 
 function apply_cmd<S>(hs: HeadlessSession<S>, cmd: app.Command) -> HeadlessSession<S> {
   match cmd {
-    app.Command.Focus(target) => return HeadlessSession<S> { ..hs, focus_action: target }
+    app.Command.Focus(target) => return HeadlessSession<S> { ..hs, focus_action: target, focus_visible: true }
     app.Command.Batch(cmds) => {
       var cur = hs
       for c in cmds {
@@ -75,6 +389,7 @@ function apply_cmd<S>(hs: HeadlessSession<S>, cmd: app.Command) -> HeadlessSessi
       }
       return cur
     }
+    app.Command.Copy(text) => return copy(hs, text)
     _ => return hs
   }
 }
@@ -87,7 +402,7 @@ function dispatch<S>(
   view: fn(S) -> node.Node
 ) -> HeadlessSession<S> {
   const next_app = app.dispatch(hs.app_session, ev, update, view)
-  const next_hs = HeadlessSession<S> { ..hs, app_session: next_app }
+  const next_hs = with_layout(HeadlessSession<S> { ..hs, app_session: next_app, laid: None })
   return apply_cmd(next_hs, next_app.last_cmd)
 }
 
@@ -111,18 +426,33 @@ function click_xy<S>(
   view: fn(S) -> node.Node
 ) -> HeadlessSession<S> {
   const lt = current_layout(hs)
+  match layout.surface_at(lt, x, y) {
+    Some(on) => {
+      match surface_of(lt, on.action_id) {
+        Some(b) => {
+          const spot = spot_on(b, x, y)
+          const focused = if on.role == "surface" { HeadlessSession<S> { ..hs, focus_action: on.action_id, focus_visible: false } } else { hs }
+          const down = dispatch(focused, app.UiEvent.Surface(on.action_id, app.SurfaceEvent.Down(spot)), update, view)
+          return dispatch(down, app.UiEvent.Surface(on.action_id, app.SurfaceEvent.Up(spot)), update, view)
+        }
+        None => return hs
+      }
+    }
+    None => {}
+  }
   match layout.hit_test(lt, x, y) {
     None => return hs
     Some(hit) => {
       if hit.disabled || hit.action_id == "" {
         return hs
       }
-      const focused = HeadlessSession<S> { ..hs, focus_action: hit.action_id }
-      if hit.tag == "input" && hit.rect.w == 20 && hit.rect.h == 20 {
+      const types = layout.is_text_input(hit)
+      const focused = HeadlessSession<S> { ..hs, focus_action: hit.action_id, focus_visible: types }
+      if layout.is_checkbox(hit) {
         return dispatch(focused, app.UiEvent.Toggle(hit.action_id, !hit.checked), update, view)
       }
       if hit.tag == "input" {
-        return focused
+        return point_in_field(hs, hit, f64_of_int(x), 1, false)
       }
       return dispatch(focused, app.UiEvent.Click(hit.action_id), update, view)
     }
@@ -152,7 +482,8 @@ function press_key<S>(
   update: fn(S, app.UiEvent) -> app.Step<S>,
   view: fn(S) -> node.Node
 ) -> HeadlessSession<S> {
-  if key == "Tab" || key == "Shift+Tab" {
+  const all_keys = takes_all_keys(hs)
+  if !all_keys && (key == "Tab" || key == "Shift+Tab") {
     const items = focusable_actions(hs)
     const n = list_length(items)
     if n == 0 {
@@ -172,16 +503,38 @@ function press_key<S>(
     } else {
       if cur_idx <= 0 { n - 1 } else { cur_idx - 1 }
     }
-    return HeadlessSession<S> { ..hs, focus_action: items[next_idx] }
+    const moved = HeadlessSession<S> { ..hs, focus_action: items[next_idx], focus_visible: true, edit_action: "" }
+    // Tab selects the text of the input it goes to.
+    match field(moved) {
+      Some(b) => return set_edit(moved, b, edit.select_all(edit.at_end(b.text)), update, view)
+      None => return moved
+    }
   }
-  if key == "Escape" {
+  match field(hs) {
+    Some(b) => {
+      match press_in_field(hs, b, key, update, view) {
+        Some(next) => return next
+        None => {}
+      }
+    }
+    None => {}
+  }
+  if key == "Command+v" && hs.focus_action != "" {
+    return dispatch(hs, app.UiEvent.Paste(hs.focus_action, hs.clipboard), update, view)
+  }
+  if key == "Escape" && !all_keys {
     const lt = current_layout(hs)
     for b in lt.boxes {
       if b.is_modal && b.action_id != "" {
         return dispatch(hs, app.UiEvent.Click(b.action_id), update, view)
       }
     }
-    return HeadlessSession<S> { ..hs, focus_action: "" }
+    const left = HeadlessSession<S> { ..hs, focus_action: "" }
+    // The app can move the focus to another place.
+    return match field(hs) {
+      Some(b) => dispatch(left, app.UiEvent.KeyDown(b.action_id, key), update, view)
+      None => left
+    }
   }
   if hs.focus_action == "" {
     return hs
@@ -200,9 +553,10 @@ function press_key<S>(
   return dispatch(hs, app.UiEvent.KeyDown(hs.focus_action, key), update, view)
 }
 
-/// Scrolls active scroll viewports by `dy` pixels (clamped `>= 0`).
+/// Scrolls active scroll viewports by `dy` pixels, and stops at both ends.
 function scroll_by<S>(hs: HeadlessSession<S>, dy: I64) -> HeadlessSession<S> {
-  return HeadlessSession<S> { ..hs, scroll_y: int_max(0, hs.scroll_y + dy) }
+  const next = int_clamp(hs.scroll_y + dy, 0, layout.scroll_limit(current_layout(hs)))
+  return with_layout(HeadlessSession<S> { ..hs, scroll_y: next })
 }
 
 /// Sets or retargets a named spring animation on the session.
@@ -294,10 +648,10 @@ type CommandReply<S> = record {
   done: Bool
 }
 
-/// Handles a single JSON agent command (`snapshot`, `click`, `click_xy`, `type`, `key`, `scroll`,
+/// Handles a single JSON agent command (`snapshot`, `click`, `click_xy`, `type`, `insert`, `key`, `scroll`,
 /// `advance_ms`, `resize`, `theme`, `screenshot`, `display_list`, `quit`).
 function handle_command<S>(
-  hs0: HeadlessSession<S>,
+  given: HeadlessSession<S>,
   raw_line: Text,
   update: fn(S, app.UiEvent) -> app.Step<S>,
   view: fn(S) -> node.Node
@@ -308,13 +662,14 @@ effects { fs }
     Ok(v) => v
     Err(e) => {
       return CommandReply<S> {
-        session: hs0,
+        session: given,
         reply: std_json.object([std_json.field("error", Json.Text(e))]),
         done: false,
       }
     }
   }
   const op = option_unwrap_or(std_json.get_text(parsed, "op"), "")
+  const hs0 = settle(given, update, view)
   if op == "quit" {
     return CommandReply<S> {
       session: hs0,
@@ -345,6 +700,10 @@ effects { fs }
     const hs1 = type_text(hs0, id, txt, update, view)
     return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
   }
+  if op == "insert" {
+    const hs1 = insert_text(hs0, option_unwrap_or(std_json.get_text(parsed, "text"), ""), update, view)
+    return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
   if op == "key" {
     const key = option_unwrap_or(std_json.get_text(parsed, "key"), "")
     const hs1 = press_key(hs0, key, update, view)
@@ -352,7 +711,12 @@ effects { fs }
   }
   if op == "scroll" {
     const dy = option_unwrap_or(std_json.get_int(parsed, "dy"), 0)
-    const hs1 = scroll_by(hs0, dy)
+    const dx = option_unwrap_or(std_json.get_int(parsed, "dx"), 0)
+    const id = option_unwrap_or(std_json.get_text(parsed, "id"), "")
+    const hs1 = match surface_of(current_layout(hs0), id) {
+      Some(b) => option_unwrap_or(scroll_surface(hs0, b, dx, dy, update, view), hs0)
+      None => scroll_by(hs0, dy)
+    }
     return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
   }
   if op == "advance_ms" {
@@ -476,4 +840,88 @@ example verify_headless_session()
   const snap = snapshot_json(hs)
   return std_json.get_int(snap, "clock_ms") == Some(80) &&
   text_contains(option_unwrap_or(std_json.get_text(snap, "a11y"), ""), "Prove stop sites")
+}
+
+/// Edits the draft of the demo with keys, the pointer, and the clipboard.
+function verify_field_editing() -> Bool
+example verify_field_editing()
+{
+  const no_font: Option<ttf.Font> = None
+  var hs = start(demo.init_state(), demo.view, layout.card_viewport(520, 360), false, no_font)
+  hs = press_key(hs, "Tab", demo.update, demo.view)
+  hs = insert_text(hs, "one two", demo.update, demo.view)
+  for key in ["Option+Shift+ArrowLeft", "Command+x", "Home", "Command+v"] { hs = press_key(hs, key, demo.update, demo.view) }
+  if hs.app_session.state.draft != "twoone " || hs.clipboard != "two" || hs.copies != 1 { return false }
+  hs = compose_text(hs, "k", 1, 1, demo.update, demo.view)
+  hs = insert_text(hs, "か", demo.update, demo.view)
+  if hs.app_session.state.draft != "twoかone " { return false }
+  hs = press_key(hs, "Command+z", demo.update, demo.view)
+  match field(hs) {
+    Some(b) => {
+      // A click left of the text, then a click far right with Shift, selects everything.
+      hs = point_in_field(hs, b, 0.0, 1, false)
+      hs = point_in_field(hs, b, 5000.0, 1, true)
+      if edit.selected(hs.edit) != "twoone " { return false }
+      hs = point_in_field(hs, b, f64_of_int(b.rect.x + layout.input_pad(b) + 4), 2, false)
+      return edit.selected(hs.edit) == "twoone" && caret_rect(hs, b).x > b.rect.x + layout.input_pad(b)
+    }
+    None => return false
+  }
+}
+
+/// What the app of `verify_surface` keeps: its scroll offset, its size, and its last event.
+type Rows = record {
+  y: I64
+  h: I64
+  last: Text
+}
+
+/// A surface of 100 rows of 20 points that gives only the rows that show.
+function verify_surface() -> Bool
+example verify_surface()
+{
+  const update = fn(s: Rows, event: app.UiEvent) -> app.Step<Rows> {
+    match event {
+      app.UiEvent.Surface(_, app.SurfaceEvent.Shown(_, h)) => return app.pure_step(Rows { ..s, h: h })
+      app.UiEvent.Surface(_, app.SurfaceEvent.Scrolled(_, y)) => return app.pure_step(Rows { ..s, y: y })
+      app.UiEvent.Surface(id, app.SurfaceEvent.Down(spot)) => return app.pure_step(Rows { ..s, last: f"{id} {(spot.y + s.y) / 20}" })
+      app.UiEvent.Input(id, text) => return app.pure_step(Rows { ..s, last: f"{id} {text}" })
+      _ => return app.pure_step(s)
+    }
+  }
+  const view = fn(s: Rows) -> node.Node {
+    var shown: List<node.Node> = []
+    for row in list_range(s.y / 20, int_min(100, (s.y + s.h + 19) / 20)) {
+      shown = list_push(shown, node.place(0, row * 20 - s.y, 100, 20, node.cell(f"{row}", node.plain_cell(f"Row {row}"))))
+    }
+    shown = list_push(shown, node.place(90, 0, 10, 20, node.grip("grip", "edge", "Edge")))
+    const surface = node.Surface { id: "rows", aria_label: "Rows", width: 100, height: 2000, x: 0, y: s.y }
+    return node.safe_area("page", style.Space.None, [node.surface("surface", surface, shown), node.label("end", style.Tone.Muted, "End")])
+  }
+  var hs = settle(start(Rows { y: 0, h: 0, last: "" }, view, layout.card_viewport(200, 128), false, None), update, view)
+  // The gap and the text below the surface keep their 28 points.
+  if hs.app_session.state.h != 100 { return false }
+  const rows = fn(of: HeadlessSession<Rows>) -> Text { return node.visible_text(of.app_session.tree) }
+  if text_contains(rows(hs), "Row 5") { return false }
+  match surface_of(current_layout(hs), "rows") {
+    Some(b) => {
+      match scroll_surface(hs, b, 50, 5000, update, view) {
+        Some(moved) => hs = moved
+        None => { return false }
+      }
+    }
+    None => { return false }
+  }
+  // It stops at the end, and scrolls no further.
+  if hs.app_session.state.y != 1900 || !text_starts_with(rows(hs), "Row 95 Row 96") { return false }
+  match surface_of(current_layout(hs), "edge") {
+    Some(b) => { if b.action_id != "rows" || scroll_surface(hs, b, 0, 10, update, view) != None { return false } }
+    None => { return false }
+  }
+  hs = click_xy(hs, 95, 5, update, view)
+  if hs.app_session.state.last != "edge 95" || hs.focus_action != "" { return false }
+  hs = click_xy(hs, 10, 45, update, view)
+  if hs.app_session.state.last != "rows 97" || hs.focus_action != "rows" { return false }
+  // Text that the user types goes to the surface that has the focus.
+  return insert_text(hs, "a", update, view).app_session.state.last == "rows a"
 }

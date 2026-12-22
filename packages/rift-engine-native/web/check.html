@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checking</title></head>
+<body>
+<pre id="out"></pre>
+<script type="module">
+  // Plays as check_play_page.rift does and compares every pixel with the pictures that it wrote
+  // with Metal. Then it takes the device away and compares again.
+  import { instantiate } from "./game.mjs";
+  import { createGpu } from "./gpu.mjs";
+
+  const SCALE = 2;
+  const lines = [];
+  const errors = [];
+  const bytes = async (name) => {
+    const response = await fetch(name, { cache: "no-store" });
+    if (!response.ok) throw new Error(`there is no ${name}`);
+    return new Uint8Array(await response.arrayBuffer());
+  };
+
+  function compare(name, metal, { width, height, data }) {
+    if (metal.length !== width * height * 4) throw new Error(`${name} has another size with WebGPU`);
+    let largest = 0;
+    let pixels = 0;
+    for (let i = 0; i < metal.length; i += 4) {
+      const d = Math.max(...[0, 1, 2].map((part) => Math.abs(metal[i + part] - data[i + part])));
+      largest = Math.max(largest, d);
+      if (d > 2) pixels++;
+    }
+    // The GPU can put an edge on the other side of a sample, which is a small part of a pixel.
+    const ok = pixels <= (width * height) / 10000;
+    lines.push(`${ok ? "ok" : "failed"}: ${name}: largest difference ${largest} of 255, ${pixels} of ${width * height} pixels differ by more than 2`);
+  }
+
+  async function check() {
+    let restored;
+    const back = new Promise((resolve) => { restored = resolve; });
+    const gpu = await createGpu({ onRestore: () => restored(), onError: (e) => errors.push(e.message) });
+    const app = await instantiate(await bytes("game.wasm"), { libraries: gpu.libraries });
+    const ok = (r) => { if (!r.ok) throw new Error(r.error); return r.value; };
+    const canvas = document.createElement("canvas");
+    canvas.width = 640 * SCALE;
+    canvas.height = 360 * SCALE;
+    gpu.target(canvas, SCALE);
+    let s = ok(app.start());
+    const key = (code, down) => { s = app.key(app.$give(s), code, down); };
+    const frames = (first, end) => {
+      for (let i = first; i < end; i++) s = app.advance(app.$give(s), i / 100);
+    };
+    const picture = async (name, file) => {
+      ok(app.draw(s, 640, 360));
+      compare(name, await bytes(file), await gpu.pixels());
+    };
+    await picture("the start", "start.rgba");
+    key(13n, true);
+    frames(0, 40);
+    await picture("after a run", "run.rgba");
+    key(49n, true);
+    key(49n, false);
+    key(8n, true);
+    frames(40, 55);
+    await picture("a jump, with the colliders", "jump.rgba");
+    gpu.loseDevice();
+    await back;
+    await picture("a jump, on a new device", "jump.rgba");
+    gpu.destroy();
+  }
+
+  try {
+    await check();
+    if (errors.length > 0) lines.push(`failed: ${errors.join("; ")}`);
+  } catch (e) {
+    lines.push(`failed: ${e.message}`);
+  }
+  document.getElementById("out").textContent = lines.join("\n");
+  document.title = lines.every((l) => l.startsWith("ok")) ? "ok" : "failed";
+</script>
+</body>
+</html>

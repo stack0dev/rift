@@ -11,7 +11,8 @@
 //! convention of a call in one batch. Code names a site, a constant, or the positions of
 //! a record update as `batch << 32 | index` (`store::table_index`). A function follows the arm64 calling convention: integer and
 //! `Bool` arguments in `x0` to `x7` and `F64` arguments in `d0` to `d7`, each in order,
-//! `Unit` in none; the result in `x0` or `d0`. A `Bool` is 0 or 1 in a 64-bit register.
+//! `Unit` in none, and the arguments beyond those registers in 8-byte words at the
+//! caller's `sp` (`args.rs`); the result in `x0` or `d0`. A `Bool` is 0 or 1 in a 64-bit register.
 //!
 //! Registers `x19` to `x22` hold the run's state in all of this code and are never used
 //! for values: `x19` the context pointer (`typed_rt::Context`), `x20` the steps left,
@@ -86,6 +87,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::args::{self, Place};
 use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Imm12, Label, SP, X, XZR};
 use super::consts::{Immediate, Uses, immediate};
 use super::facts::{self, Entry, Facts, Known, Make, SlotFacts, flat_kind, stored_kind};
@@ -93,8 +95,8 @@ use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Held, KeptList, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
-    self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
-    STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
+    self, ARGS, CALLS_LEFT, ENTRIES, MEMORY_ARGS, MEMORY_END, OPERANDS, RESULT_ADDRESS, RESULT_D,
+    RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel, Src};
@@ -901,11 +903,10 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
         .collect()
 }
 
-/// Whether machine code can run `f`, a function or a function value: at most eight
-/// arguments go in each kind of register, where an integer, a `Bool`, and an owned
-/// argument take an integer register. A function value's parameters are its declared
-/// parameters and its captures. A graph with a function that does not fit runs in the
-/// typed interpreter.
+/// Whether machine code can run `f`, a function or a function value, whose parameters
+/// are its declared parameters and its captures: it has at most `args::MOST_PARAMS`
+/// parameters and fewer than `Src::LIMIT` values. A graph with a function that does not
+/// fit runs in the typed interpreter.
 ///
 /// Every kind of value has machine code. An integer of each kind is held in a 64-bit
 /// register as the typed interpreter's word and `Value::Int` hold it: an `I64` or an
@@ -914,13 +915,7 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
 /// block parameters, calls, and runtime calls move the word unchanged, and only the
 /// arithmetic and the comparisons differ by kind.
 fn fits(f: &Func) -> bool {
-    let floats = f.params.iter().filter(|&&p| f.kind(p) == Kind::F64).count();
-    let ints = f
-        .params
-        .iter()
-        .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool | Kind::Value))
-        .count();
-    floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
+    args::fits(f) && f.kinds.len() < Src::LIMIT
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.
@@ -929,13 +924,13 @@ fn saved_bytes(asg: &Assignment) -> u32 {
 }
 
 /// A function's frame below its saved registers, in bytes from `sp`: the word slots
-/// (`Loc::Slot`) from 0, then the 16-byte slots of `Value`s, from `region`: the area where
-/// the arguments of a runtime call are built, a slot for each group of owned values
-/// (`Loc::Owned`, `regs::owned_slots`: values that are never live at once and that a jump
-/// or an update in place hands on share one), and a slot that holds a value while a cycle
-/// of moves is broken; then a
-/// slot for each borrowed value (`Loc::Borrowed`). Last, the word that keeps the address
-/// where an owned result goes.
+/// (`Loc::Slot`) from 0, the first of them for the arguments its calls pass in memory
+/// (`args::most_words_passed`), then the 16-byte slots of `Value`s, from `region`: the
+/// area where the arguments of a runtime call are built, a slot for each group of owned
+/// values (`Loc::Owned`, `regs::owned_slots`: values that are never live at once and that
+/// a jump or an update in place hands on share one), and a slot that holds a value while
+/// a cycle of moves is broken; then a slot for each borrowed value (`Loc::Borrowed`).
+/// Last, the word that keeps the address where an owned result goes.
 ///
 /// The prologue writes `Unit` to the slots up to the cycle slot, and a stop drops them
 /// (`drop_frame`). A borrowed slot is neither: it holds the 16 bytes of a value that its
@@ -960,6 +955,8 @@ struct Frame {
     result: Option<u32>,
     /// The bytes from `sp` to the saved registers, a multiple of 16.
     room: u32,
+    /// The bytes above the frame of the arguments the function takes in memory.
+    incoming: u32,
 }
 
 impl Frame {
@@ -1013,13 +1010,16 @@ impl Frame {
             borrowed: asg.borrowed,
             result,
             room,
+            incoming: args::memory_bytes(args::words_taken(f)),
         })
     }
 
     /// The bytes the function's frame takes: the saved `x29` and `x30`, the callee-saved
-    /// registers, and the room below them.
+    /// registers, and the room below them, with the arguments it takes in memory. A
+    /// function that calls it has those in its own frame too; the entry stub and a value
+    /// entry count them only here.
     fn bytes(&self) -> u32 {
-        16 + self.saved + self.room
+        16 + self.saved + self.room + self.incoming
     }
 
     /// The offset of 16-byte slot `i`: the area's slots first, then the owned slots.
@@ -1041,9 +1041,9 @@ impl Frame {
 }
 
 /// The entry stub, `TypedEnter(cx, at, top)`: saves the registers it changes, switches
-/// `sp` to `top`, loads the counters, the arguments, and the address for an owned result
-/// from the context, calls `at`, stores the results and the counters, switches back, and
-/// returns the stop flag.
+/// `sp` to `top`, copies the arguments passed in memory to the stack, loads the counters,
+/// the other arguments, and the address for an owned result from the context, calls `at`,
+/// stores the results and the counters, switches back, and returns the stop flag.
 ///
 /// With `top` 0 the code runs on the stack the stub was entered on, from the stub's own
 /// `sp` after it saved its registers: every live byte of the caller is above that `sp`.
@@ -1051,6 +1051,7 @@ impl Frame {
 /// which the code fits, and returns `NO_ROOM` without calling `at` when it is lower.
 pub fn stub(a: &mut Asm) {
     let (switch, no_room, back) = (a.label(), a.label(), a.label());
+    let (copied, copy) = (a.label(), a.label());
     a.push_x(FP, LR);
     a.mov_from_sp(FP);
     a.push_x(CONTEXT, STEPS);
@@ -1067,6 +1068,18 @@ pub fn stub(a: &mut Asm) {
     a.b_cond(Cond::Lo, no_room);
     a.bind(switch);
     a.mov_to_sp(X(2));
+    // Pairs of words from the last to the first, so the first is at `sp` for the call.
+    a.ldr_x(T0, CONTEXT, MEMORY_END);
+    a.cbz(T0, copied);
+    a.ldr_x(T1, CONTEXT, MEMORY_ARGS);
+    a.bind(copy);
+    a.sub_imm(T0, T0, 16);
+    a.ldr_x(T2, T0, 0);
+    a.ldr_x(T3, T0, 1);
+    a.push_x(T2, T3);
+    a.cmp(T0, T1);
+    a.b_cond(Cond::Ne, copy);
+    a.bind(copied);
     a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
     a.ldr_x(CALLS, CONTEXT, CALLS_LEFT);
     a.movz(STOP, 0, 0);
@@ -1155,41 +1168,46 @@ fn kept_call(a: &mut Asm) {
     a.ret();
 }
 
-/// The bytes below the saved `x29` and `x30` of a value entry with `captures` captures:
-/// an owned slot for each, then the words that keep the address of the caller's argument
-/// area and the address for the result.
+/// The bytes below the saved `x29` and `x30` of a value entry with `captures` captures,
+/// above the arguments it passes in memory: an owned slot for each capture, then the
+/// words that keep the address of the caller's argument area and the address for the
+/// result.
 fn value_entry_room(captures: u32) -> u32 {
     captures * layout::SIZE as u32 + 16
 }
 
-/// The bytes a value entry's frame takes.
+/// The bytes a value entry's frame takes, without the arguments it passes in memory,
+/// which its target's frame counts (`Frame::bytes`).
 pub(super) fn value_entry_bytes(captures: u32) -> u32 {
     16 + value_entry_room(captures)
 }
 
-/// The value entry of `target`, item `key` of the batch or a function of an earlier
-/// batch (`Linker`), whose last `captures` parameters are its captures: what a call of a function value calls. `x0`
-/// holds the address of the caller's argument area, one boxed value for each declared
-/// parameter; `x1` the address of the caller's slot that holds the function value; `x8`
-/// the address of the caller's slot for the boxed result, which holds `Unit`.
+/// The value entry of `target`, item `key` of the batch or a function of an earlier batch
+/// (`Linker`), whose last `captures` parameters are its captures: what a call of a
+/// function value calls. `x0` holds the address of the caller's argument area, one boxed
+/// value for each declared parameter; `x1` the address of the caller's slot that holds
+/// the function value; `x8` the address of the caller's slot for the boxed result, which
+/// holds `Unit`.
 ///
 /// It takes the function value and copies its captures into its own slots
 /// (`rt_captures`), then passes each argument and capture as the target's normal code
-/// takes it: a number unboxed into its register, which leaves `Unit` in its slot, and an
-/// owned value as the address of its slot, which the target's prologue empties, or, for a
-/// parameter the target borrows (`Func::borrows`), leaves as it is. So the caller's area
-/// and the entry's slots hold `Unit` when the target starts, but for the values the
-/// target borrows, which the entry owns for the call. After the call it boxes a number
-/// result into the result slot and drops those values (`rt_drop_slots`), so the area and
-/// its slots hold `Unit` again. It counts no step and no call: the caller did. When the
-/// target stops, it drops its slots and returns, and the caller drops its area with its
-/// frame and adds the frame of the call, as for `Op::Call`.
+/// takes it: a number unboxed into its register or its word at `sp` (`args.rs`), which
+/// leaves `Unit` in its slot, and an owned value as the address of its slot, which the
+/// target's prologue empties, or, for a parameter the target borrows (`Func::borrows`),
+/// leaves as it is. So the caller's area and the entry's slots hold `Unit` when the
+/// target starts, but for the values the target borrows, which the entry owns for the
+/// call. After the call it boxes a number result into the result slot and drops those
+/// values (`rt_drop_slots`), so the area and its slots hold `Unit` again. It counts no
+/// step and no call: the caller did. When the target stops, it drops its slots and
+/// returns, and the caller drops its area with its frame and adds the frame of the call,
+/// as for `Op::Call`.
 fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures: u32) {
     let slot = layout::SIZE as u32;
     let declared = target.params.len() - captures as usize;
-    let area_word = captures * slot / 8;
+    let passed = args::memory_bytes(args::words_taken(target));
+    let area_word = (passed + captures * slot) / 8;
     let result_word = area_word + 1;
-    let room = value_entry_room(captures);
+    let room = passed + value_entry_room(captures);
     debug_assert!(room.is_multiple_of(16) && room / 8 < INDEX_LIMIT);
     let stopped = a.label();
     let epilogue = a.label();
@@ -1200,33 +1218,44 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     a.str_x(RESULT, SP, result_word);
     // The stack holds old bytes, and a stop drops every slot.
     for i in 0..captures {
-        a.str_x(XZR, SP, i * slot / 8 + TAG_WORD);
+        a.str_x(XZR, SP, (passed + i * slot) / 8 + TAG_WORD);
     }
     // `x1` still names the caller's slot.
     a.mov(X(0), CONTEXT);
-    a.add_imm(X(2), SP, 0);
+    a.add_imm(X(2), SP, passed);
     a.mov_imm(X(3), captures as u64);
     a.mov_imm(TARGET, typed_rt::captures_address());
     a.blr(TARGET);
     a.cbnz(X(0), stopped);
     a.ldr_x(SCRATCH, SP, area_word);
     let kinds: Vec<Kind> = target.params.iter().map(|&p| target.kind(p)).collect();
-    for (i, (&kind, reg)) in kinds.iter().zip(arg_regs(&kinds)).enumerate() {
+    for (i, (&kind, place)) in kinds.iter().zip(args::places(&kinds)).enumerate() {
         let (base, at) = if i < declared {
             (SCRATCH, i as u32 * slot)
         } else {
-            (SP, (i - declared) as u32 * slot)
+            (SP, passed + (i - declared) as u32 * slot)
         };
-        match (kind, reg) {
-            (Kind::Unit, _) => continue,
-            (Kind::Value, Some(Loc::X(r))) => {
-                a.add_imm(X(r), base, at);
+        // A word for memory goes through `T0`.
+        let r = match place {
+            Place::Nowhere => continue,
+            Place::General(r) => X(r),
+            Place::Float(r) => {
+                a.ldr_d(D(r), base, at / 8 + PAYLOAD_WORD);
+                a.str_x(XZR, base, at / 8 + TAG_WORD);
                 continue;
             }
-            (Kind::Int(_), Some(Loc::X(r))) => a.ldr_x(X(r), base, at / 8 + PAYLOAD_WORD),
-            (Kind::Bool, Some(Loc::X(r))) => a.ldrb(X(r), base, at + layout::BOOL as u32),
-            (Kind::F64, Some(Loc::D(r))) => a.ldr_d(D(r), base, at / 8 + PAYLOAD_WORD),
-            (kind, reg) => unreachable!("a parameter of kind {kind:?} in {reg:?}"),
+            Place::Memory(_) => T0,
+        };
+        match kind {
+            Kind::Value => a.add_imm(r, base, at),
+            Kind::Bool => a.ldrb(r, base, at + layout::BOOL as u32),
+            _ => a.ldr_x(r, base, at / 8 + PAYLOAD_WORD),
+        }
+        if let Place::Memory(k) = place {
+            a.str_x(r, SP, k);
+        }
+        if kind == Kind::Value {
+            continue;
         }
         // A number holds no pointer, so writing `Unit` gives it up.
         a.str_x(XZR, base, at / 8 + TAG_WORD);
@@ -1267,14 +1296,14 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
             a.ldr_x(SCRATCH, SP, area_word);
             give_up(a, SCRATCH, i as u32 * slot);
         } else {
-            give_up(a, SP, (i - declared) as u32 * slot);
+            give_up(a, SP, passed + (i - declared) as u32 * slot);
         }
     }
     a.b(epilogue);
     a.bind(stopped);
     if captures > 0 {
         a.mov(X(0), CONTEXT);
-        a.add_imm(X(1), SP, 0);
+        a.add_imm(X(1), SP, passed);
         a.mov_imm(X(2), captures as u64);
         a.mov_imm(TARGET, typed_rt::drop_slots_address());
         a.blr(TARGET);
@@ -2789,7 +2818,8 @@ impl<'g> FnGen<'g> {
     /// Saves `x29`, `x30`, and the callee-saved registers the function uses, makes room
     /// for the slots, keeps the address for an owned result, writes `Unit` to every
     /// 16-byte slot, takes each owned argument into its slot, and moves the other
-    /// arguments to where the parameters live.
+    /// arguments to where the parameters live: those in registers first, all at once,
+    /// then those in memory.
     fn prologue(&mut self) {
         self.a.push_x(FP, LR);
         self.a.mov_from_sp(FP);
@@ -2820,8 +2850,15 @@ impl<'g> FnGen<'g> {
         // The parameters the function borrows and keeps in registers, with the register
         // that holds the address of the caller's slot.
         let mut lent = Vec::new();
-        for (&p, reg) in self.f.params.iter().zip(arg_regs(&kinds)) {
-            match (reg, self.loc(p)) {
+        // The parameters passed in memory, each with its word.
+        let mut memory = Vec::new();
+        let places = args::places(&kinds);
+        for (&p, &place) in self.f.params.iter().zip(&places) {
+            if let Place::Memory(k) = place {
+                memory.push((p, k));
+                continue;
+            }
+            match (arg_loc(place), self.loc(p)) {
                 // The caller's slot gives up the value: ownership moves to this frame.
                 (Some(Loc::X(r)), Some(Loc::Owned(_))) => {
                     let to = self.owned(p);
@@ -2847,7 +2884,7 @@ impl<'g> FnGen<'g> {
         // the moves, while every argument register holds its argument, when none of its
         // registers is the register of another argument (`define_borrowed` writes the
         // register of its own address last); else it goes through its own slot.
-        let arguments: Vec<Loc> = arg_regs(&kinds).into_iter().flatten().collect();
+        let arguments: Vec<Loc> = places.iter().filter_map(|&p| arg_loc(p)).collect();
         let direct = lent.iter().all(|&(address, p)| {
             let h = self.held(p).expect("a parameter kept in registers");
             let words = std::iter::once(h.payload).chain(h.tag);
@@ -2866,14 +2903,43 @@ impl<'g> FnGen<'g> {
         regs::emit_all(self.a, &moves);
         let from_slots: Vec<Val> = (self.f.borrowed_params())
             .filter(|&p| !direct || cfg!(debug_assertions) && self.held(p).is_some())
+            .filter(|&p| memory.iter().all(|&(m, _)| m != p))
             .collect();
         for p in from_slots {
             self.held_from_slot(p);
+        }
+        for (p, k) in memory {
+            self.take_from_memory(p, args::INCOMING / 8 + k);
         }
         if cfg!(debug_assertions) {
             let lent: Vec<Val> = self.f.borrowed_params().collect();
             for p in lent {
                 self.check_borrowed(p);
+            }
+        }
+    }
+
+    /// Puts parameter `p`, passed in memory in the word `word` words above `x29`, where it
+    /// lives. The prologue does it after every argument register is read, so `p` may live
+    /// in one. Uses `T0` to `T3`.
+    fn take_from_memory(&mut self, p: Val, word: u32) {
+        match self.loc(p) {
+            None => {}
+            Some(Loc::X(r)) => self.a.ldr_x(X(r), FP, word),
+            Some(Loc::D(r)) => self.a.ldr_d(D(r), FP, word),
+            Some(Loc::Slot(s)) => {
+                self.a.ldr_x(T0, FP, word);
+                self.a.str_x(T0, SP, s);
+            }
+            // The word is the address of the caller's slot, as in a register.
+            Some(Loc::Owned(_)) => {
+                self.a.ldr_x(T3, FP, word);
+                let to = self.owned(p);
+                self.take_value((T3, 0), (SP, to));
+            }
+            Some(Loc::Borrowed(_)) => {
+                self.a.ldr_x(T3, FP, word);
+                self.define_borrowed(p, T3, 0);
             }
         }
     }
@@ -5728,7 +5794,11 @@ impl<'g> FnGen<'g> {
         );
         let mut kinds = vec![Kind::Int(IntKind::I64); 2];
         kinds.extend(args.iter().map(|&a| self.f.kind(a)));
-        let regs = arg_regs(&kinds);
+        let regs: Vec<Option<Loc>> = args::places(&kinds).into_iter().map(arg_loc).collect();
+        assert!(
+            regs.iter().all(|r| !matches!(r, Some(Loc::Slot(_)))),
+            "an entry takes its arguments in registers"
+        );
         let mut moves = Vec::new();
         let mut addresses = Vec::new();
         for (&a, &reg) in args.iter().zip(&regs[2..]) {
@@ -6324,6 +6394,39 @@ impl<'g> FnGen<'g> {
         self.write_x(v, T2);
     }
 
+    /// Puts `args` where a call passes them (`args.rs`): each number in its register or its
+    /// word at `sp`, and each owned or borrowed value as the address of its slot there.
+    /// Returns their kinds and places. `verify` rejects a `spawn` that takes a borrowed
+    /// value.
+    fn pass_args(&mut self, args: &[Val]) -> (Vec<Kind>, Vec<Place>) {
+        let kinds: Vec<Kind> = args.iter().map(|&v| self.f.kind(v)).collect();
+        let places = args::places(&kinds);
+        let mut moves = Vec::new();
+        let mut addresses = Vec::new();
+        for (&v, &place) in args.iter().zip(&places) {
+            match (arg_loc(place), self.loc(v)) {
+                (Some(to), Some(Loc::Owned(_) | Loc::Borrowed(_))) => {
+                    addresses.push((to, self.owned(v)));
+                }
+                (Some(to), Some(from)) => moves.push((from, to)),
+                (None, _) => {}
+                (Some(_), None) => unreachable!("a value that is not Unit has a place"),
+            }
+        }
+        regs::emit_all(self.a, &moves);
+        // After the moves, which may read the registers these write.
+        for (to, at) in addresses {
+            match to {
+                Loc::X(r) => self.address(X(r), at),
+                to => {
+                    self.address(T0, at);
+                    regs::emit(self.a, Loc::X(T0.0), to);
+                }
+            }
+        }
+        (kinds, places)
+    }
+
     /// A call of another function of the graph, `(func, None)`, or of function value `i`
     /// of this function's definition where it is written, `(symbol, Some(i))`
     /// (`Op::CallLambda`), whose code is an item of the same unit and so of the same
@@ -6350,24 +6453,7 @@ impl<'g> FnGen<'g> {
             self.a.add_imm(TARGET, TARGET, 1);
             self.a.str_x(TARGET, CONTEXT, ENTRIES);
         }
-        let kinds: Vec<Kind> = args.iter().map(|&v| self.f.kind(v)).collect();
-        let mut moves = Vec::new();
-        let mut addresses = Vec::new();
-        for (&v, reg) in args.iter().zip(arg_regs(&kinds)) {
-            match (reg, self.loc(v)) {
-                (Some(Loc::X(r)), Some(Loc::Owned(_) | Loc::Borrowed(_))) => {
-                    addresses.push((X(r), self.owned(v)));
-                }
-                (Some(reg), Some(place)) => moves.push((place, reg)),
-                (None, _) => {}
-                (Some(_), None) => unreachable!("a value that is not Unit has a place"),
-            }
-        }
-        regs::emit_all(self.a, &moves);
-        // After the moves, which may read the registers these write.
-        for (r, at) in addresses {
-            self.address(r, at);
-        }
+        self.pass_args(args);
         let v = dst.expect("a call defines a value");
         if self.f.kind(v) == Kind::Value {
             let to = self.owned(v);
@@ -6390,39 +6476,26 @@ impl<'g> FnGen<'g> {
     }
 
     /// `spawn` at `span` of `func` with `args`, which defines the task `v`. Checks the
-    /// nesting as `Op::Call` does, puts the arguments where a call passes them and stores
-    /// those registers in `Context::args`, and calls `rt_spawn_job`, which takes every
+    /// nesting as `Op::Call` does, puts the arguments where a call passes them, stores
+    /// those registers in `Context::args` and `sp` in `Context::memory_args` when some are
+    /// in memory, and calls `rt_spawn_job`, which takes every
     /// owned argument out of its slot, makes the task with its job, its depth from the
     /// calls left, and writes the task to `v`'s slot.
     fn spawn(&mut self, span: crate::span::Span, v: Val, func: SymbolId, args: &[Val]) {
         let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
         self.a.cbz(CALLS, nesting);
-        let kinds: Vec<Kind> = args.iter().map(|&a| self.f.kind(a)).collect();
-        let regs = arg_regs(&kinds);
-        let mut moves = Vec::new();
-        let mut addresses = Vec::new();
-        for (&a, &reg) in args.iter().zip(&regs) {
-            match (reg, self.loc(a)) {
-                (Some(Loc::X(r)), Some(Loc::Owned(_))) => addresses.push((X(r), self.owned(a))),
-                (_, Some(Loc::Borrowed(_))) => {
-                    unreachable!("`verify` rejects a spawn that takes a borrowed value")
-                }
-                (Some(reg), Some(place)) => moves.push((place, reg)),
-                (None, _) => {}
-                (Some(_), None) => unreachable!("a value that is not Unit has a place"),
+        let (kinds, places) = self.pass_args(args);
+        for &place in &places {
+            match place {
+                Place::General(r) => self.a.str_x(X(r), CONTEXT, ARGS + r as u32),
+                Place::Float(r) => self.a.str_d(D(r), CONTEXT, ARGS + 8 + r as u32),
+                Place::Nowhere | Place::Memory(_) => {}
             }
         }
-        regs::emit_all(self.a, &moves);
-        // After the moves, which may read the registers these write.
-        for (r, at) in addresses {
-            self.address(r, at);
-        }
-        for reg in regs.into_iter().flatten() {
-            match reg {
-                Loc::X(r) => self.a.str_x(X(r), CONTEXT, ARGS + r as u32),
-                Loc::D(r) => self.a.str_d(D(r), CONTEXT, ARGS + 8 + r as u32),
-                _ => unreachable!("an argument goes in a register"),
-            }
+        // `rt_spawn_job` reads the words in memory at `sp`.
+        if places.iter().any(|p| matches!(p, Place::Memory(_))) {
+            self.address(T0, 0);
+            self.a.str_x(T0, CONTEXT, MEMORY_ARGS);
         }
         let site = self.site(
             span,
@@ -6879,24 +6952,15 @@ impl<'g> FnGen<'g> {
     }
 }
 
-/// The argument register of each value of `kinds`, in order: integers, `Bool`s, and the
-/// addresses of owned values take `x0` up, `F64`s `d0` up, and `Unit` none.
-fn arg_regs(kinds: &[Kind]) -> Vec<Option<Loc>> {
-    let (mut x, mut d) = (0u8, 0u8);
-    kinds
-        .iter()
-        .map(|kind| match kind {
-            Kind::Unit => None,
-            Kind::F64 => {
-                d += 1;
-                Some(Loc::D(d - 1))
-            }
-            _ => {
-                x += 1;
-                Some(Loc::X(x - 1))
-            }
-        })
-        .collect()
+/// Where a call writes an argument passed in `place`: its register, or the frame slot at
+/// `sp` that is its word in memory. `None` for `Unit`.
+fn arg_loc(place: Place) -> Option<Loc> {
+    match place {
+        Place::Nowhere => None,
+        Place::General(r) => Some(Loc::X(r)),
+        Place::Float(r) => Some(Loc::D(r)),
+        Place::Memory(k) => Some(Loc::Slot(k)),
+    }
 }
 
 #[cfg(test)]
@@ -7844,14 +7908,10 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
 ";
         let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
         let f = |name| ws.typed(ws.lookup("t", name).unwrap()).unwrap();
-        for name in ["size", "clock", "small", "unsigned"] {
+        for name in ["size", "clock", "small", "unsigned", "nine"] {
             assert!(fits(f(name)), "{name}");
             assert!(generate(&[f(name)], &[], false).is_some(), "{name}");
         }
-        // Nine arguments for the integer registers, one of them the address of an owned
-        // value.
-        assert!(!fits(f("nine")));
-        assert!(generate(&[f("nine")], &[], false).is_none());
         let fib = Workspace::build(vec![("t.rift".into(), FIB.into())], 1).0;
         assert!(fits(fib.typed(fib.lookup("t", "fib").unwrap()).unwrap()));
     }

@@ -1,0 +1,577 @@
+module desktop
+
+import app
+import demo
+import edit
+import gpu
+import headless
+import layout
+import node
+import ttf
+import window
+
+/// What the window keeps between events, in addition to the session of the app.
+type Input = record {
+  /// The control under the pointer when the button went down.
+  pressed: Text
+  /// Whether a drag selects text in the input that has the focus.
+  selecting: Bool
+  /// The surface or the grip that the pointer drags, and the clicks of its press.
+  surface: Text
+  clicks: I64
+  cursor: window.Cursor
+  /// Whether the last press was on an empty part of the title bar.
+  drags_window: Bool
+  /// The parts of a scroll that are less than one point.
+  scroll_rest_x: F64
+  scroll_rest: F64
+}
+
+function no_input() -> Input {
+  return Input { pressed: "", selecting: false, surface: "", clicks: 0, cursor: window.Cursor.Arrow, drags_window: false, scroll_rest_x: 0.0, scroll_rest: 0.0 }
+}
+
+function box_at(tree: layout.LayoutTree, x: F64, y: F64) -> Option<layout.LayoutBox> {
+  match layout.hit_test(tree, int_of_f64(f64_floor(x)), int_of_f64(f64_floor(y))) {
+    Some(hit) => return if hit.disabled || hit.action_id == "" { None } else { Some(hit) }
+    None => return None
+  }
+}
+
+function control_at(tree: layout.LayoutTree, x: F64, y: F64) -> Text {
+  match box_at(tree, x, y) {
+    Some(hit) => return hit.action_id
+    None => return ""
+  }
+}
+
+/// The name of a key that does not type a character, by its number on a Mac keyboard.
+function key_name(key: window.Key) -> Text {
+  if key.code == 36 || key.code == 76 { return "Enter" }
+  if key.code == 48 { return "Tab" }
+  if key.code == 51 { return "Backspace" }
+  if key.code == 53 { return "Escape" }
+  if key.code == 115 { return "Home" }
+  if key.code == 116 { return "PageUp" }
+  if key.code == 117 { return "Delete" }
+  if key.code == 119 { return "End" }
+  if key.code == 121 { return "PageDown" }
+  if key.code == 123 { return "ArrowLeft" }
+  if key.code == 124 { return "ArrowRight" }
+  if key.code == 125 { return "ArrowDown" }
+  if key.code == 126 { return "ArrowUp" }
+  return ""
+}
+
+/// Leaves out the control characters, and the private codes that AppKit gives to function keys.
+function typed(text: Text) -> Text
+example typed("é😀") == "é😀"
+example typed("a\n") == "a"
+example typed(text_of_codes([63236])) == ""
+{
+  var codes: List<I64> = []
+  for code in text_codes(text) {
+    if code >= 32 && code != 127 && !(code >= 63232 && code <= 63743) { codes = list_push(codes, code) }
+  }
+  return text_of_codes(codes)
+}
+
+/// The name of a key press for `headless.press_key`, such as `Command+Shift+z`. A key that types
+/// a character gives the character.
+function press_name(key: window.Key) -> Text
+example press_name(pressed(123, "", false, true)) == "Option+ArrowLeft"
+example press_name(pressed(6, "Z", true, false)) == "Command+Shift+z"
+example press_name(pressed(0, "a", false, false)) == "a"
+{
+  const m = key.modifiers
+  const special = key_name(key)
+  if special == "" && !m.command && !m.control { return typed(key.text) }
+  const name = if special != "" { special } else { text_lower_ascii(typed(key.text)) }
+  if name == "" { return "" }
+  return (if m.command { "Command+" } else { "" }) + (if m.control { "Control+" } else { "" }) +
+  (if m.option { "Option+" } else { "" }) + (if m.shift { "Shift+" } else { "" }) + name
+}
+
+/// A key with Command and Shift, or with Option.
+function pressed(code: I64, text: Text, command_shift: Bool, option: Bool) -> window.Key {
+  const modifiers = window.Modifiers { shift: command_shift, control: false, option: option, command: command_shift }
+  return window.Key { code: code, text: text, modifiers: modifiers, repeat: false }
+}
+
+function press<S>(
+  hs: headless.HeadlessSession<S>,
+  name: Text,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> headless.HeadlessSession<S> {
+  if name == "" { return hs }
+  if text_length(name) == 1 {
+    if headless.field(hs) != None || headless.surface_types(hs) != None { return headless.insert_text(hs, name, update, view) }
+  }
+  // Space presses the button that has the focus.
+  return headless.press_key(hs, if name == " " { "Enter" } else { name }, update, view)
+}
+
+/// Selects the part of the field that a text event replaces.
+function with_replaced<S>(hs: headless.HeadlessSession<S>, part: Option<window.Span>) -> headless.HeadlessSession<S> {
+  match part {
+    Some(span) => {
+      match headless.field(hs) {
+        Some(b) => {
+          const chosen = edit.select_range(headless.edit_of(hs, b), span.from, span.to)
+          return headless.HeadlessSession<S> { ..hs, edit: chosen, edit_action: b.action_id }
+        }
+        None => return hs
+      }
+    }
+    None => return hs
+  }
+}
+
+/// The whole points of a scroll distance.
+function whole_scroll(distance: F64) -> I64 {
+  return int_of_f64(f64_max(-1000000.0, f64_min(1000000.0, distance)))
+}
+
+/// The event of a surface for the pointer, with a point of that surface.
+function surface_event<S>(
+  hs: headless.HeadlessSession<S>,
+  id: Text,
+  p: window.Pointer,
+  make: fn(app.Spot) -> app.SurfaceEvent,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> Option<headless.HeadlessSession<S>> {
+  match headless.surface_of(headless.current_layout(hs), id) {
+    Some(b) => {
+      const at = headless.spot_on(b, whole(p.x), whole(p.y))
+      const spot = app.Spot { ..at, clicks: p.clicks, shift: p.modifiers.shift, command: p.modifiers.command }
+      return Some(headless.dispatch(hs, app.UiEvent.Surface(id, make(spot)), update, view))
+    }
+    None => return None
+  }
+}
+
+function whole(x: F64) -> I64 {
+  return int_of_f64(f64_floor(x))
+}
+
+function pointer_down<S>(
+  hs: headless.HeadlessSession<S>,
+  inout input: Input,
+  p: window.Pointer,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> Option<headless.HeadlessSession<S>> {
+  if p.button != 0 { return None }
+  const tree = headless.current_layout(hs)
+  match layout.surface_at(tree, whole(p.x), whole(p.y)) {
+    Some(on) => {
+      input = Input { ..input, surface: on.action_id, clicks: p.clicks }
+      const focused = if on.role == "surface" { headless.HeadlessSession<S> { ..hs, focus_action: on.action_id, focus_visible: false } } else { hs }
+      return surface_event(focused, on.action_id, p, fn(s: app.Spot) -> app.SurfaceEvent { return app.SurfaceEvent.Down(s) }, update, view)
+    }
+    None => {}
+  }
+  match box_at(tree, p.x, p.y) {
+    Some(b) => {
+      if layout.is_text_input(b) {
+        input = Input { ..input, selecting: p.clicks == 1 }
+        return Some(headless.point_in_field(hs, b, p.x, p.clicks, p.modifiers.shift))
+      }
+      input = Input { ..input, pressed: b.action_id }
+      return Some(headless.HeadlessSession<S> { ..hs, pressed_action: b.action_id })
+    }
+    None => {
+      input = Input { ..input, drags_window: p.y < window.title_bar() }
+      return None
+    }
+  }
+}
+
+function pointer_move<S>(
+  hs: headless.HeadlessSession<S>,
+  inout input: Input,
+  x: F64,
+  y: F64,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> Option<headless.HeadlessSession<S>> {
+  if input.surface != "" {
+    const none = window.Modifiers { shift: false, control: false, option: false, command: false }
+    const p = window.Pointer { x: x, y: y, button: 0, clicks: input.clicks, modifiers: none }
+    return surface_event(hs, input.surface, p, fn(s: app.Spot) -> app.SurfaceEvent { return app.SurfaceEvent.Drag(s) }, update, view)
+  }
+  if input.selecting {
+    match headless.field(hs) {
+      Some(b) => return Some(headless.point_in_field(hs, b, x, 1, true))
+      None => return None
+    }
+  }
+  const under = box_at(headless.current_layout(hs), x, y)
+  const action = match under {
+    Some(b) => b.action_id
+    None => ""
+  }
+  const cursor = match under {
+    Some(b) => if layout.is_text_input(b) { window.Cursor.Beam } else if b.role == "grip" { window.Cursor.ResizeColumn } else { window.Cursor.Arrow }
+    None => window.Cursor.Arrow
+  }
+  input = Input { ..input, cursor: cursor }
+  return if action == hs.hover_action { None } else { Some(headless.HeadlessSession<S> { ..hs, hover_action: action }) }
+}
+
+/// Gives an event of the window to the app. The result is None when the event changes nothing.
+function handle<S>(
+  hs: headless.HeadlessSession<S>,
+  inout input: Input,
+  event: window.Event,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> Option<headless.HeadlessSession<S>> {
+  match event {
+    window.Event.Resize => return Some(hs)
+    window.Event.Focus(on) => return Some(headless.HeadlessSession<S> { ..hs, caret_shown: on })
+    window.Event.Down(p) => return pointer_down(hs, inout input, p, update, view)
+    window.Event.Up(p) => {
+      if p.button != 0 { return None }
+      if input.surface != "" {
+        const id = input.surface
+        input = Input { ..input, surface: "" }
+        return surface_event(hs, id, p, fn(s: app.Spot) -> app.SurfaceEvent { return app.SurfaceEvent.Up(s) }, update, view)
+      }
+      const released = headless.HeadlessSession<S> { ..hs, pressed_action: "" }
+      const wanted = input.pressed
+      input = Input { ..input, pressed: "", selecting: false }
+      // As in other Mac apps, a click needs the button to go down and up on the same control.
+      if wanted == "" { return None }
+      if control_at(headless.current_layout(hs), p.x, p.y) != wanted { return Some(released) }
+      return Some(headless.click_xy(released, int_of_f64(f64_floor(p.x)), int_of_f64(f64_floor(p.y)), update, view))
+    }
+    window.Event.Scroll(x, y, dx, dy) => {
+      const right = whole_scroll(input.scroll_rest_x - dx)
+      const down = whole_scroll(input.scroll_rest - dy)
+      input = Input { ..input, scroll_rest_x: input.scroll_rest_x - dx - f64_of_int(right), scroll_rest: input.scroll_rest - dy - f64_of_int(down) }
+      if right == 0 && down == 0 { return None }
+      const tree = headless.current_layout(hs)
+      match layout.surface_at(tree, whole(x), whole(y)) {
+        Some(on) => {
+          match headless.surface_of(tree, on.action_id) {
+            Some(b) => return headless.scroll_surface(hs, b, right, down, update, view)
+            None => return None
+          }
+        }
+        None => {}
+      }
+      const moved = headless.scroll_by(hs, down)
+      return if moved.scroll_y == hs.scroll_y { None } else { Some(moved) }
+    }
+    window.Event.Move(x, y) => return pointer_move(hs, inout input, x, y, update, view)
+    window.Event.Leave => {
+      return if hs.hover_action == "" { None } else { Some(headless.HeadlessSession<S> { ..hs, hover_action: "" }) }
+    }
+    window.Event.KeyDown(key) => return Some(press(hs, press_name(key), update, view))
+    window.Event.Typed(text, part) => return Some(headless.insert_text(with_replaced(hs, part), text, update, view))
+    window.Event.Compose(text, inside, part) => {
+      return Some(headless.compose_text(with_replaced(hs, part), text, inside.from, inside.to, update, view))
+    }
+    window.Event.Menu(id) => {
+      if text_starts_with(id, "key:") { return Some(press(hs, text_slice(id, 4, text_length(id)), update, view)) }
+      return Some(headless.dispatch(hs, app.UiEvent.Click(id), update, view))
+    }
+    _ => return None
+  }
+}
+
+/// Whether an event pastes, so that the session needs the text of the clipboard.
+function pastes(event: window.Event) -> Bool {
+  match event {
+    window.Event.KeyDown(key) => return press_name(key) == "Command+v"
+    window.Event.Menu(id) => return id == "key:Command+v"
+    _ => return false
+  }
+}
+
+/// A menu item that presses a key.
+function key_item(title: Text, shortcut: Text) -> window.MenuItem {
+  return window.item("key:" + shortcut, title, shortcut)
+}
+
+function edit_menu() -> window.Menu {
+  return window.Menu {
+    title: "Edit",
+    items: [
+      key_item("Undo", "Command+z"),
+      key_item("Redo", "Command+Shift+z"),
+      window.separator(),
+      key_item("Cut", "Command+x"),
+      key_item("Copy", "Command+c"),
+      key_item("Paste", "Command+v"),
+      key_item("Select All", "Command+a"),
+    ],
+  }
+}
+
+/// What the input method was told about the input that has the focus.
+type Told = record {
+  action: Text
+  text: Text
+  from: I64
+  to: I64
+  caret: layout.Rect
+  composing: Bool
+  /// Whether it is a text input, with a caret. Else it is a surface.
+  field: Bool
+}
+
+function to_tell<S>(hs: headless.HeadlessSession<S>) -> Option<Told> {
+  match headless.field(hs) {
+    Some(b) => {
+      const e = headless.edit_of(hs, b)
+      return Some(Told {
+        action: b.action_id,
+        text: e.text,
+        from: edit.start(e),
+        to: edit.end(e),
+        caret: headless.caret_rect(hs, b),
+        composing: edit.is_composing(e),
+        field: true,
+      })
+    }
+    None => {}
+  }
+  match headless.surface_types(hs) {
+    Some(b) => return Some(Told { action: b.action_id, text: "", from: 0, to: 0, caret: headless.typing_rect(hs, b), composing: false, field: false })
+    None => return None
+  }
+}
+
+/// Tells the input method what changed in the input that has the focus.
+function tell(before: Option<Told>, now: Option<Told>) -> Result<Unit, Text>
+effects { ffi }
+{
+  if before == now { return Ok(()) }
+  match before {
+    Some(old) => {
+      // The input method must drop what it composes when the user goes to another place.
+      const stays = match now {
+        Some(new) => new.action == old.action && (new.composing || !old.composing)
+        None => false
+      }
+      if !stays { window.text_input_end()? }
+    }
+    None => {}
+  }
+  match now {
+    Some(new) => {
+      const c = new.caret
+      return window.text_input(new.text, new.from, new.to, f64_of_int(c.x), f64_of_int(c.y), f64_of_int(c.w), f64_of_int(c.h))
+    }
+    None => return Ok(())
+  }
+}
+
+function system_font() -> Result<ttf.Font, Text>
+effects { fs }
+{
+  match ttf.load_system_sans() {
+    Some(font) => return Ok(font)
+    None => return Err("no system font was found")
+  }
+}
+
+type Theme = union {
+  Light
+  Dark
+  /// The appearance that the user chose for the system.
+  System
+}
+
+/// Where an app keeps its state. The window writes the file when the state has a new revision and
+/// the user stops for a moment, and when it closes.
+type File<S> = record {
+  path: Text
+  revision: fn(S) -> I64
+  text: fn(S) -> Text
+}
+
+/// A `rift-ui` app and its window.
+type Desktop<S> = record {
+  title: Text
+  width: I64
+  height: I64
+  theme: Theme
+  /// Whether the app draws the title bar, `window.title_bar` points high. The buttons of the
+  /// window are at its left, 78 points wide.
+  full_size_content: Bool
+  file: Option<File<S>>
+  /// The menus for a state. The id of an item is an action, and the app gets a `Click` for it.
+  menus: fn(S) -> List<window.Menu>
+  update: fn(S, app.UiEvent) -> app.Step<S>
+  view: fn(S) -> node.Node
+}
+
+/// Opens a window that runs a `rift-ui` app, and returns when the user closes it.
+function run_window<S>(
+  title: Text,
+  initial: S,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node,
+  width: I64,
+  height: I64,
+  dark: Bool
+) -> Result<Unit, Text>
+effects { ffi, fs }
+{
+  const menus = fn(_: S) -> List<window.Menu> { return [edit_menu()] }
+  return run_app(Desktop<S> {
+    title: title,
+    width: width,
+    height: height,
+    theme: if dark { Theme.Dark } else { Theme.Light },
+    full_size_content: false,
+    file: None,
+    menus: menus,
+    update: update,
+    view: view,
+  }, initial)
+}
+
+/// As `run_window`, with menus of the app.
+function run_app<S>(desktop: Desktop<S>, initial: S) -> Result<Unit, Text>
+effects { ffi, fs }
+{
+  const font = system_font()?
+  window.open(desktop.title, f64_of_int(desktop.width), f64_of_int(desktop.height), desktop.full_size_content)?
+  const viewport = layout.card_viewport(desktop.width, desktop.height)
+  const first = headless.start(initial, desktop.view, viewport, desktop.theme == Theme.Dark, Some(font))
+  const session = app.Session<S> { ..first.app_session, records: false }
+  const result = run_open_window(headless.HeadlessSession<S> { ..first, app_session: session }, font, desktop)
+  window.close()
+  return result
+}
+
+/// Half of the time in which a caret blinks once, in milliseconds.
+function blink_ms() -> F64 {
+  return 530.0
+}
+
+/// How long the user stops before the window writes the file, in milliseconds.
+function save_ms() -> F64 {
+  return 600.0
+}
+
+/// Writes the file when `saved` is not the revision of the state, and gives that revision.
+function save<S>(file: Option<File<S>>, state: S, saved: I64) -> Result<I64, Text>
+effects { ffi }
+{
+  match file {
+    Some(f) => {
+      const revision = f.revision
+      const text = f.text
+      if revision(state) != saved { window.save(f.path, text(state))? }
+      return Ok(revision(state))
+    }
+    None => return Ok(saved)
+  }
+}
+
+function revision_of<S>(file: Option<File<S>>, state: S) -> I64 {
+  match file {
+    Some(f) => {
+      const revision = f.revision
+      return revision(state)
+    }
+    None => return 0
+  }
+}
+
+function run_open_window<S>(start: headless.HeadlessSession<S>, font: ttf.Font, desktop: Desktop<S>) -> Result<Unit, Text>
+effects { ffi }
+{
+  const update = desktop.update
+  const view = desktop.view
+  var hs = start
+  var atlas = gpu.new_atlas()?
+  var input = no_input()
+  var cursor = input.cursor
+  var active = true
+  var told: Option<Told> = None
+  var menus: List<window.Menu> = []
+  var changed = true
+  var saved = revision_of(desktop.file, hs.app_session.state)
+  while true {
+    const blinks = active && match told {
+      Some(t) => t.field
+      None => false
+    }
+    const unsaved = revision_of(desktop.file, hs.app_session.state) != saved
+    const tick = window.next(changed, if blinks { blink_ms() } else if unsaved { save_ms() } else { 0.0 })?
+    if tick.reason == window.Reason.Closed { break }
+    if tick.reason == window.Reason.Timeout && unsaved { saved = save(desktop.file, hs.app_session.state, saved)? }
+    if tick.reason == window.Reason.Timeout && blinks {
+      hs = headless.HeadlessSession<S> { ..hs, caret_shown: !hs.caret_shown }
+      changed = true
+    }
+    const w = int_max(1, int_of_f64(f64_ceil(tick.width)))
+    const h = int_max(1, int_of_f64(f64_ceil(tick.height)))
+    if w != hs.viewport.width || h != hs.viewport.height {
+      // The content can fit now, so the scroll offset is limited again.
+      hs = headless.scroll_by(headless.HeadlessSession<S> { ..hs, viewport: layout.card_viewport(w, h) }, 0)
+      changed = true
+    }
+    for event in tick.events {
+      match event {
+        window.Event.Focus(on) => active = on
+        window.Event.Dark(dark) => {
+          if desktop.theme == Theme.System {
+            hs = headless.HeadlessSession<S> { ..hs, dark: dark }
+            changed = true
+          }
+        }
+        _ => {}
+      }
+      if pastes(event) { hs = headless.HeadlessSession<S> { ..hs, clipboard: option_unwrap_or(window.clipboard(), "") } }
+      const copies = hs.copies
+      match handle(hs, inout input, event, update, view) {
+        Some(next) => {
+          hs = next
+          changed = true
+        }
+        None => {}
+      }
+      if hs.copies != copies { window.set_clipboard(hs.clipboard)? }
+      if input.drags_window {
+        input = Input { ..input, drags_window: false }
+        if desktop.full_size_content { window.drag()? }
+      }
+    }
+    if input.cursor != cursor {
+      cursor = input.cursor
+      window.set_cursor(cursor)?
+    }
+    if changed {
+      hs = headless.settle(hs, update, view)
+      const now = to_tell(hs)
+      tell(told, now)?
+      told = now
+      const wanted = desktop.menus(hs.app_session.state)
+      if wanted != menus {
+        window.set_menus(wanted)?
+        menus = wanted
+      }
+      const list = headless.current_display_list(hs, false)
+      window.submit(gpu.frame_of(font, inout atlas, list, tick.scale)?, gpu.background(list))?
+      changed = false
+    }
+  }
+  const _ = save(desktop.file, hs.app_session.state, saved)?
+  return Ok(())
+}
+
+/// Opens the Tasks demo.
+function main() -> Result<Unit, Text>
+effects { ffi, fs }
+{
+  return run_window("Tasks", demo.init_state(), demo.update, demo.view, 540, 380, true)
+}

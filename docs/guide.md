@@ -163,6 +163,17 @@ Print it with `rift guide`. It always matches the installed compiler.
   then `service.validate(input)` with TOML text. The result has `ok: true` and a
   `value` record, or `ok: false` and an `error` string. The module keeps the imported
   `std_toml` and `std_regex` functions private.
+  With `--wasm`, `--entry` can name a module: the build exports the functions of that module
+  and no others. An `extern "C"` function is an import of the wasm module, and
+  `instantiate(source, { libraries: { NAME: { function } } })` gives the JavaScript function
+  for each, by the name of the library and of the C function. A `Text` argument arrives as a
+  string, a `Bytes` argument as a `Uint8Array` that is valid only during the call, and an
+  `I64` as a `bigint`.
+  A value that JavaScript cannot hold as data, such as a record with type parameters or a
+  function value, is a handle, which is a number. A call leaves its handles as they were, so
+  the program must give each one up once: `service.$release(handle)` frees it, and
+  `service.next(service.$give(handle))` passes it for good, so that `next` can change the
+  value in place.
 - `rift trace PATH --replay FILE` replays a trace and prints what each task did, one
   event per line (see "Read a trace").
 - `rift fix [DIR]` applies every unambiguous compiler repair in `DIR` (default: `.`).
@@ -3002,6 +3013,11 @@ for no time: an `after` that was taken is taken at once. A line that names no ar
 line (see "A run that did not end well").
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
+An argument that is a `Bytes` of more than 1,024 bytes is written as its SHA-256 and its
+length: `{"bytes_sha256":"...","length":23040}`. A replay compares both with the argument
+the program passes, so a changed byte is a divergence, and the message shows the two
+hashes. `rift trace` shows the bytes themselves, which the program makes again in the
+replay. A result is always written whole.
 
 A `close` never waits: a `close` with no line left is a divergence, unless the trace
 says its task was stopped before it came there (see "A run that did not end well").
@@ -3028,7 +3044,8 @@ run that does not record.
 
 A trace holds the arguments and the result of every effect, including values read
 with `env_get`, the text of files read with `file_read` or `file_read_bytes`, and every
-byte read from or written to the network. Do not commit or share a trace of a program
+byte read from the network. A long `Bytes` argument, such as one written to the network,
+is there as its hash only. Do not commit or share a trace of a program
 that read a secret.
 
 `docs/showcase.md` in the Rift repository shows a recording of an HTTP service with a

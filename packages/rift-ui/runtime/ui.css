@@ -1,0 +1,304 @@
+/* The look of rift-ui elements in a web page. The sizes and states are those of display.rift and
+   layout.rift, which draw the same widgets in a native window. web_style.rift prints the colours
+   and the icons, which a build puts before this file. */
+
+[data-theme] {
+  color: var(--text);
+  background: var(--bg);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: geometricPrecision;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --scrim: rgb(0 0 0 / 0.4);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-2: 0 1px 3px rgb(0 0 0 / 0.1);
+  --shadow-float: 0 10px 28px rgb(0 0 0 / 0.1), 0 3px 8px rgb(0 0 0 / 0.07);
+  --control: var(--surface);
+  --segment: var(--surface);
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --scrim: rgb(0 0 0 / 0.6);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.15);
+  --shadow-2: 0 1px 3px rgb(0 0 0 / 0.3);
+  --shadow-float: 0 10px 28px rgb(0 0 0 / 0.3), 0 3px 8px rgb(0 0 0 / 0.21);
+  --control: color-mix(in srgb, var(--text) 5%, var(--surface));
+  --segment: color-mix(in srgb, var(--text) 16%, var(--surface));
+}
+
+[data-theme] *,
+[data-theme] *::before,
+[data-theme] *::after {
+  box-sizing: border-box;
+}
+[data-theme] :is(h1, h2, h3, h4, h5, h6, p, hr, button, input) {
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+[data-theme] :is(button, input) {
+  appearance: none;
+  border: 0;
+  background: none;
+  outline: none;
+  min-width: 0;
+}
+[data-theme] button {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* Text */
+[data-theme] :is(h1, h2, h3, h4, h5, h6) { font-weight: 600; }
+[data-theme] h1 { font-size: 30px; line-height: 37px; }
+[data-theme] h2 { font-size: 24px; line-height: 30px; }
+[data-theme] h3 { font-size: 18px; line-height: 26px; }
+[data-theme] h4 { font-size: 16px; line-height: 23px; }
+[data-theme] span { white-space: pre; }
+[data-weight="medium"] { font-weight: 500; }
+[data-weight="semibold"] { font-weight: 600; }
+[data-tone="muted"]:is(span, p) { color: var(--text-muted); }
+[data-tone="danger"]:is(span, p) { color: var(--danger-text); }
+[data-tone="success"]:is(span, p) { color: var(--success-text); }
+[data-tone="warning"]:is(span, p) { color: var(--warning-text); }
+
+/* The focus line of every control */
+[data-theme] :is(button, input):focus-visible {
+  box-shadow: inset 0 0 0 1px var(--focus-ring), 0 0 0 3px color-mix(in srgb, var(--focus-ring) 50%, transparent);
+}
+
+/* Buttons */
+[data-theme] button {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--text);
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--input-border), 0 1px 2.5px rgb(0 0 0 / 0.08);
+  --fill: var(--control);
+}
+[data-theme] button:active { --amount: 2; }
+[data-theme] button[data-tone="muted"] { --fill: var(--muted); box-shadow: none; }
+[data-theme] button:is([data-tone="primary"], [data-tone="danger"], [data-tone="success"], [data-tone="warning"]) {
+  color: var(--text-on-status);
+  box-shadow: 0 1px 2.5px rgb(0 0 0 / 0.08);
+}
+[data-theme] button[data-tone="primary"] { --fill: var(--primary); color: var(--text-on-primary); }
+[data-theme] button[data-tone="danger"] { --fill: var(--danger); }
+[data-theme] button[data-tone="success"] { --fill: var(--success); }
+[data-theme] button[data-tone="warning"] { --fill: var(--warning); }
+@media (hover: hover) {
+  [data-theme] button:hover { background: color-mix(in srgb, var(--surface) calc(10% * var(--amount, 1)), var(--fill)); }
+  [data-theme] button:is([data-tone="neutral"], [data-tone="muted"]):hover { background: color-mix(in srgb, var(--text) calc(4% * var(--amount, 1)), var(--fill)); }
+}
+[data-theme] button:disabled { opacity: 0.5; box-shadow: none; pointer-events: none; }
+
+[data-theme] button[data-variant="ghost"] { background: none; box-shadow: none; color: var(--text-muted); }
+[data-theme] button[data-variant="ghost"][data-tone="neutral"] { color: var(--text); }
+@media (hover: hover) {
+  [data-theme] button[data-variant="ghost"]:hover { background: var(--accent); color: var(--text); }
+  [data-theme] button[data-variant="ghost"][data-tone="danger"]:hover { background: color-mix(in srgb, var(--danger-text) 10%, var(--surface)); color: var(--danger-text); }
+}
+
+[data-theme] button[data-variant="plain"] { height: auto; padding: 0; background: none; box-shadow: none; text-align: start; }
+[data-theme] button[data-variant="plain"][data-tone="muted"] { color: var(--text-muted); }
+[data-theme] button[data-variant="plain"]:hover { color: var(--text); background: none; }
+
+/* Buttons with an icon, and the items of a side bar */
+[data-theme] button:is([data-variant="icon"], [data-variant="nav"]) {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 32px;
+  background: none;
+  box-shadow: none;
+  color: color-mix(in srgb, var(--bg) 30%, var(--text));
+}
+[data-theme] button[data-variant="icon"] { width: 32px; padding: 0; justify-content: center; }
+[data-theme] button[data-variant="nav"] {
+  display: block;
+  width: 100%;
+  padding: 0 8px;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: color-mix(in srgb, var(--bg) 15%, var(--text));
+}
+[data-theme] button[data-variant="nav"]::before { display: inline-block; vertical-align: -3px; margin-right: 8px; }
+@media (hover: hover) {
+  [data-theme] button:is([data-variant="icon"], [data-variant="nav"]):hover { color: var(--text); background: color-mix(in srgb, var(--text) 5%, var(--bg)); }
+}
+[data-theme] button:is([data-variant="icon"], [data-variant="nav"])[aria-pressed="true"] { color: var(--text); background: color-mix(in srgb, var(--text) 8%, var(--bg)); }
+[data-icon]:not([data-icon=""])::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  flex: none;
+  background: currentColor;
+  mask-size: 16px 16px;
+  mask-repeat: no-repeat;
+}
+[data-theme] [data-icon="dot"]::before {
+  --ink: var(--text-muted);
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink) 60%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--ink) 50%, var(--bg));
+}
+[data-theme="dark"] [data-icon="dot"]::before { background: color-mix(in srgb, var(--ink) 75%, var(--bg)); }
+[data-theme] [data-icon="dot"][data-tone="neutral"]::before { background: var(--bg); }
+[data-theme] [data-icon="dot"][data-tone="success"]::before { --ink: var(--success-text); }
+[data-theme] [data-icon="dot"][data-tone="warning"]::before { --ink: var(--warning-text); }
+[data-theme] [data-icon="dot"][data-tone="danger"]::before { --ink: var(--danger-text); }
+
+/* Tabs and segments */
+[data-role="tablist"] { width: fit-content; background: var(--muted); border-radius: 10px; }
+[data-theme] :is([data-role="tab"], [data-role="segment"]) {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+[data-theme] :is([data-role="tab"], [data-role="segment"]):hover { background: none; color: var(--text); }
+[data-theme] :is([data-role="tab"], [data-role="segment"]):is([data-tone="primary"], [aria-selected="true"], [aria-pressed="true"]) {
+  background: var(--segment);
+  color: var(--text);
+  box-shadow: var(--shadow-2);
+}
+
+/* Inputs */
+[data-theme] input:not([type="checkbox"]) {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+}
+[data-theme] input::placeholder { color: var(--text-muted); opacity: 1; }
+[data-theme] input::selection { background: var(--selection); }
+[data-theme] input:not([type="checkbox"], [data-variant], [data-role]) {
+  background: var(--control);
+  border: 1px solid var(--input-border);
+  padding: 0 11px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+}
+[data-theme] input:not([type="checkbox"], [data-variant], [data-role]):focus {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus-ring) 50%, transparent);
+}
+[data-theme] input[data-variant="title"] { height: 32px; padding: 0 6px; font-weight: 600; text-overflow: ellipsis; }
+[data-theme] input[data-variant="title"]:focus { background: color-mix(in srgb, var(--text) 6%, var(--bg)); box-shadow: none; }
+[data-theme] input[data-variant="bare"] { height: 28px; padding: 0 6px; }
+[data-theme] input[data-variant="bare"]:focus { box-shadow: none; }
+[data-theme] input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--control) center / 16px 16px no-repeat;
+  border: 1px solid color-mix(in srgb, var(--text) 12%, var(--input-border));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}
+[data-theme] input[type="checkbox"]:checked { background-color: var(--primary); border-color: var(--primary); }
+[data-theme="light"] input[type="checkbox"]:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fafafa' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M4.3 8.3L6.9 10.9L11.8 5.4'/%3E%3C/svg%3E"); }
+[data-theme="dark"] input[type="checkbox"]:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23171717' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M4.3 8.3L6.9 10.9L11.8 5.4'/%3E%3C/svg%3E"); }
+
+/* Parts of a page */
+[data-role="card"] { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 1px 5px rgb(0 0 0 / 0.05); }
+[data-role="divider"] { flex: none; width: 100%; height: 1px; border: 0; background: var(--border); }
+[data-role="badge"] {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 11px;
+  font-size: 12px;
+  font-weight: 500;
+  --ink: var(--text);
+}
+[data-theme] [data-role="badge"] { color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent); }
+[data-theme="dark"] [data-role="badge"] { background: color-mix(in srgb, var(--ink) 16%, transparent); }
+[data-theme] [data-role="badge"][data-tone="neutral"] { background: none; box-shadow: inset 0 0 0 1px var(--border); }
+[data-theme] [data-role="badge"][data-tone="muted"] { background: var(--muted); }
+[data-theme] [data-role="badge"][data-tone="primary"] { background: var(--primary); --ink: var(--text-on-primary); }
+[data-role="badge"][data-tone="danger"] { --ink: var(--danger-text); }
+[data-role="badge"][data-tone="success"] { --ink: var(--success-text); }
+[data-role="badge"][data-tone="warning"] { --ink: var(--warning-text); }
+[data-role="toast"] {
+  position: relative;
+  padding: 13px 15px 13px 33px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+[data-role="toast"]::before { content: ""; position: absolute; left: 15px; top: 19px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+[data-role="toast"][data-tone="danger"]::before { background: var(--danger-text); }
+[data-role="toast"][data-tone="success"]::before { background: var(--success-text); }
+[data-role="toast"][data-tone="warning"]::before { background: var(--warning-text); }
+[data-role="pane"][data-tone="muted"] { background: var(--side); border-right: 1px solid var(--border); }
+[data-role="toolbar"] { flex: none; box-shadow: inset 0 -1px 0 var(--border); }
+
+/* A dialog */
+[data-role="modal"] {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(440px, 100vw - 32px);
+  height: fit-content;
+  max-height: calc(100dvh - 32px);
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+}
+[data-role="modal"][open] { display: flex; flex-direction: column; gap: 16px; }
+[data-role="modal"]::backdrop { background: var(--scrim); }
+
+/* A surface: a canvas, and an input that gets the text that the user types on it */
+[data-role="surface"] > canvas { position: absolute; left: 0; top: 0; display: block; touch-action: none; user-select: none; -webkit-user-select: none; }
+[data-theme] input[data-role="typing"] {
+  position: absolute;
+  padding: 0 6px;
+  border-radius: 0;
+  font-size: 13px;
+  opacity: 0;
+  pointer-events: none;
+}
+[data-theme] input[data-role="typing"]:focus { box-shadow: none; }
+[data-theme] :is(input[data-role="typing"][data-composing], input[data-variant="cell"]) {
+  opacity: 1;
+  padding: 0 6px;
+  border-radius: 0;
+  font-size: 13px;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 2px var(--highlight), 0 3px 10px rgb(0 0 0 / 0.12);
+}
+
+/* A narrow page: the side bar is above the rest, and the tools scroll. */
+@media (max-width: 640px) {
+  [data-role="split"] { position: relative; }
+  [data-role="split"] > [data-role="pane"]:first-child { position: absolute; inset: 0 auto 0 0; z-index: 1; box-shadow: var(--shadow-float); }
+  [data-role="toolbar"] { overflow-x: auto; scrollbar-width: none; }
+  [data-role="toolbar"] > * { flex: none; }
+  [data-theme] [data-role="toolbar"] > input { width: 140px; }
+}
+/* iOS zooms into an input whose text is smaller than 16 px. */
+@media (pointer: coarse) {
+  [data-theme] input:not([type="checkbox"]) { font-size: 16px; }
+}

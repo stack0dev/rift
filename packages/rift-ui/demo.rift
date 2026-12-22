@@ -174,6 +174,7 @@ function update(state: State, ev: app.UiEvent) -> app.Step<State> {
       }
       return app.pure_step<State>(state)
     }
+    app.UiEvent.Paste(_, _) | app.UiEvent.Surface(_, _) => return app.pure_step<State>(state)
     app.UiEvent.Submit(id) => {
       if id == "task:form" {
         return add_draft_task(state)
@@ -208,25 +209,7 @@ function update(state: State, ev: app.UiEvent) -> app.Step<State> {
 }
 
 function filter_button(active_filter: Filter, target: Filter, id: Text, title: Text) -> node.Node {
-  const is_active = filter_name(active_filter) == filter_name(target)
-  const tone = if is_active {
-    style.Tone.Primary
-  } else {
-    style.Tone.Muted
-  }
-  const pressed = if is_active { "true" } else { "false" }
-  return node.elem(
-    "button",
-    id,
-    [
-      node.attr("type", "button"),
-      node.attr("data-action", id),
-      node.attr("data-tone", style.tone_name(tone)),
-      node.attr("aria-label", title),
-      node.attr("aria-pressed", pressed),
-    ],
-    [node.text(title)]
-  )
+  return node.segment(id, id, title, active_filter == target)
 }
 
 function view(state: State) -> node.Node {
@@ -246,7 +229,7 @@ function view(state: State) -> node.Node {
             node.checkbox("chk-" + id_txt, "toggle:" + id_txt, t.done, "Toggle " + t.title),
             node.label("lbl-" + id_txt, tone, t.title),
           ]),
-          node.button("del-" + id_txt, "delete:" + id_txt, style.Tone.Danger, "Delete", false),
+          node.ghost_button("del-" + id_txt, "delete:" + id_txt, style.Tone.Danger, "Delete"),
         ])
       )
     }
@@ -255,16 +238,16 @@ function view(state: State) -> node.Node {
     rows = [node.label("empty-msg", style.Tone.Muted, "No matching tasks")]
   }
 
-  return node.card("workspace", style.Space.Lg, [
+  return node.card("workspace", style.Space.Xl, [
     node.row("header", style.Space.Sm, style.Align.Center, style.Justify.Between, [
       node.heading("title", 2, "Rift UI Tasks"),
-      node.badge("summary", style.Tone.Primary, text_of_int(remaining) + " open / " + text_of_int(total) + " total"),
+      node.badge("summary", style.Tone.Muted, text_of_int(remaining) + " open / " + text_of_int(total) + " total"),
     ]),
     node.row("composer", style.Space.Sm, style.Align.Center, style.Justify.Start, [
       node.text_input("draft", "task:draft", state.draft, "Add a task...", "New task title"),
       node.button("add-btn", "task:add", style.Tone.Primary, "Add", text_length(state.draft) == 0),
     ]),
-    node.row("filters", style.Space.Xs, style.Align.Center, style.Justify.Start, [
+    node.segments("filters", "Show tasks", [
       filter_button(state.filter, Filter.All, "filter:all", "All"),
       filter_button(state.filter, Filter.Active, "filter:active", "Active"),
       filter_button(state.filter, Filter.Done, "filter:done", "Done"),
@@ -381,37 +364,6 @@ function event_from_parts(kind: Text, target_id: Text, payload: Text) -> app.UiE
   return app.UiEvent.Click(target_id)
 }
 
-function cmd_to_json(cmd: app.Command) -> Json {
-  var m = map_empty<Text, Json>()
-  match cmd {
-    app.Command.NoOp => {
-      m = map_set<Text, Json>(m, "op", Json.Text("noop"))
-    }
-    app.Command.Focus(target) => {
-      m = map_set<Text, Json>(m, "op", Json.Text("focus"))
-      m = map_set<Text, Json>(m, "target", Json.Text(target))
-    }
-    app.Command.Emit(name, payload) => {
-      m = map_set<Text, Json>(m, "op", Json.Text("emit"))
-      m = map_set<Text, Json>(m, "name", Json.Text(name))
-      m = map_set<Text, Json>(m, "payload", Json.Text(payload))
-    }
-    app.Command.Navigate(url) => {
-      m = map_set<Text, Json>(m, "op", Json.Text("navigate"))
-      m = map_set<Text, Json>(m, "url", Json.Text(url))
-    }
-    app.Command.Batch(cmds) => {
-      var arr: List<Json> = []
-      for c in cmds {
-        arr = list_push<Json>(arr, cmd_to_json(c))
-      }
-      m = map_set<Text, Json>(m, "op", Json.Text("batch"))
-      m = map_set<Text, Json>(m, "commands", Json.Array(arr))
-    }
-  }
-  return Json.Object(m)
-}
-
 /// Applies one UI event to `state_json` and returns JSON `{ state, patches, cmd, html, a11y, audit_count }`.
 function wasm_step(state_json: Text, ev_kind: Text, target_id: Text, payload: Text) -> Text {
   const prev = state_of_json(state_json)
@@ -424,7 +376,7 @@ function wasm_step(state_json: Text, ev_kind: Text, target_id: Text, payload: Te
   var m = map_empty<Text, Json>()
   m = map_set<Text, Json>(m, "state", state_to_json(next.state))
   m = map_set<Text, Json>(m, "patches", ssr.patches_to_json(patches))
-  m = map_set<Text, Json>(m, "cmd", cmd_to_json(next.cmd))
+  m = map_set<Text, Json>(m, "cmd", ssr.command_to_json(next.cmd))
   m = map_set<Text, Json>(m, "html", Json.Text(ssr.render_html(next_tree)))
   m = map_set<Text, Json>(m, "a11y", Json.Text(ssr.render_a11y(next_tree)))
   m = map_set<Text, Json>(m, "audit_count", Json.Int(list_length<node.AuditIssue>(issues)))

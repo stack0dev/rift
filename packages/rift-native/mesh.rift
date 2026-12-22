@@ -1,0 +1,190 @@
+module mesh
+
+import paint
+import window
+
+extern "C" "librift_native" function rn_mesh(points: Bytes, length: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_mesh_free(mesh: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_scene(scene: Bytes, scene_length: I64, solids: Bytes, length: I64) -> Bool
+effects { ffi }
+
+type Point = record {
+  x: F64
+  y: F64
+  z: F64
+}
+
+/// Triangles that the GPU keeps. `free` gives their memory back.
+type Mesh = record {
+  id: I64
+}
+
+/// A camera at `eye`. `right`, `up`, and `forward` have a length of 1 and are at right angles.
+type Camera = record {
+  eye: Point
+  right: Point
+  up: Point
+  forward: Point
+  /// The angle from the bottom of the picture to its top, in radians.
+  angle: F64
+  near: F64
+  far: F64
+}
+
+/// How a scene is lit. Colours are used as they are, with no conversion to linear light.
+type Light = record {
+  /// The direction to the sun, with a length of 1.
+  sun: Point
+  sun_strength: F64
+  /// The light on a face that points down, and what a face that points up gets more.
+  ground: F64
+  sky: F64
+  /// The strength of the highlight.
+  shine: F64
+  /// The most light on a face.
+  most: F64
+  /// `fog.a` is the most of the fog. It starts at a distance of `fog_start` and grows over
+  /// `fog_length`.
+  fog: paint.Color
+  fog_start: F64
+  fog_length: F64
+}
+
+/// What shows behind the solids: a gradient from `top` to `above`, down to `horizon` of the
+/// height, then one from `below` to `bottom`.
+type Backdrop = record {
+  horizon: F64
+  top: paint.Color
+  above: paint.Color
+  below: paint.Color
+  bottom: paint.Color
+}
+
+/// Where a mesh is in the world: three rows. A point goes to `xx * x + xy * y + xz * z + x`,
+/// and so on.
+type Place = record {
+  xx: F64
+  xy: F64
+  xz: F64
+  x: F64
+  yx: F64
+  yy: F64
+  yz: F64
+  y: F64
+  zx: F64
+  zy: F64
+  zz: F64
+  z: F64
+}
+
+function point(x: F64, y: F64, z: F64) -> Point {
+  return Point { x: x, y: y, z: z }
+}
+
+/// Keeps a mesh on the GPU: nine numbers for each triangle, the x, y, and z of its corners.
+/// A triangle has one colour. It shows from the side from which its corners go counterclockwise,
+/// so a closed mesh hides its own back.
+function upload(points: List<F64>) -> Result<Mesh, Text>
+effects { ffi }
+{
+  const bytes = bytes_pack_f32_le(points)
+  const id = rn_mesh(bytes, bytes_length(bytes))
+  if id == 0 { return window.failed<Mesh>() }
+  return Ok(Mesh { id: id })
+}
+
+function free(mesh: Mesh) -> Result<Unit, Text>
+effects { ffi }
+{
+  return window.done(rn_mesh_free(mesh.id))
+}
+
+/// Scales a mesh, then turns it around the y axis, then moves its origin to `center`.
+function placed(center: Point, scale: Point, turn: F64) -> Place
+example placed(point(1.0, 2.0, 3.0), point(4.0, 5.0, 6.0), 0.0) == (Place { xx: 4.0, xy: 0.0, xz: 0.0, x: 1.0, yx: 0.0, yy: 5.0, yz: 0.0, y: 2.0, zx: 0.0, zy: 0.0, zz: 6.0, z: 3.0 })
+{
+  const c = f64_cos(turn)
+  const s = f64_sin(turn)
+  return Place {
+    xx: c * scale.x,
+    xy: 0.0,
+    xz: s * scale.z,
+    x: center.x,
+    yx: 0.0,
+    yy: scale.y,
+    yz: 0.0,
+    y: center.y,
+    zx: 0.0 - s * scale.x,
+    zy: 0.0,
+    zz: c * scale.z,
+    z: center.z,
+  }
+}
+
+/// Adds a mesh to the solids of a scene. `glow` is the light that it gives itself. Solids next
+/// to each other with one mesh are drawn together.
+function solid(inout solids: List<F64>, mesh: Mesh, at: Place, color: paint.Color, glow: F64) -> Unit {
+  row(inout solids, at.xx, at.xy, at.xz, at.x)
+  row(inout solids, at.yx, at.yy, at.yz, at.y)
+  row(inout solids, at.zx, at.zy, at.zz, at.z)
+  row(inout solids, color.r, color.g, color.b, glow)
+  row(inout solids, f64_of_int(mesh.id), 0.0, 0.0, 0.0)
+}
+
+/// Draws a picture of the solids in the next frame, under its quads. `paint.picture` puts the
+/// picture in a frame. Later frames show the same picture until the next `draw`.
+function draw(width: F64, height: F64, camera: Camera, light: Light, backdrop: Backdrop, solids: List<F64>) -> Result<Unit, Text>
+effects { ffi }
+{
+  const scene = bytes_pack_f32_le(scene_numbers(width, height, camera, light, backdrop))
+  const bytes = bytes_pack_f32_le(solids)
+  return window.done(rn_scene(scene, bytes_length(scene), bytes, bytes_length(bytes)))
+}
+
+// The numbers of `RNScene` and `RNSolid` in shim/rift_native.h.
+
+function row(inout list: List<F64>, a: F64, b: F64, c: F64, d: F64) -> Unit {
+  list = list_push<F64>(list, a)
+  list = list_push<F64>(list, b)
+  list = list_push<F64>(list, c)
+  list = list_push<F64>(list, d)
+}
+
+function dot(a: Point, b: Point) -> F64 {
+  return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// Adds the row that gives `scale` times the distance of a point from the eye along `along`,
+/// plus `more`.
+function camera_row(inout list: List<F64>, eye: Point, along: Point, scale: F64, more: F64) -> Unit {
+  row(inout list, along.x * scale, along.y * scale, along.z * scale, more - dot(eye, along) * scale)
+}
+
+function color_row(inout list: List<F64>, c: paint.Color) -> Unit {
+  row(inout list, c.r, c.g, c.b, c.a)
+}
+
+function scene_numbers(width: F64, height: F64, camera: Camera, light: Light, backdrop: Backdrop) -> List<F64> {
+  const half_height = f64_sin(camera.angle * 0.5) / f64_cos(camera.angle * 0.5)
+  const depth = camera.far / (camera.far - camera.near)
+  var out: List<F64> = []
+  row(inout out, width, height, backdrop.horizon, 0.0)
+  camera_row(inout out, camera.eye, camera.right, height / (width * half_height), 0.0)
+  camera_row(inout out, camera.eye, camera.up, 1.0 / half_height, 0.0)
+  camera_row(inout out, camera.eye, camera.forward, depth, 0.0 - camera.near * depth)
+  camera_row(inout out, camera.eye, camera.forward, 1.0, 0.0)
+  row(inout out, camera.eye.x, camera.eye.y, camera.eye.z, 0.0)
+  row(inout out, light.sun.x, light.sun.y, light.sun.z, light.sun_strength)
+  row(inout out, light.ground, light.sky, light.shine, light.most)
+  color_row(inout out, light.fog)
+  row(inout out, light.fog_start, light.fog_length, 0.0, 0.0)
+  color_row(inout out, backdrop.top)
+  color_row(inout out, backdrop.above)
+  color_row(inout out, backdrop.below)
+  color_row(inout out, backdrop.bottom)
+  return out
+}

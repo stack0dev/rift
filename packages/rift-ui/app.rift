@@ -11,6 +11,33 @@ type UiEvent = union {
   Toggle(Text, Bool)
   Submit(Text)
   KeyDown(Text, Text)
+  /// Text from the clipboard, for the control with the focus when it is not a text input.
+  Paste(Text, Text)
+  /// An event of a surface, or of a grip on a surface.
+  Surface(Text, SurfaceEvent)
+}
+
+/// Where the pointer is on a surface, from the top left corner of the surface.
+type Spot = record {
+  x: I64
+  y: I64
+  /// 2 for the second click of a double click.
+  clicks: I64
+  shift: Bool
+  command: Bool
+}
+
+/// What happens to a surface (`node.surface`). The app keeps the size and the scroll offset, and
+/// its view gives only the parts that show.
+type SurfaceEvent = union {
+  /// The size that the layout gives to the surface, at first and after each change.
+  Shown(I64, I64)
+  /// The new scroll offset.
+  Scrolled(I64, I64)
+  Down(Spot)
+  /// The pointer moved while its button is down. It can be outside of the surface.
+  Drag(Spot)
+  Up(Spot)
 }
 
 /// Declarative side-effect commands returned by `update` (executed outside pure UI code).
@@ -19,6 +46,8 @@ type Command = union {
   Focus(Text)
   Emit(Text, Text)
   Navigate(Text)
+  /// Puts a text on the clipboard.
+  Copy(Text)
   Batch(List<Command>)
 }
 
@@ -43,6 +72,8 @@ type Frame<S> = record {
 type Session<S> = record {
   state: S
   tree: node.Node
+  /// Whether `history` and `last_patches` are kept. A window that is open for hours keeps neither.
+  records: Bool
   history: List<UiEvent>
   last_patches: List<diff.Patch>
   last_cmd: Command
@@ -63,6 +94,7 @@ function start_session<S>(initial: S, view: fn(S) -> node.Node) -> Session<S> {
   return Session<S> {
     state: initial,
     tree: view(initial),
+    records: true,
     history: empty_history,
     last_patches: empty_patches,
     last_cmd: Command.NoOp,
@@ -78,10 +110,12 @@ function dispatch<S>(
 ) -> Session<S> {
   const next = update(session.state, ev)
   const next_tree = view(next.state)
+  if !session.records { return Session<S> { ..session, state: next.state, tree: next_tree, last_cmd: next.cmd } }
   const patches = diff.diff_nodes(session.tree, next_tree)
   return Session<S> {
     state: next.state,
     tree: next_tree,
+    records: true,
     history: list_push<UiEvent>(session.history, ev),
     last_patches: patches,
     last_cmd: next.cmd,

@@ -12,14 +12,18 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::check::{FnSig, Iface, IntKind, SymbolId, Ty};
+use crate::ffi::CRet;
 use crate::store::Workspace;
 
 use super::encode::*;
-use super::runtime::Features;
+use super::{CImport, Module};
 
 pub struct ExportedFn<'a> {
     pub export_name: String,
     pub sig: &'a FnSig,
+    /// Whether each parameter crosses as the address of a value.
+    pub values: Vec<bool>,
+    pub returns_value: bool,
 }
 
 fn unwrap_nominal<'a>(ws: &'a Workspace, ty: &'a Ty) -> &'a Ty {
@@ -186,7 +190,7 @@ fn ts_type(ws: &Workspace, ty: &Ty) -> String {
 /// JS values by `wasm_to_js` (and allocated fresh by `js_to_wasm`), so dropping `$res` after
 /// decoding—or dropping borrowed inputs after an export call—cannot invalidate an opaque handle
 /// (`Fn`, `Task`, `Channel`, generic `Named`, or any record/union containing one).
-pub(super) fn fully_decoded(ws: &Workspace, ty: &Ty) -> bool {
+fn fully_decoded(ws: &Workspace, ty: &Ty) -> bool {
     fn go(ws: &Workspace, ty: &Ty, seen: &mut BTreeSet<SymbolId>) -> bool {
         let ty = unwrap_nominal(ws, ty);
         match ty {
@@ -272,9 +276,9 @@ fn js_to_wasm(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
                 Some(Iface::Union { params, .. }) if params.is_empty() => {
                     format!("writeUnion_{id}({expr})")
                 }
-                _ => format!("(({expr}) | 0)"),
+                _ => format!("$handle({expr})"),
             },
-            _ => format!("(({expr}) | 0)"),
+            _ => format!("$handle({expr})"),
         }
     }
 }
@@ -361,9 +365,9 @@ fn wasm_to_js(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
                 Some(Iface::Union { params, .. }) if params.is_empty() => {
                     format!("readUnion_{id}({expr})")
                 }
-                _ => expr.to_string(),
+                _ => format!("$keep({expr})"),
             },
-            _ => expr.to_string(),
+            _ => format!("$keep({expr})"),
         }
     }
 }
@@ -387,6 +391,90 @@ fn js_read_list(ws: &Workspace, inner: &Ty, expr: &str) -> String {
     }
 }
 
+/// The words that cannot name a parameter in a module, which is strict code.
+const JS_WORDS: &[&str] = &[
+    "arguments",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "eval",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "new",
+    "null",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+];
+
+/// Names that the wrapper of a function uses.
+const WRAPPER_NAMES: &[&str] = &["dv", "memory", "raw", "u8"];
+
+/// The names of the parameters of a function: different, and none that JavaScript or the wrapper
+/// uses.
+fn js_params<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let ids: Vec<String> = names.map(js_ident).collect();
+    let mut taken: BTreeSet<String> = ids.iter().cloned().collect();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let mut out = Vec::with_capacity(ids.len());
+    for (i, id) in ids.into_iter().enumerate() {
+        let free = !JS_WORDS.contains(&id.as_str())
+            && !WRAPPER_NAMES.contains(&id.as_str())
+            && !id.starts_with(['$', '_'])
+            && !used.contains(&id);
+        let name = if free {
+            id
+        } else {
+            let mut cand = format!("{}_{i}", id.trim_start_matches(['$', '_']));
+            while taken.contains(&cand) || cand.starts_with(|c: char| c.is_ascii_digit()) {
+                cand.insert(0, 'p');
+            }
+            cand
+        };
+        taken.insert(name.clone());
+        used.insert(name.clone());
+        out.push(name);
+    }
+    out
+}
+
 fn js_ident(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (i, ch) in s.chars().enumerate() {
@@ -401,13 +489,12 @@ fn js_ident(s: &str) -> String {
     if out.is_empty() { "_v".into() } else { out }
 }
 
-pub fn emit_js_and_dts(
+pub(super) fn emit_js_and_dts(
     ws: &Workspace,
     wasm_filename: &str,
-    exports: &[ExportedFn<'_>],
-    has_start: bool,
-    feat: Features,
+    module: &Module<'_>,
 ) -> (String, String) {
+    let (exports, has_start) = (&module.exported, module.has_start);
     let mut records: BTreeSet<SymbolId> = BTreeSet::new();
     let mut unions: BTreeSet<SymbolId> = BTreeSet::new();
     for ef in exports {
@@ -464,7 +551,7 @@ pub fn emit_js_and_dts(
     let _ = writeln!(js, "  const u8 = () => new Uint8Array(memory.buffer);");
     let _ = writeln!(js, "  const imports = {{ ...(options.imports || {{}}) }};");
 
-    if feat.needs_wasi() {
+    if module.feat.needs_wasi() {
         let _ = writeln!(
             js,
             r#"  if (!imports.wasi_snapshot_preview1) {{
@@ -541,6 +628,8 @@ pub fn emit_js_and_dts(
         );
     }
 
+    write_libraries(&mut js, ws, &module.imported);
+
     let _ = writeln!(
         js,
         r#"  const loaded = await loadWasmBytes(source);
@@ -556,6 +645,20 @@ pub fn emit_js_and_dts(
   function __rift_box_f64(x) {{
     _f64View.setFloat64(0, x, true);
     return __rift_box_i64(_f64View.getBigInt64(0, true));
+  }}
+
+  // A value that JavaScript cannot hold, such as a function or a generic record, is a handle: its
+  // address. JavaScript has its own reference to the value until `$release` or `$give`.
+  function $keep(handle) {{
+    const count = handle === 0 ? 0 : dv().getInt32(handle, true);
+    if (count > 0) dv().setInt32(handle, count + 1, true);
+    return handle;
+  }}
+
+  function $handle(arg) {{
+    if (typeof arg === "object" && arg !== null && "$given" in arg) return arg.$given;
+    if (typeof arg !== "number") throw new TypeError("expected a handle that a function of the module returned");
+    return $keep(arg);
   }}
 
   function writeText(str) {{
@@ -922,29 +1025,13 @@ pub fn emit_js_and_dts(
     let _ = writeln!(js, "\n  return {{");
     let _ = writeln!(js, "    memory,");
     let _ = writeln!(js, "    raw,");
+    let _ = writeln!(js, "    $give: (handle) => ({{ $given: handle }}),");
+    let _ = writeln!(js, "    $release: (handle) => __rift_drop(handle),");
     if has_start {
         let _ = writeln!(js, "    _start() {{ raw._start(); }},");
     }
     for ef in exports {
-        let raw_ids: Vec<String> = ef.sig.params.iter().map(|(n, _)| js_ident(n)).collect();
-        let mut reserved: BTreeSet<String> = raw_ids.iter().cloned().collect();
-        let mut used: BTreeSet<String> = BTreeSet::new();
-        let mut pnames: Vec<String> = Vec::with_capacity(raw_ids.len());
-        for (i, id) in raw_ids.into_iter().enumerate() {
-            let name = if id == "raw" || id == "memory" || id.starts_with('$') || used.contains(&id)
-            {
-                let mut cand = format!("_{id}_{i}");
-                while reserved.contains(&cand) || used.contains(&cand) {
-                    cand.insert(0, '_');
-                }
-                cand
-            } else {
-                id
-            };
-            reserved.insert(name.clone());
-            used.insert(name.clone());
-            pnames.push(name);
-        }
+        let pnames = js_params(ef.sig.params.iter().map(|(n, _)| &**n));
         let _ = writeln!(js, "    {:?}({}) {{", ef.export_name, pnames.join(", "));
         let mut snap_params = Vec::with_capacity(ef.sig.params.len());
         for (i, ((_, ty), pname)) in ef.sig.params.iter().zip(&pnames).enumerate() {
@@ -962,7 +1049,12 @@ pub fn emit_js_and_dts(
         }
         let mut arg_vars = Vec::with_capacity(ef.sig.params.len());
         for (i, ((_, ty), expr)) in ef.sig.params.iter().zip(&snap_params).enumerate() {
-            let conv = js_to_wasm(ws, ty, expr, false);
+            // A type parameter that became a number crosses as that number.
+            let conv = if ef.values[i] || fully_decoded(ws, ty) {
+                js_to_wasm(ws, ty, expr, false)
+            } else {
+                expr.clone()
+            };
             let _ = writeln!(js, "      const _a{i} = {conv};");
             arg_vars.push(format!("_a{i}"));
         }
@@ -970,9 +1062,7 @@ pub fn emit_js_and_dts(
         let unwrapped_ret = unwrap_nominal(ws, &ef.sig.ret);
         if *unwrapped_ret == Ty::Unit {
             let _ = writeln!(js, "      {call};");
-        } else if !matches!(unwrapped_ret, Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Unit)
-            && fully_decoded(ws, unwrapped_ret)
-        {
+        } else if ef.returns_value {
             let _ = writeln!(js, "      const $res = {call};");
             let ret_conv = wasm_to_js(ws, &ef.sig.ret, "$res", false);
             let _ = writeln!(js, "      try {{");
@@ -982,7 +1072,11 @@ pub fn emit_js_and_dts(
             let _ = writeln!(js, "      }}");
         } else {
             let _ = writeln!(js, "      const $res = {call};");
-            let ret_conv = wasm_to_js(ws, &ef.sig.ret, "$res", false);
+            let ret_conv = if fully_decoded(ws, unwrapped_ret) {
+                wasm_to_js(ws, &ef.sig.ret, "$res", false)
+            } else {
+                "$res".into()
+            };
             let _ = writeln!(js, "      return {ret_conv};");
         }
         let _ = writeln!(js, "    }},");
@@ -1043,6 +1137,8 @@ pub fn emit_js_and_dts(
         let _ = writeln!(dts);
     }
 
+    declare_libraries(&mut dts, ws, &module.imported);
+
     let _ = writeln!(
         dts,
         r#"export interface InstantiateOptions {{
@@ -1050,12 +1146,21 @@ pub fn emit_js_and_dts(
   args?: string[];
   onStdout?: (text: string) => void;
   onStderr?: (text: string) => void;
-  onExit?: (code: number) => void;
+  onExit?: (code: number) => void;{libraries}
 }}
 
 export interface RiftWasmExports {{
   readonly memory: WebAssembly.Memory;
-  readonly raw: WebAssembly.Exports;"#
+  readonly raw: WebAssembly.Exports;
+  /** Passes a handle without keeping it, so that the function can change its value in place. */
+  $give(handle: number): {{ $given: number }};
+  /** Gives up a handle. */
+  $release(handle: number): void;"#,
+        libraries = if module.imported.is_empty() {
+            ""
+        } else {
+            "\n  /** The functions that take the place of the C libraries. */\n  libraries?: Libraries;"
+        }
     );
     if has_start {
         let _ = writeln!(dts, "  _start(): void;");
@@ -1065,7 +1170,12 @@ export interface RiftWasmExports {{
             .sig
             .params
             .iter()
-            .map(|(n, ty)| format!("{}: {}", js_ident(n), ts_type(ws, ty)))
+            .zip(js_params(ef.sig.params.iter().map(|(n, _)| &**n)))
+            .zip(&ef.values)
+            .map(|(((_, ty), name), &value)| match ts_type(ws, ty).as_str() {
+                "number" if value => format!("{name}: number | {{ $given: number }}"),
+                ty => format!("{name}: {ty}"),
+            })
             .collect();
         let ret = ts_type(ws, &ef.sig.ret);
         let _ = writeln!(
@@ -1083,4 +1193,98 @@ export interface RiftWasmExports {{
     );
 
     (js, dts)
+}
+
+/// The imports of the C functions. Each calls the function of `options.libraries` with JavaScript
+/// values, and gives its result back as a value of the module.
+fn write_libraries(js: &mut String, ws: &Workspace, imported: &[CImport<'_>]) {
+    if imported.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        js,
+        r#"  const $missing = [];
+  function $library(lib, name) {{
+    const functions = options.libraries?.[lib];
+    if (typeof functions?.[name] !== "function") $missing.push(`${{name}} of ${{lib}}`);
+    return functions;
+  }}
+  // The bytes of the module, which are only valid until the function returns.
+  function $viewBytes(ptr) {{
+    const view = dv();
+    return new Uint8Array(memory.buffer, view.getInt32(ptr + 20, true), view.getInt32(ptr + 8, true));
+  }}"#
+    );
+    let libs: BTreeSet<&str> = imported.iter().map(|i| i.lib).collect();
+    for lib in libs {
+        let _ = writeln!(js, "  if (!imports[{lib:?}]) {{");
+        let _ = writeln!(js, "    imports[{lib:?}] = {{");
+        for import in imported.iter().filter(|i| i.lib == lib) {
+            let args: Vec<String> = (0..import.params.len()).map(|i| format!("a{i}")).collect();
+            let given: Vec<String> = import
+                .sig
+                .params
+                .iter()
+                .zip(&args)
+                .map(|((_, ty), arg)| match ty {
+                    Ty::Bytes => format!("$viewBytes({arg})"),
+                    _ => wasm_to_js(ws, ty, arg, false),
+                })
+                .collect();
+            let name = import.name;
+            let call = format!("$lib[{name:?}]({})", given.join(", "));
+            let body = match import.ret {
+                CRet::Unit => format!("{call};"),
+                CRet::OptionText => {
+                    format!(
+                        "const r = {call}; return r === null || r === undefined ? 0 : writeText(r);"
+                    )
+                }
+                _ => {
+                    let result = js_to_wasm(ws, &import.sig.ret, "r", false);
+                    format!("const r = {call}; return {result};")
+                }
+            };
+            let _ = writeln!(
+                js,
+                "      {name:?}: (($lib) => ({}) => {{ {body} }})($library({lib:?}, {name:?})),",
+                args.join(", ")
+            );
+        }
+        let _ = writeln!(js, "    }};");
+        let _ = writeln!(js, "  }}");
+    }
+    let _ = writeln!(
+        js,
+        "  if ($missing.length > 0) throw new Error(`The module needs these functions in options.libraries: ${{$missing.join(\", \")}}.`);"
+    );
+}
+
+fn declare_libraries(dts: &mut String, ws: &Workspace, imported: &[CImport<'_>]) {
+    if imported.is_empty() {
+        return;
+    }
+    let _ = writeln!(dts, "export interface Libraries {{");
+    let libs: BTreeSet<&str> = imported.iter().map(|i| i.lib).collect();
+    for lib in libs {
+        let _ = writeln!(dts, "  {lib:?}: {{");
+        for import in imported.iter().filter(|i| i.lib == lib) {
+            let params: Vec<String> = import
+                .sig
+                .params
+                .iter()
+                .zip(js_params(import.sig.params.iter().map(|(n, _)| &**n)))
+                .map(|((_, ty), name)| format!("{name}: {}", ts_type(ws, ty)))
+                .collect();
+            let ret = match import.ret {
+                CRet::I64 | CRet::U64 => "bigint | number".into(),
+                CRet::Unit => "void".into(),
+                CRet::OptionText => "string | null | undefined".into(),
+                _ => ts_type(ws, &import.sig.ret),
+            };
+            let _ = writeln!(dts, "    {:?}({}): {ret};", import.name, params.join(", "));
+        }
+        let _ = writeln!(dts, "  }};");
+    }
+    let _ = writeln!(dts, "}}\n");
 }

@@ -1680,3 +1680,47 @@ fn loops_over_records_keep_every_live_number_through_their_runtime_calls_at_ever
     assert_eq!(text(&ws, "generic", &[3]), "[1 2 3 ][10 20 30 ][aa bb cc]");
     outside("generic", &[4]);
 }
+
+/// `wide` takes 12 general arguments, so four of them, two lists and two numbers, come in
+/// memory at the caller's `sp`. Its loop reads lists passed both ways and updates a list
+/// it owns, with every number live, and calls a function of 12 arguments again after it,
+/// so the words that it passes are frame slots next to those of its own values.
+const PASSED_IN_MEMORY: &str = "function last(a: I64, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, xs: List<I64>, i: I64, ps: List<P>, j: I64) -> I64 {
+  return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + xs[i] + ps[j].n
+}
+
+function wide(xs: List<I64>, a: I64, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, ys: List<I64>, h: I64, qs: List<P>, n: I64) -> Text {
+  var own = qs
+  var t = 0
+  var u = 1
+  var i = 0
+  while i < n {
+    const add = xs[i] * a + ys[i] * b + qs[i].n * c
+    own = list_update<P>(own, i, fn(r: P) -> P {
+      return P { ..r, n: r.n + add }
+    })
+    t = t + add * d + e
+    u = u + t * f + g + h
+    i = i + 1
+  }
+  const z = last(a, b, c, d, e, f, g, h, ys, 0, own, 1)
+  return text_of_int(t) + \" \" + text_of_int(u) + \" \" + text_of_int(z + a + b + c + d + e + f + g + h) + ps(own) + ps(qs)
+}
+
+function start(n: I64) -> Text {
+  return wide([1, 2, 3], 1, 2, 3, 4, 5, 6, 7, [10, 20, 30], 8, [p(1), p(2), p(3)], n)
+}
+";
+
+#[test]
+fn a_loop_over_lists_passed_in_memory_agrees_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{PASSED_IN_MEMORY}"));
+    // Each pass adds 24 more: 1 + 20 + 3, 2 + 40 + 6, 3 + 60 + 9.
+    let shown = text(&ws, "start", &[3]);
+    assert_eq!(
+        shown, "591 5986 300[25:1 50:2 75:3 ][1:1 2:2 3:3 ]",
+        "{shown}"
+    );
+    assert!(text(&ws, "start", &[0]).ends_with("[1:1 2:2 3:3 ][1:1 2:2 3:3 ]"));
+    assert!(stops(&ws, "start", &[4]).contains("is outside the list"));
+}

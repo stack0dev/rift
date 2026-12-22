@@ -1,0 +1,91 @@
+module sheet_page
+
+import app
+import page
+import sample
+import sheet_app
+import sheet_file
+import sheet_view
+import sheets
+
+// The app in a web page. `build_web.sh` builds this module, and `web/page.mjs` of rift-ui-native
+// calls its functions.
+
+/// `saved` is the text that `text` gave before. A narrow page starts without the side bar.
+function start(font: Bytes, saved: Option<Text>, wide: Bool, dark: Bool, scale: F64) -> Result<page.Page<sheet_app.State>, Text>
+effects { ffi }
+{
+  const first = match saved {
+    Some(text) => sheet_file.state_from(text)?
+    None => sample.start()
+  }
+  return page.start(font, sheet_app.State { ..first, sidebar: wide && first.sidebar }, sheet_view.page_view, dark, scale)
+}
+
+function elements(p: page.Page<sheet_app.State>) -> Text {
+  return page.elements(p)
+}
+
+function reply(p: page.Page<sheet_app.State>) -> Text {
+  return p.reply
+}
+
+function event(p: page.Page<sheet_app.State>, e: app.UiEvent) -> page.Page<sheet_app.State> {
+  return page.event(p, e, sheet_app.update, sheet_view.page_view)
+}
+
+function resized(p: page.Page<sheet_app.State>, id: Text, w: I64, h: I64) -> page.Page<sheet_app.State> {
+  return page.resized(p, id, w, h, sheet_app.update, sheet_view.page_view)
+}
+
+function scroll(p: page.Page<sheet_app.State>, id: Text, dx: I64, dy: I64) -> page.Page<sheet_app.State> {
+  return page.scroll(p, id, dx, dy, sheet_app.update, sheet_view.page_view)
+}
+
+function pointer(p: page.Page<sheet_app.State>, id: Text, phase: page.Phase, at: app.Spot) -> page.Page<sheet_app.State> {
+  return page.pointer(p, id, phase, at, sheet_app.update, sheet_view.page_view)
+}
+
+function look(p: page.Page<sheet_app.State>, dark: Bool, scale: F64) -> page.Page<sheet_app.State> {
+  return page.look(p, dark, scale)
+}
+
+function draw(p: page.Page<sheet_app.State>, id: Text) -> Result<page.Page<sheet_app.State>, Text>
+effects { ffi }
+{
+  return page.draw(p, id)
+}
+
+function restart(p: page.Page<sheet_app.State>) -> Result<page.Page<sheet_app.State>, Text>
+effects { ffi }
+{
+  return page.restart(p)
+}
+
+function typing_place(p: page.Page<sheet_app.State>, id: Text) -> List<I64> {
+  return page.typing_place(p, id)
+}
+
+/// The action of each shortcut, such as `bold` for `Command+b`.
+function shortcuts() -> Map<Text, Text>
+example map_get(shortcuts(), "Command+b") == Some("bold")
+example !map_has(shortcuts(), "Command+z")
+{
+  var out: Map<Text, Text> = map_empty()
+  for menu in sheets.menus(sample.start()) {
+    for item in menu.items {
+      // The app gets the keys of the usual menu items itself.
+      if item.shortcut != "" && !text_starts_with(item.id, "key:") { out = map_set(out, item.shortcut, item.id) }
+    }
+  }
+  return out
+}
+
+/// Changes with each change that `text` keeps.
+function revision(p: page.Page<sheet_app.State>) -> I64 {
+  return p.state.revision
+}
+
+function text(p: page.Page<sheet_app.State>) -> Text {
+  return sheet_file.text_of(p.state)
+}

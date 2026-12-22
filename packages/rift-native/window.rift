@@ -1,0 +1,506 @@
+module window
+
+import paint
+
+extern "C" "librift_native" function rn_open(title: Text, width: F64, height: F64, flags: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_close() -> Unit
+effects { ffi }
+
+extern "C" "librift_native" function rn_frame(animate: Bool, timeout_ms: F64) -> Option<Text>
+effects { ffi }
+
+extern "C" "librift_native" function rn_submit(quads: Bytes, length: I64, r: F64, g: F64, b: F64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_atlas_reset(size: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_atlas_write(alpha: Bytes, length: I64, x: I64, y: I64, w: I64, h: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_render(quads: Bytes, length: I64, width: F64, height: F64, scale: F64, r: F64, g: F64, b: F64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_pixels() -> U64
+effects { ffi }
+
+extern "C" "librift_native" function rn_pixels_length() -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_write_png(path: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_text_input(text: Text, start: I64, end: I64, x: F64, y: F64, width: F64, height: F64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_text_input_end() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_clipboard_read() -> Option<Text>
+effects { ffi }
+
+extern "C" "librift_native" function rn_clipboard_write(text: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_set_menus(menus: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_cursor(shape: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_drag_window() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_save(path: Text, text: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_stats() -> Option<Text>
+effects { ffi }
+
+extern "C" "librift_native" function rn_error() -> Text
+effects { ffi }
+
+/// The modifier keys that were down during an event.
+type Modifiers = record {
+  shift: Bool
+  control: Bool
+  option: Bool
+  command: Bool
+}
+
+type Pointer = record {
+  x: F64
+  y: F64
+  /// 0 is the left button, 1 the right, and 2 the middle.
+  button: I64
+  /// 2 for the second click of a double click.
+  clicks: I64
+  modifiers: Modifiers
+}
+
+type Key = record {
+  /// The number of the key on the keyboard, which the layout does not change.
+  code: I64
+  /// What the key types. With Control or Command, the character on the key.
+  text: Text
+  modifiers: Modifiers
+  repeat: Bool
+}
+
+type Event = union {
+  /// The size or the scale changed, or a frame was lost while the window was hidden.
+  Resize
+  Focus(Bool)
+  /// Whether the system uses its dark appearance.
+  Dark(Bool)
+  Move(F64, F64)
+  Leave
+  Down(Pointer)
+  Up(Pointer)
+  /// The position of the pointer, then the distance.
+  Scroll(F64, F64, F64, F64)
+  KeyDown(Key)
+  KeyUp(Key)
+  /// The modifier keys that are down, after the user pressed or released one of them.
+  ModifierKeys(Modifiers)
+  /// Typed text while `text_input` is on, and the part of the field that it replaces. Without
+  /// that part it replaces the selection.
+  Typed(Text, Option<Span>)
+  /// Text that an input method composes, the selection in it, and the part that it replaces.
+  Compose(Text, Span, Option<Span>)
+  /// The id of a menu item that the user picked.
+  Menu(Text)
+}
+
+/// A part of a text, in code points.
+type Span = record {
+  from: I64
+  to: I64
+}
+
+type Cursor = union {
+  Arrow
+  /// For text that can be selected.
+  Beam
+  Hand
+  ResizeColumn
+  ResizeRow
+}
+
+type MenuItem = record {
+  /// Empty for a line between items.
+  id: Text
+  title: Text
+  /// Such as `Command+Shift+z`, or empty.
+  shortcut: Text
+  enabled: Bool
+  checked: Bool
+}
+
+type Menu = record {
+  title: Text
+  items: List<MenuItem>
+}
+
+type Reason = union {
+  Frame
+  Timeout
+  Closed
+}
+
+/// What the app needs to draw its next frame.
+type Tick = record {
+  reason: Reason
+  /// The time in seconds at which the display shows the frame.
+  time: F64
+  width: F64
+  height: F64
+  scale: F64
+  events: List<Event>
+}
+
+function failed<T>() -> Result<T, Text>
+effects { ffi }
+{
+  return Err(rn_error())
+}
+
+function done(ok: Bool) -> Result<Unit, Text>
+effects { ffi }
+{
+  if ok { return Ok(()) }
+  return failed<Unit>()
+}
+
+/// Opens the window of the app. With `full_size_content` the app also draws the title bar.
+function open(title: Text, width: F64, height: F64, full_size_content: Bool) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_open(title, width, height, if full_size_content { 1 } else { 0 }))
+}
+
+function close() -> Unit
+effects { ffi }
+{
+  rn_close()
+}
+
+/// Waits until the next frame is due. Without `animate`, a frame is due after an event.
+/// A `timeout_ms` of 0 waits without a limit.
+function next(animate: Bool, timeout_ms: F64) -> Result<Tick, Text>
+effects { ffi }
+{
+  match rn_frame(animate, timeout_ms) {
+    Some(raw) => return tick_of_text(raw)
+    None => return failed<Tick>()
+  }
+}
+
+/// Shows a frame that `paint.draw` made.
+function submit(frame: List<F64>, clear: paint.Color) -> Result<Unit, Text>
+effects { ffi }
+{
+  const bytes = bytes_pack_f32_le(frame)
+  return done(rn_submit(bytes, bytes_length(bytes), clear.r, clear.g, clear.b))
+}
+
+/// Starts an empty glyph atlas of `size` x `size` pixels.
+function atlas_reset(size: I64) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_atlas_reset(size))
+}
+
+/// Copies the coverage of a glyph to the atlas, one byte for each pixel.
+function atlas_write(alpha: Bytes, x: I64, y: I64, w: I64, h: I64) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_atlas_write(alpha, bytes_length(alpha), x, y, w, h))
+}
+
+/// Draws a frame with no window. `pixels` and `write_png` then read it.
+function render(frame: List<F64>, width: F64, height: F64, scale: F64, clear: paint.Color) -> Result<Unit, Text>
+effects { ffi }
+{
+  const bytes = bytes_pack_f32_le(frame)
+  return done(rn_render(bytes, bytes_length(bytes), width, height, scale, clear.r, clear.g, clear.b))
+}
+
+/// The pixels of the last `render`, in rows from the top: red, green, blue, alpha.
+function pixels() -> Bytes
+effects { ffi }
+{
+  return c_read_bytes(rn_pixels(), rn_pixels_length())
+}
+
+function write_png(path: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_write_png(path))
+}
+
+/// Sends typed text to an input method first. `text` is the text of the field, `start` and `end`
+/// are its selection in code points, and `x` to `height` is the caret. Call it after each change.
+function text_input(text: Text, start: I64, end: I64, x: F64, y: F64, width: F64, height: F64) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_text_input(text, start, end, x, y, width, height))
+}
+
+function text_input_end() -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_text_input_end())
+}
+
+function clipboard() -> Option<Text>
+effects { ffi }
+{
+  return rn_clipboard_read()
+}
+
+function set_clipboard(text: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_clipboard_write(text))
+}
+
+function set_cursor(cursor: Cursor) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_cursor(match cursor {
+    Cursor.Arrow => 0
+    Cursor.Beam => 1
+    Cursor.Hand => 2
+    Cursor.ResizeColumn => 3
+    Cursor.ResizeRow => 4
+  }))
+}
+
+function item(id: Text, title: Text, shortcut: Text) -> MenuItem {
+  return MenuItem { id: id, title: title, shortcut: shortcut, enabled: true, checked: false }
+}
+
+/// Moves the window with the pointer, or zooms it for a double click. Call it for a press on an
+/// empty part of the title bar.
+function drag() -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_drag_window())
+}
+
+/// Writes a file at an absolute path. The old file stays until the new one is complete.
+function save(path: Text, text: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_save(path, text))
+}
+
+/// The height of the title bar that the app draws with `full_size_content`.
+function title_bar() -> F64 {
+  return 48.0
+}
+
+/// A line between items.
+function separator() -> MenuItem {
+  return MenuItem { id: "", title: "", shortcut: "", enabled: false, checked: false }
+}
+
+/// Sets the menus between the menu of the app and the Window menu.
+function set_menus(menus: List<Menu>) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_set_menus(json_text(menus_json(menus))))
+}
+
+function menus_json(menus: List<Menu>) -> Json {
+  var all: List<Json> = []
+  for menu in menus {
+    var items: List<Json> = []
+    for entry in menu.items {
+      var fields = map_empty<Text, Json>()
+      if entry.id != "" {
+        fields = map_set(fields, "id", Json.Text(entry.id))
+        fields = map_set(fields, "title", Json.Text(entry.title))
+        fields = map_set(fields, "shortcut", Json.Text(entry.shortcut))
+        fields = map_set(fields, "enabled", Json.Bool(entry.enabled))
+        fields = map_set(fields, "checked", Json.Bool(entry.checked))
+      }
+      items = list_push(items, Json.Object(fields))
+    }
+    var described = map_empty<Text, Json>()
+    described = map_set(described, "title", Json.Text(menu.title))
+    described = map_set(described, "items", Json.Array(items))
+    all = list_push(all, Json.Object(described))
+  }
+  return Json.Array(all)
+}
+
+/// The times of the frames since `open`. shim/rift_native.h lists the fields.
+function stats() -> Result<Json, Text>
+effects { ffi }
+{
+  match rn_stats() {
+    Some(raw) => return json_parse(raw)
+    None => return failed<Json>()
+  }
+}
+
+// --- Reading the JSON of the shim ---
+
+function field(raw: Json, name: Text) -> Result<Json, Text> {
+  match raw {
+    Json.Object(m) => {
+      match map_get<Text, Json>(m, name) {
+        Some(v) => return Ok(v)
+        None => return Err("the shim did not send " + name)
+      }
+    }
+    _ => return Err("the shim did not send an object")
+  }
+}
+
+function number(raw: Json) -> Result<F64, Text> {
+  match raw {
+    Json.Int(n) => return Ok(f64_of_int(n))
+    Json.Float(x) => return Ok(x)
+    _ => return Err("the shim did not send a number")
+  }
+}
+
+function integer(raw: Json) -> Result<I64, Text> {
+  match raw {
+    Json.Int(n) => return Ok(n)
+    _ => return Err("the shim did not send an integer")
+  }
+}
+
+function boolean(raw: Json) -> Result<Bool, Text> {
+  match raw {
+    Json.Bool(b) => return Ok(b)
+    _ => return Err("the shim did not send a boolean")
+  }
+}
+
+function modifiers(raw: Json) -> Result<Modifiers, Text> {
+  const bits = integer(raw)?
+  return Ok(Modifiers {
+    shift: (bits & 1) != 0,
+    control: (bits & 2) != 0,
+    option: (bits & 4) != 0,
+    command: (bits & 8) != 0,
+  })
+}
+
+function pointer(p: List<Json>) -> Result<Pointer, Text> {
+  if list_length<Json>(p) != 6 { return Err("the shim sent a wrong pointer event") }
+  return Ok(Pointer {
+    x: number(p[1])?,
+    y: number(p[2])?,
+    button: integer(p[3])?,
+    clicks: integer(p[4])?,
+    modifiers: modifiers(p[5])?,
+  })
+}
+
+function key(p: List<Json>) -> Result<Key, Text> {
+  if list_length<Json>(p) != 5 { return Err("the shim sent a wrong key event") }
+  match p[2] {
+    Json.Text(text) => return Ok(Key { code: integer(p[1])?, text: text, modifiers: modifiers(p[3])?, repeat: boolean(p[4])? })
+    _ => return Err("the shim sent a wrong key event")
+  }
+}
+
+function words(raw: Json) -> Result<Text, Text> {
+  match raw {
+    Json.Text(text) => return Ok(text)
+    _ => return Err("the shim did not send a text")
+  }
+}
+
+/// The part of the field that a text event replaces: none for -1.
+function replaced(from: Json, to: Json) -> Result<Option<Span>, Text> {
+  const span = Span { from: integer(from)?, to: integer(to)? }
+  return Ok(if span.from < 0 { None } else { Some(span) })
+}
+
+function event(raw: Json) -> Result<Event, Text> {
+  match raw {
+    Json.Array(p) => {
+      const n = list_length<Json>(p)
+      if n == 0 { return Err("the shim sent an empty event") }
+      match p[0] {
+        Json.Text("resize") => return Ok(Event.Resize)
+        Json.Text("leave") => return Ok(Event.Leave)
+        Json.Text("down") => return Ok(Event.Down(pointer(p)?))
+        Json.Text("up") => return Ok(Event.Up(pointer(p)?))
+        Json.Text("key_down") => return Ok(Event.KeyDown(key(p)?))
+        Json.Text("key_up") => return Ok(Event.KeyUp(key(p)?))
+        Json.Text("modifiers") => {
+          if n == 2 { return Ok(Event.ModifierKeys(modifiers(p[1])?)) }
+        }
+        Json.Text("menu") => {
+          if n == 2 { return Ok(Event.Menu(words(p[1])?)) }
+        }
+        Json.Text("text") => {
+          if n == 4 { return Ok(Event.Typed(words(p[1])?, replaced(p[2], p[3])?)) }
+        }
+        Json.Text("compose") => {
+          if n == 6 {
+            return Ok(Event.Compose(words(p[1])?, Span { from: integer(p[2])?, to: integer(p[3])? }, replaced(p[4], p[5])?))
+          }
+        }
+        Json.Text("dark") => {
+          if n == 2 { return Ok(Event.Dark(boolean(p[1])?)) }
+        }
+        Json.Text("focus") => {
+          if n == 2 { return Ok(Event.Focus(boolean(p[1])?)) }
+        }
+        Json.Text("move") => {
+          if n == 3 { return Ok(Event.Move(number(p[1])?, number(p[2])?)) }
+        }
+        Json.Text("scroll") => {
+          if n == 5 { return Ok(Event.Scroll(number(p[1])?, number(p[2])?, number(p[3])?, number(p[4])?)) }
+        }
+        _ => {}
+      }
+      return Err("the shim sent an unknown event: " + json_text(raw))
+    }
+    _ => return Err("the shim sent an event that is not a list")
+  }
+}
+
+function reason_of(raw: Json) -> Result<Reason, Text> {
+  match raw {
+    Json.Text("frame") => return Ok(Reason.Frame)
+    Json.Text("timeout") => return Ok(Reason.Timeout)
+    Json.Text("closed") => return Ok(Reason.Closed)
+    _ => return Err("the shim sent an unknown reason")
+  }
+}
+
+function tick_of_text(raw: Text) -> Result<Tick, Text>
+example tick_of_text("{\"reason\":\"frame\",\"time\":1.5,\"width\":8,\"height\":6,\"scale\":2,\"events\":[[\"move\",3,4.5],[\"leave\"]]}") == Ok(Tick { reason: Reason.Frame, time: 1.5, width: 8.0, height: 6.0, scale: 2.0, events: [Event.Move(3.0, 4.5), Event.Leave] })
+{
+  const all = json_parse(raw)?
+  const reason = reason_of(field(all, "reason")?)?
+  var events: List<Event> = []
+  match field(all, "events")? {
+    Json.Array(items) => {
+      for item in items {
+        events = list_push<Event>(events, event(item)?)
+      }
+    }
+    _ => return Err("the shim did not send a list of events")
+  }
+  return Ok(Tick {
+    reason: reason,
+    time: number(field(all, "time")?)?,
+    width: number(field(all, "width")?)?,
+    height: number(field(all, "height")?)?,
+    scale: number(field(all, "scale")?)?,
+    events: events,
+  })
+}

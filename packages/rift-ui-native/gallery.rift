@@ -1,0 +1,201 @@
+module gallery
+
+import app
+import desktop
+import gpu
+import headless
+import layout
+import node
+import style
+import widgets
+import window
+
+/// The state of a page that shows every component.
+type State = record {
+  tab: Text
+  email: Text
+  updates: Bool
+  marketing: Bool
+  sort: Text
+  ascending: Bool
+  dialog: Bool
+  saved: Bool
+}
+
+function init_state() -> State {
+  return State {
+    tab: "overview",
+    email: "",
+    updates: true,
+    marketing: false,
+    sort: "customer",
+    ascending: true,
+    dialog: false,
+    saved: false,
+  }
+}
+
+function update(state: State, event: app.UiEvent) -> app.Step<State> {
+  match event {
+    app.UiEvent.Click(id) => {
+      if text_starts_with(id, "tab:") { return app.pure_step(State { ..state, tab: text_slice(id, 4, text_length(id)) }) }
+      if text_starts_with(id, "sort:") {
+        const column = text_slice(id, 5, text_length(id))
+        return app.pure_step(State { ..state, sort: column, ascending: column != state.sort || !state.ascending })
+      }
+      if id == "save" { return app.pure_step(State { ..state, saved: true }) }
+      if id == "saved:close" { return app.pure_step(State { ..state, saved: false }) }
+      if id == "delete" { return app.pure_step(State { ..state, dialog: true }) }
+      if id == "dialog:close" || id == "dialog:delete" { return app.pure_step(State { ..state, dialog: false }) }
+    }
+    app.UiEvent.Input("email", value) => return app.pure_step(State { ..state, email: value })
+    app.UiEvent.Toggle("updates", on) => return app.pure_step(State { ..state, updates: on })
+    app.UiEvent.Toggle("marketing", on) => return app.pure_step(State { ..state, marketing: on })
+    _ => {}
+  }
+  return app.pure_step(state)
+}
+
+function option_row(key: Text, on: Bool, title: Text, detail: Text) -> node.Node {
+  return node.row(key + "-row", style.Space.Md, style.Align.Center, style.Justify.Start, [
+    node.checkbox(key + "-box", key, on, title),
+    node.stack(key + "-text", style.Space.None, style.Space.None, [
+      node.strong(key + "-title", title),
+      node.label(key + "-detail", style.Tone.Muted, detail),
+    ]),
+  ])
+}
+
+function orders(state: State) -> node.Node {
+  const column = if state.sort == "status" { 1 } else if state.sort == "amount" { 2 } else { 0 }
+  var rows = list_sort_by([
+    ["Olivia Martin", "Paid", "€1,999.00"],
+    ["Jackson Lee", "Pending", "€39.00"],
+    ["Isabella Nguyen", "Paid", "€299.00"],
+    ["William Kim", "Refunded", "€99.00"],
+  ], fn(a: List<Text>, b: List<Text>) -> Bool { return a[column] < b[column] })
+  if !state.ascending { rows = list_reverse(rows) }
+  return widgets.data_table("orders", [
+    widgets.TableColumn { id: "customer", title: "Customer" },
+    widgets.TableColumn { id: "status", title: "Status" },
+    widgets.TableColumn { id: "amount", title: "Amount" },
+  ], rows, state.sort, state.ascending, "sort")
+}
+
+function settings(state: State) -> node.Node {
+  return node.card("settings", style.Space.Xl, [
+    node.stack("settings-head", style.Space.Xs, style.Space.None, [
+      node.heading("settings-title", 3, "Notifications"),
+      node.paragraph("settings-text", style.Tone.Muted, "Choose what we send you."),
+    ]),
+    node.stack("email-field", style.Space.Sm, style.Space.None, [
+      node.strong("email-label", "Email"),
+      node.text_input("email-input", "email", state.email, "name@example.com", "Email"),
+    ]),
+    option_row("updates", state.updates, "Order updates", "When an order ships or is late."),
+    option_row("marketing", state.marketing, "Product news", "Once a month."),
+    node.row("settings-actions", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+      node.button("save-button", "save", style.Tone.Primary, "Save changes", false),
+      node.button("cancel-button", "cancel", style.Tone.Neutral, "Cancel", false),
+    ]),
+  ])
+}
+
+function controls() -> node.Node {
+  return node.card("controls", style.Space.Xl, [
+    node.heading("controls-title", 3, "Controls"),
+    node.wrap_row("buttons", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+      node.button("b1", "b1", style.Tone.Primary, "Primary", false),
+      node.button("b2", "b2", style.Tone.Neutral, "Outline", false),
+      node.button("b3", "b3", style.Tone.Muted, "Secondary", false),
+      node.ghost_button("b4", "b4", style.Tone.Neutral, "Ghost"),
+      node.button("b5", "delete", style.Tone.Danger, "Delete", false),
+      node.button("b6", "b6", style.Tone.Primary, "Disabled", true),
+    ]),
+    node.wrap_row("badges", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+      node.badge("g1", style.Tone.Primary, "New"),
+      node.badge("g2", style.Tone.Muted, "Draft"),
+      node.badge("g3", style.Tone.Neutral, "v1.4.0"),
+      node.badge("g4", style.Tone.Success, "Paid"),
+      node.badge("g5", style.Tone.Warning, "Pending"),
+      node.badge("g6", style.Tone.Danger, "Failed"),
+    ]),
+    node.stack("quota", style.Space.Sm, style.Space.None, [
+      node.row("quota-head", style.Space.Sm, style.Align.Center, style.Justify.Between, [
+        node.strong("quota-title", "Storage"),
+        node.label("quota-value", style.Tone.Muted, "68 of 100 GB"),
+      ]),
+      node.progress("quota-bar", 68, 100, style.Tone.Primary, "Storage used"),
+    ]),
+  ])
+}
+
+function view(state: State) -> node.Node {
+  var parts: List<node.Node> = [
+    node.row("head", style.Space.Md, style.Align.Center, style.Justify.Between, [
+      node.stack("head-text", style.Space.Xs, style.Space.None, [
+        node.heading("title", 2, "Dashboard"),
+        node.label("subtitle", style.Tone.Muted, "Sales in December"),
+      ]),
+      node.tab_bar("tabs", "Pages", [
+        node.tab("tab-overview", "tab:overview", "Overview", state.tab == "overview"),
+        node.tab("tab-orders", "tab:orders", "Orders", state.tab == "orders"),
+        node.tab("tab-settings", "tab:settings", "Settings", state.tab == "settings"),
+      ]),
+    ]),
+  ]
+  if state.saved { parts = list_push(parts, node.toast("saved", style.Tone.Success, "Your changes are saved.", "saved:close")) }
+  if state.tab == "overview" {
+    parts = list_push(parts, widgets.kpi_strip("numbers", [
+      widgets.KpiMetric { id: "revenue", title: "Total revenue", value: "€45,231", delta: "+20.1%", tone: style.Tone.Success },
+      widgets.KpiMetric { id: "orders", title: "Orders", value: "2,350", delta: "+8.4%", tone: style.Tone.Success },
+      widgets.KpiMetric { id: "refunds", title: "Refunds", value: "42", delta: "+3.2%", tone: style.Tone.Danger },
+    ]))
+  }
+  if state.tab != "settings" { parts = list_push(parts, orders(state)) }
+  if state.tab != "orders" {
+    parts = list_push(parts, node.grid("lower", 2, style.Space.Lg, style.Space.None, [settings(state), controls()]))
+  }
+  return node.safe_area("page", style.Space.None, [
+    node.scroll_view("content", style.Space.Lg, style.Space.Xl, parts),
+    node.modal("confirm", "Delete this order?", "dialog:close", state.dialog, [
+      node.stack("confirm-text", style.Space.Sm, style.Space.None, [
+        node.heading("confirm-title", 3, "Delete this order?"),
+        node.paragraph("confirm-detail", style.Tone.Muted, "You cannot get the order back."),
+      ]),
+      node.row("confirm-actions", style.Space.Sm, style.Align.Center, style.Justify.End, [
+        node.button("confirm-no", "dialog:close", style.Tone.Neutral, "Cancel", false),
+        node.button("confirm-yes", "dialog:delete", style.Tone.Danger, "Delete", false),
+      ]),
+    ]),
+  ])
+}
+
+/// Opens the page in a window. The argument `dark` gives the dark theme.
+function main() -> Result<Unit, Text>
+effects { env, ffi, fs }
+{
+  return desktop.run_window("Components", init_state(), update, view, 960, 860, list_contains(program_args(), "dark"))
+}
+
+/// Writes the page to PNG files in the folder of the argument, with no window.
+function images() -> Result<Unit, Text>
+effects { env, ffi, fs }
+{
+  const args = program_args()
+  if list_length(args) != 1 { return Err("expected the folder of the images") }
+  const font = desktop.system_font()?
+  var atlas = gpu.new_atlas()?
+  for dark in [false, true] {
+    for dialog in [false, true] {
+      const state = State { ..init_state(), dialog: dialog, saved: dialog }
+      var session = headless.start(state, view, layout.card_viewport(960, 860), dark, Some(font))
+      session = headless.HeadlessSession<State> { ..session, focus_action: if dialog { "dialog:delete" } else { "email" }, hover_action: "b2" }
+      const list = headless.current_display_list(session, false)
+      window.render(gpu.frame_of(font, inout atlas, list, 2.0)?, 960.0, 860.0, 2.0, gpu.background(list))?
+      const theme = if dark { "dark" } else { "light" }
+      window.write_png(args[0] + "/" + theme + (if dialog { "-dialog" } else { "" }) + ".png")?
+    }
+  }
+  return Ok(())
+}

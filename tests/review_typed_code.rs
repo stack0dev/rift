@@ -186,15 +186,14 @@ fn eight_integer_and_eight_float_parameters_agree() {
 #[test]
 fn nine_integer_or_nine_float_parameters_agree() {
     let ws = workspace(&[("t.rift", &program(PARAMETERS))]);
-    // Nine arguments of a kind do not fit in the registers, so these run in the typed
-    // interpreter.
+    // The ninth argument of a kind goes in memory.
     for k in [0, 5, i64::MAX / 40] {
         let (_, stats) = agree_entry_counted(M, &ws, "probe_nine_ints", &[Value::Int(k)], None);
-        assert_eq!(stats.machine_entries, 0);
+        assert_eq!(stats.machine_entries, 1);
     }
     for k in [0.0, 5.5, f64::NAN] {
         let (_, stats) = agree_entry_counted(M, &ws, "probe_nine_floats", &[Value::F64(k)], None);
-        assert_eq!(stats.machine_entries, 0);
+        assert_eq!(stats.machine_entries, 1);
     }
 }
 

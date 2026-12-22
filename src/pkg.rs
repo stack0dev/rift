@@ -374,13 +374,33 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
 
 /// Pure-Rust SHA-256 (FIPS 180-4) formatted as 64 lower-case hex digits.
 pub fn sha256_hex(data: &[u8]) -> String {
-    let digest = sha256(data);
+    hex_of_digest(&sha256(data))
+}
+
+/// `digest` as 64 lower-case hex digits.
+pub fn hex_of_digest(digest: &[u8; 32]) -> String {
     let mut hex = String::with_capacity(64);
     for b in digest {
         use std::fmt::Write as _;
         let _ = write!(hex, "{b:02x}");
     }
     hex
+}
+
+/// The digest that `hex_of_digest` wrote as `hex`, or `None` for any other text.
+pub fn digest_of_hex(hex: &str) -> Option<[u8; 32]> {
+    let nibble = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let digits: &[u8; 64] = hex.as_bytes().try_into().ok()?;
+    let mut digest = [0; 32];
+    for (byte, pair) in digest.iter_mut().zip(digits.as_chunks::<2>().0) {
+        let [high, low] = *pair;
+        *byte = nibble(high)? << 4 | nibble(low)?;
+    }
+    Some(digest)
 }
 
 /// Computes the canonical content hash of a package's sorted `.rift` files.
