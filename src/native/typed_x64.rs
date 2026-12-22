@@ -12,8 +12,10 @@
 //!   - `r14`: `calls_left: u64`
 //!   - `r15`: `stop_flag: u64` (`0` = running, `1` = stopped)
 //! - Internal Rift-to-Rift calling convention:
-//!   - Up to 8 integer/`Bool`/owned-slot-pointer parameters in `rdi, rsi, rdx, rcx, r8, r9, r10, r11`
-//!   - Up to 8 `F64` parameters in `xmm0..xmm7`
+//!   - The first 8 integer/`Bool`/owned-slot-pointer parameters in `rdi, rsi, rdx, rcx, r8, r9, r10, r11`
+//!   - The first 8 `F64` parameters in `xmm0..xmm7`
+//!   - The parameters beyond those registers in 8-byte words at the caller's `rsp`
+//!     before the `call`, which the callee reads from `[rbp + 16]` up (`args.rs`)
 //!   - Owned result slot pointer in `rax`
 //!   - Return value in `rax` (integer/`Bool`) or `xmm0` (`F64`), stop flag in `r15`
 //! - Stack alignment: `rsp` is 16-byte aligned before every `call` instruction.
@@ -23,10 +25,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use super::args::{self, Place};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
-    self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
-    STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
+    self, ARGS, CALLS_LEFT, ENTRIES, MEMORY_ARGS, MEMORY_END, OPERANDS, RESULT_ADDRESS, RESULT_D,
+    RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use super::x64::{
     Asm, Cond, Label, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP,
@@ -154,6 +157,7 @@ pub(super) fn tests_items<'f>(owner: &'f Func, first: usize, lines: &[&'f Func])
 /// Layout from `rsp` upward (total `size` is a multiple of 16, `rbp = rsp + size`,
 /// saved `rbp` at `[rbp]` and return address at `[rbp + 8]`):
 /// - `[rsp + 0 .. out_args_bytes)`: outgoing C stack args (for 7+ int-arg `entries!`, e.g. `array_slice`)
+///   and the arguments that calls and `spawn`s pass in memory (`args::most_words_passed`)
 /// - `[rsp + owned_base .. owned_base + owned_count * 16)`: owned 16-byte `Value` slots
 ///   (including the scratch `arg_area` immediately after user owned slots so one
 ///   `rt_drop_slots` drops everything on stop/panic)
@@ -169,6 +173,8 @@ const CALLER_XMMS: [Xmm; 14] = [
 struct Frame {
     /// Total bytes subtracted from `rsp` (`% 16 == 0`).
     size: u32,
+    /// The bytes above the return address of the arguments the function takes in memory.
+    incoming: u32,
     /// Offset of first owned 16-byte slot (also start of `rt_drop_slots` region).
     owned_base: u32,
     /// Number of owned slots (user owned slots + `arg_area_slots`).
@@ -266,16 +272,7 @@ fn in_place_container(op: &Op) -> Option<Val> {
 
 impl Frame {
     fn build(f: &Func) -> Option<Frame> {
-        // Check parameter register limits (8 int/bool/owned, 8 F64), matching arm64 `fits`.
-        let (mut ints, mut f64s) = (0usize, 0usize);
-        for &p in &f.params {
-            match f.kind(p) {
-                Kind::Unit => {}
-                Kind::F64 => f64s += 1,
-                Kind::Int(_) | Kind::Bool | Kind::Value => ints += 1,
-            }
-        }
-        if ints > 8 || f64s > 8 {
+        if !args::fits(f) {
             return None;
         }
         let n_vals = f.kinds.len();
@@ -288,7 +285,7 @@ impl Frame {
         }
         // Compute max scratch arg_area slots needed and detect Op::Borrow outputs.
         let mut max_arg_area: u32 = 2; // at least 2 for Wait / ListSet / ListPush boxing
-        let mut max_c_stack_args: u32 = 0;
+        let mut out_words: u32 = args::most_words_passed(f);
 
         for b in &f.blocks {
             for inst in &b.insts {
@@ -327,14 +324,11 @@ impl Frame {
                                     .count()
                                 + usize::from(e.ret == Kind::Value);
                             if n_int > 6 {
-                                max_c_stack_args = max_c_stack_args.max((n_int - 6) as u32);
+                                out_words = out_words.max((n_int - 6) as u32);
                             }
                         } else {
                             max_arg_area = max_arg_area.max(args.len() as u32);
                         }
-                    }
-                    Op::Call { args, .. } | Op::CallLambda { args, .. } => {
-                        let _ = args;
                     }
                     _ => {}
                 }
@@ -761,7 +755,7 @@ impl Frame {
             }
         }
 
-        let out_args_bytes = align16(max_c_stack_args * 8);
+        let out_args_bytes = args::memory_bytes(out_words);
         let owned_base = out_args_bytes;
         let cycle_owned_idx = owned_idx;
         let user_owned_plus_cycle = owned_idx + 1;
@@ -844,6 +838,7 @@ impl Frame {
 
         Some(Frame {
             size: total_bytes,
+            incoming: args::memory_bytes(args::words_taken(f)),
             owned_base,
             total_owned,
             arg_area_base,
@@ -861,9 +856,11 @@ impl Frame {
         })
     }
 
-    /// Bytes this function's frame uses on the stack (including saved `rbp` and return address).
+    /// Bytes this function's frame uses on the stack (including saved `rbp` and return
+    /// address), with the arguments it takes in memory. A function that calls it has those
+    /// in its own frame too; the entry stub and a value entry count them only here.
     fn stack_bytes(&self) -> u32 {
-        self.size + 16
+        self.size + 16 + self.incoming
     }
 
     fn loc(&self, v: Val) -> ValLoc {
@@ -1049,6 +1046,8 @@ pub(super) fn prepare<'f>(mut items: Vec<Item<'f>>, names: &[SymbolId]) -> Optio
     })
 }
 
+/// The bytes a value entry's frame takes, without the arguments it passes in memory,
+/// which its target's frame counts (`Frame::stack_bytes`).
 pub(super) fn value_entry_bytes(captures: u32) -> u32 {
     16 + align16(captures * VALUE_SIZE + 32)
 }
@@ -1330,6 +1329,22 @@ fn emit_stub(a: &mut Asm) {
 
     a.bind(switch_lbl);
     a.mov_rr(RSP, RDX);
+    // The arguments passed in memory: pairs of words from the last to the first, so the
+    // first is at `rsp` for the call.
+    let (copied, copy) = (a.label(), a.label());
+    a.mov_rm(RAX, CX, cx_off(MEMORY_END));
+    a.test_rr(RAX, RAX);
+    a.jcc(Cond::E, copied);
+    a.mov_rm(RDX, CX, cx_off(MEMORY_ARGS));
+    a.bind(copy);
+    a.sub_ri(RAX, 16);
+    a.mov_rm(RCX, RAX, 8);
+    a.push(RCX);
+    a.mov_rm(RCX, RAX, 0);
+    a.push(RCX);
+    a.cmp_rr(RAX, RDX);
+    a.jcc(Cond::Ne, copy);
+    a.bind(copied);
     a.mov_rm(STEPS, CX, cx_off(STEPS_LEFT));
     a.mov_rm(CALLS, CX, cx_off(CALLS_LEFT));
     a.xor32_rr(STOP, STOP);
@@ -1369,10 +1384,19 @@ fn emit_stub(a: &mut Asm) {
 /// Inputs: `rdi = arg_area`, `rsi = f_slot`, `rax = out_slot`.
 fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures: u32) {
     let declared = target.params.len() - captures as usize;
-    let room = align16(captures * VALUE_SIZE + 32);
-    let area_off = (captures * VALUE_SIZE) as i32;
+    // The arguments passed in memory are at `rsp`, and the captures above them.
+    let passed = args::memory_bytes(args::words_taken(target));
+    let room = passed + align16(captures * VALUE_SIZE + 32);
+    let captures_off = passed as i32;
+    let area_off = captures_off + (captures * VALUE_SIZE) as i32;
     let out_off = area_off + 8;
     let saved_res_off = area_off + 16;
+
+    // Puts the address of the first capture's slot in `r`.
+    let slots = |a: &mut Asm, r: Reg| match captures_off {
+        0 => a.mov_rr(r, RSP),
+        off => a.lea(r, RSP, off),
+    };
 
     let epilogue = a.label();
     let stopped = a.label();
@@ -1385,14 +1409,14 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
 
     // Zero capture slots to `Unit`.
     for i in 0..captures {
-        a.mov_mi(RSP, (i * VALUE_SIZE) as i32 + TAG_OFF, 0);
+        a.mov_mi(RSP, captures_off + (i * VALUE_SIZE) as i32 + TAG_OFF, 0);
     }
 
-    // `rt_captures(cx, f_slot, rsp, captures) -> u64`
+    // `rt_captures(cx, f_slot, captures_slots, captures) -> u64`
     if captures > 0 {
         // `rsi` still holds `f_slot`.
         a.mov_rr(RDI, CX);
-        a.mov_rr(RDX, RSP);
+        slots(a, RDX);
         a.mov_imm(RCX, captures as u64);
         a.mov_imm(RAX, typed_rt::captures_address());
         a.call_r(RAX);
@@ -1401,7 +1425,7 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
     } else {
         // Still must drop/take the function value slot (`rt_captures(..., 0)` takes and drops it!).
         a.mov_rr(RDI, CX);
-        a.mov_rr(RDX, RSP);
+        slots(a, RDX);
         a.xor32_rr(RCX, RCX);
         a.mov_imm(RAX, typed_rt::captures_address());
         a.call_r(RAX);
@@ -1414,42 +1438,42 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
     // Careful: `INT_ARGS` uses `rdi, rsi, rdx, rcx, r8, r9, r10, r11`, so `rax` is free as a
     // base pointer while populating `INT_ARGS` and `F64_ARGS`!
     a.mov_rm(RAX, RSP, area_off);
-    let mut xi = 0usize;
-    let mut fi = 0usize;
-    for (p_idx, &p) in target.params.iter().enumerate() {
-        let k = target.kind(p);
+    let kinds: Vec<Kind> = target.params.iter().map(|&p| target.kind(p)).collect();
+    let places = args::places(&kinds);
+    // The words in memory go through `rdi`, so they are written before it gets its own.
+    let in_memory = |i: &usize| matches!(places[*i], Place::Memory(_));
+    let (first, then): (Vec<usize>, Vec<usize>) = (0..kinds.len()).partition(in_memory);
+    for p_idx in first.into_iter().chain(then) {
         let (base, slot_off) = if p_idx < declared {
             (RAX, (p_idx as u32 * VALUE_SIZE) as i32)
         } else {
-            (RSP, ((p_idx - declared) as u32 * VALUE_SIZE) as i32)
+            (
+                RSP,
+                captures_off + ((p_idx - declared) as u32 * VALUE_SIZE) as i32,
+            )
         };
-        match k {
-            Kind::Unit => {
-                // Leave Unit in slot (already Unit).
-            }
-            Kind::Bool => {
-                let dst = INT_ARGS[xi];
-                xi += 1;
-                a.movzx8_rm(dst, base, slot_off + BOOL_OFF);
+        let dst = match places[p_idx] {
+            // `Unit` stays in its slot.
+            Place::Nowhere => continue,
+            Place::General(i) => INT_ARGS[i as usize],
+            Place::Float(i) => {
+                a.movsd_xm(F64_ARGS[i as usize], base, slot_off + PAYLOAD_OFF);
                 a.mov_mi(base, slot_off + TAG_OFF, 0);
+                continue;
             }
-            Kind::Int(_) => {
-                let dst = INT_ARGS[xi];
-                xi += 1;
-                a.mov_rm(dst, base, slot_off + PAYLOAD_OFF);
-                a.mov_mi(base, slot_off + TAG_OFF, 0);
-            }
-            Kind::F64 => {
-                let dst = F64_ARGS[fi];
-                fi += 1;
-                a.movsd_xm(dst, base, slot_off + PAYLOAD_OFF);
-                a.mov_mi(base, slot_off + TAG_OFF, 0);
-            }
-            Kind::Value => {
-                let dst = INT_ARGS[xi];
-                xi += 1;
-                a.lea(dst, base, slot_off);
-            }
+            Place::Memory(_) => RDI,
+        };
+        match kinds[p_idx] {
+            Kind::Value => a.lea(dst, base, slot_off),
+            Kind::Bool => a.movzx8_rm(dst, base, slot_off + BOOL_OFF),
+            _ => a.mov_rm(dst, base, slot_off + PAYLOAD_OFF),
+        }
+        if let Place::Memory(k) = places[p_idx] {
+            a.mov_mr(RSP, 8 * k as i32, dst);
+        }
+        // A number holds no pointer, so writing `Unit` gives it up.
+        if kinds[p_idx] != Kind::Value {
+            a.mov_mi(base, slot_off + TAG_OFF, 0);
         }
     }
     if target.ret == Kind::Value {
@@ -1496,7 +1520,7 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
     }
     if captures > 0 {
         a.mov_rr(RDI, CX);
-        a.mov_rr(RSI, RSP);
+        slots(a, RSI);
         a.mov_imm(RDX, captures as u64);
         a.mov_imm(RAX, typed_rt::drop_slots_address());
         a.call_r(RAX);
@@ -1507,7 +1531,7 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
     a.mov_imm(STOP, 1);
     if captures > 0 {
         a.mov_rr(RDI, CX);
-        a.mov_rr(RSI, RSP);
+        slots(a, RSI);
         a.mov_imm(RDX, captures as u64);
         a.mov_imm(RAX, typed_rt::drop_slots_address());
         a.call_r(RAX);
@@ -2324,6 +2348,15 @@ enum ScalarLoc {
     Word(i32),
 }
 
+/// The register that `place`, a place in a register, names.
+fn register(place: Place) -> ScalarLoc {
+    match place {
+        Place::General(i) => ScalarLoc::Reg(INT_ARGS[i as usize]),
+        Place::Float(i) => ScalarLoc::Xmm(F64_ARGS[i as usize]),
+        place => unreachable!("{place:?} is not a register"),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FusedCond {
     Compare(Kind, Rel, Val, Val),
@@ -2794,15 +2827,23 @@ impl<'a, 'f> FnGen<'a, 'f> {
         // Step 1: copy all `Kind::Value` params FIRST (reads `INT_ARGS`, clobbers only `RAX`).
         let mut written_owned = HashSet::new();
         let mut scalar_moves: Vec<(ScalarLoc, ScalarLoc)> = Vec::new();
-        let mut xi = 0usize;
-        let mut fi = 0usize;
+        // The parameters passed in memory, each with its position and its word.
+        let mut memory: Vec<(usize, Val, u32)> = Vec::new();
+        let mut places = args::Places::default();
         for (i, &v) in self.func.params.iter().enumerate() {
             let k = self.func.kind(v);
+            let place = match places.place(k) {
+                Place::Nowhere => continue,
+                Place::Memory(word) => {
+                    memory.push((i, v, word));
+                    continue;
+                }
+                place => register(place),
+            };
             match k {
                 Kind::Unit => {}
                 Kind::Int(_) | Kind::Bool => {
-                    let src = ScalarLoc::Reg(INT_ARGS[xi]);
-                    xi += 1;
+                    let src = place;
                     let dst = match self.frame.loc(v) {
                         ValLoc::Reg(r) => ScalarLoc::Reg(r),
                         ValLoc::Word(off) => ScalarLoc::Word(off),
@@ -2813,8 +2854,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     }
                 }
                 Kind::F64 => {
-                    let src = ScalarLoc::Xmm(F64_ARGS[fi]);
-                    fi += 1;
+                    let src = place;
                     let dst = match self.frame.loc(v) {
                         ValLoc::Xmm(x) => ScalarLoc::Xmm(x),
                         ValLoc::Word(off) => ScalarLoc::Word(off),
@@ -2825,18 +2865,14 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     }
                 }
                 Kind::Value => {
-                    let ptr_reg = INT_ARGS[xi];
-                    xi += 1;
+                    let ScalarLoc::Reg(ptr_reg) = place else {
+                        unreachable!("the address of an owned value is in a general register")
+                    };
                     match self.frame.loc(v) {
                         ValLoc::BorrowedReg(dst_reg, dst_off) => {
-                            #[cfg(debug_assertions)]
-                            {
-                                self.a.mov_rm(RAX, ptr_reg, TAG_OFF);
-                                self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
-                                self.a.mov_rm(RAX, ptr_reg, PAYLOAD_OFF);
-                                self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                            if cfg!(debug_assertions) {
+                                self.copy_from(ptr_reg, dst_off);
                             }
-                            let _ = dst_off;
                             // Dereference into `ptr_reg` itself (each `INT_ARGS[xi]` is used once),
                             // then let parallel GPR moves place it into `dst_reg` safely.
                             self.a.mov_rm(ptr_reg, ptr_reg, PAYLOAD_OFF);
@@ -2846,10 +2882,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                             }
                         }
                         ValLoc::Owned(dst_off) | ValLoc::Borrowed(dst_off) => {
-                            self.a.mov_rm(RAX, ptr_reg, TAG_OFF);
-                            self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
-                            self.a.mov_rm(RAX, ptr_reg, PAYLOAD_OFF);
-                            self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                            self.copy_from(ptr_reg, dst_off);
                             if !self.func.borrows.has(i) {
                                 self.a.mov_mi(ptr_reg, TAG_OFF, 0);
                                 written_owned.insert(dst_off);
@@ -2862,6 +2895,36 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
         // Step 2: parallel-move incoming `INT_ARGS` / `F64_ARGS` into param regs/slots.
         self.emit_parallel_scalar_moves(scalar_moves);
+        // Then the parameters in memory, which may live in the argument registers read
+        // above. `rdi` is one that no value lives in.
+        for (i, v, word) in memory {
+            let word = (args::INCOMING + 8 * word) as i32;
+            match self.frame.loc(v) {
+                ValLoc::Unit => unreachable!("a `Unit` is not passed"),
+                ValLoc::Reg(r) => self.a.mov_rm(r, RBP, word),
+                ValLoc::Xmm(x) => self.a.movsd_xm(x, RBP, word),
+                ValLoc::Word(off) => {
+                    self.a.mov_rm(RAX, RBP, word);
+                    self.a.mov_mr(RSP, off, RAX);
+                }
+                // The word is the address of the caller's slot, as in a register.
+                ValLoc::BorrowedReg(r, off) => {
+                    self.a.mov_rm(RDI, RBP, word);
+                    if cfg!(debug_assertions) {
+                        self.copy_from(RDI, off);
+                    }
+                    self.a.mov_rm(r, RDI, PAYLOAD_OFF);
+                }
+                ValLoc::Owned(off) | ValLoc::Borrowed(off) => {
+                    self.a.mov_rm(RDI, RBP, word);
+                    self.copy_from(RDI, off);
+                    if !self.func.borrows.has(i) {
+                        self.a.mov_mi(RDI, TAG_OFF, 0);
+                        written_owned.insert(off);
+                    }
+                }
+            }
+        }
         // Step 3: zero all remaining owned slots (uses only scratch `RDI`, `RCX`).
         if self.frame.total_owned <= 12 {
             for i in 0..self.frame.total_owned {
@@ -3321,6 +3384,14 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 }
             }
         }
+    }
+
+    /// Copies the 16 bytes at the address in `from` to the slot at `rsp + to`.
+    fn copy_from(&mut self, from: Reg, to: i32) {
+        self.a.mov_rm(RAX, from, TAG_OFF);
+        self.a.mov_mr(RSP, to + TAG_OFF, RAX);
+        self.a.mov_rm(RAX, from, PAYLOAD_OFF);
+        self.a.mov_mr(RSP, to + PAYLOAD_OFF, RAX);
     }
 
     fn copy_slot(&mut self, src_off: i32, dst_off: i32, clear_src: bool) {
@@ -4686,26 +4757,24 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.emit_stop_branch(Cond::E, span, SiteKind::Nesting, 0);
                 let kinds: Box<[Kind]> =
                     args.iter().map(|v| self.func.kinds[v.0 as usize]).collect();
-                let (mut xi, mut fi) = (0u32, 0u32);
+                let mut places = args::Places::default();
                 for (&v, &k) in args.iter().zip(kinds.iter()) {
+                    // The words in memory go where a call passes them.
+                    let (base, off) = match places.place(k) {
+                        Place::Nowhere => continue,
+                        Place::General(i) => (CX, cx_off(ARGS + i as u32)),
+                        Place::Float(i) => (CX, cx_off(ARGS + 8 + i as u32)),
+                        Place::Memory(i) => (RSP, 8 * i as i32),
+                    };
                     match k {
-                        Kind::Unit => {}
-                        Kind::Int(_) | Kind::Bool => {
-                            self.load_int(RAX, v);
-                            self.a.mov_mr(CX, cx_off(ARGS + xi), RAX);
-                            xi += 1;
-                        }
-                        Kind::F64 => {
-                            self.load_word_bits(RAX, v);
-                            self.a.mov_mr(CX, cx_off(ARGS + 8 + fi), RAX);
-                            fi += 1;
-                        }
-                        Kind::Value => {
-                            self.a.lea(RAX, RSP, self.frame.slot_off(v));
-                            self.a.mov_mr(CX, cx_off(ARGS + xi), RAX);
-                            xi += 1;
-                        }
+                        Kind::Value => self.a.lea(RAX, RSP, self.frame.slot_off(v)),
+                        Kind::F64 => self.load_word_bits(RAX, v),
+                        _ => self.load_int(RAX, v),
                     }
+                    self.a.mov_mr(base, off, RAX);
+                }
+                if places.memory > 0 {
+                    self.a.mov_mr(CX, cx_off(MEMORY_ARGS), RSP);
                 }
                 let site = self.site(span, SiteKind::Spawn { func: *func, kinds }, 0);
                 self.a.mov_rr(RDI, CX);
@@ -5030,10 +5099,16 @@ impl<'a, 'f> FnGen<'a, 'f> {
             self.a.mov_mr(CX, cx_off(ENTRIES), RAX);
         }
         let mut scalar_moves: Vec<(ScalarLoc, ScalarLoc)> = Vec::new();
-        let mut value_leas: Vec<(Reg, i32)> = Vec::new();
-        let (mut xi, mut fi) = (0usize, 0usize);
+        let mut value_leas: Vec<(ScalarLoc, i32)> = Vec::new();
+        let mut places = args::Places::default();
         for &v in args {
-            match self.func.kinds[v.0 as usize] {
+            let k = self.func.kinds[v.0 as usize];
+            let dst = match places.place(k) {
+                Place::Nowhere => continue,
+                Place::Memory(i) => ScalarLoc::Word(8 * i as i32),
+                place => register(place),
+            };
+            match k {
                 Kind::Unit => {}
                 Kind::Int(_) | Kind::Bool => {
                     let src = match self.frame.loc(v) {
@@ -5041,8 +5116,6 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         ValLoc::Word(off) => ScalarLoc::Word(off),
                         other => panic!("unexpected int arg loc {other:?}"),
                     };
-                    let dst = ScalarLoc::Reg(INT_ARGS[xi]);
-                    xi += 1;
                     if src != dst {
                         scalar_moves.push((src, dst));
                     }
@@ -5053,21 +5126,24 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         ValLoc::Word(off) => ScalarLoc::Word(off),
                         other => panic!("unexpected f64 arg loc {other:?}"),
                     };
-                    let dst = ScalarLoc::Xmm(F64_ARGS[fi]);
-                    fi += 1;
                     if src != dst {
                         scalar_moves.push((src, dst));
                     }
                 }
                 Kind::Value => {
-                    value_leas.push((INT_ARGS[xi], self.frame.slot_off(v)));
-                    xi += 1;
+                    value_leas.push((dst, self.frame.slot_off(v)));
                 }
             }
         }
         self.emit_parallel_scalar_moves(scalar_moves);
-        for (reg, off) in value_leas {
-            self.a.lea(reg, RSP, off);
+        for (to, off) in value_leas {
+            match to {
+                ScalarLoc::Reg(r) => self.a.lea(r, RSP, off),
+                to => {
+                    self.a.lea(RAX, RSP, off);
+                    self.emit_scalar_move(ScalarLoc::Reg(RAX), to);
+                }
+            }
         }
         if let Some(d) = dst
             && self.func.kinds[d.0 as usize] == Kind::Value
@@ -5759,6 +5835,91 @@ mod tests {
                         }
                 }
             )));
+        }
+    }
+
+    /// The `.rift` files of `dir`, and those of each directory in it, each program by its
+    /// path from the root of the repository.
+    fn programs(dir: &str) -> Vec<(String, Vec<(String, String)>)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let entries = |dir: &std::path::Path| {
+            let mut all: Vec<_> = (std::fs::read_dir(dir).unwrap())
+                .map(|e| e.unwrap().path())
+                .collect();
+            all.sort();
+            all
+        };
+        let read = |path: &std::path::Path| {
+            let name = path.strip_prefix(root).unwrap().to_string_lossy();
+            (name.into_owned(), std::fs::read_to_string(path).unwrap())
+        };
+        let rift = |path: &std::path::PathBuf| path.extension().is_some_and(|e| e == "rift");
+        (entries(&root.join(dir)).iter())
+            .map(|path| {
+                let files = match path.is_file() {
+                    true => vec![path.clone()],
+                    false => entries(path),
+                };
+                let files: Vec<_> = files.iter().filter(|p| rift(p)).map(|p| read(p)).collect();
+                (path.to_string_lossy().into_owned(), files)
+            })
+            .filter(|(_, files)| !files.is_empty())
+            .collect()
+    }
+
+    /// Prints the machine code of the graph of every function of the benchmarks, the
+    /// examples, and the prelude, without the entry stub, and with each address of a
+    /// runtime function as zeros. Two builds that print the same text make the same code:
+    /// `cargo test --release --target x86_64-apple-darwin --lib every_typed_code -- --ignored
+    /// --nocapture`. The arm64 backend has `every_typed_form_and_code_printed`.
+    #[test]
+    #[ignore]
+    fn every_typed_code_printed() {
+        // The addresses of the runtime functions are within 256 MB of one of them.
+        let near = |v: u64| v.abs_diff(typed_rt::stop_address()) < 256 << 20;
+        for (name, files) in (["bench/lang/rift", "examples"].iter()).flat_map(|d| programs(d)) {
+            let (ws, _) = match <[_; 1]>::try_from(files) {
+                Ok([(path, source)]) => Workspace::build_standalone(path, source, 1),
+                Err(files) => Workspace::build(files, 1),
+            };
+            println!("== {}", &name[env!("CARGO_MANIFEST_DIR").len() + 1..]);
+            for id in 0..ws.headers.len() as SymbolId {
+                if ws.typed(id).is_err() || crate::tir::qualifies(&ws, id).is_err() {
+                    continue;
+                }
+                let qualified = crate::tir::Qualified::new(&ws);
+                let graph = qualified.graph(id);
+                let names: Vec<SymbolId> = graph.iter().map(|f| f.symbol).collect();
+                let items = graph.iter().flat_map(|f| function_items(f)).collect();
+                let Some(unit) = prepare(items, &names) else {
+                    println!("{}: no machine code", graph[0].name);
+                    continue;
+                };
+                let named: Vec<(SymbolId, &Func)> = (unit.named().iter())
+                    .map(|&s| (s, *graph.iter().find(|f| f.symbol == s).unwrap()))
+                    .collect();
+                let (numbers, units) = (number_graphs(&graph), std::slice::from_ref(&unit));
+                let g = generate(0, units, &numbers, &HashMap::new(), &named, false).unwrap();
+                let first = *g.units[0].starts.values().min().unwrap();
+                let mut code = g.words[first..].to_vec();
+                for at in 0..code.len().saturating_sub(7) {
+                    if near(u64::from_le_bytes(code[at..at + 8].try_into().unwrap())) {
+                        code[at..at + 8].fill(0);
+                    }
+                }
+                println!(
+                    "{}: deepest {}, {} bytes",
+                    graph[0].name,
+                    unit.deepest(),
+                    code.len()
+                );
+                for line in code.chunks(32) {
+                    println!(
+                        "{}",
+                        line.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                    );
+                }
+            }
         }
     }
 }

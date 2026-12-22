@@ -1,0 +1,343 @@
+module edit
+
+/// What an undo brings back.
+type Snapshot = record {
+  text: Text
+  anchor: I64
+  caret: I64
+}
+
+/// The text of a field while the user edits it. Positions count the code points of the text.
+/// The selection is between `anchor` and `caret`, in either order.
+type Edit = record {
+  text: Text
+  anchor: I64
+  caret: I64
+  /// The part that an input method still composes. Both are 0 when there is none.
+  marked_start: I64
+  marked_end: I64
+  past: List<Snapshot>
+  future: List<Snapshot>
+  /// Whether the last change was typing, which one undo takes back as a whole.
+  typing: Bool
+}
+
+function at_end(text: Text) -> Edit {
+  const n = text_length(text)
+  return Edit { text: text, anchor: n, caret: n, marked_start: 0, marked_end: 0, past: [], future: [], typing: false }
+}
+
+function start(e: Edit) -> I64 {
+  return int_min(e.anchor, e.caret)
+}
+
+function end(e: Edit) -> I64 {
+  return int_max(e.anchor, e.caret)
+}
+
+function selected(e: Edit) -> Text {
+  return text_slice(e.text, start(e), end(e))
+}
+
+function is_composing(e: Edit) -> Bool {
+  return e.marked_end > e.marked_start
+}
+
+/// Puts the caret at `at`. With `extend` the other end of the selection stays.
+function move_to(e: Edit, at: I64, extend: Bool) -> Edit {
+  const caret = int_clamp(at, 0, text_length(e.text))
+  return Edit { ..e, caret: caret, anchor: if extend { e.anchor } else { caret }, marked_start: 0, marked_end: 0, typing: false }
+}
+
+function select_range(e: Edit, anchor: I64, caret: I64) -> Edit {
+  return move_to(move_to(e, anchor, false), caret, true)
+}
+
+function select_all(e: Edit) -> Edit {
+  return select_range(e, 0, text_length(e.text))
+}
+
+/// The number of undo steps that a field keeps.
+function most_undo() -> I64 {
+  return 200
+}
+
+/// Remembers the text as it is now, for undo.
+function remember(e: Edit) -> Edit {
+  const full = list_length(e.past) >= most_undo()
+  const kept = if full { list_slice(e.past, 1, list_length(e.past)) } else { e.past }
+  return Edit { ..e, past: list_push(kept, Snapshot { text: e.text, anchor: e.anchor, caret: e.caret }), future: [] }
+}
+
+function put(e: Edit, from: I64, to: I64, text: Text) -> Edit {
+  const caret = from + text_length(text)
+  return Edit {
+    ..e,
+    text: text_slice(e.text, 0, from) + text + text_slice(e.text, to, text_length(e.text)),
+    anchor: caret,
+    caret: caret,
+    marked_start: 0,
+    marked_end: 0,
+  }
+}
+
+/// Replaces the text between two positions.
+function replace(e: Edit, from: I64, to: I64, text: Text) -> Edit {
+  const n = text_length(e.text)
+  const a = int_clamp(from, 0, n)
+  const b = int_clamp(to, a, n)
+  if a == b && text == "" { return Edit { ..e, typing: false } }
+  return Edit { ..put(remember(e), a, b, text), typing: false }
+}
+
+/// Types `text` in place of the selection, or of the part that an input method composes.
+function insert(e: Edit, text: Text) -> Edit {
+  if is_composing(e) {
+    // The state before the composition is in `past` already.
+    return Edit { ..put(e, e.marked_start, e.marked_end, text), typing: true }
+  }
+  if text == "" && start(e) == end(e) { return e }
+  const again = e.typing && start(e) == end(e)
+  return Edit { ..put(if again { e } else { remember(e) }, start(e), end(e), text), typing: true }
+}
+
+/// Shows the text that an input method composes. `from` and `to` are the selection inside it.
+/// An empty text ends the composition.
+function compose(e: Edit, text: Text, from: I64, to: I64) -> Edit {
+  const composing = is_composing(e)
+  if text == "" && !composing { return e }
+  const at = if composing { e.marked_start } else { start(e) }
+  const until = if composing { e.marked_end } else { end(e) }
+  const n = text_length(text)
+  const next = put(if composing { e } else { remember(e) }, at, until, text)
+  const steps = list_length(next.past)
+  if n == 0 && steps > 0 && next.past[steps - 1].text == next.text {
+    return Edit { ..next, past: list_slice(next.past, 0, steps - 1), typing: false }
+  }
+  return Edit {
+    ..next,
+    anchor: at + int_clamp(from, 0, n),
+    caret: at + int_clamp(to, 0, n),
+    marked_start: if n > 0 { at } else { 0 },
+    marked_end: if n > 0 { at + n } else { 0 },
+    typing: false,
+  }
+}
+
+/// Keeps the composed text as it is, for example when the field loses the focus.
+function end_compose(e: Edit) -> Edit {
+  return Edit { ..e, marked_start: 0, marked_end: 0 }
+}
+
+function undo(e: Edit) -> Edit {
+  const n = list_length(e.past)
+  if n == 0 { return e }
+  const before = e.past[n - 1]
+  return Edit {
+    ..at_end(before.text),
+    anchor: before.anchor,
+    caret: before.caret,
+    past: list_slice(e.past, 0, n - 1),
+    future: list_push(e.future, Snapshot { text: e.text, anchor: e.anchor, caret: e.caret }),
+  }
+}
+
+function redo(e: Edit) -> Edit {
+  const n = list_length(e.future)
+  if n == 0 { return e }
+  const after = e.future[n - 1]
+  return Edit {
+    ..at_end(after.text),
+    anchor: after.anchor,
+    caret: after.caret,
+    past: list_push(e.past, Snapshot { text: e.text, anchor: e.anchor, caret: e.caret }),
+    future: list_slice(e.future, 0, n - 1),
+  }
+}
+
+// --- Characters and words ---
+
+/// Whether a code belongs to the character before it: an accent, a skin tone, or a selector.
+function joins_before(code: I64) -> Bool {
+  return code >= 768 && code <= 879 || code >= 6832 && code <= 6911 || code >= 7616 && code <= 7679 ||
+  code >= 8400 && code <= 8447 || code >= 65024 && code <= 65039 || code >= 65056 && code <= 65071 ||
+  code == 8205 || code >= 127995 && code <= 127999 || code >= 917536 && code <= 917631
+}
+
+function is_flag_letter(code: I64) -> Bool {
+  return code >= 127462 && code <= 127487
+}
+
+/// Whether the caret can stand before the code at `at`.
+function is_stop(codes: List<I64>, at: I64) -> Bool {
+  if at <= 0 || at >= list_length(codes) { return true }
+  if joins_before(codes[at]) || codes[at - 1] == 8205 { return false }
+  if codes[at - 1] == 13 && codes[at] == 10 { return false }
+  if !is_flag_letter(codes[at]) { return true }
+  // Two letters make one flag.
+  var letters = 0
+  var i = at - 1
+  while i >= 0 && is_flag_letter(codes[i]) {
+    letters += 1
+    i -= 1
+  }
+  return letters % 2 == 0
+}
+
+/// The position one character before or after `at`.
+function character(text: Text, at: I64, forward: Bool) -> I64
+example character("e" + text_of_codes([769]) + "x", 0, true) == 2
+example character("a👍🏽", 3, false) == 1
+example character("🇩🇪🇫🇷", 4, false) == 2
+example character("👩‍💻", 0, true) == 3
+example character("", 0, false) == 0
+{
+  const codes = text_codes(text)
+  const step = if forward { 1 } else { -1 }
+  var i = int_clamp(at + step, 0, list_length(codes))
+  while !is_stop(codes, i) {
+    i += step
+  }
+  return i
+}
+
+/// 0 for a space, 1 for a sign, and 2 for a part of a word.
+function kind(code: I64) -> I64 {
+  if code <= 32 || code == 160 || code == 12288 || code >= 8192 && code <= 8203 { return 0 }
+  if code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 || code == 95 { return 2 }
+  if code < 170 || code >= 8208 && code <= 8303 || code >= 12289 && code <= 12305 { return 1 }
+  return 2
+}
+
+/// The end of the next word, or the start of the word before.
+function word(text: Text, at: I64, forward: Bool) -> I64
+example word("one, two", 0, true) == 3
+example word("one, two", 3, true) == 8
+example word("one, two", 5, false) == 0
+example word("one, two", 7, false) == 5
+{
+  const codes = text_codes(text)
+  const n = list_length(codes)
+  var i = int_clamp(at, 0, n)
+  if forward {
+    while i < n && kind(codes[i]) != 2 { i += 1 }
+    while i < n && kind(codes[i]) == 2 { i += 1 }
+  } else {
+    while i > 0 && kind(codes[i - 1]) != 2 { i -= 1 }
+    while i > 0 && kind(codes[i - 1]) == 2 { i -= 1 }
+  }
+  return i
+}
+
+/// Selects the word, the spaces, or the signs at `at`, as a double click does.
+function select_word(e: Edit, at: I64) -> Edit {
+  const codes = text_codes(e.text)
+  const n = list_length(codes)
+  if n == 0 { return e }
+  const middle = int_clamp(at, 0, n - 1)
+  const wanted = kind(codes[middle])
+  var a = middle
+  var b = middle + 1
+  while a > 0 && kind(codes[a - 1]) == wanted { a -= 1 }
+  while b < n && kind(codes[b]) == wanted { b += 1 }
+  return select_range(e, a, b)
+}
+
+function delete_to(e: Edit, to: I64) -> Edit {
+  if start(e) != end(e) { return replace(e, start(e), end(e), "") }
+  return replace(e, int_min(e.caret, to), int_max(e.caret, to), "")
+}
+
+function plain_move(e: Edit, forward: Bool) -> Edit {
+  // An arrow key without Shift goes to the end of the selection.
+  if start(e) != end(e) { return move_to(e, if forward { end(e) } else { start(e) }, false) }
+  return move_to(e, character(e.text, e.caret, forward), false)
+}
+
+/// Handles a key of a field with one line. The result is None when the field does not use it.
+/// The names have the modifiers in this order: Command, Control, Option, Shift.
+function press(e: Edit, key: Text) -> Option<Edit> {
+  const n = text_length(e.text)
+  match key {
+    "ArrowLeft" => return Some(plain_move(e, false))
+    "ArrowRight" => return Some(plain_move(e, true))
+    "Shift+ArrowLeft" => return Some(move_to(e, character(e.text, e.caret, false), true))
+    "Shift+ArrowRight" => return Some(move_to(e, character(e.text, e.caret, true), true))
+    "Option+ArrowLeft" => return Some(move_to(e, word(e.text, e.caret, false), false))
+    "Option+ArrowRight" => return Some(move_to(e, word(e.text, e.caret, true), false))
+    "Option+Shift+ArrowLeft" => return Some(move_to(e, word(e.text, e.caret, false), true))
+    "Option+Shift+ArrowRight" => return Some(move_to(e, word(e.text, e.caret, true), true))
+    "Command+ArrowLeft" | "Home" | "Control+a" => return Some(move_to(e, 0, false))
+    "Command+ArrowRight" | "End" | "Control+e" => return Some(move_to(e, n, false))
+    "Command+Shift+ArrowLeft" | "Shift+Home" => return Some(move_to(e, 0, true))
+    "Command+Shift+ArrowRight" | "Shift+End" => return Some(move_to(e, n, true))
+    "Command+a" => return Some(select_all(e))
+    "Control+b" => return Some(plain_move(e, false))
+    "Control+f" => return Some(plain_move(e, true))
+    "Backspace" | "Shift+Backspace" | "Control+h" => return Some(delete_to(e, character(e.text, e.caret, false)))
+    "Delete" | "Control+d" => return Some(delete_to(e, character(e.text, e.caret, true)))
+    "Option+Backspace" => return Some(delete_to(e, word(e.text, e.caret, false)))
+    "Option+Delete" => return Some(delete_to(e, word(e.text, e.caret, true)))
+    "Command+Backspace" => return Some(delete_to(e, 0))
+    "Control+k" => return Some(delete_to(e, n))
+    "Command+z" => return Some(undo(e))
+    "Command+Shift+z" => return Some(redo(e))
+    _ => return None
+  }
+}
+
+/// Typed text without control characters.
+function one_line_part(text: Text) -> Text {
+  var codes: List<I64> = []
+  for code in text_codes(text) {
+    if code >= 32 && code != 127 { codes = list_push(codes, code) }
+  }
+  return text_of_codes(codes)
+}
+
+/// Makes pasted text fit in a field with one line.
+function one_line(text: Text) -> Text
+example one_line("a\r\nb\tc\n") == "a b c"
+{
+  var codes: List<I64> = []
+  for code in text_codes(text_trim(text)) {
+    if code == 10 || code == 9 {
+      codes = list_push(codes, 32)
+    } else if code >= 32 && code != 127 {
+      codes = list_push(codes, code)
+    }
+  }
+  return text_of_codes(codes)
+}
+
+function keys(e: Edit, names: List<Text>) -> Edit {
+  var next = e
+  for name in names { next = option_unwrap_or(press(next, name), next) }
+  return next
+}
+
+function verify_edit() -> Bool
+example verify_edit()
+{
+  const e = insert(insert(at_end("red "), "gre"), "en")
+  if e.text != "red green" || keys(e, ["Command+z"]).text != "red " { return false }
+  if keys(e, ["Command+z", "Command+Shift+z"]).text != "red green" { return false }
+  if insert(keys(e, ["Option+Shift+ArrowLeft"]), "blue").text != "red blue" { return false }
+  if keys(e, ["Home", "Delete", "End", "Option+Backspace"]).text != "ed " { return false }
+  if selected(keys(e, ["Command+a"])) != "red green" { return false }
+  if keys(e, ["Shift+Home", "ArrowRight"]).caret != 9 || keys(e, ["Shift+Home", "ArrowLeft"]).caret != 0 { return false }
+  return selected(select_word(e, 5)) == "green" && press(e, "ArrowUp") == None
+}
+
+function verify_compose() -> Bool
+example verify_compose()
+{
+  const e = move_to(at_end("ab"), 1, false)
+  const half = compose(compose(e, "k", 1, 1), "か", 1, 1)
+  if half.text != "aかb" || !is_composing(half) || half.caret != 2 { return false }
+  const whole = insert(half, "蚊")
+  if whole.text != "a蚊b" || is_composing(whole) || undo(whole).text != "ab" { return false }
+  // Escape in an input method ends with an empty text.
+  const none = compose(half, "", 0, 0)
+  return none.text == "ab" && none.caret == 1 && !is_composing(none)
+}

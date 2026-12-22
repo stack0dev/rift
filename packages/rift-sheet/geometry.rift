@@ -1,0 +1,87 @@
+module geometry
+
+import formula
+import grid
+
+// The places of rows and columns on the surface, in points.
+
+/// The width of the row numbers.
+function head_width() -> I64 {
+  return 44
+}
+
+/// The height of the column names.
+function head_height() -> I64 {
+  return 28
+}
+
+function row_height() -> I64 {
+  return 28
+}
+
+function default_width() -> I64 {
+  return 112
+}
+
+function least_width() -> I64 {
+  return 32
+}
+
+function most_width() -> I64 {
+  return 1200
+}
+
+function width_of(widths: Map<I64, I64>, col: I64) -> I64 {
+  return map_get_or(widths, col, default_width())
+}
+
+/// The left edge of a column, from the left edge of the first.
+function left_of(widths: Map<I64, I64>, col: I64) -> I64
+example left_of(map_empty(), 3) == 336
+example left_of(map_set(map_empty(), 1, 50), 3) == 274
+example left_of(map_set(map_empty(), 5, 50), 3) == 336
+{
+  var x = col * default_width()
+  for own in map_keys(widths) {
+    if own < col { x += width_of(widths, own) - default_width() }
+  }
+  return x
+}
+
+/// The column at a point from the left edge of the first column.
+function col_at(widths: Map<I64, I64>, x: I64) -> I64
+example col_at(map_empty(), -5) == 0
+example col_at(map_empty(), 111) == 0
+example col_at(map_empty(), 112) == 1
+example col_at(map_set(map_empty(), 0, 200), 199) == 0
+example col_at(map_set(map_empty(), 0, 200), 200) == 1
+example col_at(map_empty(), 10000000) == 701
+{
+  var low = 0
+  var high = formula.max_cols() - 1
+  while low < high {
+    const middle = (low + high + 1) / 2
+    if left_of(widths, middle) <= x { low = middle } else { high = middle - 1 }
+  }
+  return low
+}
+
+function row_at(y: I64) -> I64
+example row_at(-1) == 0
+example row_at(28) == 1
+{
+  return int_clamp(y / row_height(), 0, formula.max_rows() - 1)
+}
+
+/// About how wide a text is in a cell. The app has no font, so this is a little too much.
+function about_width(text: Text) -> I64 {
+  return text_length(text) * 15 / 2 + 14
+}
+
+/// The width that shows the longest text of a column.
+function fitting_width(s: grid.Sheet, col: I64) -> I64 {
+  var widest = 0
+  const whole = formula.Span { top: 0, left: col, bottom: formula.max_rows() - 1, right: col }
+  for at in grid.filled_in(s, whole) { widest = int_max(widest, about_width(grid.shown(grid.cell_at(s, at)))) }
+  return if widest == 0 { default_width() } else { int_clamp(widest, least_width(), most_width()) }
+}

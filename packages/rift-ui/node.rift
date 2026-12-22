@@ -152,6 +152,11 @@ function label(key: Text, tone: style.Tone, content: Text) -> Node {
   return Node.Elem("span", key, [attr("data-tone", style.tone_name(tone))], [Node.Text(content)])
 }
 
+/// Body copy with more weight, for the main text of a row.
+function strong(key: Text, content: Text) -> Node {
+  return Node.Elem("span", key, [attr("data-tone", "neutral"), attr("data-weight", "medium")], [Node.Text(content)])
+}
+
 /// Status badge pill.
 function badge(key: Text, tone: style.Tone, content: Text) -> Node {
   return Node.Elem(
@@ -174,6 +179,22 @@ function button(key: Text, action_id: Text, tone: style.Tone, title: Text, disab
     attrs = list_push<Attr>(attrs, attr("disabled", "true"))
   }
   return Node.Elem("button", key, attrs, [Node.Text(title)])
+}
+
+/// A button without a fill, for an action that needs less attention.
+function ghost_button(key: Text, action_id: Text, tone: style.Tone, title: Text) -> Node {
+  return Node.Elem(
+    "button",
+    key,
+    [
+      attr("type", "button"),
+      attr("data-action", action_id),
+      attr("data-tone", style.tone_name(tone)),
+      attr("data-variant", "ghost"),
+      attr("aria-label", title),
+    ],
+    [Node.Text(title)]
+  )
 }
 
 /// Controlled text input bound to an input action ID.
@@ -320,9 +341,44 @@ function progress(
   )
 }
 
+function segments_box() -> style.BoxStyle {
+  return style.BoxStyle { ..style.row_box(style.Space.None, style.Align.Center, style.Justify.Start), pad: style.Space.Xs }
+}
+
+/// A group of `segment` buttons, of which one is selected.
+function segments(key: Text, aria_label: Text, buttons: List<Node>) -> Node {
+  return Node.Elem(
+    "div",
+    key,
+    [
+      attr("role", "group"),
+      attr("data-role", "tablist"),
+      attr("aria-label", aria_label),
+      attr("style", style.box_to_css(segments_box())),
+    ],
+    buttons
+  )
+}
+
+function segment(key: Text, action_id: Text, title: Text, selected: Bool) -> Node {
+  return Node.Elem(
+    "button",
+    key,
+    [
+      attr("type", "button"),
+      attr("data-role", "segment"),
+      attr("data-action", action_id),
+      attr("data-tone", if selected { "primary" } else { "muted" }),
+      attr("aria-label", title),
+      attr("aria-pressed", if selected { "true" } else { "false" }),
+    ],
+    [Node.Text(title)]
+  )
+}
+
 /// Semantic `tablist` container grouping same-page `tab` buttons with arrow-key navigation.
 function tab_bar(key: Text, aria_label: Text, tabs: List<Node>) -> Node {
-  const b = style.row_box(style.Space.Xs, style.Align.Center, style.Justify.Start)
+  const b = segments_box()
   return Node.Elem(
     "div",
     key,
@@ -368,6 +424,280 @@ function tab(key: Text, action_id: Text, label_text: Text, selected: Bool) -> No
       attr("data-tone", if selected { "primary" } else { "muted" }),
     ],
     [Node.Text(label_text)]
+  )
+}
+
+// --- The parts of a desktop app ---
+
+/// Adds declarations after those that an element has.
+function with_css(n: Node, css: Text) -> Node {
+  match n {
+    Node.Elem(tag, key, attrs, children) => {
+      const own = option_unwrap_or(get_attr(attrs, "style"), "")
+      const both = if own == "" { css } else { own + ";" + css }
+      return Node.Elem(tag, key, normalize_attrs(list_push(attrs, attr("style", both))), children)
+    }
+    _ => return n
+  }
+}
+
+/// A side bar `width` points wide and the rest of the window, both as high as the window.
+function split(key: Text, width: I64, side: Node, main: Node) -> Node {
+  return Node.Elem(
+    "div",
+    key,
+    [attr("style", "display:flex;flex-direction:row;flex:1;min-height:0"), attr("data-role", "split"), attr("data-side", text_of_int(width))],
+    [with_css(side, f"flex:none;width:{width}px"), main]
+  )
+}
+
+/// A part of a window that fills its place. The muted tone is for a side bar.
+function pane(key: Text, tone: style.Tone, gap: style.Space, pad: style.Space, children: List<Node>) -> Node {
+  return Node.Elem(
+    "div",
+    key,
+    [
+      attr("style", style.box_to_css(style.stack_box(gap, pad)) + ";flex:1;min-width:0;min-height:0;overflow:hidden"),
+      attr("data-role", "pane"),
+      attr("data-tone", style.tone_name(tone)),
+    ],
+    children
+  )
+}
+
+/// A row of controls with a line below it.
+function toolbar(key: Text, aria_label: Text, children: List<Node>) -> Node {
+  const b = style.BoxStyle { ..style.row_box(style.Space.Xs, style.Align.Center, style.Justify.Start), pad: style.Space.Sm }
+  return Node.Elem(
+    "div",
+    key,
+    [attr("role", "toolbar"), attr("data-role", "toolbar"), attr("aria-label", aria_label), attr("style", style.box_to_css(b))],
+    children
+  )
+}
+
+/// A button with an icon. `display.icon_lines` has the names of the icons.
+function icon_button(key: Text, action_id: Text, icon: Text, aria_label: Text, selected: Bool) -> Node {
+  return Node.Elem(
+    "button",
+    key,
+    [
+      attr("type", "button"),
+      attr("data-action", action_id),
+      attr("data-tone", "neutral"),
+      attr("data-variant", "icon"),
+      attr("data-icon", icon),
+      attr("aria-label", aria_label),
+      attr("aria-pressed", if selected { "true" } else { "false" }),
+    ],
+    []
+  )
+}
+
+/// A button that picks a tone, with a dot in that tone.
+function swatch(key: Text, action_id: Text, tone: style.Tone, aria_label: Text, selected: Bool) -> Node {
+  return Node.Elem(
+    "button",
+    key,
+    [
+      attr("type", "button"),
+      attr("data-action", action_id),
+      attr("data-tone", style.tone_name(tone)),
+      attr("data-variant", "icon"),
+      attr("data-icon", "dot"),
+      attr("aria-label", aria_label),
+      attr("aria-pressed", if selected { "true" } else { "false" }),
+    ],
+    []
+  )
+}
+
+/// An empty part of a row, in addition to the gaps at its sides.
+function space(key: Text, width: I64) -> Node {
+  return fixed(key, width, Node.Empty)
+}
+
+/// A part of a row that keeps its width, whatever its content is.
+function fixed(key: Text, width: I64, child: Node) -> Node {
+  return Node.Elem("div", key, [attr("data-role", "space"), attr("data-width", text_of_int(width)), attr("style", f"width:{width}px;flex:none")], [child])
+}
+
+/// An item of the list in a side bar, as wide as the list.
+function nav_item(key: Text, action_id: Text, icon: Text, title: Text, selected: Bool) -> Node {
+  return Node.Elem(
+    "button",
+    key,
+    [
+      attr("type", "button"),
+      attr("data-action", action_id),
+      attr("data-tone", "neutral"),
+      attr("data-variant", "nav"),
+      attr("data-icon", icon),
+      attr("aria-label", title),
+      attr("aria-pressed", if selected { "true" } else { "false" }),
+    ],
+    [Node.Text(title)]
+  )
+}
+
+/// A surface: an area with its own scroll offset, for content that is too large to give whole,
+/// such as a table with many rows.
+type Surface = record {
+  /// The control id of its events.
+  id: Text
+  aria_label: Text
+  /// The size of the whole content.
+  width: I64
+  height: I64
+  /// The scroll offset.
+  x: I64
+  y: I64
+}
+
+/// Shows `children`, which `place` puts at points of the surface. Later children are above
+/// earlier ones.
+function surface(key: Text, s: Surface, children: List<Node>) -> Node {
+  return Node.Elem(
+    "div",
+    key,
+    [
+      attr("role", "grid"),
+      attr("data-role", "surface"),
+      attr("data-action", s.id),
+      attr("aria-label", s.aria_label),
+      attr("tabindex", "0"),
+      attr("data-content", f"{s.width},{s.height},{s.x},{s.y}"),
+      attr("style", "position:relative;flex:1;min-height:0;overflow:hidden"),
+    ],
+    children
+  )
+}
+
+/// Puts an element at a point of the surface around it, from the top left corner that shows.
+function place(x: I64, y: I64, w: I64, h: I64, child: Node) -> Node {
+  match child {
+    Node.Elem(tag, key, attrs, children) => {
+      const own = option_unwrap_or(get_attr(attrs, "style"), "")
+      const css = f"position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px;" + own
+      const placed = list_concat([attr("data-rect", f"{x},{y},{w},{h}"), attr("style", css)], remove_attr(attrs, "style"))
+      return Node.Elem(tag, key, placed, children)
+    }
+    _ => return child
+  }
+}
+
+function remove_attr(attrs: List<Attr>, name: Text) -> List<Attr> {
+  var out: List<Attr> = []
+  for a in attrs {
+    if a.name != name { out = list_push(out, a) }
+  }
+  return out
+}
+
+type Cell = record {
+  text: Text
+  align: style.Align
+  tone: style.Tone
+  strong: Bool
+  /// Whether the cell has a fill in its tone.
+  filled: Bool
+}
+
+function plain_cell(text: Text) -> Cell {
+  return Cell { text: text, align: style.Align.Start, tone: style.Tone.Neutral, strong: false, filled: false }
+}
+
+/// A cell of a table on a surface, with a line at its right and at its bottom.
+function cell(key: Text, c: Cell) -> Node {
+  return Node.Elem(
+    "span",
+    key,
+    [
+      attr("role", "gridcell"),
+      attr("data-role", "cell"),
+      attr("data-tone", style.tone_name(c.tone)),
+      attr("data-align", style.align_css(c.align)),
+      attr("data-weight", if c.strong { "semibold" } else { "" }),
+      attr("data-filled", if c.filled { "true" } else { "false" }),
+    ],
+    [Node.Text(c.text)]
+  )
+}
+
+/// The head of a column or a row of a table.
+function head_cell(key: Text, title: Text, selected: Bool) -> Node {
+  return Node.Elem(
+    "span",
+    key,
+    [
+      attr("role", "columnheader"),
+      attr("data-role", "head"),
+      attr("data-tone", if selected { "neutral" } else { "muted" }),
+      attr("data-weight", "medium"),
+      attr("aria-selected", if selected { "true" } else { "false" }),
+    ],
+    [Node.Text(title)]
+  )
+}
+
+/// The frame around the selected cells. A filled one also tints them.
+function outline(key: Text, filled: Bool) -> Node {
+  return Node.Elem("div", key, [attr("data-role", "outline"), attr("data-filled", if filled { "true" } else { "false" })], [])
+}
+
+/// A part of a surface that the user drags, such as the edge of a column. Its events have its own
+/// id and the points of the surface.
+function grip(key: Text, id: Text, aria_label: Text) -> Node {
+  return Node.Elem(
+    "div",
+    key,
+    [attr("role", "separator"), attr("data-role", "grip"), attr("data-action", id), attr("aria-label", aria_label)],
+    []
+  )
+}
+
+/// The input of a cell while the user edits it. The app gets its Tab and Escape keys, and with
+/// `arrows` its arrow keys too.
+function cell_input(key: Text, input_id: Text, value: Text, aria_label: Text, arrows: Bool) -> Node {
+  return Node.Elem(
+    "input",
+    key,
+    [
+      attr("type", "text"),
+      attr("data-variant", "cell"),
+      attr("data-input", input_id),
+      attr("value", value),
+      attr("aria-label", aria_label),
+      attr("data-arrows", if arrows { "true" } else { "false" }),
+    ],
+    []
+  )
+}
+
+/// A text input that looks like a title until the user edits it. The app gets its Tab and Escape
+/// keys.
+function title_input(key: Text, input_id: Text, value: Text, aria_label: Text) -> Node {
+  return quiet_input(key, input_id, value, aria_label, "title")
+}
+
+/// A text input with no border, for a bar of its own. The app gets its Tab and Escape keys.
+function bare_input(key: Text, input_id: Text, value: Text, aria_label: Text) -> Node {
+  return quiet_input(key, input_id, value, aria_label, "bare")
+}
+
+function quiet_input(key: Text, input_id: Text, value: Text, aria_label: Text, variant: Text) -> Node {
+  return Node.Elem(
+    "input",
+    key,
+    [
+      attr("type", "text"),
+      attr("data-variant", variant),
+      attr("data-input", input_id),
+      attr("value", value),
+      attr("placeholder", aria_label),
+      attr("aria-label", aria_label),
+    ],
+    []
   )
 }
 

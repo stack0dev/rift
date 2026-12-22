@@ -36,6 +36,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
+use super::args::{Place, Places};
 use super::mem::{Stack, TypedEnter};
 use super::store::{EntryCode, Tables};
 use crate::check::{IntKind, SymbolId, Ty};
@@ -77,7 +78,8 @@ pub enum RawContext {}
 #[repr(C)]
 pub struct Context<'c> {
     /// The arguments: the integers, `Bool`s, and addresses of owned values for `x0` to
-    /// `x7`, then the `F64`s for `d0` to `d7`, each in order.
+    /// `x7`, then the `F64`s for `d0` to `d7`, each in order. The arguments beyond them
+    /// are at `memory_args`.
     pub args: [u64; 16],
     /// The address for `x8`: where an owned result goes.
     pub result_address: u64,
@@ -104,6 +106,13 @@ pub struct Context<'c> {
     pub received: u64,
     /// The number of the arm the last `Op::Select` took, for the `Op::Selected` after it.
     pub selected: u64,
+    /// The address of the first word that a call passes in memory (`args.rs`): in the
+    /// context of a run, of the arguments the stub copies to the stack, or 0 when there
+    /// are none; at a `spawn` that has some, of those the code wrote at its `sp`.
+    pub memory_args: u64,
+    /// The address after the last word the stub copies, an even number of words from
+    /// `memory_args`, or 0.
+    pub memory_end: u64,
     /// The rest is read and written only by Rust code.
     pub rust: Rust<'c>,
 }
@@ -225,6 +234,8 @@ pub const OPERANDS: u32 = word_of(std::mem::offset_of!(Context, operands));
 pub const ENTRIES: u32 = word_of(std::mem::offset_of!(Context, entries));
 pub const RECEIVED: u32 = word_of(std::mem::offset_of!(Context, received));
 pub const SELECTED: u32 = word_of(std::mem::offset_of!(Context, selected));
+pub const MEMORY_ARGS: u32 = word_of(std::mem::offset_of!(Context, memory_args));
+pub const MEMORY_END: u32 = word_of(std::mem::offset_of!(Context, memory_end));
 
 /// The `op` of `rt_channel` for `Op::Receive`: a `receive` that writes the value
 /// received, or `Unit`, and sets `Context::received`.
@@ -275,6 +286,8 @@ impl<'c> Context<'c> {
             entries: 0,
             received: 0,
             selected: 0,
+            memory_args: 0,
+            memory_end: 0,
             rust: Rust {
                 tables,
                 ws: outside.ws,
@@ -1244,37 +1257,34 @@ fn nested_run<const COUNTED: bool>(
     })
 }
 
-/// A `spawn` at `site`: takes the arguments, which the code stored in `Context::args` as
-/// it passes them to a call, makes the job, its depth from `calls`, the calls left at the
-/// `spawn`, and writes its task, which is on the run's queue, to `to`. Returns 0, or 1
-/// after a panic.
+/// A `spawn` at `site`: takes the arguments, which the code stored in `Context::args` and
+/// at `Context::memory_args` as it passes them to a call, makes the job, its depth from
+/// `calls`, the calls left at the `spawn`, and writes its task, which is on the run's
+/// queue, to `to`. Returns 0, or 1 after a panic.
 unsafe extern "C" fn rt_spawn_job(raw: *mut RawContext, site: u64, to: SlotPtr, calls: u64) -> u64 {
     // SAFETY: as in `rt_dup`; `to` is a slot of the frame that holds `Unit`, and each
     // argument word of an owned value is the address of a slot of the frame that holds it
-    // (`SlotPtr`), which the job takes.
+    // (`SlotPtr`), which the job takes. The code gives each argument the place that
+    // `Places` gives it, so when one is in memory, the code wrote every such word at its
+    // `sp` and that address to `memory_args`, just before this call.
     let done = unsafe {
         with_context(raw, |cx| {
             let s = cx.rust.tables.site(site);
             let SiteKind::Spawn { func, kinds } = &s.kind else {
                 unreachable!("site {site} is a spawn");
             };
-            let (mut x, mut d) = (0, 8);
+            let mut places = Places::default();
             let mut args = Vec::with_capacity(kinds.len());
             for &k in kinds.iter() {
+                let word = match places.place(k) {
+                    Place::Nowhere => 0,
+                    Place::General(i) => cx.args[i as usize],
+                    Place::Float(i) => cx.args[8 + i as usize],
+                    Place::Memory(i) => (cx.memory_args as *const u64).add(i as usize).read(),
+                };
                 args.push(match k {
-                    Kind::Unit => Value::Unit,
-                    Kind::F64 => {
-                        d += 1;
-                        value(k, cx.args[d - 1])
-                    }
-                    Kind::Value => {
-                        x += 1;
-                        SlotPtr(cx.args[x - 1] as *mut Value).take()
-                    }
-                    _ => {
-                        x += 1;
-                        value(k, cx.args[x - 1])
-                    }
+                    Kind::Value => SlotPtr(word as *mut Value).take(),
+                    _ => value(k, word),
                 });
             }
             let depth = MAX_FRAMES - calls as usize + 1;
@@ -3585,25 +3595,26 @@ fn run_on<'c>(
     };
     assert_eq!(f.params.len(), args.len(), "one argument per parameter");
     let mut regs = [0u64; 16];
-    let (mut x, mut d) = (0, 8);
+    let mut memory: Vec<u64> = Vec::new();
+    let mut places = Places::default();
     // The code takes an owned argument through its address (see `SlotPtr`).
     let first = args.as_mut_ptr();
     for (i, (&p, v)) in f.params.iter().zip(args.iter()).enumerate() {
-        match f.kind(p) {
-            Kind::Unit => {}
-            Kind::F64 => {
-                regs[d] = word(v);
-                d += 1;
-            }
-            Kind::Value => {
-                regs[x] = first.wrapping_add(i) as u64;
-                x += 1;
-            }
-            _ => {
-                regs[x] = word(v);
-                x += 1;
-            }
+        let kind = f.kind(p);
+        let word = || match kind {
+            Kind::Value => first.wrapping_add(i) as u64,
+            _ => word(v),
+        };
+        match places.place(kind) {
+            Place::Nowhere => {}
+            Place::General(r) => regs[r as usize] = word(),
+            Place::Float(r) => regs[8 + r as usize] = word(),
+            Place::Memory(_) => memory.push(word()),
         }
+    }
+    // The stub copies pairs of words.
+    if !memory.len().is_multiple_of(2) {
+        memory.push(0);
     }
     let mut result = Value::Unit;
     let mut cx = Context::new(
@@ -3615,6 +3626,10 @@ fn run_on<'c>(
         outside,
     );
     cx.result_address = &mut result as *mut Value as u64;
+    if !memory.is_empty() {
+        let words = memory.as_ptr_range();
+        (cx.memory_args, cx.memory_end) = (words.start as u64, words.end as u64);
+    }
     cx.rust.stack_low = low;
     cx.stack_floor = low.saturating_add(code.stack_size()) as u64;
     // SAFETY: `typed.rs` generated the stub and the function, `code` keeps their mapping
@@ -3629,7 +3644,8 @@ fn run_on<'c>(
     // stack's lowest usable byte, above its guard page (`stack_floor`). The addresses
     // of owned arguments and of the result are of `Value`s this function holds and does
     // not use until the call returns, as `SlotPtr` requires: `result` is `Unit`, and each
-    // argument is the caller's.
+    // argument is the caller's. The stub reads the words from `memory_args` to
+    // `memory_end`, which `memory` holds until the call returns.
     let at = code.address as *const u8;
     // When switching to a separate `RunStack` while executing on a `StackRun`'s shared
     // slot, record a conservative low address below this frame and the entry stub's save

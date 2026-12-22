@@ -4239,6 +4239,430 @@ fn rlog_filters_and_groups_streams_in_the_vm_and_compiled_binary() {
     }
 }
 
+/// Builds `src` with `--wasm --js` and the entry `entry`, and gives the path of the module.
+fn build_js(src: &std::path::Path, entry: &str) -> PathBuf {
+    let wasm = src.with_extension("wasm");
+    let build = common::bounded("rift build --wasm --js", || {
+        Command::new(rift_bin())
+            .args(["build", "--wasm", "--js", "--entry", entry])
+            .arg(src)
+            .arg("-o")
+            .arg(&wasm)
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "wasm --js build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    src.with_extension("mjs")
+}
+
+/// Runs `script` in Node.js with `instantiate` of the module in scope, when Node.js is there.
+fn run_js(module: &std::path::Path, script: &str) {
+    if Command::new("node").arg("--version").output().is_err() {
+        return;
+    }
+    let script = format!(
+        "import assert from 'node:assert/strict';\nimport {{ pathToFileURL }} from 'node:url';\nconst {{ instantiate }} = await import(pathToFileURL({:?}).href);\n{script}",
+        module.to_str().unwrap()
+    );
+    let run = common::bounded("node", || {
+        Command::new("node")
+            .args(["--input-type=module", "-e", &script])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        run.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn wasm_js_names_no_parameter_with_a_word_of_javascript_or_of_the_wrapper() {
+    let dir = common::TestDir::new("build-wasm-words");
+    let src = dir.join("words.rift");
+    std::fs::write(
+        &src,
+        r#"module words
+
+function words(arguments: I64, eval: I64, class: I64, new: I64, this: I64, raw: I64, memory: I64, dv: I64) -> I64 {
+  return arguments + 2 * eval + 4 * class + 8 * new + 16 * this + 32 * raw + 64 * memory + 128 * dv
+}
+
+function similar(raw_0: Text, raw: Text, _raw: Text) -> Text {
+  return raw_0 + raw + _raw
+}
+"#,
+    )
+    .unwrap();
+    let module = build_js(&src, "words");
+    run_js(
+        &module,
+        r#"
+const m = await instantiate();
+assert.equal(m.words(1n, 1n, 1n, 1n, 1n, 1n, 1n, 1n), 255n);
+assert.equal(m.words(0n, 0n, 0n, 0n, 0n, 1n, 0n, 1n), 160n);
+assert.equal(m.similar("a", "b", "c"), "abc");
+"#,
+    );
+}
+
+#[test]
+fn wasm_with_a_module_as_the_entry_exports_the_functions_of_that_module_alone() {
+    let dir = common::TestDir::new("build-wasm-module-entry");
+    let api = dir.join("api.rift");
+    std::fs::write(
+        &api,
+        "module api\n\nfunction twice(x: I64) -> I64 {\n  return helper.add(x, x)\n}\n\nfunction same<T>(x: T) -> T {\n  return x\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("helper.rift"),
+        "module helper\n\nfunction add(a: I64, b: I64) -> I64 {\n  return a + b\n}\n",
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&api).unwrap();
+    std::fs::write(
+        &api,
+        text.replace("module api\n", "module api\n\nimport helper\n"),
+    )
+    .unwrap();
+    let wasm = dir.join("api.wasm");
+    let build = |entry: &str| {
+        Command::new(rift_bin())
+            .args(["build", "--wasm", "--js", "--entry", entry])
+            .arg(&*dir)
+            .arg("-o")
+            .arg(&wasm)
+            .output()
+            .unwrap()
+    };
+    let done = build("api");
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    run_js(
+        &wasm.with_extension("mjs"),
+        r#"
+const m = await instantiate();
+assert.equal(m.twice(21n), 42n);
+assert.deepEqual(Object.keys(m).filter((k) => !k.startsWith("$")), ["memory", "raw", "twice"]);
+"#,
+    );
+    let none = build("nothing");
+    assert!(!none.status.success());
+    assert!(
+        String::from_utf8_lossy(&none.stderr).contains("there is no module `nothing`"),
+        "{}",
+        String::from_utf8_lossy(&none.stderr)
+    );
+}
+
+#[test]
+fn wasm_calls_c_functions_that_the_host_gives() {
+    let dir = common::TestDir::new("build-wasm-c-functions");
+    let src = dir.join("host.rift");
+    std::fs::write(
+        &src,
+        r#"module host
+
+extern "C" "libhost" "h_sum" function sum(a: I64, b: I32, c: U8, d: U32, e: U64, f: F64, g: Bool) -> F64
+effects { ffi }
+
+extern "C" "libhost" function h_i64(x: I64) -> I64
+effects { ffi }
+
+extern "C" "libhost" function h_u64(x: U64) -> U64
+effects { ffi }
+
+extern "C" "libhost" function h_u8(x: U8) -> U8
+effects { ffi }
+
+extern "C" "libhost" function h_not(x: Bool) -> Bool
+effects { ffi }
+
+extern "C" "libhost" function h_text(x: Text) -> Text
+effects { ffi }
+
+extern "C" "libhost" function h_find(x: Text) -> Option<Text>
+effects { ffi }
+
+extern "C" "libhost" function h_bytes(x: Bytes, length: I64) -> I32
+effects { ffi }
+
+extern "C" "libother" function o_note(x: Text) -> Unit
+effects { ffi }
+
+function all() -> Text
+effects { ffi }
+{
+  const total = sum(-1, -2, 255, 4000000000, 18446744073709551615, 0.5, true)
+  const found = match h_find("yes") {
+    Some(text) => text
+    None => "none"
+  }
+  const lost = match h_find("no") {
+    Some(text) => text
+    None => "none"
+  }
+  return f"{total} {h_i64(-9)} {h_u64(18446744073709551615) == 18446744073709551615} {h_u8(200)} {h_not(true)} {h_text("é😀")} {found} {lost}"
+}
+
+/// Uses each value after the call, so that the call must not take it.
+function churn(rounds: I64) -> I64
+effects { ffi }
+{
+  var total = 0
+  for i in list_range(0, rounds) {
+    const text = "note " + text_of_int(i)
+    o_note(text)
+    var data = bytes_of_text(text)
+    data = bytes_push(data, 7)
+    total += int_of_i32(h_bytes(data, bytes_length(data)))
+    match h_find(text) {
+      Some(found) => total += text_length(found) + text_length(text)
+      None => total += bytes_length(data)
+    }
+  }
+  return total
+}
+"#,
+    )
+    .unwrap();
+    let module = build_js(&src, "host");
+    let types = std::fs::read_to_string(src.with_extension("d.ts")).unwrap();
+    assert!(
+        types.contains("h_find\"(x: string): string | null | undefined;"),
+        "{types}"
+    );
+    assert!(types.contains("libraries?: Libraries;"), "{types}");
+    run_js(
+        &module,
+        r#"
+await assert.rejects(instantiate(undefined, { libraries: { libhost: {} } }), /h_sum of libhost.*o_note of libother/);
+const seen = [];
+const notes = [];
+let data;
+const libhost = {
+  h_sum(...args) { seen.push(args); return args.length + args[5]; },
+  h_i64: (x) => Number(x) * 2,
+  h_u64: (x) => x,
+  h_u8: (x) => x + 100,
+  h_not: (x) => !x,
+  h_text: (x) => x + "!",
+  h_find: (x) => (x === "no" ? null : x + "?"),
+  h_bytes(x, length) { data = Array.from(x); assert.equal(BigInt(x.length), length); return x[x.length - 1]; },
+};
+const m = await instantiate(undefined, { libraries: { libhost, libother: { o_note: (x) => { notes.push(x); } } } });
+assert.equal(m.all(), "7.5 -18 true 44 false é😀! yes? none");
+assert.deepEqual(seen, [[-1n, -2, 255, 4000000000, 18446744073709551615n, 0.5, true]]);
+assert.equal(m.churn(3n), 3n * (7n + 7n + 6n));
+assert.deepEqual(notes, ["note 0", "note 1", "note 2"]);
+assert.deepEqual(data, [110, 111, 116, 101, 32, 50, 7]);
+m.churn(1000n);
+const before = m.memory.buffer.byteLength;
+for (let i = 0; i < 20; i++) m.churn(1000n);
+assert.equal(m.memory.buffer.byteLength, before);
+"#,
+    );
+}
+
+#[test]
+fn wasm_refuses_two_declarations_of_a_c_function_with_different_types() {
+    let dir = common::TestDir::new("build-wasm-c-twice");
+    let src = dir.join("twice.rift");
+    std::fs::write(
+        &src,
+        "module twice\n\nextern \"C\" \"libhost\" \"h\" function one(x: I64) -> I64\neffects { ffi }\n\nextern \"C\" \"libhost\" \"h\" function two(x: F64) -> I64\neffects { ffi }\n\nfunction both() -> I64\neffects { ffi }\n{\n  return one(1) + two(1.0)\n}\n",
+    )
+    .unwrap();
+    let build = Command::new(rift_bin())
+        .args(["build", "--wasm"])
+        .arg(&src)
+        .arg("-o")
+        .arg(dir.join("twice.wasm"))
+        .output()
+        .unwrap();
+    assert!(!build.status.success());
+    let message = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        message
+            .contains("two declarations of the C function `h` of `libhost` with different types"),
+        "{message}"
+    );
+}
+
+/// JavaScript has its own reference to a handle, whether the function it passes the handle to
+/// takes the value or reads it.
+#[test]
+fn wasm_js_keeps_a_handle_until_javascript_gives_it_up() {
+    let dir = common::TestDir::new("build-wasm-handles");
+    let src = dir.join("handles.rift");
+    std::fs::write(
+        &src,
+        r#"module handles
+
+type Session<S> = record {
+  state: S
+  seen: Map<I64, S>
+}
+
+function start(name: Text) -> Session<Text> {
+  var seen: Map<I64, Text> = map_empty()
+  for i in list_range(0, 2000) { seen = map_set(seen, i, name) }
+  return Session<Text> { state: name, seen: seen }
+}
+
+/// Takes the session and changes one entry.
+function step(s: Session<Text>, key: I64, text: Text) -> Session<Text> {
+  return Session<Text> { state: text, seen: map_set(s.seen, key, text) }
+}
+
+/// Only reads the session.
+function get(s: Session<Text>, key: I64) -> Text {
+  return s.state + ":" + map_get_or(s.seen, key, "")
+}
+
+function checked(s: Session<Text>, ok: Bool) -> Result<Session<Text>, Text> {
+  return if ok { Ok(s) } else { Err("refused") }
+}
+
+function adder(k: I64) -> fn(I64) -> I64 {
+  return fn(x: I64) -> I64 { return x + k }
+}
+
+function apply(f: fn(I64) -> I64, x: I64) -> I64 {
+  return f(x)
+}
+"#,
+    )
+    .unwrap();
+    let module = build_js(&src, "handles");
+    run_js(
+        &module,
+        r#"
+const m = await instantiate();
+const count = (h) => new DataView(m.memory.buffer).getInt32(h, true);
+const first = m.start("a");
+assert.equal(count(first), 1);
+// A function that takes the value and one that reads it leave the handle as it was.
+const second = m.step(first, 5n, "b");
+for (let i = 0; i < 10; i++) {
+  assert.equal(m.get(first, 5n), "a:a");
+  assert.equal(m.get(second, 5n), "b:b");
+}
+assert.equal(count(first), 1);
+const same = m.checked(first, true);
+assert.equal(same.ok, true);
+assert.equal(same.value, first);
+assert.equal(count(first), 2);
+m.$release(same.value);
+assert.deepEqual(m.checked(first, false), { ok: false, error: "refused" });
+assert.equal(count(first), 1);
+m.$release(first);
+
+const add = m.adder(42n);
+for (let i = 0n; i < 50n; i++) assert.equal(m.apply(add, i), 42n + i);
+assert.equal(count(add), 1);
+assert.throws(() => m.apply(undefined, 1n), /expected a handle/);
+
+// A given session changes in place: many steps use the memory of one.
+let s = m.$give(second);
+for (let i = 0; i < 100; i++) s = m.$give(m.step(s, BigInt(i), "c"));
+const before = m.memory.buffer.byteLength;
+const start = performance.now();
+for (let i = 0; i < 20000; i++) s = m.$give(m.step(s, BigInt(i % 2000), "d" + i));
+assert.equal(m.memory.buffer.byteLength, before);
+assert.equal(m.get(s, 1999n), "d19999:d19999");
+"#,
+    );
+}
+
+#[test]
+fn wasm_that_calls_a_function_value_and_makes_none_is_valid() {
+    let dir = common::TestDir::new("build-wasm-empty-table");
+    let src = dir.join("calls.rift");
+    std::fs::write(
+        &src,
+        r#"module calls
+
+function twice(x: I64, f: fn(I64) -> I64) -> I64 { return f(f(x)) }
+
+function plain(x: I64) -> I64 { return x + 1 }
+"#,
+    )
+    .unwrap();
+    let module = build_js(&src, "calls");
+    run_js(
+        &module,
+        "const m = await instantiate();\nassert.equal(m.plain(1n), 2n);",
+    );
+}
+
+#[test]
+fn wasm_gives_up_the_arguments_of_a_function_value_that_only_reads_them() {
+    let dir = common::TestDir::new("build-wasm-reading-callbacks");
+    let src = dir.join("reads.rift");
+    std::fs::write(
+        &src,
+        r#"module reads
+
+function rows(n: I64) -> List<List<I64>> {
+  var out: List<List<I64>> = []
+  for i in list_range(0, n) { out = list_push(out, [i, i]) }
+  return out
+}
+
+function is_long(row: List<I64>) -> Bool { return list_length(row) > 1 }
+
+function once(row: List<I64>, f: fn(List<I64>) -> I64) -> I64 { return f(row) }
+
+function filtered(n: I64) -> I64 {
+  return list_length(list_filter(rows(n), fn(row: List<I64>) -> Bool { return list_length(row) > 0 }))
+}
+
+function named(n: I64) -> I64 { return list_length(list_filter(rows(n), is_long)) }
+
+function mapped(n: I64) -> I64 {
+  return list_length(list_map(rows(n), fn(row: List<I64>) -> I64 { return list_length(row) }))
+}
+
+function captured(n: I64) -> I64 {
+  const all = rows(n)
+  return list_length(list_filter(rows(n), fn(row: List<I64>) -> Bool { return list_length(row) < list_length(all) }))
+}
+
+function searched(n: I64) -> I64 {
+  return if list_any(rows(n), fn(row: List<I64>) -> Bool { return list_length(row) > 9 }) { 0 } else { n }
+}
+
+function direct(n: I64) -> I64 {
+  return once(list_range(0, n), fn(row: List<I64>) -> I64 { return list_length(row) })
+}
+"#,
+    )
+    .unwrap();
+    let module = build_js(&src, "reads");
+    run_js(
+        &module,
+        r#"
+for (const name of ["filtered", "named", "mapped", "captured", "searched", "direct"]) {
+  const m = await instantiate();
+  for (let i = 0; i < 20; i++) assert.equal(m[name](50n), 50n, name);
+  const before = m.memory.buffer.byteLength;
+  for (let i = 0; i < 2000; i++) m[name](50n);
+  assert.equal(m.memory.buffer.byteLength, before, `${name} keeps memory`);
+}
+"#,
+    );
+}
+
 #[test]
 fn loops_over_ranges_agree_across_targets_and_make_no_list() {
     let source = r#"module ranges

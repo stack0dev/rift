@@ -1,0 +1,174 @@
+module bench
+
+import paint
+import window
+
+// The load of a spreadsheet window: a sidebar, a toolbar, grid lines, and one quad for each
+// character. There is no text yet, so a character is a small box.
+
+type Load = record {
+  rows: I64
+  columns: I64
+  characters: I64
+}
+
+/// The window of a spreadsheet with 25 rows: about 2,000 quads.
+function sheet_load() -> Load {
+  return Load { rows: 25, columns: 8, characters: 10 }
+}
+
+/// A window that fills a large display: about 10,000 quads.
+function large_load() -> Load {
+  return Load { rows: 60, columns: 16, characters: 10 }
+}
+
+function sheet(width: F64, height: F64, load: Load, phase: F64) -> List<F64> {
+  const all = paint.rect(0.0, 0.0, width, height)
+  const line = paint.rgb8(228, 229, 231)
+  const ink = paint.rgb8(45, 46, 48)
+  const green = paint.rgb8(74, 145, 78)
+  const left = 288.0
+  const top = 126.0
+  var frame: List<F64> = []
+
+  // The sidebar with its selected row.
+  paint.draw(inout frame, paint.solid(paint.rect(0.0, 0.0, left, height), all, paint.rgb8(243, 243, 245)))
+  paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(12.0, 164.0, left - 24.0, 57.0), all, paint.rgb8(213, 229, 215)), radius: 8.0 })
+  paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(14.0, 61.0, left - 28.0, 34.0), all, paint.rgb8(229, 229, 231)), radius: 8.0 })
+  paint.draw(inout frame, paint.solid(paint.rect(left, 0.0, 1.0, height), all, line))
+
+  // The grid moves up and down inside its clip.
+  const clip = paint.rect(left + 1.0, top, width - left - 1.0, height - top)
+  const row_height = 30.0
+  const column_width = (width - left) / f64_of_int(load.columns)
+  const shift = (f64_sin(phase * 3.0) - 1.0) * 15.0
+  var row = 0
+  while row < load.rows {
+    const y = top + f64_of_int(row) * row_height + shift
+    paint.draw(inout frame, paint.solid(paint.rect(left, y + row_height - 1.0, width - left, 1.0), clip, line))
+    var column = 0
+    while column < load.columns {
+      const x = left + f64_of_int(column) * column_width
+      var i = 0
+      while i < load.characters {
+        const tall = if i % 3 == 0 { 11.0 } else { 8.0 }
+        const at = paint.rect(x + 10.0 + f64_of_int(i) * 7.5, y + 20.0 - tall, 5.5, tall)
+        paint.draw(inout frame, paint.Quad { ..paint.solid(at, clip, ink), radius: 1.5 })
+        i = i + 1
+      }
+      column = column + 1
+    }
+    row = row + 1
+  }
+  var column = 0
+  while column < load.columns {
+    paint.draw(inout frame, paint.solid(paint.rect(left + f64_of_int(column) * column_width, top, 1.0, height - top), all, line))
+    column = column + 1
+  }
+
+  // The selected cell, and a menu with a shadow over the grid.
+  const cell = paint.rect(left, top + shift, column_width, row_height)
+  paint.draw(inout frame, paint.Quad { ..paint.solid(cell, clip, paint.Color { ..green, a: 0.0 }), border: green, border_width: 2.0 })
+  const menu = paint.rect(width - 260.0, 60.0, 220.0, 180.0)
+  paint.draw(inout frame, paint.Quad { ..paint.solid(menu, all, paint.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.25 }), radius: 10.0, blur: 12.0 })
+  paint.draw(inout frame, paint.Quad { ..paint.solid(menu, all, paint.rgb(1.0, 1.0, 1.0)), radius: 10.0, border: line, border_width: 1.0 })
+  return frame
+}
+
+function numbers(raw: Json) -> Result<List<F64>, Text> {
+  match raw {
+    Json.Array(items) => {
+      var out: List<F64> = []
+      for item in items {
+        out = list_push<F64>(out, window.number(item)?)
+      }
+      return Ok(out)
+    }
+    _ => return Err("expected a list of times")
+  }
+}
+
+/// The value that the given share of the times is at or below.
+function percentile(times: List<F64>, share: F64) -> F64
+example percentile([3.0, 1.0, 2.0], 0.5) == 2.0
+example percentile([], 0.5) == 0.0
+{
+  const sorted = list_sort<F64>(times)
+  const n = list_length<F64>(sorted)
+  if n == 0 { return 0.0 }
+  var i = 0
+  while i < n - 1 && f64_of_int(i + 1) < share * f64_of_int(n) {
+    i = i + 1
+  }
+  return sorted[i]
+}
+
+function report(name: Text, times: List<F64>) -> Unit
+effects { io }
+{
+  if list_length(times) == 0 {
+    // macOS gives no time of display for a frame of a hidden window.
+    print("  " + name + " ms: no samples")
+    return ()
+  }
+  var line = "  " + name + " ms:"
+  line = line + " p50 " + text_of_f64_fixed(percentile(times, 0.5), 2)
+  line = line + "  p95 " + text_of_f64_fixed(percentile(times, 0.95), 2)
+  line = line + "  p99 " + text_of_f64_fixed(percentile(times, 0.99), 2)
+  line = line + "  max " + text_of_f64_fixed(percentile(times, 1.0), 2)
+  print(line)
+}
+
+function measure(name: Text, load: Load, width: F64, height: F64, frames: I64) -> Result<Unit, Text>
+effects { ffi, io }
+{
+  window.open("rift-native benchmark", width, height, true)?
+  var shown = 0
+  var quads = 0
+  var waiting = true
+  while shown < frames && waiting {
+    const tick = window.next(true, 2000.0)?
+    match tick.reason {
+      window.Reason.Frame => {
+        const frame = sheet(tick.width, tick.height, load, tick.time)
+        quads = list_length<F64>(frame) / 20
+        window.submit(frame, paint.rgb(1.0, 1.0, 1.0))?
+        shown = shown + 1
+      }
+      _ => waiting = false
+    }
+  }
+  const times = window.stats()?
+  window.close()
+  if !waiting { return Err("the window closed, or the display is asleep") }
+  print(name + ": " + text_of_int(quads) + " quads, " + text_of_int(shown) + " frames")
+  report("cpu     ", numbers(window.field(times, "cpu")?)?)
+  report("wait    ", numbers(window.field(times, "wait")?)?)
+  report("gpu     ", numbers(window.field(times, "gpu")?)?)
+  report("interval", numbers(window.field(times, "interval")?)?)
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { ffi, io }
+{
+  measure("sheet", sheet_load(), 1372.0, 884.0, 1000)?
+  return measure("large", large_load(), 2400.0, 1200.0, 1000)
+}
+
+/// A short session, to record and replay.
+function session() -> Result<Unit, Text>
+effects { ffi, io }
+{
+  return measure("session", sheet_load(), 1372.0, 884.0, 60)
+}
+
+/// Writes one frame of the sheet to a PNG file, with no window.
+function image() -> Result<Unit, Text>
+effects { env, ffi }
+{
+  const args = program_args()
+  if list_length<Text>(args) != 1 { return Err("expected the path of the PNG file") }
+  window.render(sheet(1372.0, 884.0, sheet_load(), 0.5), 1372.0, 884.0, 2.0, paint.rgb(1.0, 1.0, 1.0))?
+  return window.write_png(args[0])
+}

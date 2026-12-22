@@ -1,0 +1,509 @@
+module grid
+
+import formula
+
+/// How a cell looks. The names of the tones are those of `style.tone_name`.
+type Style = record {
+  bold: Bool
+  /// flex-start, center, flex-end, or empty: numbers at the right and the rest at the left.
+  align: Text
+  /// The fill: success, warning, danger, muted, or empty.
+  tone: Text
+  /// empty, number, or percent.
+  format: Text
+}
+
+type Cell = record {
+  /// What the user typed.
+  input: Text
+  style: Style
+  value: formula.Value
+  expr: Option<formula.Expr>
+}
+
+type Sheet = record {
+  id: I64
+  name: Text
+  cells: Map<I64, Cell>
+  /// For each cell, the formulas that name it alone.
+  users: Map<I64, List<I64>>
+  /// For each formula with ranges, those ranges.
+  spans: Map<I64, List<formula.Span>>
+  /// The columns with a width of their own.
+  widths: Map<I64, I64>
+  /// The rows and columns up to the last cell that was filled.
+  rows: I64
+  cols: I64
+}
+
+/// The new input and style of one cell.
+type Change = record {
+  at: I64
+  input: Text
+  style: Style
+}
+
+function no_style() -> Style {
+  return Style { bold: false, align: "", tone: "", format: "" }
+}
+
+function new_sheet(id: I64, name: Text) -> Sheet {
+  return Sheet { id: id, name: name, cells: map_empty(), users: map_empty(), spans: map_empty(), widths: map_empty(), rows: 0, cols: 0 }
+}
+
+/// The number of a cell in `Sheet.cells`.
+function key(row: I64, col: I64) -> I64 {
+  return row * 1024 + col
+}
+
+function row_of(at: I64) -> I64 {
+  return at / 1024
+}
+
+function col_of(at: I64) -> I64 {
+  return at % 1024
+}
+
+function blank() -> Cell {
+  return Cell { input: "", style: no_style(), value: formula.Value.Blank, expr: None }
+}
+
+function cell_at(s: Sheet, at: I64) -> Cell {
+  return map_get_or(s.cells, at, blank())
+}
+
+function value_at(s: Sheet, at: I64) -> formula.Value {
+  match map_get(s.cells, at) {
+    Some(c) => return c.value
+    None => return formula.Value.Blank
+  }
+}
+
+// --- Reading and showing a value ---
+
+type Typed = record {
+  value: formula.Value
+  expr: Option<formula.Expr>
+  /// The format that the input asks for, such as percent for 5%.
+  format: Text
+}
+
+function constant(value: formula.Value, format: Text) -> Typed {
+  return Typed { value: value, expr: None, format: format }
+}
+
+/// Reads what the user typed.
+function read_input(input: Text) -> Typed
+example read_input("12.5") == constant(formula.Value.Number(12.5), "")
+example read_input("1,234.50") == constant(formula.Value.Number(1234.5), "number")
+example read_input("-5%") == constant(formula.Value.Number(-0.05), "percent")
+example read_input("true") == constant(formula.Value.Truth(true), "")
+example read_input("'12") == constant(formula.Value.Words("12"), "")
+example read_input("1,2,3") == constant(formula.Value.Words("1,2,3"), "")
+example read_input("inf") == constant(formula.Value.Words("inf"), "")
+example read_input("") == constant(formula.Value.Blank, "")
+example read_input("=1+") == constant(formula.Value.Failed("#ERROR!"), "")
+{
+  const text = text_trim(input)
+  if text == "" { return constant(formula.Value.Blank, "") }
+  if text_starts_with(text, "'") { return constant(formula.Value.Words(text_slice(text, 1, text_length(text))), "") }
+  if text_starts_with(text, "=") && text_length(text) > 1 {
+    match formula.parse(text_slice(text, 1, text_length(text))) {
+      Ok(e) => return Typed { value: formula.Value.Blank, expr: Some(e), format: "" }
+      Err(_) => return constant(formula.Value.Failed("#ERROR!"), "")
+    }
+  }
+  const upper = text_upper_ascii(text)
+  if upper == "TRUE" || upper == "FALSE" { return constant(formula.Value.Truth(upper == "TRUE"), "") }
+  const percent = text_ends_with(text, "%")
+  const part = if percent { text_slice(text, 0, text_length(text) - 1) } else { text }
+  match number(part) {
+    Some(x) => {
+      return constant(formula.Value.Number(if percent { x / 100.0 } else { x }), if percent { "percent" } else if text_contains(part, ",") { "number" } else { "" })
+    }
+    None => return constant(formula.Value.Words(input), "")
+  }
+}
+
+/// Reads a number, with or without a comma between each three digits.
+function number(text: Text) -> Option<F64> {
+  const codes = text_codes(text)
+  for code in codes {
+    if !(code >= 48 && code <= 57 || code == 43 || code == 44 || code == 45 || code == 46 || code == 69 || code == 101) { return None }
+  }
+  if text_contains(text, ",") {
+    const groups = text_split(text_split(text, ".")[0], ",")
+    var i = 0
+    for group in groups {
+      const digits = text_length(if i == 0 { text_trim_set(group, "+-") } else { group })
+      if i == 0 && (digits == 0 || digits > 3) || i > 0 && digits != 3 { return None }
+      i += 1
+    }
+  }
+  match f64_of_text(text_replace(text, ",", "")) {
+    Some(x) => return if f64_is_finite(x) { Some(x) } else { None }
+    None => return None
+  }
+}
+
+/// A number with two digits after the point and a comma between each three digits.
+function with_commas(x: F64, decimals: I64) -> Text
+example with_commas(1234567.891, 2) == "1,234,567.89"
+example with_commas(-1234.5, 2) == "-1,234.50"
+example with_commas(999.0, 0) == "999"
+{
+  const fixed = text_of_f64_fixed(f64_abs(x), decimals)
+  const parts = text_split(fixed, ".")
+  const whole = parts[0]
+  const n = text_length(whole)
+  var groups: List<Text> = []
+  var end = n
+  while end > 0 {
+    groups = list_push(groups, text_slice(whole, int_max(0, end - 3), end))
+    end -= 3
+  }
+  const sign = if x < 0.0 { "-" } else { "" }
+  return sign + text_join(list_reverse(groups), ",") + (if list_length(parts) > 1 { "." + parts[1] } else { "" })
+}
+
+/// The text of a cell on the page.
+function shown(c: Cell) -> Text
+example shown(Cell { ..blank(), value: formula.Value.Number(0.125), style: Style { ..no_style(), format: "percent" } }) == "12.5%"
+{
+  match c.value {
+    formula.Value.Number(x) => {
+      const large = f64_abs(x) >= 1000000000000000.0
+      if c.style.format == "number" && !large { return with_commas(x, 2) }
+      if c.style.format == "percent" && !large { return formula.show_number(x * 100.0) + "%" }
+      return formula.show_number(x)
+    }
+    _ => return formula.words_of(c.value)
+  }
+}
+
+// --- Changing cells ---
+
+/// Forgets which cells the formula `e` at `at` names.
+function unlink(inout users: Map<I64, List<I64>>, inout spans: Map<I64, List<formula.Span>>, at: I64, e: formula.Expr) -> Unit {
+  const refs = formula.refs_of(e)
+  for r in refs.cells {
+    const from = key(r.row, r.col)
+    const rest = list_filter(map_get_or(users, from, []), fn(user: I64) -> Bool { return user != at })
+    users = if list_length(rest) == 0 { map_remove(users, from) } else { map_set(users, from, rest) }
+  }
+  if list_length(refs.ranges) > 0 { spans = map_remove(spans, at) }
+}
+
+function link(inout users: Map<I64, List<I64>>, inout spans: Map<I64, List<formula.Span>>, at: I64, e: formula.Expr) -> Unit {
+  const refs = formula.refs_of(e)
+  for r in refs.cells {
+    const from = key(r.row, r.col)
+    const known = map_get_or(users, from, [])
+    if !list_contains(known, at) { users = map_set(users, from, list_push(known, at)) }
+  }
+  if list_length(refs.ranges) > 0 { spans = map_set(spans, at, refs.ranges) }
+}
+
+/// The cell that a change makes, or None when it leaves nothing.
+function cell_of(change: Change) -> Option<Cell> {
+  if change.input == "" && change.style == no_style() { return None }
+  const typed = read_input(change.input)
+  const format = if change.style.format == "" { typed.format } else { change.style.format }
+  return Some(Cell { input: change.input, style: Style { ..change.style, format: format }, value: typed.value, expr: typed.expr })
+}
+
+/// Stores changes without calculating.
+function store(s: Sheet, changes: List<Change>) -> Sheet {
+  var cells = s.cells
+  var users = s.users
+  var spans = s.spans
+  var rows = s.rows
+  var cols = s.cols
+  for change in changes {
+    const at = change.at
+    match map_get_or(cells, at, blank()).expr {
+      Some(e) => unlink(inout users, inout spans, at, e)
+      None => {}
+    }
+    match cell_of(change) {
+      Some(cell) => {
+        cells = map_set(cells, at, cell)
+        rows = int_max(rows, row_of(at) + 1)
+        cols = int_max(cols, col_of(at) + 1)
+        match cell.expr {
+          Some(e) => link(inout users, inout spans, at, e)
+          None => {}
+        }
+      }
+      None => cells = map_remove(cells, at)
+    }
+  }
+  return Sheet { ..s, cells: cells, users: users, spans: spans, rows: rows, cols: cols }
+}
+
+/// Changes cells and calculates every formula that depends on them.
+function apply(s: Sheet, changes: List<Change>) -> Sheet {
+  const next = store(s, changes)
+  return calculate(next, dirty_after(next, list_map(changes, fn(change: Change) -> I64 { return change.at })))
+}
+
+/// The changes that bring back the cells as they are in `s`.
+function undo_of(s: Sheet, changes: List<Change>) -> List<Change> {
+  return list_map(changes, fn(change: Change) -> Change { return change_of(s, change.at) })
+}
+
+function change_of(s: Sheet, at: I64) -> Change {
+  const c = cell_at(s, at)
+  return Change { at: at, input: c.input, style: c.style }
+}
+
+/// How many ranges are compared with changed cells before all formulas are calculated instead.
+function most_compared() -> I64 {
+  return 200000
+}
+
+/// The formulas to calculate after these cells changed: themselves, and all that depend on them.
+function dirty_after(s: Sheet, changed: List<I64>) -> Map<I64, Bool> {
+  var dirty = map_empty<I64, Bool>()
+  var queue = changed
+  var next = 0
+  var compared = 0
+  const formulas = map_keys(s.spans)
+  for at in changed {
+    if cell_at(s, at).expr != None { dirty = map_set(dirty, at, true) }
+  }
+  while next < list_length(queue) {
+    const at = queue[next]
+    next += 1
+    for user in map_get_or(s.users, at, []) {
+      if !map_has(dirty, user) {
+        dirty = map_set(dirty, user, true)
+        queue = list_push(queue, user)
+      }
+    }
+    compared += list_length(formulas)
+    if compared > most_compared() { return all_formulas(s) }
+    const row = row_of(at)
+    const col = col_of(at)
+    for user in formulas {
+      if !map_has(dirty, user) && list_any(map_get_or(s.spans, user, []), fn(span: formula.Span) -> Bool { return formula.in_span(span, row, col) }) {
+        dirty = map_set(dirty, user, true)
+        queue = list_push(queue, user)
+      }
+    }
+  }
+  return dirty
+}
+
+function all_formulas(s: Sheet) -> Map<I64, Bool> {
+  var all = map_empty<I64, Bool>()
+  for at in map_keys(s.cells) {
+    if cell_at(s, at).expr != None { all = map_set(all, at, true) }
+  }
+  return all
+}
+
+/// The cells with content in a range, by rows from the top.
+function filled_in(s: Sheet, span: formula.Span) -> List<I64> {
+  return filled(s.cells, s.rows, s.cols, span)
+}
+
+/// As `filled_in`, for cells up to the row `rows` and the column `cols`.
+function filled(cells: Map<I64, Cell>, rows: I64, cols: I64, span: formula.Span) -> List<I64> {
+  const height = int_max(0, int_min(span.bottom, rows - 1) - span.top + 1)
+  const width = int_max(0, int_min(span.right, cols - 1) - span.left + 1)
+  var out: List<I64> = []
+  if height * width > map_size(cells) * 4 {
+    for at in map_keys(cells) {
+      if formula.in_span(span, row_of(at), col_of(at)) { out = list_push(out, at) }
+    }
+    return list_sort(out)
+  }
+  for row in list_range(span.top, span.top + height) {
+    for col in list_range(span.left, span.left + width) {
+      if map_has(cells, key(row, col)) { out = list_push(out, key(row, col)) }
+    }
+  }
+  return out
+}
+
+function cycle() -> formula.Value {
+  return formula.Value.Failed("#CYCLE!")
+}
+
+/// The cells that a formula reads, by rows from the top in each range.
+function read_by(cells: Map<I64, Cell>, rows: I64, cols: I64, e: formula.Expr) -> List<I64> {
+  const refs = formula.refs_of(e)
+  var out = list_map(refs.cells, fn(r: formula.Ref) -> I64 { return key(r.row, r.col) })
+  for span in refs.ranges { out = list_concat(out, filled(cells, rows, cols, span)) }
+  return out
+}
+
+function value_of(cells: Map<I64, Cell>, rows: I64, cols: I64, e: formula.Expr) -> formula.Value {
+  const value = fn(row: I64, col: I64) -> formula.Value { return map_get_or(cells, key(row, col), blank()).value }
+  const range = fn(a: formula.Ref, b: formula.Ref) -> List<formula.Value> {
+    return list_map(filled(cells, rows, cols, formula.span_of(a, b)), fn(from: I64) -> formula.Value { return map_get_or(cells, from, blank()).value })
+  }
+  return formula.evaluate(e, formula.Source { value: value, range: range })
+}
+
+/// Calculates the formulas in `dirty`, each after the formulas that it reads. A formula that
+/// depends on itself, and each formula that reads one, gives #CYCLE!.
+function calculate(s: Sheet, dirty: Map<I64, Bool>) -> Sheet {
+  // Only `cells` holds the cells, so that they change in place.
+  var cells = s.cells
+  const rest = Sheet { ..s, cells: map_empty() }
+  // false while the formulas that it reads are not ready, and true after it has a value.
+  var done = map_empty<I64, Bool>()
+  for first in map_keys(dirty) {
+    var stack = [first]
+    while list_length(stack) > 0 {
+      const at = stack[list_length(stack) - 1]
+      stack = list_remove(stack, list_length(stack) - 1)
+      const seen = map_get(done, at)
+      if seen == Some(true) { continue }
+      const cell = map_get_or(cells, at, blank())
+      match cell.expr {
+        Some(e) => {
+          var waits: List<I64> = []
+          var in_cycle = false
+          for from in read_by(cells, rest.rows, rest.cols, e) {
+            if map_has(dirty, from) && map_get(done, from) != Some(true) {
+              if from == at || map_has(done, from) { in_cycle = true } else { waits = list_push(waits, from) }
+            } else if map_get_or(cells, from, blank()).value == cycle() {
+              in_cycle = true
+            }
+          }
+          if !in_cycle && list_length(waits) > 0 && seen == None {
+            done = map_set(done, at, false)
+            stack = list_concat(list_push(stack, at), list_reverse(waits))
+          } else {
+            const value = if in_cycle { cycle() } else { value_of(cells, rest.rows, rest.cols, e) }
+            cells = map_set(cells, at, Cell { ..cell, value: value })
+            done = map_set(done, at, true)
+          }
+        }
+        None => done = map_set(done, at, true)
+      }
+    }
+  }
+  return Sheet { ..rest, cells: cells }
+}
+
+// --- Rows of text, for the clipboard ---
+
+function text_of_span(s: Sheet, span: formula.Span) -> Text {
+  const rows = list_range(span.top, span.bottom + 1)
+  return text_join(list_map(rows, fn(row: I64) -> Text {
+    return text_join(list_map(list_range(span.left, span.right + 1), fn(col: I64) -> Text { return shown(cell_at(s, key(row, col))) }), "\t")
+  }), "\n")
+}
+
+/// The changes that put rows of text at a cell. The styles there stay.
+function changes_of_text(s: Sheet, text: Text, row: I64, col: I64) -> List<Change> {
+  var out: List<Change> = []
+  var r = row
+  for line in text_lines(text) {
+    var c = col
+    for part in text_split(line, "\t") {
+      if r < formula.max_rows() && c < formula.max_cols() {
+        out = list_push(out, Change { at: key(r, c), input: part, style: cell_at(s, key(r, c)).style })
+      }
+      c += 1
+    }
+    r += 1
+  }
+  return out
+}
+
+/// The changes that put a copy of a range at a cell, with its styles. Formulas move with it.
+function changes_of_copy(from: Sheet, span: formula.Span, row: I64, col: I64) -> List<Change> {
+  var out: List<Change> = []
+  for r in list_range(span.top, span.bottom + 1) {
+    for c in list_range(span.left, span.right + 1) {
+      const to_row = row + r - span.top
+      const to_col = col + c - span.left
+      if to_row < formula.max_rows() && to_col < formula.max_cols() {
+        const cell = cell_at(from, key(r, c))
+        const input = if cell.expr == None { cell.input } else { formula.moved(cell.input, row - span.top, col - span.left) }
+        out = list_push(out, Change { at: key(to_row, to_col), input: input, style: cell.style })
+      }
+    }
+  }
+  return out
+}
+
+// --- Tests ---
+
+function type_in(s: Sheet, name: Text, input: Text) -> Sheet {
+  match formula.parse_ref(name) {
+    Some(r) => return apply(s, [Change { at: key(r.row, r.col), input: input, style: no_style() }])
+    None => return s
+  }
+}
+
+function look(s: Sheet, name: Text) -> Text {
+  match formula.parse_ref(name) {
+    Some(r) => return shown(cell_at(s, key(r.row, r.col)))
+    None => return "?"
+  }
+}
+
+function formulas_follow_their_cells() -> Bool
+example formulas_follow_their_cells()
+{
+  var s = new_sheet(1, "Test")
+  s = type_in(s, "C1", "=SUM(A1:A3)*B1")
+  s = type_in(s, "D1", "=C1+1")
+  s = type_in(s, "A1", "2")
+  s = type_in(s, "A3", "3")
+  s = type_in(s, "B1", "10")
+  if look(s, "C1") != "50" || look(s, "D1") != "51" { return false }
+  s = type_in(s, "A2", "=B1/4")
+  if look(s, "D1") != "76" { return false }
+  s = type_in(s, "B1", "0")
+  if look(s, "D1") != "1" { return false }
+  // A formula that is gone is not calculated again.
+  s = type_in(s, "C1", "7")
+  s = type_in(s, "A1", "100")
+  return look(s, "C1") == "7" && look(s, "D1") == "8" && map_size(s.spans) == 0
+}
+
+function a_cycle_is_an_error_until_it_is_gone() -> Bool
+example a_cycle_is_an_error_until_it_is_gone()
+{
+  var s = type_in(new_sheet(1, "Test"), "A1", "=B1+1")
+  s = type_in(s, "B1", "=IF(TRUE,C1,A1)")
+  s = type_in(s, "D1", "=IFERROR(A1,5)")
+  if look(s, "A1") != "#CYCLE!" || look(s, "B1") != "#CYCLE!" || look(s, "D1") != "#CYCLE!" { return false }
+  s = type_in(s, "B1", "=C1")
+  if look(s, "A1") != "1" || look(s, "D1") != "1" { return false }
+  return look(type_in(s, "E1", "=SUM(E1:E9)"), "E1") == "#CYCLE!"
+}
+
+/// A chain of formulas from the last to the first, so that each waits for the next.
+function a_long_chain_is_calculated() -> Bool
+example a_long_chain_is_calculated()
+{
+  const n = 300
+  var changes: List<Change> = []
+  for row in list_range(0, n) {
+    changes = list_push(changes, Change { at: key(row, 0), input: f"=A{row + 2}+1", style: no_style() })
+  }
+  const s = apply(new_sheet(1, "Test"), changes)
+  return look(s, "A1") == "300" && look(type_in(s, "A301", "5"), "A1") == "305"
+}
+
+function text_and_copies_move() -> Bool
+example text_and_copies_move()
+{
+  const empty = new_sheet(1, "Test")
+  const s = apply(empty, changes_of_text(empty, "1\t2\n3\t4\n", 0, 0))
+  if text_of_span(s, formula.Span { top: 0, left: 0, bottom: 1, right: 1 }) != "1\t2\n3\t4" { return false }
+  const sums = type_in(s, "C1", "=A1+B1")
+  const from = formula.Span { top: 0, left: 2, bottom: 0, right: 2 }
+  const changes = changes_of_copy(sums, from, 1, 2)
+  const copied = apply(sums, changes)
+  if look(copied, "C2") != "7" { return false }
+  return look(apply(copied, undo_of(sums, changes)), "C2") == ""
+}

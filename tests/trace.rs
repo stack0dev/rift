@@ -1040,3 +1040,166 @@ fn a_message_that_holds_a_channel_and_a_task_prints_the_same_in_every_mode_and_o
         }
     }
 }
+
+/// A program that writes two files of `length` bytes and one more: byte `k` is `k`, and
+/// the last byte of the second is `last`.
+fn writes_long_files(dir: &std::path::Path, length: usize, last: u8) -> String {
+    let path = dir.join("out.bin");
+    format!(
+        "module t
+
+function filled(n: I64, last: I64) -> Bytes {{
+  var b = bytes_empty()
+  for i in list_range(0, n - 1) {{
+    b = bytes_push(b, u8_wrap(i))
+  }}
+  return bytes_push(b, u8_wrap(last))
+}}
+
+function main() -> Result<Unit, Text>
+effects {{ io, fs }}
+{{
+  file_write_bytes({path:?}, filled({length}, 0))?
+  file_append_bytes({path:?}, filled({}, {last}))?
+  print(text_of_int(bytes_length(file_read_bytes({path:?})?)))
+  return Ok(())
+}}
+",
+        length + 1
+    )
+}
+
+/// The bytes that `filled(n, last)` of `writes_long_files` makes.
+fn filled(n: usize, last: u8) -> Vec<u8> {
+    (0..n - 1).map(|i| i as u8).chain([last]).collect()
+}
+
+#[test]
+fn a_long_byte_argument_is_a_digest_in_the_trace_and_a_replay_checks_every_byte() {
+    let _s = serial();
+    const MOST: usize = rift::host::MOST_ARGUMENT_BYTES;
+    let dir = TestDir::new("trace-digests");
+    let ws = workspace(&[("t.rift", &writes_long_files(&dir, MOST, 7))]);
+    let digest = |b: &[u8]| {
+        format!(
+            r#"{{"bytes_sha256":"{}","length":{}}}"#,
+            rift::pkg::sha256_hex(b),
+            b.len()
+        )
+    };
+    let whole = |b: &[u8]| {
+        let b = Value::Bytes(rift::value::Bytes::from_slice(b));
+        rift::host::encode_value(&b).to_string()
+    };
+    let long = filled(MOST + 1, 7);
+    for mode in MODES {
+        let (r, trace) = record(&ws, mode, 1);
+        assert!(r.is_ok(), "{r:?}");
+        let lines: Vec<&str> = trace.lines().collect();
+        assert!(lines[1].contains(&whole(&filled(MOST, 0))), "{}", lines[1]);
+        assert!(lines[2].contains(&digest(&long)), "{}", lines[2]);
+        assert!(lines[2].len() < 400, "{}", lines[2]);
+        // The program gets a result back, so a result is whole at any length.
+        let read = [filled(MOST, 0), long.clone()].concat();
+        assert!(lines[3].contains(&whole(&read)), "{}", lines[3]);
+        assert_eq!(write_trace(&read_trace(&trace).unwrap()), trace);
+
+        // A trace from before digests has the argument whole.
+        let older = trace.replace(&digest(&long), &whole(&long));
+        assert_ne!(older, trace);
+        for again in MODES {
+            for text in [&trace, &older] {
+                let last = events(&ws, text, again, 1, &query()).pop().unwrap();
+                assert!(last.contains(r#""kind":"return""#), "{last}");
+            }
+            // One byte changed, and one byte fewer.
+            for (length, last) in [(MOST, 8), (MOST - 1, 7)] {
+                let other = workspace(&[("t.rift", &writes_long_files(&dir, length, last))]);
+                let (error, _) = replay_error(&other, &trace);
+                assert!(error.contains("replay diverged at effect #"), "{error}");
+                if length == MOST {
+                    assert!(error.contains(&digest(&long)), "{error}");
+                    assert!(error.contains(&digest(&filled(MOST + 1, 8))), "{error}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rift_trace_shows_the_bytes_of_an_argument_that_the_trace_has_a_digest_of() {
+    let _s = serial();
+    let length = rift::host::MOST_ARGUMENT_BYTES;
+    let dir = TestDir::new("trace-digest-events");
+    let ws = workspace(&[("t.rift", &writes_long_files(&dir, length, 7))]);
+    let (r, trace) = record(&ws, Native::from_env(), 1);
+    assert!(r.is_ok(), "{r:?}");
+    let long = Value::Bytes(rift::value::Bytes::from_slice(&filled(length + 1, 7)));
+    let json = rift::host::encode_value(&long);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for bytes in [
+        1,
+        40,
+        length,
+        length + 1,
+        json.to_string().len() - 1,
+        1 << 20,
+    ] {
+        let trace = read_trace(&trace).unwrap();
+        let listing = observe::replay(&ws, main, trace, limits(Native::from_env(), 1), bytes);
+        let line = |format| observe::lines(&listing, &query(), format).swap_remove(1);
+        let event = json::parse(&line(Format::Json)).unwrap();
+        let Some(Json::Array(args)) = event.get("args") else {
+            panic!("no args: {event}");
+        };
+        let mut cut = json.to_string();
+        match cut.len() > bytes {
+            true => {
+                let end = (0..=bytes).rev().find(|&i| cut.is_char_boundary(i));
+                cut.truncate(end.unwrap());
+                assert_eq!(args[1], Json::Str(cut.clone()), "{bytes}");
+                assert!(
+                    line(Format::Text).contains(&format!(", {cut}...)")),
+                    "{bytes}"
+                );
+            }
+            false => {
+                assert_eq!(args[1], json, "{bytes}");
+                assert!(line(Format::Text).contains(&format!(", {cut})")), "{bytes}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bad_digest_in_a_trace_is_an_error() {
+    let hex = "0123456789abcdef".repeat(4);
+    let trace = |arg: &str| {
+        read_trace(&format!(
+            "{{\"rift_trace\":1,\"entry\":\"t.main\",\"program\":\"p\"}}\n{{\"effect\":\"e\",\"args\":[{arg}],\"result\":null}}\n"
+        ))
+    };
+    let good = format!(r#"{{"bytes_sha256":"{hex}","length":2000}}"#);
+    assert!(trace(&good).is_ok());
+    for bad in [
+        good.replace("0123", "012"),
+        good.replace("abc", "ABC"),
+        good.replace("0123", "012g"),
+        good.replace("2000", "-1"),
+        good.replace("2000", "2.5"),
+    ] {
+        assert!(
+            trace(&bad).unwrap_err().contains("bad digest in trace"),
+            "{bad}"
+        );
+    }
+    // Only an argument can be a digest: a replay has to give the program a whole result.
+    let result = format!(
+        "{{\"rift_trace\":1,\"entry\":\"t.main\",\"program\":\"p\"}}\n{{\"effect\":\"e\",\"args\":[],\"result\":{good}}}\n"
+    );
+    assert!(
+        read_trace(&result)
+            .unwrap_err()
+            .contains("unknown value in trace")
+    );
+}

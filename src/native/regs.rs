@@ -39,6 +39,7 @@
 
 use std::collections::HashMap;
 
+use super::args;
 use super::arm64::{Asm, D, SP, X};
 use super::consts::Uses;
 use super::facts::{Facts, Wish};
@@ -62,7 +63,8 @@ pub enum Loc {
 pub struct Assignment {
     /// By `Val`. `None` for a `Unit` value, which needs no place: it is always 0.
     pub locs: Vec<Option<Loc>>,
-    /// The frame slots the function uses.
+    /// The frame slots the function uses: first those for the arguments its calls pass in
+    /// memory (`args::most_words_passed`), then those of its values.
     pub slots: u32,
     /// The owned slots the function uses.
     pub owned: u32,
@@ -638,7 +640,9 @@ pub fn assign(func: &Func) -> Assignment {
         .filter(|&i| words(i) > 0 && lo[i] != u32::MAX)
         .collect();
     order.sort_by_key(|&i| (lo[i], i));
-    let mut slots = 0;
+    // The first slots, at the caller's `sp`, are for the arguments that its calls pass in
+    // memory (`args.rs`). No value has one.
+    let mut slots = args::most_words_passed(func);
     let mut held: Vec<Option<Held>> = vec![None; n];
     // The registers held, each with the value whose interval holds it.
     let mut active: Vec<(usize, Loc)> = Vec::new();

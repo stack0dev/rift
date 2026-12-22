@@ -1,0 +1,110 @@
+module bench_ui
+
+import bench
+import demo
+import desktop
+import display
+import gpu
+import layout
+import node
+import style
+import ttf
+import window
+
+/// A page of rows of text and buttons, to measure how the time grows with the page.
+function table(rows: I64) -> node.Node {
+  var lines: List<node.Node> = []
+  var i = 0
+  while i < rows {
+    lines = list_push(lines, node.row(f"r{i}", style.Space.Sm, style.Align.Center, style.Justify.Between, [
+      node.label("name", style.Tone.Neutral, f"Row {i}"),
+      node.label("month", style.Tone.Muted, "December"),
+      node.label("amount", style.Tone.Neutral, f"{i * 137} EUR"),
+      node.button("open", f"open:{i}", style.Tone.Muted, "Open", false),
+    ]))
+    i += 1
+  }
+  return node.safe_area("app", style.Space.Sm, [node.scroll_view("rows", style.Space.Xs, style.Space.Sm, lines)])
+}
+
+function report(name: Text, start: I64, runs: I64) -> Unit
+effects { clock, io }
+{
+  print("  " + name + " " + text_of_f64_fixed(f64_of_int(now_ms() - start) / f64_of_int(runs), 2) + " ms")
+}
+
+/// Prints the mean time of each step from a tree to pixels.
+function measure(name: Text, root: node.Node, font: ttf.Font, w: I64, h: I64, runs: I64) -> Result<Unit, Text>
+effects { clock, ffi, io }
+{
+  var atlas = gpu.new_atlas()?
+  const vp = layout.card_viewport(w, h)
+  var tree = layout.compute_with_font(root, vp, Some(font), 0)
+  var list = display.build_with_font(tree, false, "", false, Some(font))
+  var frame = gpu.frame_of(font, inout atlas, list, 2.0)?
+  print(f"{name}: {list_length(tree.boxes)} boxes, {list_length(list.commands)} commands, {list_length(frame) / 20} quads, mean of {runs}")
+  var start = now_ms()
+  var i = 0
+  while i < runs {
+    tree = layout.compute_with_font(root, vp, Some(font), 0)
+    i += 1
+  }
+  report("layout      ", start, runs)
+  start = now_ms()
+  i = 0
+  while i < runs {
+    list = display.build_with_font(tree, false, "", false, Some(font))
+    i += 1
+  }
+  report("display list", start, runs)
+  start = now_ms()
+  i = 0
+  while i < runs {
+    frame = gpu.frame_of(font, inout atlas, list, 2.0)?
+    i += 1
+  }
+  report("quads       ", start, runs)
+  start = now_ms()
+  i = 0
+  while i < runs {
+    window.render(frame, f64_of_int(w), f64_of_int(h), 2.0, gpu.background(list))?
+    i += 1
+  }
+  report("draw, wait  ", start, runs)
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { clock, ffi, fs, io }
+{
+  const font = desktop.system_font()?
+  measure("tasks", demo.view(demo.init_state()), font, 540, 380, 200)?
+  measure("table of 30 rows", table(30), font, 1372, 884, 40)?
+  return measure("table of 300 rows", table(300), font, 1372, 884, 5)
+}
+
+/// Scrolls 300 rows in a window, with a new layout for each frame.
+function scroll() -> Result<Unit, Text>
+effects { ffi, fs, io }
+{
+  const font = desktop.system_font()?
+  const root = table(300)
+  window.open("rift-ui benchmark", 1372.0, 884.0, false)?
+  var atlas = gpu.new_atlas()?
+  var shown = 0
+  while shown < 300 {
+    const tick = window.next(true, 2000.0)?
+    if tick.reason != window.Reason.Frame { return Err("the window closed, or the display is asleep") }
+    const tree = layout.compute_with_font(root, layout.card_viewport(int_of_f64(tick.width), int_of_f64(tick.height)), Some(font), shown * 7)
+    const list = display.build_with_font(tree, false, "", false, Some(font))
+    window.submit(gpu.frame_of(font, inout atlas, list, tick.scale)?, gpu.background(list))?
+    shown += 1
+  }
+  const times = window.stats()?
+  window.close()
+  print(f"scroll 300 rows: {shown} frames")
+  bench.report("cpu     ", bench.numbers(window.field(times, "cpu")?)?)
+  bench.report("gpu     ", bench.numbers(window.field(times, "gpu")?)?)
+  bench.report("interval", bench.numbers(window.field(times, "interval")?)?)
+  return Ok(())
+}

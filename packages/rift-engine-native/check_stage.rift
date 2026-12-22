@@ -1,0 +1,219 @@
+module check_stage
+
+import math3
+import paint
+import playtest
+import render3d
+import stage
+import window
+import world
+
+/// Counts the pixels of a picture that have the wrong colour.
+type Wrong = record {
+  pixels: I64
+  x: I64
+  y: I64
+  /// The largest difference of one colour part, of 255.
+  most: I64
+}
+
+function none_wrong() -> Wrong {
+  return Wrong { pixels: 0, x: 0, y: 0, most: 0 }
+}
+
+/// Adds a difference. One of 2 is a difference in how the colours are rounded.
+function with_pixel(out: Wrong, x: I64, y: I64, difference: I64) -> Wrong {
+  const most = int_max(out.most, difference)
+  if difference <= 2 { return if most == out.most { out } else { Wrong { ..out, most: most } } }
+  return Wrong { pixels: out.pixels + 1, x: x, y: y, most: most }
+}
+
+/// How far each pixel of `gpu` is outside the colours that `cpu` has in a square around it.
+/// `cpu` is `fine` times as wide and high, and the square goes `margin` of its pixels past the
+/// pixel of `gpu`.
+function outside(cpu: render3d.Image, fine: I64, margin: I64, gpu: Bytes) -> Wrong
+requires fine > 0
+{
+  const width = cpu.width / fine
+  const height = cpu.height / fine
+  var out = none_wrong()
+  var y = 0
+  while y < height {
+    var x = 0
+    while x < width {
+      const same = (y * fine * cpu.width + x * fine) * 3
+      const i = (y * width + x) * 4
+      if gpu[i] != cpu.rgb[same] || gpu[i + 1] != cpu.rgb[same + 1] || gpu[i + 2] != cpu.rgb[same + 2] {
+        out = with_pixel(out, x, y, outside_square(cpu, x * fine - margin, y * fine - margin, fine + 2 * margin, gpu, i))
+      }
+      x += 1
+    }
+    y += 1
+  }
+  return out
+}
+
+function outside_square(cpu: render3d.Image, left: I64, top: I64, size: I64, gpu: Bytes, i: I64) -> I64 {
+  var most = 0
+  var part = 0
+  while part < 3 {
+    var low = 255
+    var high = 0
+    var y = int_max(0, top)
+    while y < int_min(cpu.height, top + size) {
+      var x = int_max(0, left)
+      while x < int_min(cpu.width, left + size) {
+        const v = int_of_u8(cpu.rgb[(y * cpu.width + x) * 3 + part])
+        low = int_min(low, v)
+        high = int_max(high, v)
+        x += 1
+      }
+      y += 1
+    }
+    const v = int_of_u8(gpu[i + part])
+    most = int_max(most, int_max(low - v, v - high))
+    part += 1
+  }
+  return most
+}
+
+function judge(name: Text, found: Wrong) -> Result<Unit, Text>
+effects { io }
+{
+  if found.pixels > 0 { return Err(f"failed: {name}: {found.pixels} pixels are wrong by up to {found.most} of 255, one at {found.x}, {found.y}") }
+  print(f"ok: {name}: largest difference {found.most} of 255")
+  return Ok(())
+}
+
+function options(hud: Bool, colliders: Bool) -> render3d.RenderOptions {
+  return render3d.RenderOptions { width: 640, height: 360, draw_hud: hud, draw_colliders: colliders, draw_minimap: true }
+}
+
+function drawn(shapes: stage.Stage, w: world.World, opts: render3d.RenderOptions, scale: I64) -> Result<Bytes, Text>
+effects { ffi }
+{
+  var frame: List<F64> = []
+  stage.draw(shapes, inout frame, w, 0.0, 0.0, opts)?
+  window.render(frame, 640.0, 360.0, f64_of_int(scale), paint.rgb(0.0, 0.0, 0.0))?
+  const pixels = window.pixels()
+  if bytes_length(pixels) != 640 * 360 * scale * scale * 4 { return Err("failed: the picture has another size on the GPU") }
+  return Ok(pixels)
+}
+
+/// Compares the solids and the sky. The GPU smooths edges, so each of its pixels has to be
+/// between the colours that the CPU finds in it with `fine` x `fine` samples.
+function compare_solids(name: Text, shapes: stage.Stage, w: world.World, scale: I64, fine: I64) -> Result<Unit, Text>
+effects { ffi, io }
+requires fine > 0
+{
+  const gpu = drawn(shapes, w, options(false, false), scale)?
+  const cpu = render3d.render_world(w, render3d.RenderOptions { ..options(false, false), width: 640 * scale * fine, height: 360 * scale * fine })
+  return judge(f"{name}, {scale}x", outside(cpu, fine, 1, gpu))
+}
+
+/// Draws the overlay with the CPU over the solids of the GPU.
+function with_overlay(shapes: stage.Stage, w: world.World, opts: render3d.RenderOptions) -> Result<render3d.Image, Text>
+effects { ffi }
+{
+  const solids = drawn(shapes, w, options(false, false), 1)?
+  var rgb = bytes_empty()
+  var i = 0
+  while i < bytes_length(solids) {
+    rgb = bytes_push(rgb, solids[i])
+    rgb = bytes_push(rgb, solids[i + 1])
+    rgb = bytes_push(rgb, solids[i + 2])
+    i += 4
+  }
+  const fb = render3d.draw_overlay(render3d.FrameBuffer { width: 640, height: 360, rgb: rgb, depth: [] }, w, opts)
+  return Ok(render3d.Image { width: 640, height: 360, rgb: fb.rgb })
+}
+
+/// The runner with the camera low over the first deck, so the deck goes past the eye.
+function low_camera() -> world.World {
+  const w = world.create_runner_world()
+  return world.World { ..w, cam_pos: math3.v3(1.5, 0.6, 7.6), cam_target: math3.v3(0.0, 0.7, -2.0) }
+}
+
+/// Draws frames of the game with no window.
+function main() -> Result<Unit, Text>
+effects { ffi, io }
+{
+  const shapes = stage.new_stage()?
+  const rep = playtest.run_playtest(world.create_runner_world(), playtest.runner_bot_policy, 300, 16)
+  for w in rep.keyframes {
+    compare_solids(f"the solids of frame {w.frame}", shapes, w, 1, 8)?
+    const cpu = with_overlay(shapes, w, options(true, false))?
+    judge(f"the panels of frame {w.frame}", outside(cpu, 1, 0, drawn(shapes, w, options(true, false), 1)?))?
+  }
+  compare_solids("the solids of frame 0", shapes, world.create_runner_world(), 2, 4)?
+  compare_solids("a deck that goes past the eye", shapes, low_camera(), 1, 8)?
+  return compare_colliders(shapes, rep.keyframes[1])
+}
+
+/// Whether the CPU overlay changed a pixel at most two from this one.
+function near_line(cpu: Bytes, before: Bytes, x: I64, y: I64) -> Bool {
+  var ny = int_max(0, y - 2)
+  while ny <= int_min(359, y + 2) {
+    var nx = int_max(0, x - 2)
+    while nx <= int_min(639, x + 2) {
+      const i = ny * 640 + nx
+      if cpu[i * 3] != before[i * 4] || cpu[i * 3 + 1] != before[i * 4 + 1] || cpu[i * 3 + 2] != before[i * 4 + 2] { return true }
+      nx += 1
+    }
+    ny += 1
+  }
+  return false
+}
+
+/// The CPU draws a line from pixel to pixel, and the GPU draws a smooth one, so their colours
+/// differ. Each line has to show in its middle, and no pixel changes away from the lines.
+function compare_colliders(shapes: stage.Stage, w: world.World) -> Result<Unit, Text>
+effects { ffi, io }
+{
+  const cpu = with_overlay(shapes, w, options(false, true))?
+  const before = drawn(shapes, w, options(false, false), 1)?
+  const gpu = drawn(shapes, w, options(false, true), 1)?
+  var at = 0
+  while at < 640 * 360 {
+    const i = at * 4
+    if (gpu[i] != before[i] || gpu[i + 1] != before[i + 1] || gpu[i + 2] != before[i + 2]) && !near_line(cpu.rgb, before, at % 640, at / 640) {
+      return Err(f"failed: the colliders change {at % 640}, {at / 640}, which is not near a line")
+    }
+    at += 1
+  }
+  const lines = render3d.colliders(w, 640, 360)
+  var seen = 0
+  for l in lines {
+    const x = int_of_f64(f64_floor((l.x0 + l.x1) * 0.5))
+    const y = int_of_f64(f64_floor((l.y0 + l.y1) * 0.5))
+    if x >= 0 && x < 640 && y >= 0 && y < 360 {
+      const i = (y * 640 + x) * 4
+      const change = int_abs(int_of_u8(gpu[i]) - int_of_u8(before[i])) + int_abs(int_of_u8(gpu[i + 1]) - int_of_u8(before[i + 1])) + int_abs(int_of_u8(gpu[i + 2]) - int_of_u8(before[i + 2]))
+      if change < 10 { return Err(f"failed: a line of the colliders does not show at {x}, {y}") }
+      seen += 1
+    }
+  }
+  if seen < 100 { return Err(f"failed: only {seen} of {list_length(lines)} lines are in the picture") }
+  print(f"ok: {seen} of {list_length(lines)} lines of the colliders show, and the others are outside the picture")
+  return Ok(())
+}
+
+/// Writes a frame as the window shows it, with and without the colliders.
+function images() -> Result<Unit, Text>
+effects { env, ffi, io }
+{
+  const args = program_args()
+  if list_length(args) != 1 { return Err("give the folder for the pictures") }
+  const shapes = stage.new_stage()?
+  const rep = playtest.run_playtest(world.create_runner_world(), playtest.runner_bot_policy, 300, 16)
+  for colliders in [false, true] {
+    var frame: List<F64> = []
+    const opts = render3d.RenderOptions { width: 1120, height: 630, draw_hud: true, draw_colliders: colliders, draw_minimap: true }
+    stage.draw(shapes, inout frame, rep.keyframes[1], 0.0, 0.0, opts)?
+    window.render(frame, 1120.0, 630.0, 2.0, paint.rgb(0.0, 0.0, 0.0))?
+    const path = args[0] + (if colliders { "/colliders.png" } else { "/runner.png" })
+    window.write_png(path)?
+    print("wrote " + path)
+  }
+  return Ok(())
+}

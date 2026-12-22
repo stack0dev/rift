@@ -20,7 +20,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
 use crate::check::IntKind;
-use crate::host::{Host, ReplayHost, Trace, TraceEntry};
+use crate::host::{Host, ReplayHost, Trace, TraceArg, TraceEntry};
 use crate::tasks::TaskId;
 
 const MODES: [Native; 3] = [Native::Off, Native::Tir, Native::Typed];
@@ -72,7 +72,7 @@ impl Host for Fixed {
         self.entries.push(TraceEntry {
             task: task.clone(),
             effect: name.to_string(),
-            args: args.to_vec(),
+            args: args.iter().map(TraceArg::from).collect(),
             result: result.clone(),
             channel: None,
         });
@@ -530,7 +530,7 @@ fn a_trace_edited_to_break_the_fact_of_an_effects_check_stops_at_the_effect() {
         // never gives for it.
         let mut edited = live.trace.clone();
         edited[0].result = Ok(Value::Int(*result));
-        edited[1].args = vec![Value::Int(*bad)];
+        edited[1].args = vec![TraceArg::Value(Value::Int(*bad))];
         edited[1].result = Ok(match *name {
             "random_below" => Value::Int(0),
             _ => Value::Unit,

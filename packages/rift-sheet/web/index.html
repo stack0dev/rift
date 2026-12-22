@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<title>Sheets</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2316a34a' stroke-width='1.3' stroke-linecap='round'%3E%3Cpath d='M2.5 3H13.5V13H2.5V3M2.5 6.4H13.5M2.5 9.7H13.5M7 3V13'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="ui.css">
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
+  body { background: Canvas; }
+  #app { position: fixed; inset: 0; height: 100dvh; display: flex; }
+  #app > * { flex: 1; min-width: 0; }
+  #notice { position: fixed; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; font: 14px/20px system-ui, sans-serif; background: Canvas; color: CanvasText; }
+  #notice[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="notice" role="status" hidden></div>
+<script type="module">
+  import { instantiate } from "./sheets.mjs";
+  import { hasWebGpu } from "./gpu.mjs";
+  import { browserStore, runApp } from "./page.mjs";
+
+  const notice = document.getElementById("notice");
+  function show(text) {
+    notice.textContent = text;
+    notice.hidden = text === "";
+  }
+
+  async function bytes(name) {
+    const response = await fetch(name);
+    if (!response.ok) throw new Error(`The browser cannot load ${name}.`);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
+  async function start() {
+    const [wasm, font] = await Promise.all([bytes("sheets.wasm"), bytes("geist.ttf")]);
+    show("");
+    await runApp({
+      container: document.getElementById("app"),
+      instantiate,
+      wasm,
+      font,
+      store: browserStore("rift-sheets"),
+      onFail(e) {
+        console.error(e);
+        show("The app stopped. Load the page again.");
+      },
+    });
+    // Another tab gets the sheets when this one closes.
+    await new Promise(() => {});
+  }
+
+  if (!hasWebGpu()) {
+    show("This browser does not have WebGPU. Use a current version of Chrome, Edge, or Safari.");
+  } else {
+    // Two tabs would write over the changes of each other.
+    const wait = setTimeout(() => show("The sheets are open in another tab. Close that tab to use them here."), 300);
+    navigator.locks
+      .request("rift-sheets", () => {
+        clearTimeout(wait);
+        return start();
+      })
+      .catch((e) => {
+        console.error(e);
+        show(`The app cannot start. ${e.message}`);
+      });
+  }
+</script>
+</body>
+</html>

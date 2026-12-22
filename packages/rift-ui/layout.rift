@@ -32,6 +32,9 @@ type LayoutBox = record {
   text: Text
   lines: List<Text>
   font_px: I64
+  /// 400, 500, or 600.
+  weight: I64
+  variant: Text
   placeholder: Text
   action_id: Text
   checked: Bool
@@ -45,6 +48,15 @@ type LayoutBox = record {
   is_modal: Bool
   scrolls_y: Bool
   scroll_offset_y: I64
+  /// The name of an icon, or empty.
+  icon: Text
+  /// The place of the text of a cell: flex-start, center, or flex-end.
+  align: Text
+  filled: Bool
+  /// Whether the app gets the arrow keys of a text input.
+  arrows: Bool
+  /// The content of a surface: its size and its scroll offset.
+  content: Rect
   children: List<I64>
 }
 
@@ -173,14 +185,48 @@ function parse_box_style(attrs: List<node.Attr>) -> ParsedBox {
   }
 }
 
+/// The weight of the text in a control or a label. `data-weight` sets it for body text.
+function text_weight(tag: Text, attrs: List<node.Attr>) -> I64 {
+  if is_heading(tag) { return 600 }
+  if tag == "button" { return 500 }
+  if tag != "span" { return 400 }
+  const wanted = option_unwrap_or(node.get_attr(attrs, "data-weight"), "")
+  if wanted == "medium" || node.get_attr(attrs, "data-role") == Some("badge") { return 500 }
+  return if wanted == "semibold" { 600 } else { 400 }
+}
+
+/// A button without its own fill, whose text starts at the left edge, such as a column header.
+function is_plain(attrs: List<node.Attr>) -> Bool {
+  return node.get_attr(attrs, "data-variant") == Some("plain")
+}
+
+/// A button of a group in which one is selected.
+function is_segment(role: Text) -> Bool {
+  return role == "tab" || role == "segment"
+}
+
+/// The side of a checkbox.
+function checkbox_px() -> I64 {
+  return 16
+}
+
+function is_checkbox(b: LayoutBox) -> Bool {
+  return b.tag == "input" && b.rect.w == checkbox_px()
+}
+
 /// Measures text width in pixels using real TrueType metrics when `font_opt` is `Some`,
 /// or accurate proportional sans-serif estimates when `None`.
-function measure_text_px(s: Text, px_size: I64, font_opt: Option<ttf.Font>) -> I64 {
+function measure_text_px(s: Text, px_size: I64, weight: I64, font_opt: Option<ttf.Font>) -> I64 {
   if text_length(s) == 0 {
     return 0
   }
+  return int_of_f64(f64_ceil(text_width(s, px_size, weight, font_opt)))
+}
+
+/// The width of `s` on one line.
+function text_width(s: Text, px_size: I64, weight: I64, font_opt: Option<ttf.Font>) -> F64 {
   match font_opt {
-    Some(f) => return int_of_f64(f64_ceil(ttf.measure_text(f, s, f64_of_int(px_size))))
+    Some(f) => return ttf.measure_text(ttf.face(f, weight, px_size), s, f64_of_int(px_size))
     None => {
       // Proportional estimate (~0.56 * px_size average width per char)
       const fpx = f64_of_int(px_size)
@@ -198,22 +244,64 @@ function measure_text_px(s: Text, px_size: I64, font_opt: Option<ttf.Font>) -> I
           total += fpx * 0.54
         }
       }
-      return int_of_f64(f64_ceil(total))
+      return total
     }
   }
 }
 
+/// The position in `s` that is closest to `x`, for a click in a text.
+function position_at(s: Text, x: F64, px_size: I64, weight: I64, font_opt: Option<ttf.Font>) -> I64
+example position_at("iii", 100.0, 14, 400, None) == 3
+example position_at("mmm", 13.0, 14, 400, None) == 1
+example position_at("mmm", -5.0, 14, 400, None) == 0
+{
+  // The first position that is not left of `x`.
+  var low = 0
+  var high = text_length(s)
+  while low < high {
+    const middle = (low + high) / 2
+    if text_width(text_slice(s, 0, middle), px_size, weight, font_opt) < x { low = middle + 1 } else { high = middle }
+  }
+  if low == 0 { return 0 }
+  const before = text_width(text_slice(s, 0, low - 1), px_size, weight, font_opt)
+  const after = text_width(text_slice(s, 0, low), px_size, weight, font_opt)
+  return if x - before < after - x { low - 1 } else { low }
+}
+
+/// The space between the edge of a text input and its text.
+function input_pad(b: LayoutBox) -> I64 {
+  return if b.variant == "cell" || is_quiet(b) { 6 } else { 12 }
+}
+
+/// Whether a text input has no border: a title, or the input of a bar.
+function is_quiet(b: LayoutBox) -> Bool {
+  return b.variant == "title" || b.variant == "bare"
+}
+
+function is_cell_input(attrs: List<node.Attr>) -> Bool {
+  return node.get_attr(attrs, "data-variant") == Some("cell")
+}
+
+/// Whether a box hides the parts of its children that are outside of it.
+function clips(b: LayoutBox) -> Bool {
+  return b.scrolls_y || b.role == "surface" || b.role == "pane" || b.role == "safe-area"
+}
+
+function is_text_input(b: LayoutBox) -> Bool {
+  return b.tag == "input" && !is_checkbox(b)
+}
+
 /// Backwards-compatible width helper used by legacy callers.
 function text_width_px(s: Text, scale: I64) -> I64 {
-  return measure_text_px(s, 13 * int_max(1, scale), None)
+  return measure_text_px(s, 13 * int_max(1, scale), 400, None)
 }
 
 /// Word-wraps `text` into lines that fit within `max_w` pixels.
-function wrap_text_lines(text: Text, px_size: I64, max_w: I64, font_opt: Option<ttf.Font>) -> List<Text> {
+function wrap_text_lines(text: Text, px_size: I64, weight: I64, max_w: I64, font_opt: Option<ttf.Font>) -> List<Text> {
   if text == "" {
     return []
   }
-  if max_w <= 0 || measure_text_px(text, px_size, font_opt) <= max_w {
+  if max_w <= 0 || measure_text_px(text, px_size, weight, font_opt) <= max_w {
     return [text]
   }
   const words = text_split(text, " ")
@@ -227,7 +315,7 @@ function wrap_text_lines(text: Text, px_size: I64, max_w: I64, font_opt: Option<
       cur = w
     } else {
       const cand = cur + " " + w
-      if measure_text_px(cand, px_size, font_opt) <= max_w {
+      if measure_text_px(cand, px_size, weight, font_opt) <= max_w {
         cur = cand
       } else {
         lines = list_push(lines, cur)
@@ -242,14 +330,15 @@ function wrap_text_lines(text: Text, px_size: I64, max_w: I64, font_opt: Option<
 }
 
 function heading_px(tag: Text) -> I64 {
-  if tag == "h1" { return 26 }
-  if tag == "h2" { return 21 }
-  if tag == "h3" { return 17 }
-  return 15
+  if tag == "h1" { return 30 }
+  if tag == "h2" { return 24 }
+  if tag == "h3" { return 18 }
+  if tag == "h4" { return 16 }
+  return 14
 }
 
 function line_height_for(px_size: I64) -> I64 {
-  return int_max(px_size + 4, (px_size * 14) / 10)
+  return if px_size >= 20 { px_size * 5 / 4 } else { (px_size * 10 + 6) / 7 }
 }
 
 function is_heading(tag: Text) -> Bool {
@@ -297,6 +386,16 @@ function action_id_of(attrs: List<node.Attr>) -> Text {
   return ""
 }
 
+/// The space between the edge of a dialog and its content.
+function modal_pad() -> I64 {
+  return 24
+}
+
+/// The width of a toast that its text does not use.
+function toast_inset() -> I64 {
+  return 50
+}
+
 type Size = record {
   w: I64
   h: I64
@@ -314,15 +413,52 @@ function is_text_input_node(n: node.Node) -> Bool {
   }
 }
 
+function is_stack(n: node.Node) -> Bool {
+  match n {
+    node.Node.Elem(_, _, attrs, _) => return node.get_attr(attrs, "data-role") == Some("stack")
+    _ => return false
+  }
+}
+
+/// The size of a child of a row. A stack is as wide as its content there, and not as wide as
+/// the row.
+function measure_in_row(n: node.Node, avail_w: I64, font_opt: Option<ttf.Font>) -> Size {
+  if !is_stack(n) { return measure_node(n, avail_w, font_opt) }
+  const width = content_width(n, avail_w, font_opt)
+  return if width < avail_w { Size { ..measure_node(n, width, font_opt), w: width } } else { measure_node(n, avail_w, font_opt) }
+}
+
+/// The width that `n` needs for its content, at most `avail_w` for text that can wrap.
+function content_width(n: node.Node, avail_w: I64, font_opt: Option<ttf.Font>) -> I64 {
+  match n {
+    node.Node.Elem(_, _, attrs, children) => {
+      const role = option_unwrap_or(node.get_attr(attrs, "data-role"), "")
+      if role == "stack" {
+        const box = parse_box_style(attrs)
+        if !box.full_width {
+          const edge = box.pad * 2 + (if box.bordered { 2 } else { 0 })
+          var widest = 0
+          for child in children {
+            widest = int_max(widest, content_width(child, int_max(0, avail_w - edge), font_opt))
+          }
+          return widest + edge
+        }
+      }
+    }
+    _ => {}
+  }
+  return measure_node(n, avail_w, font_opt).w
+}
+
 /// Computes intrinsic `(width, height)` of `n` given available width `avail_w` and optional TTF font.
 function measure_node(n: node.Node, avail_w: I64, font_opt: Option<ttf.Font>) -> Size {
   match n {
     node.Node.Empty => return Size { w: 0, h: 0 }
     node.Node.Text(s) => {
-      const lines = wrap_text_lines(s, 14, avail_w, font_opt)
+      const lines = wrap_text_lines(s, 14, 400, avail_w, font_opt)
       var max_lw = 0
       for l in lines {
-        const lw = measure_text_px(l, 14, font_opt)
+        const lw = measure_text_px(l, 14, 400, font_opt)
         if lw > max_lw { max_lw = lw }
       }
       return Size { w: max_lw, h: int_max(1, list_length(lines)) * line_height_for(14) }
@@ -335,61 +471,74 @@ function measure_node(n: node.Node, avail_w: I64, font_opt: Option<ttf.Font>) ->
       if is_heading(tag) {
         const txt = node.visible_text(n)
         const px = heading_px(tag)
-        const lines = wrap_text_lines(txt, px, avail_w, font_opt)
+        const lines = wrap_text_lines(txt, px, 600, avail_w, font_opt)
         var max_lw = 0
         for l in lines {
-          const lw = measure_text_px(l, px, font_opt)
+          const lw = measure_text_px(l, px, 600, font_opt)
           if lw > max_lw { max_lw = lw }
         }
         return Size { w: max_lw, h: int_max(1, list_length(lines)) * line_height_for(px) }
       }
       if role == "badge" {
         const txt = node.visible_text(n)
-        return Size { w: measure_text_px(txt, 12, font_opt) + 20, h: 24 }
+        return Size { w: measure_text_px(txt, 12, 500, font_opt) + 18, h: 22 }
       }
       if role == "toast" {
         const txt = node.visible_text(n)
-        const lines = wrap_text_lines(txt, 13, int_max(80, avail_w - 28), font_opt)
-        return Size { w: int_max(120, avail_w), h: int_max(1, list_length(lines)) * line_height_for(13) + 18 }
+        const lines = wrap_text_lines(txt, 14, 400, int_max(80, avail_w - toast_inset()), font_opt)
+        return Size { w: int_max(120, avail_w), h: int_max(1, list_length(lines)) * line_height_for(14) + 28 }
       }
       if tag == "p" || role == "paragraph" {
         const txt = node.visible_text(n)
-        const lines = wrap_text_lines(txt, 14, avail_w, font_opt)
+        const lines = wrap_text_lines(txt, 14, text_weight(tag, attrs), avail_w, font_opt)
         var max_lw = 0
         for l in lines {
-          const lw = measure_text_px(l, 14, font_opt)
+          const lw = measure_text_px(l, 14, 400, font_opt)
           if lw > max_lw { max_lw = lw }
         }
         return Size { w: max_lw, h: int_max(1, list_length(lines)) * line_height_for(14) }
       }
       if tag == "span" {
         const txt = node.visible_text(n)
-        return Size { w: measure_text_px(txt, 14, font_opt), h: line_height_for(14) }
+        return Size { w: measure_text_px(txt, 14, text_weight(tag, attrs), font_opt), h: line_height_for(14) }
       }
       if tag == "button" {
         const txt = node.visible_text(n)
-        const h = if role == "tab" { 34 } else { 36 }
-        const px_pad = if role == "tab" { 24 } else { 28 }
-        return Size { w: int_max(48, measure_text_px(txt, 13, font_opt) + px_pad), h: h }
+        const text_w = measure_text_px(txt, 14, 500, font_opt)
+        const variant = option_unwrap_or(node.get_attr(attrs, "data-variant"), "")
+        if variant == "icon" { return Size { w: 32, h: 32 } }
+        if variant == "nav" { return Size { w: avail_w, h: 32 } }
+        if is_plain(attrs) { return Size { w: int_max(48, text_w), h: 32 } }
+        if is_segment(role) { return Size { w: int_max(48, text_w + 24), h: 32 } }
+        return Size { w: int_max(48, text_w + 32), h: 36 }
       }
       if tag == "input" {
         const itype = option_unwrap_or(node.get_attr(attrs, "type"), "text")
         if itype == "checkbox" {
-          return Size { w: 20, h: 20 }
+          return Size { w: checkbox_px(), h: checkbox_px() }
         }
         const val = option_unwrap_or(node.get_attr(attrs, "value"), "")
         const ph = option_unwrap_or(node.get_attr(attrs, "placeholder"), "")
         const shown = if text_length(val) > 0 { val } else { ph }
-        const intrinsic_w = int_max(180, measure_text_px(shown, 14, font_opt) + 26)
-        return Size { w: int_min(int_max(120, avail_w), intrinsic_w), h: 36 }
+        const intrinsic_w = int_max(180, measure_text_px(shown, 14, 400, font_opt) + 26)
+        const variant = option_unwrap_or(node.get_attr(attrs, "data-variant"), "")
+        const height = if variant == "title" { 32 } else if variant == "bare" { 28 } else { 36 }
+        return Size { w: int_min(int_max(120, avail_w), intrinsic_w), h: height }
       }
       if role == "progress" {
-        return Size { w: int_max(120, avail_w), h: 22 }
+        return Size { w: int_max(120, avail_w), h: 8 }
+      }
+      if fills(role) { return Size { w: avail_w, h: 0 } }
+      if role == "space" {
+        const w = option_unwrap_or(int_of_text(option_unwrap_or(node.get_attr(attrs, "data-width"), "")), 0)
+        var h = 0
+        for child in children { h = int_max(h, measure_node(child, w, font_opt).h) }
+        return Size { w: w, h: h }
       }
       if tag == "dialog" || role == "modal" {
         const modal_w = int_min(440, int_max(220, avail_w - 32))
-        const inner_w = int_max(160, modal_w - 32)
-        var total_h = 32
+        const inner_w = int_max(160, modal_w - modal_pad() * 2)
+        var total_h = modal_pad() * 2
         var visible_count = 0
         for ch in children {
           match ch {
@@ -398,7 +547,7 @@ function measure_node(n: node.Node, avail_w: I64, font_opt: Option<ttf.Font>) ->
               const cs = measure_node(ch, inner_w, font_opt)
               total_h += cs.h
               if visible_count > 0 {
-                total_h += 12
+                total_h += 16
               }
               visible_count += 1
             }
@@ -448,7 +597,7 @@ function measure_node(n: node.Node, avail_w: I64, font_opt: Option<ttf.Font>) ->
         match ch {
           node.Node.Empty => {}
           _ => {
-            visible_sizes = list_push(visible_sizes, measure_node(ch, inner_avail, font_opt))
+            visible_sizes = list_push(visible_sizes, if box.is_row { measure_in_row(ch, inner_avail, font_opt) } else { measure_node(ch, inner_avail, font_opt) })
           }
         }
       }
@@ -519,29 +668,96 @@ function measure_node(n: node.Node, avail_w: I64, font_opt: Option<ttf.Font>) ->
   }
 }
 
+function known_or_measured(known: Option<Size>, n: node.Node, avail_w: I64, font_opt: Option<ttf.Font>) -> Size {
+  match known {
+    Some(size) => return size
+    None => return measure_node(n, avail_w, font_opt)
+  }
+}
+
+function no_rect() -> Rect {
+  return Rect { x: 0, y: 0, w: 0, h: 0 }
+}
+
+/// Four integers with commas between them.
+function four(raw: Text) -> List<I64>
+example four("1,-2,3,4") == [1, -2, 3, 4]
+{
+  var out: List<I64> = []
+  for part in text_split(raw, ",") { out = list_push(out, option_unwrap_or(int_of_text(part), 0)) }
+  while list_length(out) < 4 { out = list_push(out, 0) }
+  return out
+}
+
+function content_of(attrs: List<node.Attr>) -> Rect {
+  const c = four(option_unwrap_or(node.get_attr(attrs, "data-content"), ""))
+  return Rect { x: c[2], y: c[3], w: c[0], h: c[1] }
+}
+
+/// The place that `node.place` gives to a child of a surface.
+function placed_at(n: node.Node) -> Option<Rect> {
+  match n {
+    node.Node.Elem(_, _, attrs, _) => {
+      match node.get_attr(attrs, "data-rect") {
+        Some(raw) => {
+          const r = four(raw)
+          return Some(Rect { x: r[0], y: r[1], w: r[2], h: r[3] })
+        }
+        None => return None
+      }
+    }
+    _ => return None
+  }
+}
+
+/// Whether an element takes the whole place that it gets.
+function fills(role: Text) -> Bool {
+  return role == "split" || role == "pane" || role == "surface"
+}
+
+function fills_node(n: node.Node) -> Bool {
+  match n {
+    node.Node.Elem(_, _, attrs, _) => return fills(option_unwrap_or(node.get_attr(attrs, "data-role"), ""))
+    _ => return false
+  }
+}
+
 type BuildAcc = record {
   boxes: List<LayoutBox>
   id: I64
 }
 
+/// What stays the same for a whole subtree.
+type Context = record {
+  viewport: Viewport
+  font: Option<ttf.Font>
+  scroll_y: I64
+}
+
+/// Lays out `n` in `room`. `known` is the size of `n` at the width of `room`, when the caller
+/// measured it. A function has at most eight parameters, because with more of them
+/// Rift runs the whole program in its interpreter.
 function layout_node(
   n: node.Node,
   parent_id: I64,
   path: Text,
-  x: I64,
-  y: I64,
-  avail_w: I64,
-  avail_h: I64,
-  vp: Viewport,
-  font_opt: Option<ttf.Font>,
-  scroll_y: I64,
+  room: Rect,
+  context: Context,
+  known: Option<Size>,
   boxes0: List<LayoutBox>
 ) -> BuildAcc {
+  const x = room.x
+  const y = room.y
+  const avail_w = room.w
+  const avail_h = room.h
+  const vp = context.viewport
+  const font_opt = context.font
+  const scroll_y = context.scroll_y
   match n {
     node.Node.Empty => return BuildAcc { boxes: boxes0, id: -1 }
     node.Node.Text(s) => {
-      const lines = wrap_text_lines(s, 14, avail_w, font_opt)
-      const sz = measure_node(n, avail_w, font_opt)
+      const lines = wrap_text_lines(s, 14, 400, avail_w, font_opt)
+      const sz = known_or_measured(known, n, avail_w, font_opt)
       const id = list_length(boxes0)
       const b = LayoutBox {
         id: id,
@@ -554,6 +770,8 @@ function layout_node(
         text: s,
         lines: lines,
         font_px: 14,
+        weight: 400,
+        variant: "",
         placeholder: "",
         action_id: "",
         checked: false,
@@ -567,6 +785,11 @@ function layout_node(
         is_modal: false,
         scrolls_y: false,
         scroll_offset_y: 0,
+        icon: "",
+        align: "",
+        filled: false,
+        arrows: false,
+        content: no_rect(),
         children: [],
       }
       return BuildAcc { boxes: list_push(boxes0, b), id: id }
@@ -578,7 +801,8 @@ function layout_node(
       const box_style = parse_box_style(attrs)
       const is_modal = tag == "dialog" || role == "modal"
 
-      const measured = measure_node(n, avail_w, font_opt)
+      // A safe area is as large as the viewport.
+      const measured = if role == "safe-area" { Size { w: 0, h: 0 } } else { known_or_measured(known, n, avail_w, font_opt) }
       var bw = measured.w
       var bh = measured.h
       var bx = x
@@ -589,6 +813,9 @@ function layout_node(
         bh = vp.height
         bx = 0
         by = 0
+      } else if fills(role) {
+        bw = avail_w
+        bh = avail_h
       } else if is_modal {
         bw = measured.w
         bh = measured.h
@@ -596,9 +823,11 @@ function layout_node(
         by = (vp.height - bh) / 2
       } else if is_text_input_node(n) && avail_w > bw {
         bw = avail_w
+      } else if box_style.scrolls_y && avail_h > 0 {
+        bh = if box_style.flex_grow { avail_h } else { int_min(bh, avail_h) }
       } else if box_style.flex_grow && avail_h > bh {
         bh = avail_h
-      } else if (role == "row" || role == "grid") && avail_w > bw {
+      } else if (role == "row" || role == "grid" || role == "toolbar") && avail_w > bw {
         if parent_id >= 0 && parent_id < list_length(boxes0) {
           if boxes0[parent_id].role != "row" {
             bw = avail_w
@@ -623,34 +852,43 @@ function layout_node(
 
       const fpx = if is_heading(tag) {
         heading_px(tag)
-      } else if role == "badge" {
+      } else if role == "badge" || role == "head" {
         12
-      } else if tag == "button" || role == "toast" {
+      } else if role == "cell" || is_cell_input(attrs) {
         13
       } else {
         14
       }
 
+      const weight = if node.get_attr(attrs, "data-variant") == Some("title") { 600 } else { text_weight(tag, attrs) }
       const wrapped = if is_heading(tag) || tag == "p" || role == "paragraph" {
-        wrap_text_lines(txt, fpx, avail_w, font_opt)
+        wrap_text_lines(txt, fpx, weight, avail_w, font_opt)
       } else if role == "toast" {
-        wrap_text_lines(txt, fpx, int_max(80, bw - 28), font_opt)
+        wrap_text_lines(txt, fpx, weight, int_max(80, bw - toast_inset()), font_opt)
       } else if txt != "" {
         [txt]
       } else {
         []
       }
 
-      const radius = if box_style.radius > 0 {
+      const radius = if is_cell_input(attrs) {
+        0
+      } else if box_style.radius > 0 {
         box_style.radius
-      } else if is_modal {
-        14
-      } else if role == "badge" {
+      } else if is_modal || role == "toast" {
         12
-      } else if role == "toast" {
-        10
-      } else if tag == "button" || tag == "input" || role == "progress" {
+      } else if role == "badge" {
+        11
+      } else if is_segment(role) {
+        6
+      } else if tag == "input" && option_unwrap_or(node.get_attr(attrs, "type"), "text") == "checkbox" {
+        4
+      } else if tag == "button" || tag == "input" {
         8
+      } else if role == "tablist" {
+        10
+      } else if role == "progress" {
+        4
       } else {
         0
       }
@@ -668,6 +906,8 @@ function layout_node(
         text: txt,
         lines: wrapped,
         font_px: fpx,
+        weight: weight,
+        variant: option_unwrap_or(node.get_attr(attrs, "data-variant"), ""),
         placeholder: option_unwrap_or(node.get_attr(attrs, "placeholder"), ""),
         action_id: action_id_of(attrs),
         checked: node.get_attr(attrs, "checked") == Some("true"),
@@ -681,6 +921,11 @@ function layout_node(
         is_modal: is_modal,
         scrolls_y: box_style.scrolls_y,
         scroll_offset_y: if box_style.scrolls_y { scroll_y } else { 0 },
+        icon: option_unwrap_or(node.get_attr(attrs, "data-icon"), ""),
+        align: option_unwrap_or(node.get_attr(attrs, "data-align"), ""),
+        filled: node.get_attr(attrs, "data-filled") == Some("true"),
+        arrows: node.get_attr(attrs, "data-arrows") == Some("true"),
+        content: if role == "surface" { content_of(attrs) } else { no_rect() },
         children: [],
       }
       var boxes = list_push(boxes0, placeholder_box)
@@ -690,8 +935,8 @@ function layout_node(
         return BuildAcc { boxes: boxes, id: my_id }
       }
 
-      const pad = if is_modal { 20 } else { box_style.pad }
-      const gap = if is_modal { 12 } else { box_style.gap }
+      const pad = if is_modal { modal_pad() } else { box_style.pad }
+      const gap = if is_modal { 16 } else { box_style.gap }
       const border_px = if bordered { 1 } else { 0 }
       const inner_x = bx + pad + border_px
       const inner_y = by + pad + border_px - (if box_style.scrolls_y { scroll_y } else { 0 })
@@ -710,16 +955,38 @@ function layout_node(
       const nkids = list_length(vis_kids)
       var child_ids: List<I64> = []
 
-      if box_style.is_grid && !is_modal {
+      if role == "surface" {
+        for i in list_range(0, nkids) {
+          match placed_at(vis_kids[i]) {
+            Some(r) => {
+              const at = Rect { ..r, x: bx + r.x, y: by + r.y }
+              const sub = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, Context { ..context, scroll_y: 0 }, Some(Size { w: r.w, h: r.h }), boxes)
+              boxes = sub.boxes
+              child_ids = list_push(child_ids, sub.id)
+            }
+            None => {}
+          }
+        }
+      } else if role == "split" {
+        const side_w = int_clamp(option_unwrap_or(int_of_text(option_unwrap_or(node.get_attr(attrs, "data-side"), "")), 0), 0, bw)
+        for i in list_range(0, int_min(nkids, 2)) {
+          const at = if i == 0 { Rect { x: bx, y: by, w: side_w, h: bh } } else { Rect { x: bx + side_w, y: by, w: bw - side_w, h: bh } }
+          const sub = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, context, None, boxes)
+          boxes = sub.boxes
+          child_ids = list_push(child_ids, sub.id)
+        }
+      } else if box_style.is_grid && !is_modal {
         const cols = box_style.grid_cols
         const col_w = int_max(1, (inner_w - gap * (cols - 1)) / cols)
         var cursor_y = inner_y
         var i = 0
         while i < nkids {
           var row_h = 0
+          var sizes: List<Size> = []
           var c = 0
           while c < cols && i + c < nkids {
             const sz = measure_node(vis_kids[i + c], col_w, font_opt)
+            sizes = list_push(sizes, sz)
             if sz.h > row_h { row_h = sz.h }
             c += 1
           }
@@ -730,13 +997,9 @@ function layout_node(
               vis_kids[i + c],
               my_id,
               f"{cur_path}[{i + c}]",
-              cx,
-              cursor_y,
-              col_w,
-              row_h,
-              vp,
-              font_opt,
-              0,
+              Rect { x: cx, y: cursor_y, w: col_w, h: row_h },
+              Context { ..context, scroll_y: 0 },
+              Some(sizes[c]),
               boxes
             )
             boxes = sub.boxes
@@ -755,7 +1018,7 @@ function layout_node(
           var line_h = 0
           var k = 0
           while k < nkids {
-            const sz = measure_node(vis_kids[k], inner_w, font_opt)
+            const sz = measure_in_row(vis_kids[k], inner_w, font_opt)
             if cursor_x > inner_x && cursor_x + sz.w > inner_x + inner_w {
               cursor_x = inner_x
               cursor_y += line_h + gap
@@ -765,13 +1028,9 @@ function layout_node(
               vis_kids[k],
               my_id,
               f"{cur_path}[{k}]",
-              cursor_x,
-              cursor_y,
-              sz.w,
-              sz.h,
-              vp,
-              font_opt,
-              0,
+              Rect { x: cursor_x, y: cursor_y, w: sz.w, h: sz.h },
+              Context { ..context, scroll_y: 0 },
+              Some(sz),
               boxes
             )
             boxes = sub.boxes
@@ -787,7 +1046,7 @@ function layout_node(
           var fixed_w = 0
           var input_count = 0
           for ch in vis_kids {
-            const sz = measure_node(ch, inner_w, font_opt)
+            const sz = measure_in_row(ch, inner_w, font_opt)
             kid_sizes = list_push(kid_sizes, sz)
             if is_text_input_node(ch) {
               input_count += 1
@@ -837,13 +1096,9 @@ function layout_node(
               vis_kids[k],
               my_id,
               f"{cur_path}[{k}]",
-              cursor_x,
-              cy,
-              sz.w,
-              max_h,
-              vp,
-              font_opt,
-              0,
+              Rect { x: cursor_x, y: cy, w: sz.w, h: max_h },
+              Context { ..context, scroll_y: 0 },
+              Some(sz),
               boxes
             )
             boxes = sub.boxes
@@ -868,18 +1123,22 @@ function layout_node(
           } else if box_style.align == "flex-end" {
             cx = inner_x + int_max(0, inner_w - cw)
           }
-          const rem_h = int_max(0, inner_y + inner_h - cursor_y)
+          var rem_h = int_max(0, inner_y + inner_h - cursor_y)
+          if scrolls_vertically(ch) || fills_node(ch) {
+            // A part that fills the rest leaves room for the children after it.
+            for after in list_slice(vis_kids, k + 1, nkids) {
+              if !is_modal_node(after) {
+                rem_h = int_max(0, rem_h - gap - measure_node(after, inner_w, font_opt).h)
+              }
+            }
+          }
           const sub = layout_node(
             ch,
             my_id,
             f"{cur_path}[{k}]",
-            cx,
-            cursor_y,
-            cw,
-            rem_h,
-            vp,
-            font_opt,
-            scroll_y,
+            Rect { x: cx, y: cursor_y, w: cw, h: rem_h },
+            context,
+            if cw == inner_w { Some(sz) } else { None },
             boxes
           )
           boxes = sub.boxes
@@ -901,6 +1160,20 @@ function layout_node(
   }
 }
 
+function is_modal_node(n: node.Node) -> Bool {
+  match n {
+    node.Node.Elem(tag, _, attrs, _) => return tag == "dialog" || node.get_attr(attrs, "data-role") == Some("modal")
+    _ => return false
+  }
+}
+
+function scrolls_vertically(n: node.Node) -> Bool {
+  match n {
+    node.Node.Elem(_, _, attrs, _) => return parse_box_style(attrs).scrolls_y
+    _ => return false
+  }
+}
+
 /// Computes pixel bounding boxes for `root` inside `vp` using optional real TrueType metrics & scroll offset.
 function compute_with_font(root: node.Node, vp: Viewport, font_opt: Option<ttf.Font>, scroll_y: I64) -> LayoutTree {
   var pad_outer = 16
@@ -914,13 +1187,62 @@ function compute_with_font(root: node.Node, vp: Viewport, font_opt: Option<ttf.F
   }
   const avail_w = int_max(0, vp.width - pad_outer * 2)
   const avail_h = int_max(0, vp.height - pad_outer * 2)
-  const res = layout_node(root, -1, "", pad_outer, pad_outer, avail_w, avail_h, vp, font_opt, scroll_y, [])
+  const res = layout_node(
+    root,
+    -1,
+    "",
+    Rect { x: pad_outer, y: pad_outer, w: avail_w, h: avail_h },
+    Context { viewport: vp, font: font_opt, scroll_y: scroll_y },
+    None,
+    []
+  )
   return LayoutTree { viewport: vp, boxes: res.boxes, root: res.id }
 }
 
 /// Pure zero-FS layout computation using accurate proportional text metrics.
 function compute(root: node.Node, vp: Viewport) -> LayoutTree {
   return compute_with_font(root, vp, None, 0)
+}
+
+/// The largest scroll offset of any scroll view.
+function scroll_limit(tree: LayoutTree) -> I64 {
+  var limit = 0
+  for b in tree.boxes {
+    limit = int_max(limit, scroll_limit_of(tree, b))
+  }
+  return limit
+}
+
+/// The scroll offset at which a scroll view ends with its last child.
+function scroll_limit_of(tree: LayoutTree, b: LayoutBox) -> I64 {
+  if !b.scrolls_y || list_length(b.children) == 0 { return 0 }
+  const pad = tree.boxes[b.children[0]].rect.y + b.scroll_offset_y - b.rect.y
+  var bottom = 0
+  for id in b.children {
+    const child = tree.boxes[id].rect
+    bottom = int_max(bottom, child.y + child.h + b.scroll_offset_y)
+  }
+  return int_max(0, bottom + pad - b.rect.y - b.rect.h)
+}
+
+/// The part of a box that the scroll views around it show.
+function visible_rect(tree: LayoutTree, box: LayoutBox) -> Rect {
+  var shown = box.rect
+  var cur = box
+  while !cur.is_modal && cur.parent >= 0 {
+    cur = tree.boxes[cur.parent]
+    if clips(cur) {
+      const top = int_max(shown.y, cur.rect.y)
+      const left = int_max(shown.x, cur.rect.x)
+      shown = Rect {
+        x: left,
+        y: top,
+        w: int_max(0, int_min(shown.x + shown.w, cur.rect.x + cur.rect.w) - left),
+        h: int_max(0, int_min(shown.y + shown.h, cur.rect.y + cur.rect.h) - top),
+      }
+    }
+  }
+  return shown
 }
 
 function rects_overlap(a: Rect, b: Rect) -> Bool {
@@ -938,11 +1260,28 @@ function rect_contains_point(r: Rect, x: I64, y: I64) -> Bool {
 function hit_test(tree: LayoutTree, x: I64, y: I64) -> Option<LayoutBox> {
   var best: Option<LayoutBox> = None
   for b in tree.boxes {
-    if rect_contains_point(b.rect, x, y) {
+    if rect_contains_point(b.rect, x, y) && rect_contains_point(visible_rect(tree, b), x, y) {
       best = Some(b)
     }
   }
   return best
+}
+
+/// The surface at a point, or the grip on it.
+function surface_at(tree: LayoutTree, x: I64, y: I64) -> Option<LayoutBox> {
+  match hit_test(tree, x, y) {
+    Some(hit) => {
+      if hit.role == "surface" || hit.role == "grip" { return Some(hit) }
+      if hit.parent >= 0 && !hit.is_interactive && tree.boxes[hit.parent].role == "surface" { return Some(tree.boxes[hit.parent]) }
+      return None
+    }
+    None => return None
+  }
+}
+
+/// The largest scroll offset of a surface.
+function surface_limit(b: LayoutBox) -> Size {
+  return Size { w: int_max(0, b.content.w - b.rect.w), h: int_max(0, b.content.h - b.rect.h) }
 }
 
 /// Audits computed layout geometry for horizontal overflow, sibling/interactive overlaps,
@@ -954,7 +1293,9 @@ function audit_layout(tree: LayoutTree) -> List<node.AuditIssue> {
 
   var interactives: List<LayoutBox> = []
   for b in tree.boxes {
-    if b.rect.x < 0 || b.rect.x + b.rect.w > vp.width {
+    // The app places the children of a surface, and they can be partly outside of it.
+    const placed = b.parent >= 0 && tree.boxes[b.parent].role == "surface"
+    if !placed && (b.rect.x < 0 || b.rect.x + b.rect.w > vp.width) {
       issues = list_push(issues, node.AuditIssue {
         code: "LAY001",
         path: b.path,
@@ -993,7 +1334,7 @@ function audit_layout(tree: LayoutTree) -> List<node.AuditIssue> {
       const cid = b.children[i]
       if cid >= 0 && cid < n {
         const ca = tree.boxes[cid]
-        if !ca.is_modal && !b.is_modal {
+        if !ca.is_modal && !b.is_modal && b.role != "surface" {
           if ca.rect.x + ca.rect.w > b.rect.x + b.rect.w {
             issues = list_push(issues, node.AuditIssue {
               code: "LAY007",
@@ -1029,7 +1370,7 @@ function audit_layout(tree: LayoutTree) -> List<node.AuditIssue> {
     while b_idx < ni {
       const ia = interactives[a_idx]
       const ib = interactives[b_idx]
-      if rects_overlap(ia.rect, ib.rect) {
+      if ia.role != "surface" && ib.parent != ia.id && ib.role != "surface" && !(ia.parent == ib.parent && ia.parent >= 0 && tree.boxes[ia.parent].role == "surface") && rects_overlap(ia.rect, ib.rect) && rects_overlap(visible_rect(tree, ia), visible_rect(tree, ib)) {
         issues = list_push(issues, node.AuditIssue {
           code: "LAY003",
           path: ia.path,
@@ -1105,4 +1446,40 @@ example verify_layout_grid_wrap_and_overflow()
     if iss.code == "LAY001" { caught = true }
   }
   return caught
+}
+
+/// A scroll view between a header and a footer keeps inside the window, and a row that is
+/// scrolled out of it takes no clicks.
+function verify_scroll_view_is_bounded() -> Bool
+example verify_scroll_view_is_bounded()
+{
+  var rows: List<node.Node> = []
+  var i = 0
+  while i < 30 {
+    rows = list_push(rows, node.button(f"b{i}", f"row:{i}", style.Tone.Muted, f"Row {i}", false))
+    i += 1
+  }
+  const root = node.safe_area("app", style.Space.Sm, [
+    node.button("top", "top", style.Tone.Primary, "Top", false),
+    node.scroll_view("rows", style.Space.Sm, style.Space.Sm, rows),
+    node.button("end", "end", style.Tone.Primary, "End", false),
+  ])
+  const vp = card_viewport(300, 240)
+  const limit = scroll_limit(compute(root, vp))
+  if limit <= 0 { return false }
+  for offset in [0, 20, limit] {
+    const tree = compute_with_font(root, vp, None, offset)
+    const top = tree.boxes[1].rect
+    const last = tree.boxes[list_length(tree.boxes) - 1].rect
+    if scroll_limit(tree) != limit || list_length(audit_layout(tree)) != 0 || last.y + last.h > 240 { return false }
+    for at in [top, last] {
+      match hit_test(tree, at.x + 2, at.y + at.h / 2) {
+        Some(hit) => {
+          if hit.action_id != "top" && hit.action_id != "end" { return false }
+        }
+        None => return false
+      }
+    }
+  }
+  return true
 }

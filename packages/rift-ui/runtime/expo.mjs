@@ -288,6 +288,12 @@ function runCommand(cmd, handlers) {
     }
     return;
   }
+  if (cmd.op === "copy") {
+    if (typeof handlers.onCopy === "function") {
+      handlers.onCopy(cmd.text ?? "");
+    }
+    return;
+  }
   if (cmd.op === "emit" && cmd.name) {
     if (typeof handlers.onEmit === "function") {
       handlers.onEmit(cmd.name, cmd.payload ?? "");
@@ -358,6 +364,7 @@ export function createRiftUiStore(sdk, options = {}) {
         runCommand(nextCmd, {
           focus: focusTarget,
           onNavigate: options.onNavigate,
+          onCopy: options.onCopy,
           onEmit: options.onEmit,
         });
       }

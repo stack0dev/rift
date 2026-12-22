@@ -1,0 +1,158 @@
+module stage
+
+import math3
+import mesh
+import paint
+import render3d
+import world
+
+/// The meshes of the shapes, on the GPU.
+type Stage = record {
+  box_top: mesh.Mesh
+  box_sides: mesh.Mesh
+  gem_top: mesh.Mesh
+  gem_bottom: mesh.Mesh
+}
+
+function new_stage() -> Result<Stage, Text>
+effects { ffi }
+{
+  return Ok(Stage {
+    box_top: upload(render3d.Shape.BoxTop)?,
+    box_sides: upload(render3d.Shape.BoxSides)?,
+    gem_top: upload(render3d.Shape.GemTop)?,
+    gem_bottom: upload(render3d.Shape.GemBottom)?,
+  })
+}
+
+function upload(shape: render3d.Shape) -> Result<mesh.Mesh, Text>
+effects { ffi }
+{
+  var points: List<F64> = []
+  for p in render3d.corners(shape) {
+    points = list_push(points, p.x)
+    points = list_push(points, p.y)
+    points = list_push(points, p.z)
+  }
+  return mesh.upload(points)
+}
+
+/// Adds the world to a frame, with its top left corner at `x` and `y`. `opts` has its size in
+/// points, and what to show.
+function draw(stage: Stage, inout frame: List<F64>, w: world.World, x: F64, y: F64, opts: render3d.RenderOptions) -> Result<Unit, Text>
+effects { ffi }
+{
+  const width = f64_of_int(opts.width)
+  const height = f64_of_int(opts.height)
+  const at = paint.rect(x, y, width, height)
+  var solids: List<F64> = []
+  for s in render3d.solids(w) {
+    const place = mesh.placed(point(s.center), point(s.half), s.rot_y)
+    mesh.solid(inout solids, mesh_of(stage, s.shape), place, color(s.color, 1.0), s.glow)
+  }
+  const look = render3d.dusk()
+  mesh.draw(width, height, camera(render3d.camera(w, opts.width, opts.height)), light(look), backdrop(look), solids)?
+  paint.picture(inout frame, paint.solid(at, at, paint.rgb(0.0, 0.0, 0.0)), 1.0)
+
+  if opts.draw_colliders {
+    for l in render3d.colliders(w, opts.width, opts.height) {
+      const ink = color(l.color, f64_of_int(l.alpha) / 255.0)
+      paint.line(inout frame, x + l.x0, y + l.y0, x + l.x1, y + l.y1, 1.0, at, ink)
+    }
+  }
+  if opts.draw_hud {
+    for item in render3d.hud(w, opts.width, opts.draw_minimap) {
+      match item {
+        render3d.HudItem.Panel(px, py, pw, ph, radius, ink, alpha) => {
+          const box = paint.rect(x + f64_of_int(px), y + f64_of_int(py), f64_of_int(pw), f64_of_int(ph))
+          paint.draw(inout frame, paint.Quad { ..paint.solid(box, at, color(ink, alpha)), radius: f64_of_int(radius) })
+        }
+        render3d.HudItem.Label(px, py, text, ink) => label(inout frame, x + f64_of_int(px), y + f64_of_int(py), text, at, color(ink, 1.0))
+      }
+    }
+  }
+  return Ok(())
+}
+
+/// Adds text in the 5x7 font of the engine, with one quad for each row of dots that touch.
+function label(inout frame: List<F64>, x: F64, y: F64, text: Text, clip: paint.Rect, ink: paint.Color) -> Unit {
+  var left = x
+  for code in text_codes(text) {
+    const bits = render3d.hud_glyph(code)
+    var row = 0
+    while row < 7 {
+      const dots = (bits >> (row * 5)) & 31
+      var first = 0
+      while first < 5 {
+        var end = first
+        while end < 5 && (dots & (16 >> end)) != 0 {
+          end += 1
+        }
+        if end > first {
+          const run = paint.rect(left + f64_of_int(first), y + f64_of_int(row), f64_of_int(end - first), 1.0)
+          paint.draw(inout frame, paint.solid(run, clip, ink))
+        }
+        first = end + 1
+      }
+      row += 1
+    }
+    left += 6.0
+  }
+}
+
+function mesh_of(stage: Stage, shape: render3d.Shape) -> mesh.Mesh {
+  match shape {
+    render3d.Shape.BoxTop => return stage.box_top
+    render3d.Shape.BoxSides => return stage.box_sides
+    render3d.Shape.GemTop => return stage.gem_top
+    render3d.Shape.GemBottom => return stage.gem_bottom
+  }
+}
+
+function point(v: math3.Vec3) -> mesh.Point {
+  return mesh.point(v.x, v.y, v.z)
+}
+
+function color(c: world.Rgb, alpha: F64) -> paint.Color {
+  return paint.Color { ..paint.rgb8(c.r, c.g, c.b), a: alpha }
+}
+
+function color_of(v: math3.Vec3, alpha: F64) -> paint.Color {
+  return paint.Color { r: v.x / 255.0, g: v.y / 255.0, b: v.z / 255.0, a: alpha }
+}
+
+function camera(c: math3.Camera) -> mesh.Camera {
+  return mesh.Camera {
+    eye: point(c.pos),
+    right: point(c.right),
+    up: point(c.up),
+    forward: point(c.forward),
+    angle: c.fov_y_rad,
+    near: c.near,
+    far: c.far,
+  }
+}
+
+function light(look: render3d.Look) -> mesh.Light {
+  return mesh.Light {
+    sun: point(look.sun),
+    sun_strength: look.sun_strength,
+    ground: look.ground_light,
+    sky: look.sky_light,
+    shine: look.shine,
+    most: look.most_light,
+    fog: color_of(look.fog, look.fog_most),
+    fog_start: look.fog_start,
+    fog_length: look.fog_length,
+  }
+}
+
+function backdrop(look: render3d.Look) -> mesh.Backdrop {
+  return mesh.Backdrop {
+    horizon: look.horizon,
+    top: color_of(look.sky_top, 1.0),
+    above: color_of(look.sky_above, 1.0),
+    below: color_of(look.sky_below, 1.0),
+    bottom: color_of(look.sky_bottom, 1.0),
+  }
+}

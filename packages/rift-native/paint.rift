@@ -1,0 +1,95 @@
+module paint
+
+/// An sRGB colour with straight alpha. Each part is 0 to 1.
+type Color = record {
+  r: F64
+  g: F64
+  b: F64
+  a: F64
+}
+
+/// A rectangle in points from the top left corner of the window.
+type Rect = record {
+  x: F64
+  y: F64
+  w: F64
+  h: F64
+}
+
+/// A filled rectangle with round corners. The border is inside the edge.
+/// A blur above 0 makes a shadow that fades over that distance outside the edge.
+type Quad = record {
+  rect: Rect
+  clip: Rect
+  fill: Color
+  border: Color
+  radius: F64
+  border_width: F64
+  blur: F64
+}
+
+function rgb(r: F64, g: F64, b: F64) -> Color {
+  return Color { r: r, g: g, b: b, a: 1.0 }
+}
+
+/// An opaque colour from parts of 0 to 255.
+function rgb8(r: I64, g: I64, b: I64) -> Color
+example rgb8(255, 0, 0) == rgb(1.0, 0.0, 0.0)
+{
+  return rgb(f64_of_int(r) / 255.0, f64_of_int(g) / 255.0, f64_of_int(b) / 255.0)
+}
+
+function rect(x: F64, y: F64, w: F64, h: F64) -> Rect {
+  return Rect { x: x, y: y, w: w, h: h }
+}
+
+function solid(at: Rect, clip: Rect, fill: Color) -> Quad {
+  return Quad { rect: at, clip: clip, fill: fill, border: fill, radius: 0.0, border_width: 0.0, blur: 0.0 }
+}
+
+/// Adds a quad on top of the quads already in the frame.
+function draw(inout frame: List<F64>, q: Quad) -> Unit {
+  push(inout frame, q, 0.0)
+}
+
+/// Adds a line with round ends.
+function line(inout frame: List<F64>, x0: F64, y0: F64, x1: F64, y1: F64, thickness: F64, clip: Rect, color: Color) -> Unit {
+  push(inout frame, Quad { ..solid(rect(x0, y0, x1, y1), clip, color), radius: thickness * 0.5 }, 2.0)
+}
+
+/// Adds a part of the glyph atlas. `source` is in pixels of the atlas.
+function glyph(inout frame: List<F64>, at: Rect, source: Rect, clip: Rect, color: Color) -> Unit {
+  const place = Color { r: source.x, g: source.y, b: source.w, a: source.h }
+  push(inout frame, Quad { ..solid(at, clip, color), border: place }, 1.0)
+}
+
+/// Adds a box that shows the picture of the last `mesh.draw`. Its fill and its colour do not
+/// count, and `opacity` is 1 for a picture that covers what is under it.
+function picture(inout frame: List<F64>, q: Quad, opacity: F64) -> Unit {
+  push(inout frame, Quad { ..q, fill: Color { ..q.fill, a: opacity }, blur: 0.0 }, 3.0)
+}
+
+// The 20 numbers of `RNQuad` in shim/rift_native.h.
+
+function push(inout frame: List<F64>, q: Quad, kind: F64) -> Unit {
+  frame = list_push<F64>(frame, q.rect.x)
+  frame = list_push<F64>(frame, q.rect.y)
+  frame = list_push<F64>(frame, q.rect.w)
+  frame = list_push<F64>(frame, q.rect.h)
+  frame = list_push<F64>(frame, q.fill.r)
+  frame = list_push<F64>(frame, q.fill.g)
+  frame = list_push<F64>(frame, q.fill.b)
+  frame = list_push<F64>(frame, q.fill.a)
+  frame = list_push<F64>(frame, q.border.r)
+  frame = list_push<F64>(frame, q.border.g)
+  frame = list_push<F64>(frame, q.border.b)
+  frame = list_push<F64>(frame, q.border.a)
+  frame = list_push<F64>(frame, q.clip.x)
+  frame = list_push<F64>(frame, q.clip.y)
+  frame = list_push<F64>(frame, q.clip.w)
+  frame = list_push<F64>(frame, q.clip.h)
+  frame = list_push<F64>(frame, q.radius)
+  frame = list_push<F64>(frame, q.border_width)
+  frame = list_push<F64>(frame, q.blur)
+  frame = list_push<F64>(frame, kind)
+}

@@ -15,6 +15,23 @@ type Font = record {
   hmtx_off: I64
   loca_off: I64
   glyf_off: I64
+  /// The advance width of each code from 0, in font units, so that `measure_text` does not
+  /// search the font for a common character.
+  advances: List<I64>
+  /// The offsets of the tables of a variable font, or -1.
+  gvar_off: I64
+  hvar_off: I64
+  trak_off: I64
+  /// `tracking` at 0, 1, 2, and more points, so that `measure_text` does not read the table.
+  tracks: List<F64>
+  /// The place on each axis of a variable font, -1 to 1. Empty for the default place.
+  coords: List<F64>
+  /// How much each region of the HVAR table counts at `coords`.
+  regions: List<F64>
+  /// The number of this face, different for each face of a font.
+  id: I64
+  /// The weights and optical sizes of a variable font. `face` picks one.
+  faces: List<Font>
 }
 
 /// Cached anti-aliased 8-bit alpha glyph bitmap at a given pixel size.
@@ -124,6 +141,11 @@ function parse_font(data: Bytes) -> Result<Font, Text> {
   var loca_off = -1
   var glyf_off = -1
   var cmap_table = -1
+  var gvar_off = -1
+  var hvar_off = -1
+  var fvar_off = -1
+  var avar_off = -1
+  var trak_off = -1
 
   var i = 0
   while i < num_tables {
@@ -140,6 +162,11 @@ function parse_font(data: Bytes) -> Result<Font, Text> {
     if tag == "loca" { loca_off = off }
     if tag == "glyf" { glyf_off = off }
     if tag == "cmap" { cmap_table = off }
+    if tag == "gvar" { gvar_off = off }
+    if tag == "HVAR" { hvar_off = off }
+    if tag == "fvar" { fvar_off = off }
+    if tag == "avar" { avar_off = off }
+    if tag == "trak" { trak_off = off }
     i += 1
   }
 
@@ -163,7 +190,7 @@ function parse_font(data: Bytes) -> Result<Font, Text> {
   const num_hmetrics = read_u16_be(data, hhea_off + 34)
   const num_glyphs = read_u16_be(data, maxp_off + 4)
 
-  return Ok(Font {
+  const plain = Font {
     data: data,
     units_per_em: upem,
     ascent: ascent,
@@ -177,7 +204,451 @@ function parse_font(data: Bytes) -> Result<Font, Text> {
     hmtx_off: hmtx_off,
     loca_off: loca_off,
     glyf_off: glyf_off,
-  })
+    advances: [],
+    gvar_off: gvar_off,
+    hvar_off: hvar_off,
+    trak_off: trak_off,
+    tracks: [],
+    coords: [],
+    regions: [],
+    id: 0,
+    faces: [],
+  }
+  const font = with_tracks(plain)
+  if fvar_off < 0 || gvar_off < 0 { return Ok(with_advances(font)) }
+  var faces: List<Font> = []
+  for size in optical_sizes() {
+    for weight in [400, 500, 600] {
+      const coords = coordinates(data, fvar_off, avar_off, f64_of_int(weight), size)
+      const regions: List<F64> = if hvar_off < 0 { [] } else { region_scalars(data, hvar_off, coords) }
+      faces = list_push(faces, with_advances(Font { ..font, coords: coords, regions: regions, id: list_length(faces) + 1 }))
+    }
+  }
+  return Ok(Font { ..faces[0], faces: faces })
+}
+
+function with_tracks(font: Font) -> Font {
+  var tracks: List<F64> = []
+  var points = 0
+  while points <= 96 {
+    tracks = list_push(tracks, read_tracking(font, f64_of_int(points)))
+    points += 1
+  }
+  return Font { ..font, tracks: tracks }
+}
+
+function with_advances(font: Font) -> Font {
+  var advances: List<I64> = []
+  var code = 0
+  // Latin.
+  while code < 592 {
+    advances = list_push(advances, advance_units(font, glyph_index(font, code)))
+    code += 1
+  }
+  return Font { ..font, advances: advances }
+}
+
+// The optical sizes, in points: for body text, for headings, and for large headings.
+
+function optical_sizes() -> List<F64> {
+  return [17.0, 24.0, 28.0]
+}
+
+/// The face for text of `points` size. `weight` is 400, 500, or 600. A font with one face gives
+/// that face.
+function face(font: Font, weight: I64, points: I64) -> Font {
+  if list_length(font.faces) == 0 { return font }
+  const heavy = if weight >= 600 { 2 } else if weight >= 500 { 1 } else { 0 }
+  const size = if points >= 27 { 2 } else if points >= 20 { 1 } else { 0 }
+  return font.faces[size * 3 + heavy]
+}
+
+/// The space that the font adds after each character at this size, in font units. Fonts of
+/// Apple keep it in the trak table.
+function tracking(font: Font, points: F64) -> F64 {
+  if points >= 0.0 && points < f64_of_int(list_length(font.tracks)) && f64_floor(points) == points {
+    return font.tracks[int_of_f64(points)]
+  }
+  return read_tracking(font, points)
+}
+
+function read_tracking(font: Font, points: F64) -> F64 {
+  if font.trak_off < 0 { return 0.0 }
+  const b = font.data
+  const table = font.trak_off + read_u16_be(b, font.trak_off + 6)
+  if table == font.trak_off { return 0.0 }
+  const tracks = read_u16_be(b, table)
+  const count = read_u16_be(b, table + 2)
+  const sizes = font.trak_off + read_u32_be(b, table + 4)
+  var t = 0
+  while t < tracks {
+    const entry = table + 8 + t * 8
+    if read_fixed(b, entry) == 0.0 {
+      const values = font.trak_off + read_u16_be(b, entry + 6)
+      var i = 0
+      while i < count {
+        const size = read_fixed(b, sizes + i * 4)
+        const value = f64_of_int(read_i16_be(b, values + i * 2))
+        if points <= size || i == count - 1 {
+          if i == 0 || points >= size { return value }
+          const size0 = read_fixed(b, sizes + i * 4 - 4)
+          const value0 = f64_of_int(read_i16_be(b, values + i * 2 - 2))
+          return value0 + (value - value0) * (points - size0) / (size - size0)
+        }
+        i += 1
+      }
+    }
+    t += 1
+  }
+  return 0.0
+}
+
+// --- Variable fonts: the fvar, avar, HVAR, and gvar tables of OpenType ---
+
+function read_fixed(b: Bytes, off: I64) -> F64 {
+  return f64_of_int(read_i16_be(b, off)) + f64_of_int(read_u16_be(b, off + 2)) / 65536.0
+}
+
+/// A number from -2 to 2 in 16 bits.
+function read_f2dot14(b: Bytes, off: I64) -> F64 {
+  return f64_of_int(read_i16_be(b, off)) / 16384.0
+}
+
+/// The place on each axis. An axis other than weight and optical size stays at its default.
+function coordinates(b: Bytes, fvar: I64, avar: I64, weight: F64, size: F64) -> List<F64> {
+  const axes = fvar + read_u16_be(b, fvar + 4)
+  const count = read_u16_be(b, fvar + 8)
+  const step = read_u16_be(b, fvar + 10)
+  var map = avar + 8
+  var out: List<F64> = []
+  var i = 0
+  while i < count {
+    const axis = axes + i * step
+    const tag = read_tag(b, axis)
+    const least = read_fixed(b, axis + 4)
+    const normal = read_fixed(b, axis + 8)
+    const most = read_fixed(b, axis + 12)
+    const wanted = if tag == "wght" { weight } else if tag == "opsz" { size } else { normal }
+    const value = f64_max(least, f64_min(most, wanted))
+    var at = 0.0
+    if value < normal { at = (value - normal) / (normal - least) }
+    if value > normal { at = (value - normal) / (most - normal) }
+    if avar >= 0 {
+      const pairs = read_u16_be(b, map)
+      at = map_coordinate(b, map + 2, pairs, at)
+      map += 2 + pairs * 4
+    }
+    out = list_push(out, at)
+    i += 1
+  }
+  return out
+}
+
+/// Reads the bent scale of one axis from the avar table.
+function map_coordinate(b: Bytes, off: I64, pairs: I64, at: F64) -> F64 {
+  var i = 1
+  while i < pairs {
+    const from0 = read_f2dot14(b, off + i * 4 - 4)
+    const from1 = read_f2dot14(b, off + i * 4)
+    if at <= from1 && from1 > from0 {
+      const to0 = read_f2dot14(b, off + i * 4 - 2)
+      const to1 = read_f2dot14(b, off + i * 4 + 2)
+      return to0 + (to1 - to0) * (at - from0) / (from1 - from0)
+    }
+    i += 1
+  }
+  return at
+}
+
+/// How much a change that is largest at `peak` counts at `at`.
+function axis_scalar(start: F64, peak: F64, end: F64, at: F64) -> F64
+example axis_scalar(0.0, 1.0, 1.0, 0.25) == 0.25
+example axis_scalar(0.0, 0.5, 1.0, 0.75) == 0.5
+example axis_scalar(0.0, 1.0, 1.0, -0.5) == 0.0
+example axis_scalar(0.0, 0.0, 0.0, 0.5) == 1.0
+{
+  if peak == 0.0 || at == peak { return 1.0 }
+  if start > peak || peak > end || (start < 0.0 && end > 0.0) { return 1.0 }
+  if at <= start || at >= end { return 0.0 }
+  return if at < peak { (at - start) / (peak - start) } else { (end - at) / (end - peak) }
+}
+
+function region_scalars(b: Bytes, hvar: I64, coords: List<F64>) -> List<F64> {
+  const store = hvar + read_u32_be(b, hvar + 4)
+  const list = store + read_u32_be(b, store + 2)
+  const axes = read_u16_be(b, list)
+  const count = read_u16_be(b, list + 2)
+  var out: List<F64> = []
+  var i = 0
+  while i < count {
+    var scalar = 1.0
+    var a = 0
+    while a < axes && a < list_length(coords) {
+      const at = list + 4 + (i * axes + a) * 6
+      scalar = scalar * axis_scalar(read_f2dot14(b, at), read_f2dot14(b, at + 2), read_f2dot14(b, at + 4), coords[a])
+      a += 1
+    }
+    out = list_push(out, scalar)
+    i += 1
+  }
+  return out
+}
+
+/// How much wider the glyph is than in the default face.
+function advance_delta(font: Font, gid: I64) -> F64 {
+  const b = font.data
+  const hvar = font.hvar_off
+  const store = hvar + read_u32_be(b, hvar + 4)
+  const map_off = read_u32_be(b, hvar + 8)
+  var outer = 0
+  var inner = gid
+  if map_off != 0 {
+    const map = hvar + map_off
+    const long = b[map] == b'\x01'
+    const count = if long { read_u32_be(b, map + 2) } else { read_u16_be(b, map + 2) }
+    if count == 0 { return 0.0 }
+    const format = int_of_u8(b[map + 1])
+    const size = ((format >> 4) & 3) + 1
+    const at = map + (if long { 6 } else { 4 }) + int_min(gid, count - 1) * size
+    var entry = 0
+    var i = 0
+    while i < size {
+      entry = entry * 256 + int_of_u8(b[at + i])
+      i += 1
+    }
+    const bits = (format & 15) + 1
+    outer = entry >> bits
+    inner = entry & ((1 << bits) - 1)
+  }
+  if outer >= read_u16_be(b, store + 6) { return 0.0 }
+  const table = store + read_u32_be(b, store + 8 + outer * 4)
+  if inner >= read_u16_be(b, table) { return 0.0 }
+  const packed = read_u16_be(b, table + 2)
+  const wide = (packed & 32768) != 0
+  const words = packed & 32767
+  const columns = read_u16_be(b, table + 4)
+  const small = if wide { 2 } else { 1 }
+  var at = table + 6 + columns * 2 + inner * (columns + words) * small
+  var sum = 0.0
+  var i = 0
+  while i < columns {
+    var delta = 0
+    if i < words {
+      delta = if wide { read_i16_be(b, at) * 65536 + read_u16_be(b, at + 2) } else { read_i16_be(b, at) }
+      at += small * 2
+    } else {
+      delta = if wide { read_i16_be(b, at) } else { read_i8(b, at) }
+      at += small
+    }
+    sum += f64_of_int(delta) * font.regions[read_u16_be(b, table + 6 + i * 2)]
+    i += 1
+  }
+  return sum
+}
+
+function read_i8(b: Bytes, off: I64) -> I64 {
+  const v = int_of_u8(b[off])
+  return if v >= 128 { v - 256 } else { v }
+}
+
+/// Numbers of the gvar table, and the offset after them.
+type Packed = record {
+  values: List<I64>
+  /// The numbers are the points of a list that names every point of the glyph.
+  every: Bool
+  end: I64
+}
+
+function packed_points(b: Bytes, off: I64) -> Packed {
+  var pos = off + 1
+  var count = int_of_u8(b[off])
+  if count == 0 { return Packed { values: [], every: true, end: pos } }
+  if count >= 128 {
+    count = (count - 128) * 256 + int_of_u8(b[pos])
+    pos += 1
+  }
+  var values: List<I64> = []
+  var point = 0
+  while list_length(values) < count {
+    const control = int_of_u8(b[pos])
+    pos += 1
+    var left = (control & 127) + 1
+    while left > 0 && list_length(values) < count {
+      if control >= 128 {
+        point += read_u16_be(b, pos)
+        pos += 2
+      } else {
+        point += int_of_u8(b[pos])
+        pos += 1
+      }
+      values = list_push(values, point)
+      left -= 1
+    }
+  }
+  return Packed { values: values, every: false, end: pos }
+}
+
+function packed_deltas(b: Bytes, off: I64, count: I64) -> Packed
+example packed_deltas(b"\x03\x0a\x97\x00\xc6\x87\x41\x10\x22\xfb\x34", 0, 14).values == [10, -105, 0, -58, 0, 0, 0, 0, 0, 0, 0, 0, 4130, -1228]
+{
+  var pos = off
+  var values: List<I64> = []
+  while list_length(values) < count {
+    const control = int_of_u8(b[pos])
+    pos += 1
+    var left = (control & 63) + 1
+    while left > 0 && list_length(values) < count {
+      var value = 0
+      if control < 64 {
+        value = read_i8(b, pos)
+        pos += 1
+      } else if control < 128 {
+        value = read_i16_be(b, pos)
+        pos += 2
+      }
+      values = list_push(values, value)
+      left -= 1
+    }
+  }
+  return Packed { values: values, every: false, end: pos }
+}
+
+/// The points of a glyph, or the offsets of its parts, in font units.
+type Outline = record {
+  xs: List<F64>
+  ys: List<F64>
+}
+
+/// Moves the points between two points that a font names, along one axis.
+function between(at: F64, at1: F64, at2: F64, move1: F64, move2: F64) -> F64
+example between(5.0, 0.0, 10.0, 2.0, 4.0) == 3.0
+example between(-5.0, 0.0, 10.0, 2.0, 4.0) == 2.0
+example between(5.0, 5.0, 5.0, 2.0, 4.0) == 0.0
+{
+  if at1 == at2 { return if move1 == move2 { move1 } else { 0.0 } }
+  if at1 > at2 { return between(at, at2, at1, move2, move1) }
+  if at <= at1 { return move1 }
+  if at >= at2 { return move2 }
+  return move1 + (move2 - move1) * (at - at1) / (at2 - at1)
+}
+
+/// Moves the points of each contour that `named` leaves out, from the named points around them.
+function fill_between(outline: Outline, end_pts: List<I64>, named: List<Bool>, moves: Outline) -> Outline {
+  var xs = moves.xs
+  var ys = moves.ys
+  var start = 0
+  for end in end_pts {
+    var first = start
+    while first <= end && !named[first] { first += 1 }
+    if first <= end {
+      var from = first
+      var done = false
+      while !done {
+        var to = if from == end { start } else { from + 1 }
+        while !named[to] { to = if to == end { start } else { to + 1 } }
+        var i = if from == end { start } else { from + 1 }
+        while i != to {
+          xs = list_set(xs, i, between(outline.xs[i], outline.xs[from], outline.xs[to], moves.xs[from], moves.xs[to]))
+          ys = list_set(ys, i, between(outline.ys[i], outline.ys[from], outline.ys[to], moves.ys[from], moves.ys[to]))
+          i = if i == end { start } else { i + 1 }
+        }
+        from = to
+        done = from == first
+      }
+    }
+    start = end + 1
+  }
+  return Outline { xs: xs, ys: ys }
+}
+
+/// How much one set of changes of the gvar table counts at the coordinates of the font.
+function tuple_scalar(font: Font, header: I64, index: I64) -> F64 {
+  const b = font.data
+  const axes = list_length(font.coords)
+  const own = (index & 32768) != 0
+  const ranged = (index & 16384) != 0
+  const peaks = if own { header + 4 } else { font.gvar_off + read_u32_be(b, font.gvar_off + 8) + (index & 4095) * axes * 2 }
+  const ranges = header + 4 + (if own { axes * 2 } else { 0 })
+  var scalar = 1.0
+  var a = 0
+  while a < axes {
+    const peak = read_f2dot14(b, peaks + a * 2)
+    const start = if ranged { read_f2dot14(b, ranges + a * 2) } else { f64_min(peak, 0.0) }
+    const end = if ranged { read_f2dot14(b, ranges + (axes + a) * 2) } else { f64_max(peak, 0.0) }
+    scalar = scalar * axis_scalar(start, peak, end, font.coords[a])
+    a += 1
+  }
+  return scalar
+}
+
+/// Moves the points of a glyph to the coordinates of the font. After its own points, an outline
+/// has the four points that give the glyph its place and its advance.
+function vary(font: Font, gid: I64, outline: Outline, end_pts: List<I64>) -> Outline {
+  const b = font.data
+  const gvar = font.gvar_off
+  if list_length(font.coords) == 0 || gvar < 0 { return outline }
+  const wide = (read_u16_be(b, gvar + 14) & 1) != 0
+  const place = gvar + 20 + gid * (if wide { 4 } else { 2 })
+  const from = if wide { read_u32_be(b, place) } else { read_u16_be(b, place) * 2 }
+  const to = if wide { read_u32_be(b, place + 4) } else { read_u16_be(b, place + 2) * 2 }
+  if from == to { return outline }
+  const data = gvar + read_u32_be(b, gvar + 16) + from
+  const total = list_length(outline.xs)
+  const tuples = read_u16_be(b, data)
+  var header = data + 4
+  var body = data + read_u16_be(b, data + 2)
+  var shared = Packed { values: [], every: true, end: body }
+  if (tuples & 32768) != 0 {
+    shared = packed_points(b, body)
+    body = shared.end
+  }
+  var none: List<F64> = []
+  var unnamed: List<Bool> = []
+  for _ in outline.xs {
+    none = list_push(none, 0.0)
+    unnamed = list_push(unnamed, false)
+  }
+  var xs = outline.xs
+  var ys = outline.ys
+  var t = 0
+  while t < (tuples & 4095) {
+    const size = read_u16_be(b, header)
+    const index = read_u16_be(b, header + 2)
+    const scalar = tuple_scalar(font, header, index)
+    if scalar != 0.0 {
+      const points = if (index & 8192) != 0 { packed_points(b, body) } else { shared }
+      const start = if (index & 8192) != 0 { points.end } else { body }
+      const count = if points.every { total } else { list_length(points.values) }
+      const dx = packed_deltas(b, start, count)
+      const dy = packed_deltas(b, dx.end, count)
+      var moves = Outline { xs: none, ys: none }
+      var named = unnamed
+      var i = 0
+      while i < count {
+        const p = if points.every { i } else { points.values[i] }
+        if p < total {
+          moves = Outline {
+            xs: list_set(moves.xs, p, f64_of_int(dx.values[i])),
+            ys: list_set(moves.ys, p, f64_of_int(dy.values[i])),
+          }
+          named = list_set(named, p, true)
+        }
+        i += 1
+      }
+      if !points.every { moves = fill_between(outline, end_pts, named, moves) }
+      i = 0
+      while i < total {
+        xs = list_set(xs, i, xs[i] + moves.xs[i] * scalar)
+        ys = list_set(ys, i, ys[i] + moves.ys[i] * scalar)
+        i += 1
+      }
+    }
+    header += 4 + (if (index & 32768) != 0 { list_length(font.coords) * 2 } else { 0 })
+    if (index & 16384) != 0 { header += list_length(font.coords) * 4 }
+    body += size
+    t += 1
+  }
+  return Outline { xs: xs, ys: ys }
 }
 
 /// Loads and parses a `.ttf` font file from disk.
@@ -279,7 +750,9 @@ function advance_units(font: Font, gid: I64) -> I64 {
     return font.units_per_em / 2
   }
   const idx = if gid < font.num_hmetrics { gid } else { font.num_hmetrics - 1 }
-  return read_u16_be(font.data, font.hmtx_off + idx * 4)
+  const normal = read_u16_be(font.data, font.hmtx_off + idx * 4)
+  if list_length(font.regions) == 0 { return normal }
+  return normal + int_of_f64(f64_round(advance_delta(font, gid)))
 }
 
 /// Computes pixel scale factor for a target pixel em height `px_size`.
@@ -292,14 +765,14 @@ function ascent_px(font: Font, px_size: F64) -> F64 {
   return f64_of_int(font.ascent) * scale_for_px(font, px_size)
 }
 
-/// Measures exact pixel width of `text` at `px_size`.
+/// Measures the exact width of `text` at `px_size` points, with the tracking of that size.
 function measure_text(font: Font, text: Text, px_size: F64) -> F64 {
   const sc = scale_for_px(font, px_size)
   var sum = 0
   for cp in text_codes(text) {
-    sum += advance_units(font, glyph_index(font, cp))
+    sum += if cp < list_length(font.advances) { font.advances[cp] } else { advance_units(font, glyph_index(font, cp)) }
   }
-  return f64_of_int(sum) * sc
+  return (f64_of_int(sum) + tracking(font, px_size) * f64_of_int(text_length(text))) * sc
 }
 
 function glyph_byte_offset(font: Font, gid: I64) -> I64 {
@@ -403,6 +876,33 @@ function contour_to_edges(pts: List<Pt>, edges0: List<Edge>) -> List<Edge> {
   return edges
 }
 
+/// The offset of each part of a compound glyph, then the four points that `vary` needs.
+function part_offsets(b: Bytes, start: I64, end: I64) -> Outline {
+  var xs: List<F64> = []
+  var ys: List<F64> = []
+  var pos = start
+  var more = true
+  while more && pos + 4 <= end {
+    const fl = read_u16_be(b, pos)
+    const words = (fl & 1) != 0
+    pos += 4
+    // Without this flag the numbers name points to join, which no common font uses.
+    const moves = (fl & 2) != 0
+    const x = if !moves { 0 } else if words { read_i16_be(b, pos) } else { read_i8(b, pos) }
+    const y = if !moves { 0 } else if words { read_i16_be(b, pos + 2) } else { read_i8(b, pos + 1) }
+    xs = list_push(xs, f64_of_int(x))
+    ys = list_push(ys, f64_of_int(y))
+    pos += if words { 4 } else { 2 }
+    if (fl & 8) != 0 { pos += 2 } else if (fl & 64) != 0 { pos += 4 } else if (fl & 128) != 0 { pos += 8 }
+    more = (fl & 32) != 0
+  }
+  for _ in [0, 1, 2, 3] {
+    xs = list_push(xs, 0.0)
+    ys = list_push(ys, 0.0)
+  }
+  return Outline { xs: xs, ys: ys }
+}
+
 /// Extracts transformed pixel-space edges for `gid` (`y` inverted so downward is positive).
 function collect_glyph_edges(
   font: Font,
@@ -497,6 +997,18 @@ function collect_glyph_edges(
       i += 1
     }
 
+    // The four points after the outline start at zero, so what moves them is what is left.
+    var fxs: List<F64> = []
+    var fys: List<F64> = []
+    i = 0
+    while i < total_pts + 4 {
+      fxs = list_push(fxs, if i < total_pts { f64_of_int(xs[i]) } else { 0.0 })
+      fys = list_push(fys, if i < total_pts { f64_of_int(ys[i]) } else { 0.0 })
+      i += 1
+    }
+    const outline = vary(font, gid, Outline { xs: fxs, ys: fys }, end_pts)
+    const origin = if depth == 0 { outline.xs[total_pts] } else { 0.0 }
+
     // Build pixel-space contours
     var start_pt = 0
     c = 0
@@ -505,8 +1017,8 @@ function collect_glyph_edges(
       var pts: List<Pt> = []
       var k = start_pt
       while k <= end_pt {
-        const fx = f64_of_int(xs[k])
-        const fy = f64_of_int(ys[k])
+        const fx = outline.xs[k] - origin
+        const fy = outline.ys[k]
         const tx = (m00 * fx + m01 * fy + dx) * scale
         const ty = -(m10 * fx + m11 * fy + dy) * scale
         pts = list_push(pts, Pt { x: tx, y: ty, on_curve: (flags[k] & 1) != 0 })
@@ -521,33 +1033,19 @@ function collect_glyph_edges(
 
   // Compound glyph (`num_contours < 0`)
   if num_contours < 0 {
+    const parts = vary(font, gid, part_offsets(b, off + 10, next_off), [])
+    const origin = if depth == 0 { parts.xs[list_length(parts.xs) - 4] } else { 0.0 }
+    var part = 0
     var pos = off + 10
     var more = true
     while more && pos + 4 <= next_off {
       const fl = read_u16_be(b, pos)
       const sub_gid = read_u16_be(b, pos + 2)
       pos += 4
-      var arg1 = 0
-      var arg2 = 0
-      if (fl & 1) != 0 {
-        arg1 = read_i16_be(b, pos)
-        arg2 = read_i16_be(b, pos + 2)
-        pos += 4
-      } else {
-        var a1 = int_of_u8(b[pos])
-        if a1 >= 128 { a1 -= 256 }
-        var a2 = int_of_u8(b[pos + 1])
-        if a2 >= 128 { a2 -= 256 }
-        arg1 = a1
-        arg2 = a2
-        pos += 2
-      }
-      var cdx = 0.0
-      var cdy = 0.0
-      if (fl & 2) != 0 {
-        cdx = f64_of_int(arg1)
-        cdy = f64_of_int(arg2)
-      }
+      pos += if (fl & 1) != 0 { 4 } else { 2 }
+      const cdx = parts.xs[part] - origin
+      const cdy = parts.ys[part]
+      part += 1
       var c00 = 1.0
       var c01 = 0.0
       var c10 = 0.0
@@ -605,14 +1103,30 @@ function sort_crossings(xs0: List<Crossing>) -> List<Crossing> {
   return xs
 }
 
-/// Rasterizes codepoint `cp` at `px_size` using 4x vertical + exact horizontal analytic AA.
-function rasterize_codepoint(font: Font, cp: I64, px_size: I64) -> RasterGlyph {
+/// Where a glyph starts: a whole pixel, and the quarters of a pixel after it.
+type Pen = record {
+  pixel: I64
+  quarter: I64
+}
+
+function pen(x: F64) -> Pen
+example pen(3.3) == (Pen { pixel: 3, quarter: 1 })
+example pen(3.9) == (Pen { pixel: 4, quarter: 0 })
+example pen(-0.25) == (Pen { pixel: -1, quarter: 3 })
+{
+  const pixel = f64_floor(x + 0.125)
+  return Pen { pixel: int_of_f64(pixel), quarter: int_clamp(int_of_f64((x + 0.125 - pixel) * 4.0), 0, 3) }
+}
+
+/// Rasterizes codepoint `cp` at `px_size`, moved right by `quarter` quarters of a pixel, with
+/// 8 scanlines in a pixel and the exact cover along each.
+function rasterize_codepoint(font: Font, cp: I64, px_size: I64, quarter: I64) -> RasterGlyph {
   const gid = glyph_index(font, cp)
   const fpx = f64_of_int(int_max(6, px_size))
   const sc = scale_for_px(font, fpx)
   const adv = f64_of_int(advance_units(font, gid)) * sc
 
-  const edges = collect_glyph_edges(font, gid, sc, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0, [])
+  const edges = collect_glyph_edges(font, gid, sc, f64_of_int(quarter) * 0.25 / sc, 0.0, 1.0, 0.0, 0.0, 1.0, 0, [])
   if list_length(edges) == 0 {
     return RasterGlyph {
       width: 0,
@@ -655,8 +1169,8 @@ function rasterize_codepoint(font: Font, cp: I64, px_size: I64) -> RasterGlyph {
   while py < h {
     var cov = row_cov_zero
     var sub = 0
-    while sub < 4 {
-      const sy = f64_of_int(iy0 + py) + (f64_of_int(sub) + 0.5) * 0.25
+    while sub < 8 {
+      const sy = f64_of_int(iy0 + py) + (f64_of_int(sub) + 0.5) * 0.125
       var crossings: List<Crossing> = []
       for e in edges {
         const y_lo = f64_min(e.y0, e.y1)
@@ -691,7 +1205,7 @@ function rasterize_codepoint(font: Font, cp: I64, px_size: I64) -> RasterGlyph {
                 const seg_lo = f64_max(x_a, f64_of_int(px))
                 const seg_hi = f64_min(x_b, f64_of_int(px + 1))
                 if seg_hi > seg_lo {
-                  cov = list_set(cov, px, cov[px] + (seg_hi - seg_lo) * 0.25)
+                  cov = list_set(cov, px, cov[px] + (seg_hi - seg_lo) * 0.125)
                 }
                 px += 1
               }
@@ -721,18 +1235,19 @@ function rasterize_codepoint(font: Font, cp: I64, px_size: I64) -> RasterGlyph {
   }
 }
 
-/// Looks up or rasterizes a glyph into `cache`, keyed by `"{px_size}:{cp}"`.
+/// Looks up or rasterizes a glyph into `cache`, keyed by face, size, place, and code.
 function cached_glyph(
   font: Font,
   inout cache: Map<Text, RasterGlyph>,
   cp: I64,
-  px_size: I64
+  px_size: I64,
+  quarter: I64
 ) -> RasterGlyph {
-  const key = f"{px_size}:{cp}"
+  const key = f"{font.id}:{px_size}:{quarter}:{cp}"
   match map_get(cache, key) {
     Some(g) => return g
     None => {
-      const g = rasterize_codepoint(font, cp, px_size)
+      const g = rasterize_codepoint(font, cp, px_size, quarter)
       cache = map_set(cache, key, g)
       return g
     }

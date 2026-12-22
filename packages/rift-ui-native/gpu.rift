@@ -1,0 +1,219 @@
+module gpu
+
+import display
+import paint
+import ttf
+import window
+
+// The size of the first atlas, and the largest that every supported GPU can hold.
+
+function first_atlas() -> I64 {
+  return 1024
+}
+
+function largest_atlas() -> I64 {
+  return 8192
+}
+
+/// A glyph of one size. `x` and `y` are its place in the atlas.
+/// The key of a slot: the face, the size in pixels, the quarter of a pixel, and the code.
+function slot_key(face: I64, px: I64, quarter: I64, code: I64) -> I64 {
+  // A Unicode code is below 2^21, and a font has at most ten faces.
+  return (((((px << 2) | quarter) << 4) | face) << 21) | code
+}
+
+type Slot = record {
+  glyph: ttf.RasterGlyph
+  x: I64
+  y: I64
+}
+
+/// The glyphs that are in the atlas of the GPU. They are in rows, each as tall as its tallest
+/// glyph.
+type Atlas = record {
+  size: I64
+  x: I64
+  y: I64
+  row: I64
+  slots: Map<I64, Slot>
+}
+
+function empty_atlas(size: I64) -> Atlas {
+  return Atlas { size: size, x: 0, y: 0, row: 0, slots: map_empty() }
+}
+
+/// Starts a new glyph atlas. There is one atlas in the process.
+function new_atlas() -> Result<Atlas, Text>
+effects { ffi }
+{
+  window.atlas_reset(first_atlas())?
+  return Ok(empty_atlas(first_atlas()))
+}
+
+/// Finds a free place of `w` x `h` pixels, and gives None when the atlas is full.
+function place(inout atlas: Atlas, w: I64, h: I64) -> Option<Unit> {
+  if atlas.x + w > atlas.size {
+    atlas = Atlas { ..atlas, x: 0, y: atlas.y + atlas.row, row: 0 }
+  }
+  if w > atlas.size || atlas.y + h > atlas.size { return None }
+  atlas = Atlas { ..atlas, x: atlas.x + w, row: int_max(atlas.row, h) }
+  return Some(())
+}
+
+function places_in_rows() -> Bool
+example places_in_rows()
+{
+  var atlas = empty_atlas(10)
+  const first = place(inout atlas, 6, 4)
+  const second = place(inout atlas, 6, 5)
+  const second_ok = atlas.x == 6 && atlas.y == 4 && atlas.row == 5
+  const third = place(inout atlas, 6, 2)
+  return first == Some(()) && second == Some(()) && second_ok && third == None && place(inout atlas, 11, 1) == None
+}
+
+/// Gives the slot of a character, and None when the atlas is full.
+function slot(font: ttf.Font, inout atlas: Atlas, code: I64, px: I64, quarter: I64) -> Result<Option<Slot>, Text>
+effects { ffi }
+{
+  const key = slot_key(font.id, px, quarter, code)
+  match map_get(atlas.slots, key) {
+    Some(known) => return Ok(Some(known))
+    None => {}
+  }
+  const glyph = ttf.rasterize_codepoint(font, code, px, quarter)
+  var made = Slot { glyph: glyph, x: 0, y: 0 }
+  if glyph.width > 0 && glyph.height > 0 {
+    match place(inout atlas, glyph.width, glyph.height) {
+      Some(_) => made = Slot { ..made, x: atlas.x - glyph.width, y: atlas.y }
+      None => return Ok(None)
+    }
+    window.atlas_write(glyph.alpha, made.x, made.y, glyph.width, glyph.height)?
+  }
+  atlas = Atlas { ..atlas, slots: map_set(atlas.slots, key, made) }
+  return Ok(Some(made))
+}
+
+function color(c: display.Color, alpha: F64) -> paint.Color {
+  return paint.Color { ..paint.rgb8(c.r, c.g, c.b), a: alpha }
+}
+
+function intersect(a: paint.Rect, b: paint.Rect) -> paint.Rect
+example intersect(paint.rect(0.0, 0.0, 10.0, 10.0), paint.rect(4.0, 6.0, 10.0, 2.0)) == paint.rect(4.0, 6.0, 6.0, 2.0)
+example intersect(paint.rect(0.0, 0.0, 2.0, 2.0), paint.rect(4.0, 0.0, 2.0, 2.0)).w == 0.0
+{
+  const x = f64_max(a.x, b.x)
+  const y = f64_max(a.y, b.y)
+  const right = f64_min(a.x + a.w, b.x + b.w)
+  const bottom = f64_min(a.y + a.h, b.y + b.h)
+  return paint.rect(x, y, f64_max(0.0, right - x), f64_max(0.0, bottom - y))
+}
+
+/// Adds a line of text, and gives false when the atlas is full. Each glyph starts at a quarter
+/// of a pixel, as in `preview.draw_ttf_text`.
+function draw_text(
+  font: ttf.Font,
+  inout atlas: Atlas,
+  inout frame: List<F64>,
+  x: F64,
+  y: F64,
+  text: Text,
+  px: I64,
+  max_width: F64,
+  scale: F64,
+  clip: paint.Rect,
+  ink: paint.Color
+) -> Result<Bool, Text>
+effects { ffi }
+{
+  const size = int_of_f64(f64_round(f64_of_int(px) * scale))
+  const baseline = f64_round(y * scale + ttf.ascent_px(font, f64_of_int(size)))
+  const end = (x + max_width) * scale + 2.0
+  const spacing = ttf.tracking(font, f64_of_int(px)) * ttf.scale_for_px(font, f64_of_int(size))
+  var cursor = x * scale
+  for code in text_codes(text) {
+    const at = ttf.pen(cursor)
+    match slot(font, inout atlas, code, size, at.quarter)? {
+      None => return Ok(false)
+      Some(s) => {
+        const g = s.glyph
+        if cursor + g.advance_px > end { break }
+        if g.width > 0 && g.height > 0 {
+          const w = f64_of_int(g.width)
+          const h = f64_of_int(g.height)
+          const left = f64_of_int(at.pixel + g.offset_x)
+          const top = baseline + f64_of_int(g.offset_y)
+          const area = paint.rect(left / scale, top / scale, w / scale, h / scale)
+          paint.glyph(inout frame, area, paint.rect(f64_of_int(s.x), f64_of_int(s.y), w, h), clip, ink)
+        }
+        cursor += g.advance_px + spacing
+      }
+    }
+  }
+  return Ok(true)
+}
+
+/// Adds every command, and gives false when the atlas is full.
+function draw_list(font: ttf.Font, inout atlas: Atlas, inout frame: List<F64>, list: display.DisplayList, scale: F64) -> Result<Bool, Text>
+effects { ffi }
+{
+  var clip = paint.rect(0.0, 0.0, f64_of_int(list.width), f64_of_int(list.height))
+  var outer: List<paint.Rect> = []
+  for command in list.commands {
+    match command {
+      display.DrawCmd.FillRoundedRect(x, y, w, h, radius, ink, alpha) => {
+        paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(x, y, w, h), clip, color(ink, alpha)), radius: radius })
+      }
+      display.DrawCmd.StrokeRoundedRect(x, y, w, h, radius, width, ink, alpha) => {
+        const empty = paint.solid(paint.rect(x, y, w, h), clip, color(ink, 0.0))
+        paint.draw(inout frame, paint.Quad { ..empty, radius: radius, border: color(ink, alpha), border_width: width })
+      }
+      display.DrawCmd.DropShadow(x, y, w, h, radius, blur, down, ink, alpha) => {
+        paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(x, y + down, w, h), clip, color(ink, alpha)), radius: radius, blur: blur })
+      }
+      display.DrawCmd.DrawLine(x0, y0, x1, y1, thickness, ink, alpha) => {
+        paint.line(inout frame, x0, y0, x1, y1, thickness, clip, color(ink, alpha))
+      }
+      display.DrawCmd.DrawText(x, y, text, px, weight, ink, max_width) => {
+        if !draw_text(ttf.face(font, weight, px), inout atlas, inout frame, x, y, text, px, max_width, scale, clip, color(ink, 1.0))? {
+          return Ok(false)
+        }
+      }
+      display.DrawCmd.ClipPush(x, y, w, h) => {
+        outer = list_push(outer, clip)
+        clip = intersect(clip, paint.rect(f64_of_int(x), f64_of_int(y), f64_of_int(w), f64_of_int(h)))
+      }
+      display.DrawCmd.ClipPop => {
+        const n = list_length(outer)
+        if n > 0 {
+          clip = outer[n - 1]
+          outer = list_slice(outer, 0, n - 1)
+        }
+      }
+    }
+  }
+  return Ok(true)
+}
+
+/// Makes the quads of a display list, for `window.submit` or `window.render`. `scale` is the
+/// number of pixels in a point.
+function frame_of(font: ttf.Font, inout atlas: Atlas, list: display.DisplayList, scale: F64) -> Result<List<F64>, Text>
+effects { ffi }
+{
+  var frame: List<F64> = []
+  if draw_list(font, inout atlas, inout frame, list, scale)? { return Ok(frame) }
+  // The atlas is full. It can hold glyphs that this frame does not use, so start it again at
+  // the same size first.
+  var size = atlas.size
+  while size <= largest_atlas() {
+    window.atlas_reset(size)?
+    atlas = empty_atlas(size)
+    frame = []
+    if draw_list(font, inout atlas, inout frame, list, scale)? { return Ok(frame) }
+    size = size * 2
+  }
+  return Err("the glyphs of one frame do not fit in the largest atlas")
+}
+
+function background(list: display.DisplayList) -> paint.Color {
+  return color(list.bg, 1.0)
+}

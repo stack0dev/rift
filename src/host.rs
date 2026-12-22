@@ -751,22 +751,24 @@ pub const SELECT: &str = "select";
 
 impl Took {
     /// The `args` of the trace line.
-    fn args(self) -> Vec<Value> {
-        match self {
+    fn args(self) -> Vec<TraceArg> {
+        let values = match self {
             Took::Wait(arm) => vec![Value::text("wait"), Value::Int(arm as i64 + 1)],
             Took::After => vec![Value::text("after")],
             Took::Otherwise => vec![Value::text("otherwise")],
-        }
+        };
+        values.into_iter().map(TraceArg::Value).collect()
     }
 
     /// What the `args` of a `select` line say, or `None` when they are no such line's.
-    pub fn of_args(args: &[Value]) -> Option<Took> {
+    pub fn of_args(args: &[TraceArg]) -> Option<Took> {
+        use TraceArg::Value as V;
         match args {
-            [Value::Text(t), Value::Int(arm)] if t.as_str() == "wait" && *arm >= 1 => {
+            [V(Value::Text(t)), V(Value::Int(arm))] if t.as_str() == "wait" && *arm >= 1 => {
                 Some(Took::Wait(*arm as usize - 1))
             }
-            [Value::Text(t)] if t.as_str() == "after" => Some(Took::After),
-            [Value::Text(t)] if t.as_str() == "otherwise" => Some(Took::Otherwise),
+            [V(Value::Text(t))] if t.as_str() == "after" => Some(Took::After),
+            [V(Value::Text(t))] if t.as_str() == "otherwise" => Some(Took::Otherwise),
             _ => None,
         }
     }
@@ -1017,13 +1019,92 @@ fn child_status(info: &libc::siginfo_t) -> std::process::ExitStatus {
     })
 }
 
+/// The longest `Bytes` that a trace keeps as an argument of an effect. A program that draws
+/// passes hundreds of kilobytes to the GPU for every frame, and a replay reads an argument
+/// only to compare it.
+pub const MOST_ARGUMENT_BYTES: usize = 1024;
+
+/// An argument of an effect as a trace keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TraceArg {
+    Value(Value),
+    /// A `Bytes` longer than `MOST_ARGUMENT_BYTES`: `{"bytes_sha256":"...","length":N}`. A
+    /// result is always whole, because a replay gives it to the program.
+    Digest {
+        length: usize,
+        sha256: [u8; 32],
+    },
+}
+
+impl From<&Value> for TraceArg {
+    fn from(v: &Value) -> TraceArg {
+        match v {
+            Value::Bytes(b) if b.as_slice().len() > MOST_ARGUMENT_BYTES => TraceArg::Digest {
+                length: b.as_slice().len(),
+                sha256: crate::pkg::sha256(b.as_slice()),
+            },
+            _ => TraceArg::Value(detached(v)),
+        }
+    }
+}
+
+impl TraceArg {
+    /// The value, or `None` when the trace has only its digest.
+    pub fn value(&self) -> Option<&Value> {
+        match self {
+            TraceArg::Value(v) => Some(v),
+            TraceArg::Digest { .. } => None,
+        }
+    }
+
+    /// Whether the program's argument `v` is the recorded one. A trace from before digests
+    /// has a long `Bytes` whole, so the form is that of the trace, not of the length.
+    fn is(&self, v: &Value) -> bool {
+        match (self, v) {
+            (TraceArg::Value(recorded), _) => recorded == v,
+            (TraceArg::Digest { length, sha256 }, Value::Bytes(b)) => {
+                b.as_slice().len() == *length && crate::pkg::sha256(b.as_slice()) == *sha256
+            }
+            (TraceArg::Digest { .. }, _) => false,
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        match self {
+            TraceArg::Value(v) => encode_value(v),
+            TraceArg::Digest { length, sha256 } => Json::Object(vec![
+                (
+                    "bytes_sha256".into(),
+                    Json::Str(crate::pkg::hex_of_digest(sha256)),
+                ),
+                ("length".into(), Json::Num(length.to_string())),
+            ]),
+        }
+    }
+
+    fn from_json(j: &Json) -> Result<TraceArg, String> {
+        if let Json::Object(fields) = j
+            && let [(k, Json::Str(hex)), (l, Json::Num(length))] = fields.as_slice()
+            && k == "bytes_sha256"
+            && l == "length"
+        {
+            let sha256 = crate::pkg::digest_of_hex(hex);
+            return match (sha256, length.parse()) {
+                (Some(sha256), Ok(length)) => Ok(TraceArg::Digest { length, sha256 }),
+                _ => Err(format!("bad digest in trace: {j}")),
+            };
+        }
+        decode_value(j).map(TraceArg::Value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TraceEntry {
     /// The task that made the effect.
     pub task: TaskId,
     /// The effect, or for a channel operation its name (`Kind::name`).
     pub effect: String,
-    pub args: Vec<Value>,
+    pub args: Vec<TraceArg>,
     /// The value the effect returned, or the error that stopped the program. `Unit` for a
     /// channel operation.
     pub result: Result<Value, String>,
@@ -1041,7 +1122,7 @@ impl TraceEntry {
                 format!("receive_within timed out on channel {id}")
             }
             Some((id, n)) => format!("{} #{n} on channel {id}", self.effect),
-            None => show_call(&self.effect, &self.args),
+            None => show_recorded(&self.effect, &self.args),
         }
     }
 }
@@ -1376,7 +1457,7 @@ impl<W: Write> LiveHost<W> {
             rec.push(TraceEntry {
                 task: task.clone(),
                 effect: name.to_string(),
-                args: args.iter().map(detached).collect(),
+                args: args.iter().map(TraceArg::from).collect(),
                 result: result.as_ref().map(detached).map_err(String::clone),
                 channel: None,
             });
@@ -2892,7 +2973,7 @@ impl<W: Write + Send> Host for LiveHost<W> {
                 task: task.clone(),
                 effect: CANCELLED_EFFECT.to_string(),
                 args: match steps {
-                    Some(n) => vec![Value::Int(n as i64)],
+                    Some(n) => vec![TraceArg::Value(Value::Int(n as i64))],
                     None => Vec::new(),
                 },
                 result: Ok(Value::Unit),
@@ -3165,7 +3246,7 @@ impl<W: Write> ReplayHost<W> {
         let mut cancelled_tasks: HashMap<TaskId, Option<u64>> = HashMap::new();
         for e in trace.entries {
             if e.effect == CANCELLED_EFFECT && e.channel.is_none() {
-                let steps = e.args.first().map(|v| v.as_int() as u64);
+                let steps = (e.args.first().and_then(TraceArg::value)).map(|v| v.as_int() as u64);
                 cancelled_tasks.insert(e.task, steps);
             } else {
                 entries.push(e);
@@ -3502,8 +3583,15 @@ fn steps_of(n: u64) -> String {
     }
 }
 
+/// A call of the program in the form a trace has it, so that the two calls of a divergence
+/// can be compared.
 fn show_call(effect: &str, args: &[Value]) -> String {
-    let shown: Vec<String> = args.iter().map(|a| encode_value(a).to_string()).collect();
+    let args: Vec<TraceArg> = args.iter().map(TraceArg::from).collect();
+    show_recorded(effect, &args)
+}
+
+fn show_recorded(effect: &str, args: &[TraceArg]) -> String {
+    let shown: Vec<String> = args.iter().map(|a| a.to_json().to_string()).collect();
     format!("{effect}({})", shown.join(", "))
 }
 
@@ -3527,7 +3615,11 @@ impl<W: Write + Send> Host for ReplayHost<W> {
             return Err(self.diverged(d));
         };
         let e = &self.entries[at];
-        if e.channel.is_some() || e.effect != name || e.args != args {
+        let same_args = || {
+            e.args.len() == args.len()
+                && e.args.iter().zip(args).all(|(recorded, a)| recorded.is(a))
+        };
+        if e.channel.is_some() || e.effect != name || !same_args() {
             let d = Divergence {
                 at: at + 1,
                 task: task.clone(),
@@ -3758,6 +3850,7 @@ impl<W: Write + Send> Host for ReplayHost<W> {
                 let recorded_sock = e
                     .args
                     .first()
+                    .and_then(TraceArg::value)
                     .and_then(|v| v.opaque::<crate::net::Socket>())
                     .map(|s| s.id().clone());
                 let arm = recorded_sock.and_then(|sid| {
@@ -4351,7 +4444,9 @@ pub fn write_trace(trace: &Trace) -> String {
                 ("task".into(), Json::Str(e.task.to_string())),
             ];
             match e.args.first() {
-                Some(Value::Int(n)) => fields.push(("steps".into(), Json::Num(n.to_string()))),
+                Some(TraceArg::Value(Value::Int(n))) => {
+                    fields.push(("steps".into(), Json::Num(n.to_string())))
+                }
                 _ => fields.push(("started".into(), Json::Bool(false))),
             }
             out.push_str(&format!("{}\n", Json::Object(fields)));
@@ -4361,7 +4456,7 @@ pub fn write_trace(trace: &Trace) -> String {
             ("effect".into(), Json::Str(e.effect.clone())),
             (
                 "args".into(),
-                Json::Array(e.args.iter().map(encode_value).collect()),
+                Json::Array(e.args.iter().map(TraceArg::to_json).collect()),
             ),
             match &e.result {
                 Ok(v) => ("result".into(), encode_value(v)),
@@ -4428,7 +4523,7 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
             let bad = |what: &str| format!("trace line {}: a bad `{what}`", i + 2);
             let args = match j.get("steps") {
                 Some(Json::Num(s)) => match s.parse::<u64>() {
-                    Ok(n) => vec![Value::Int(n as i64)],
+                    Ok(n) => vec![TraceArg::Value(Value::Int(n as i64))],
                     Err(_) => return Err(bad("steps")),
                 },
                 None => Vec::new(),
@@ -4490,7 +4585,9 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
             _ => return Err(format!("trace line {}: no `effect`", i + 2)),
         };
         let args = match j.get("args") {
-            Some(Json::Array(a)) => a.iter().map(decode_value).collect::<Result<_, _>>()?,
+            Some(Json::Array(a)) => {
+                (a.iter().map(TraceArg::from_json)).collect::<Result<_, _>>()?
+            }
             _ => return Err(format!("trace line {}: no `args`", i + 2)),
         };
         let result = match (j.get("result"), j.get("error")) {

@@ -67,6 +67,10 @@ impl<'a> Loop<'a> {
 
     /// A range loop can put the increment and its step in a separate
     /// block. Only use this form for passes that keep both blocks.
+    #[cfg(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
     pub(crate) fn with_increment(f: &'a Func, facts: &Facts<'a>, bi: usize) -> Option<Self> {
         Self::find_inner(f, facts, bi, true)
     }

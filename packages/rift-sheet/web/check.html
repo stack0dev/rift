@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checking</title></head>
+<body>
+<pre id="out"></pre>
+<script type="module">
+  // Draws the sheet with WebGPU and compares every pixel with the images of the CPU renderer,
+  // which check_page.rift writes. Then it takes the device away and compares again.
+  import { instantiate } from "./sheets.mjs";
+  import { createGpu } from "./gpu.mjs";
+
+  const SCALE = 2;
+  const bytes = async (name) => new Uint8Array(await (await fetch(name, { cache: "no-store" })).arrayBuffer());
+  const lines = [];
+
+  function compare(name, rgb, { width, height, data }) {
+    if (rgb.length !== width * height * 3) throw new Error(`${name} has another size on the GPU`);
+    let largest = 0;
+    let pixels = 0;
+    for (let i = 0; i < width * height; i++) {
+      const d = Math.max(...[0, 1, 2].map((part) => Math.abs(rgb[i * 3 + part] - data[i * 4 + part])));
+      largest = Math.max(largest, d);
+      if (d > 2) pixels++;
+    }
+    lines.push(`${largest <= 2 ? "ok" : "failed"}: ${name}: largest difference ${largest} of 255, ${pixels} of ${width * height} pixels differ by more than 2`);
+  }
+
+  async function check(dark) {
+    const errors = [];
+    let restored;
+    const back = new Promise((resolve) => { restored = resolve; });
+    const gpu = await createGpu({ onRestore: () => restored(), onError: (e) => errors.push(e.message) });
+    const app = await instantiate(await bytes("sheets.wasm"), { libraries: gpu.libraries });
+    const ok = (r) => { if (!r.ok) throw new Error(r.error); return r.value; };
+    const canvas = document.createElement("canvas");
+    canvas.width = 860 * SCALE;
+    canvas.height = 600 * SCALE;
+    gpu.target(canvas, SCALE);
+    const name = dark ? "dark" : "light";
+    let page = ok(app.start(await bytes("geist.ttf"), null, true, dark, SCALE));
+    page = app.resized(app.$give(page), "grid", 860n, 600n);
+    page = ok(app.draw(page, "grid"));
+    const rgb = await bytes(`${name}.rgb`);
+    compare(name, rgb, await gpu.pixels());
+    gpu.loseDevice();
+    await back;
+    page = ok(app.draw(ok(app.restart(page)), "grid"));
+    compare(`${name}, on a new device`, rgb, await gpu.pixels());
+    if (errors.length > 0) lines.push(`failed: ${errors.join("; ")}`);
+    gpu.destroy();
+  }
+
+  try {
+    for (const dark of [false, true]) await check(dark);
+  } catch (e) {
+    lines.push(`failed: ${e.message}`);
+  }
+  document.getElementById("out").textContent = lines.join("\n");
+  document.title = lines.every((l) => l.startsWith("ok")) ? "ok" : "failed";
+</script>
+</body>
+</html>

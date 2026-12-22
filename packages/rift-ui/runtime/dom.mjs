@@ -1,7 +1,7 @@
 // Zero-dependency DOM reconciler for `rift-ui` Wasm apps (`rift build --wasm --js`).
 // Works in any browser DOM or lightweight test DOM (`document` passed via options).
 
-function createDomNode(doc, vnode) {
+export function createDomNode(doc, vnode) {
   if (!vnode || vnode.t === "empty") {
     return doc.createComment("rift-empty");
   }
@@ -115,7 +115,7 @@ function removeAttr(el, name) {
   el.removeAttribute(name);
 }
 
-function isInside(root, el) {
+export function isInside(root, el) {
   if (!root || !el) return false;
   if (typeof root.contains === "function") {
     return root.contains(el);
@@ -128,7 +128,7 @@ function isInside(root, el) {
   return false;
 }
 
-function findFocusTarget(node, targetId) {
+export function findFocusTarget(node, targetId) {
   if (!node || !node.getAttribute) return null;
   if (
     node.getAttribute("data-input") === targetId ||
@@ -153,6 +153,10 @@ function runCommand(rootNode, cmd) {
     if (targetEl && typeof targetEl.focus === "function") {
       targetEl.focus();
     }
+    return;
+  }
+  if (cmd.op === "copy") {
+    rootNode.ownerDocument?.defaultView?.navigator?.clipboard?.writeText(cmd.text ?? "").catch((e) => console.error("copy failed", e));
     return;
   }
   if (cmd.op === "batch" && Array.isArray(cmd.commands)) {
@@ -218,27 +222,22 @@ export function applyDomPatches(doc, domNode, patches) {
 }
 
 /**
- * Mounts a `--wasm --js` `rift-ui` app into `container`, reconciling DOM patches
- * incrementally on every event without re-instantiating the Wasm module.
+ * Gives a function that opens and closes the modal dialogs of a tree as their attributes say.
+ * `close` gets the close action of a dialog that the user dismisses.
  */
-export function mountRiftUi(sdk, container, options = {}) {
-  const doc = options.document || globalThis.document;
-  const initRes = JSON.parse(sdk.wasm_init());
-  let stateJson = JSON.stringify(initRes.state);
-  let rootNode = createDomNode(doc, initRes.tree);
-  const boundDialogs = new WeakSet();
-
-  function syncDialogs(node) {
+export function dialogSync(close) {
+  const bound = new WeakSet();
+  return function sync(node) {
     if (!node) return;
     if (isModalDialogEl(node)) {
-      if (!boundDialogs.has(node) && typeof node.addEventListener === "function") {
-        boundDialogs.add(node);
+      if (!bound.has(node) && typeof node.addEventListener === "function") {
+        bound.add(node);
         node.addEventListener("cancel", (ev) => {
           if (!isModalDialogEl(node)) return;
           const closeAction = node.getAttribute ? node.getAttribute("data-close-action") : "";
           if (closeAction) {
             if (typeof ev.preventDefault === "function") ev.preventDefault();
-            dispatch("click", closeAction, "");
+            close(closeAction);
           }
         });
       }
@@ -255,9 +254,41 @@ export function mountRiftUi(sdk, container, options = {}) {
     }
     const kids = node.childNodes || [];
     for (let i = 0; i < kids.length; i++) {
-      syncDialogs(kids[i]);
+      sync(kids[i]);
     }
-  }
+  };
+}
+
+/** The tab that an arrow key, Home, or End goes to from the tab `el`, or null. */
+export function tabForKey(rootNode, el, key) {
+  if (el.getAttribute("role") !== "tab" || typeof el.closest !== "function") return null;
+  const list = el.closest('[role="tablist"]');
+  if (!list || !isInside(rootNode, list) || typeof list.querySelectorAll !== "function") return null;
+  const tabs = Array.from(list.querySelectorAll('[role="tab"]')).filter((t) => {
+    if (t.disabled) return false;
+    const dAttr = t.getAttribute ? t.getAttribute("disabled") : null;
+    return dAttr === null || dAttr === "false";
+  });
+  const curIdx = tabs.indexOf(el);
+  if (curIdx < 0) return null;
+  let nextIdx = -1;
+  if (key === "ArrowRight") nextIdx = (curIdx + 1) % tabs.length;
+  else if (key === "ArrowLeft") nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
+  else if (key === "Home") nextIdx = 0;
+  else if (key === "End") nextIdx = tabs.length - 1;
+  return nextIdx >= 0 && nextIdx !== curIdx ? tabs[nextIdx] : null;
+}
+
+/**
+ * Mounts a `--wasm --js` `rift-ui` app into `container`, reconciling DOM patches
+ * incrementally on every event without re-instantiating the Wasm module.
+ */
+export function mountRiftUi(sdk, container, options = {}) {
+  const doc = options.document || globalThis.document;
+  const initRes = JSON.parse(sdk.wasm_init());
+  let stateJson = JSON.stringify(initRes.state);
+  let rootNode = createDomNode(doc, initRes.tree);
+  const syncDialogs = dialogSync((action) => dispatch("click", action, ""));
 
   container.appendChild(rootNode);
   syncDialogs(rootNode);
@@ -300,28 +331,12 @@ export function mountRiftUi(sdk, container, options = {}) {
       dispatch("keydown", el.getAttribute("data-input"), ev.key || "");
       return;
     }
-    if (el.getAttribute("role") === "tab" && typeof el.closest === "function") {
-      const list = el.closest('[role="tablist"]');
-      if (!list || !isInside(rootNode, list) || typeof list.querySelectorAll !== "function") return;
-      const tabs = Array.from(list.querySelectorAll('[role="tab"]')).filter((t) => {
-        if (t.disabled) return false;
-        const dAttr = t.getAttribute ? t.getAttribute("disabled") : null;
-        return dAttr === null || dAttr === "false";
-      });
-      const curIdx = tabs.indexOf(el);
-      if (curIdx < 0 || tabs.length === 0) return;
-      let nextIdx = -1;
-      if (ev.key === "ArrowRight") nextIdx = (curIdx + 1) % tabs.length;
-      else if (ev.key === "ArrowLeft") nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
-      else if (ev.key === "Home") nextIdx = 0;
-      else if (ev.key === "End") nextIdx = tabs.length - 1;
-      if (nextIdx >= 0 && nextIdx !== curIdx) {
-        if (typeof ev.preventDefault === "function") ev.preventDefault();
-        const targetTab = tabs[nextIdx];
-        if (typeof targetTab.focus === "function") targetTab.focus();
-        const actionId = targetTab.getAttribute ? targetTab.getAttribute("data-action") : "";
-        if (actionId) dispatch("click", actionId, "");
-      }
+    const targetTab = tabForKey(rootNode, el, ev.key);
+    if (targetTab) {
+      if (typeof ev.preventDefault === "function") ev.preventDefault();
+      if (typeof targetTab.focus === "function") targetTab.focus();
+      const actionId = targetTab.getAttribute ? targetTab.getAttribute("data-action") : "";
+      if (actionId) dispatch("click", actionId, "");
     }
   }
 

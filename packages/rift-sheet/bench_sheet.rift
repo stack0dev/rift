@@ -1,0 +1,66 @@
+module bench_sheet
+
+import app
+import desktop
+import gpu
+import grid
+import headless
+import layout
+import sheet_app
+import sheet_view
+
+function filled(rows: I64) -> grid.Sheet {
+  var changes: List<grid.Change> = []
+  for row in list_range(0, rows) {
+    for col in list_range(0, 12) {
+      const input = if col == 11 { f"=SUM(A{row + 1}:K{row + 1})" } else { text_of_int(row * col % 1000) }
+      changes = list_push(changes, grid.Change { at: grid.key(row, col), input: input, style: grid.no_style() })
+    }
+  }
+  return grid.apply(grid.new_sheet(1, "Large"), changes)
+}
+
+/// Prints the time from an event to its finished list of quads, for a window of 1440 by 900
+/// points and a sheet with 120,000 cells.
+function main() -> Result<Unit, Text>
+effects { io, ffi, fs, clock }
+{
+  const font = desktop.system_font()?
+  var atlas = gpu.new_atlas()?
+  var hs = headless.start(sheet_app.state_of([filled(10000)], 0), sheet_view.view, layout.card_viewport(1440, 900), false, Some(font))
+  hs = headless.settle(hs, sheet_app.update, sheet_view.view)
+  const frames = 60
+  for what in ["scroll", "arrow keys", "typing", "changes"] {
+    var event_ms = 0
+    var layout_ms = 0
+    var list_ms = 0
+    var quads_ms = 0
+    const start = now_ms()
+    for i in list_range(0, frames) {
+      const t0 = now_ms()
+      if what == "scroll" {
+        hs = headless.dispatch(hs, app.UiEvent.Surface("grid", app.SurfaceEvent.Scrolled(0, i * 40)), sheet_app.update, sheet_view.view)
+      } else if what == "arrow keys" {
+        hs = headless.press_key(hs, "ArrowDown", sheet_app.update, sheet_view.view)
+      } else if what == "typing" {
+        hs = headless.insert_text(hs, "7", sheet_app.update, sheet_view.view)
+      } else {
+        hs = headless.press_key(headless.insert_text(hs, "7", sheet_app.update, sheet_view.view), "Enter", sheet_app.update, sheet_view.view)
+      }
+      const t1 = now_ms()
+      hs = headless.settle(hs, sheet_app.update, sheet_view.view)
+      const t2 = now_ms()
+      const list = headless.current_display_list(hs, false)
+      const t3 = now_ms()
+      const _ = gpu.frame_of(font, inout atlas, list, 2.0)?
+      const t4 = now_ms()
+      event_ms += t1 - t0
+      layout_ms += t2 - t1
+      list_ms += t3 - t2
+      quads_ms += t4 - t3
+    }
+    const ms = fn(ns: I64) -> Text { return text_of_f64_fixed(f64_of_int(ns) / f64_of_int(frames), 2) }
+    print(f"{what}: {ms(now_ms() - start)} ms (event {ms(event_ms)}, settle {ms(layout_ms)}, display list {ms(list_ms)}, quads {ms(quads_ms)})")
+  }
+  return Ok(())
+}

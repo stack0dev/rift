@@ -131,7 +131,8 @@ Commands:
   build [PATH...] --out FILE
                       Check and build a standalone native executable.
       -o, --out FILE  Output binary path (required unless --emit-c is given)
-      --entry M.F     Entry function (default: the only `main`)
+      --entry M.F     Entry function (default: the only `main`). With `--wasm`, a module name
+                      exports the functions of that module and no others
       --deny-open     Refuse to build if any open stop site remains
       --aot-c         Compile reachable TIR to standalone C99 via `cc -O3`
       --static        Request static linking for an AOT C executable (`cc -static`)
@@ -3307,10 +3308,34 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     }
     if use_wasm {
         ws.prove_stops();
-        let (roots, start_entry, label) = if let Some(req) = args.value("entry") {
-            let (m, n) = req
-                .split_once('.')
-                .ok_or_else(|| format!("--entry `{req}` must be `module.function`"))?;
+        let mut exports = rift::aot_wasm::Exports::Reachable;
+        // A function that JavaScript can call: it has one form, and Rift source.
+        let callable = |id: usize| match (&ws.headers[id], &ws.ifaces[id]) {
+            (Some(h), Some(rift::check::Iface::Function(sig)))
+                if !ws.is_builtin_def(id as rift::check::SymbolId)
+                    && sig.tparams.is_empty()
+                    && sig.extern_c.is_none() =>
+            {
+                Some(h.module)
+            }
+            _ => None,
+        };
+        let (roots, start_entry, label) = if let Some(req) = args.value("entry")
+            && !req.contains('.')
+        {
+            let module = ws
+                .modules
+                .get(req)
+                .ok_or_else(|| format!("there is no module `{req}`"))?;
+            let all: Vec<_> = (0..ws.ifaces.len())
+                .filter(|&id| callable(id) == Some(module))
+                .map(|id| id as rift::check::SymbolId)
+                .collect();
+            exports = rift::aot_wasm::Exports::Roots;
+            let label = format!("{} function(s) of {req}", all.len());
+            (all, None, label)
+        } else if let Some(req) = args.value("entry") {
+            let (m, n) = req.split_once('.').expect("checked above");
             let sym = ws
                 .lookup(m, n)
                 .ok_or_else(|| format!("there is no function `{req}`"))?;
@@ -3318,17 +3343,10 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
         } else if let Ok(entry) = vm::find_entry(&ws, None) {
             (vec![entry], Some(entry), ws.qualified_name(entry))
         } else {
-            let mut all = Vec::new();
-            for (id, iface) in ws.ifaces.iter().enumerate() {
-                if let (Some(_h), Some(rift::check::Iface::Function(sig))) =
-                    (&ws.headers[id], iface)
-                    && !ws.is_builtin_def(id as rift::check::SymbolId)
-                    && sig.tparams.is_empty()
-                    && sig.extern_c.is_none()
-                {
-                    all.push(id as rift::check::SymbolId);
-                }
-            }
+            let all: Vec<_> = (0..ws.ifaces.len())
+                .filter(|&id| callable(id).is_some())
+                .map(|id| id as rift::check::SymbolId)
+                .collect();
             let lbl = format!("{} exported function(s)", all.len());
             (all, None, lbl)
         };
@@ -3344,8 +3362,13 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("module.wasm");
-            let bundle =
-                rift::aot_wasm::emit_wasm_with_js(&ws, &roots, start_entry, wasm_filename)?;
+            let bundle = rift::aot_wasm::emit_wasm_with_js(
+                &ws,
+                &roots,
+                start_entry,
+                wasm_filename,
+                exports,
+            )?;
             let js_path = wasm_path.with_extension("mjs");
             let dts_path = wasm_path.with_extension("d.ts");
             std::fs::write(&wasm_path, &bundle.wasm)
@@ -3362,7 +3385,7 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
                 bundle.wasm.len()
             );
         } else {
-            let wasm_bytes = rift::aot_wasm::emit_wasm_roots(&ws, &roots, start_entry)?;
+            let wasm_bytes = rift::aot_wasm::emit_wasm_roots(&ws, &roots, start_entry, exports)?;
             std::fs::write(&wasm_path, &wasm_bytes)
                 .map_err(|e| format!("cannot write {}: {e}", wasm_path.display()))?;
             say!(

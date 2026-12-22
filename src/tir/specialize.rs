@@ -947,6 +947,17 @@ fn build_specialized(
                             }
                         }
 
+                        // `CallValue` takes its arguments. The direct call leaves the
+                        // ones that its callee borrows, so they are dropped after it.
+                        let left: Vec<Val> = direct_args[..n_declared]
+                            .iter()
+                            .enumerate()
+                            .filter(|&(j, &v)| {
+                                cal_f.borrows.has(j) && spec.kinds[v.0 as usize] == Kind::Value
+                            })
+                            .map(|(_, &v)| v)
+                            .collect();
+
                         if cal_f.ret != Kind::Value {
                             let raw_res = Val(spec.kinds.len() as u32);
                             spec.kinds.push(cal_f.ret);
@@ -979,6 +990,11 @@ fn build_specialized(
                                 span: inst.span,
                             });
                         }
+                        out_insts.extend(left.into_iter().map(|a| Inst {
+                            dst: None,
+                            op: Op::Drop { a },
+                            span: inst.span,
+                        }));
                         added_callees.push((*cal_id, cal_f.name.clone()));
                     }
                     _ => out_insts.push(inst),
@@ -1651,5 +1667,45 @@ function run_all(xs: List<I64>, k: I64) -> I64 {
             .find(|f| f.name.contains("apply_twice__spec"))
             .expect("specialized apply_twice");
         assert_eq!(twice_fn.ret, Kind::Int(IntKind::I64));
+    }
+
+    #[test]
+    fn a_direct_call_drops_the_arguments_that_its_callee_only_reads() {
+        let src = r#"module app
+
+function rows(n: I64) -> List<List<I64>> {
+  var out: List<List<I64>> = []
+  for i in list_range(0, n) { out = list_push(out, [i, i]) }
+  return out
+}
+
+function is_long(row: List<I64>) -> Bool { return list_length(row) > 1 }
+
+function once(row: List<I64>, f: fn(List<I64>) -> I64) -> I64 { return f(row) }
+
+function run_all(n: I64) -> I64 {
+  const limit = [1, 2]
+  const kept = list_filter<List<I64>>(rows(n), fn(row: List<I64>) -> Bool { return list_length(row) >= list_length(limit) })
+  const named = list_filter<List<I64>>(kept, is_long)
+  const sizes = list_map<List<I64>, I64>(named, fn(row: List<I64>) -> I64 { return list_length(row) })
+  const found = list_any<List<I64>>(rows(n), fn(row: List<I64>) -> Bool { return list_length(row) > 9 })
+  const one = once([n, n], fn(row: List<I64>) -> I64 { return list_length(row) })
+  return list_length(sizes) + one + (if found { 1 } else { 0 })
+}
+"#;
+        let (ws, _) = Workspace::build(vec![("app.rift".into(), src.into())], 1);
+        assert!(ws.diagnostics().is_empty());
+        let root = ws.lookup("app", "run_all").unwrap();
+        let spec = specialize(&ws, &[root]).unwrap();
+        let mut specialized = 0;
+        for f in spec.funcs.values() {
+            specialized += usize::from(f.name.contains("__spec"));
+            let mut form = f.clone();
+            crate::tir::own::compact(&mut form);
+            if let Err(why) = crate::tir::verify(&form, false) {
+                panic!("{why}\n{form}");
+            }
+        }
+        assert_eq!(specialized, 5);
     }
 }

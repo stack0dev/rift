@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use rift::host::{Host, ReplayHost, Trace, TraceEntry, read_trace};
+use rift::host::{Host, ReplayHost, Trace, TraceArg, TraceEntry, read_trace};
 use rift::tasks::TaskId;
 use rift::value::Value;
 use std::fs;
@@ -160,7 +160,7 @@ fn replay_read_line_flushes_the_prompt() {
                     channel: None,
                     task: TaskId::root(),
                     effect: "print".into(),
-                    args: vec![Value::text("prompt")],
+                    args: vec![TraceArg::Value(Value::text("prompt"))],
                     result: Ok(Value::Unit),
                 },
                 TraceEntry {

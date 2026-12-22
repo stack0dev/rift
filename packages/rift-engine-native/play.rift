@@ -1,0 +1,260 @@
+module play
+
+import math3
+import paint
+import render3d
+import stage
+import window
+import world
+
+/// The keys that are down.
+type Controls = record {
+  left: Bool
+  right: Bool
+  forward: Bool
+  back: Bool
+  jump: Bool
+  dash: Bool
+  /// The jump key went down after the last step, also when it is up again.
+  jump_waits: Bool
+}
+
+type Game = record {
+  /// The world that a reset gives.
+  start: world.World
+  /// The worlds before and after the last step. A frame shows a world between them.
+  before: world.World
+  now: world.World
+  controls: Controls
+  /// The time that the steps have not used, in milliseconds.
+  owed: F64
+  colliders: Bool
+  quit: Bool
+}
+
+/// The length of one step in milliseconds, whatever the rate of the display.
+function step_ms() -> I64 {
+  return 16
+}
+
+function no_controls() -> Controls {
+  return Controls { left: false, right: false, forward: false, back: false, jump: false, dash: false, jump_waits: false }
+}
+
+function new_game(start: world.World) -> Game {
+  return Game { start: start, before: start, now: start, controls: no_controls(), owed: 0.0, colliders: false, quit: false }
+}
+
+/// The controls after a key went down or up. The codes are places on the keyboard: W, A, S, D
+/// and the arrows, and the space bar.
+function with_key(c: Controls, code: I64, down: Bool) -> Controls {
+  match code {
+    0 | 123 => return Controls { ..c, left: down }
+    2 | 124 => return Controls { ..c, right: down }
+    13 | 126 => return Controls { ..c, forward: down }
+    1 | 125 => return Controls { ..c, back: down }
+    49 => return Controls { ..c, jump: down, jump_waits: c.jump_waits || down }
+    _ => return c
+  }
+}
+
+function handle(g: Game, event: window.Event) -> Game {
+  match event {
+    window.Event.KeyDown(key) => {
+      if key.repeat { return g }
+      match key.code {
+        8 => return Game { ..g, colliders: !g.colliders }
+        15 => return Game { ..g, before: g.start, now: g.start, owed: 0.0 }
+        53 => return Game { ..g, quit: true }
+        _ => return Game { ..g, controls: with_key(g.controls, key.code, true) }
+      }
+    }
+    window.Event.KeyUp(key) => return Game { ..g, controls: with_key(g.controls, key.code, false) }
+    window.Event.ModifierKeys(keys) => return Game { ..g, controls: Controls { ..g.controls, dash: keys.shift } }
+    // The window gets no key-up events while another window has the keyboard.
+    window.Event.Focus(false) => return Game { ..g, controls: no_controls() }
+    _ => return g
+  }
+}
+
+function input_of(c: Controls) -> world.InputFrame {
+  const x = (if c.right { 1.0 } else { 0.0 }) - (if c.left { 1.0 } else { 0.0 })
+  const z = (if c.back { 1.0 } else { 0.0 }) - (if c.forward { 1.0 } else { 0.0 })
+  return world.input(x, z, c.jump || c.jump_waits, c.dash)
+}
+
+function is_playing(w: world.World) -> Bool {
+  match w.status {
+    world.GameStatus.Playing => return true
+    _ => return false
+  }
+}
+
+/// Takes the steps that are due after `ms` more milliseconds. After a longer pause than a tenth
+/// of a second the game goes on from where it was.
+function advance(g0: Game, ms: F64) -> Game {
+  var g = Game { ..g0, owed: g0.owed + f64_min(100.0, f64_max(0.0, ms)) }
+  const step = f64_of_int(step_ms())
+  while g.owed >= step {
+    g = Game {
+      ..g,
+      before: g.now,
+      now: world.step_world(g.now, input_of(g.controls), step_ms()),
+      controls: Controls { ..g.controls, jump_waits: false },
+      owed: g.owed - step,
+    }
+  }
+  return if is_playing(g.now) { g } else { Game { ..g, before: g.now, owed: 0.0 } }
+}
+
+function between(a: F64, b: F64, t: F64) -> F64 {
+  return a + (b - a) * t
+}
+
+/// The angle between two others, the short way around.
+function turn_between(a: F64, b: F64, t: F64) -> F64
+example fabs(turn_between(3.0, -3.0, 0.5) - 3.141592653589793) < 0.000001
+example turn_between(1.0, 2.0, 0.5) == 1.5
+{
+  const full = 6.283185307179586
+  const way = b - a
+  return a + (way - full * f64_round(way / full)) * t
+}
+
+function fabs(v: F64) -> F64 {
+  return if v < 0.0 { 0.0 - v } else { v }
+}
+
+/// The world to show: between the last two steps, by the time that no step has used yet.
+function shown(g: Game) -> world.World {
+  const count = list_length(g.now.entities)
+  if list_length(g.before.entities) != count { return g.now }
+  const t = g.owed / f64_of_int(step_ms())
+  var entities: List<world.Entity> = []
+  var i = 0
+  while i < count {
+    const a = g.before.entities[i]
+    const b = g.now.entities[i]
+    entities = list_push(entities, world.Entity { ..b, pos: math3.v3_lerp(a.pos, b.pos, t), rot_y: turn_between(a.rot_y, b.rot_y, t) })
+    i += 1
+  }
+  return world.World {
+    ..g.now,
+    time_ms: int_of_f64(between(f64_of_int(g.before.time_ms), f64_of_int(g.now.time_ms), t)),
+    cam_pos: math3.v3_lerp(g.before.cam_pos, g.now.cam_pos, t),
+    cam_target: math3.v3_lerp(g.before.cam_target, g.now.cam_target, t),
+    entities: entities,
+  }
+}
+
+function options(g: Game, width: F64, height: F64) -> render3d.RenderOptions {
+  return render3d.RenderOptions {
+    width: int_max(1, int_of_f64(f64_ceil(width))),
+    height: int_max(1, int_of_f64(f64_ceil(height))),
+    draw_hud: true,
+    draw_colliders: g.colliders,
+    draw_minimap: true,
+  }
+}
+
+/// Runs a world in a window until the user closes it or presses Escape, and returns the game.
+function run(title: Text, start: world.World) -> Result<Game, Text>
+effects { ffi }
+{
+  window.open(title, 1120.0, 630.0, false)?
+  const result = loop(start)
+  window.close()
+  return result
+}
+
+function loop(start: world.World) -> Result<Game, Text>
+effects { ffi }
+{
+  const shapes = stage.new_stage()?
+  var g = new_game(start)
+  var last: Option<F64> = None
+  while !g.quit {
+    const tick = window.next(is_playing(g.now), 0.0)?
+    if tick.reason == window.Reason.Closed { return Ok(g) }
+    for event in tick.events {
+      g = handle(g, event)
+    }
+    g = advance(g, match last {
+      Some(time) => (tick.time - time) * 1000.0
+      None => 0.0
+    })
+    last = Some(tick.time)
+    var frame: List<F64> = []
+    stage.draw(shapes, inout frame, shown(g), 0.0, 0.0, options(g, tick.width, tick.height))?
+    window.submit(frame, paint.rgb(0.0, 0.0, 0.0))?
+  }
+  return Ok(g)
+}
+
+/// Plays "Rift Runner 3D". W, A, S, D or the arrows move, the space bar jumps, Shift dashes,
+/// C shows the colliders, R starts again, and Escape quits.
+function main() -> Result<Unit, Text>
+effects { ffi, io }
+{
+  const end = run("Rift Runner 3D", world.create_runner_world())?
+  print(f"{world.status_name(end.now.status)}: score {end.now.score}, gems {end.now.gems_collected}/{end.now.gems_total}")
+  return Ok(())
+}
+
+// --- Checks of the loop with no window ---
+
+function key(code: I64) -> window.Key {
+  const none = window.Modifiers { shift: false, control: false, option: false, command: false }
+  return window.Key { code: code, text: "", modifiers: none, repeat: false }
+}
+
+function player(g: Game) -> math3.Vec3
+requires list_length(g.now.entities) > 0
+{
+  return g.now.entities[0].pos
+}
+
+/// A display of 120 frames a second gives the same steps as one of 30.
+function the_rate_of_the_display_does_not_change_the_game() -> Bool
+example the_rate_of_the_display_does_not_change_the_game()
+{
+  var fast = handle(new_game(world.create_runner_world()), window.Event.KeyDown(key(13)))
+  var slow = fast
+  var i = 0
+  while i < 60 {
+    fast = advance(fast, 8.0)
+    if i % 4 == 3 { slow = advance(slow, 32.0) }
+    i += 1
+  }
+  return fast.now == slow.now && fast.now.frame == 30 && player(fast).z < 5.0
+}
+
+/// A tap that starts and ends between two steps jumps once.
+function a_short_tap_jumps() -> Bool
+example a_short_tap_jumps()
+{
+  var g = new_game(world.create_runner_world())
+  var i = 0
+  while i < 30 {
+    g = advance(g, 16.0)
+    i += 1
+  }
+  g = handle(handle(g, window.Event.KeyDown(key(49))), window.Event.KeyUp(key(49)))
+  g = advance(g, 16.0)
+  return g.now.entities[0].vel.y > 9.0 && !g.controls.jump_waits
+}
+
+function the_keys_come_up_with_the_focus() -> Bool
+example the_keys_come_up_with_the_focus()
+{
+  const held = handle(new_game(world.create_runner_world()), window.Event.KeyDown(key(124)))
+  return input_of(held.controls).move_x == 1.0 && handle(held, window.Event.Focus(false)).controls == no_controls()
+}
+
+function a_frame_shows_the_world_between_two_steps() -> Bool
+example a_frame_shows_the_world_between_two_steps()
+{
+  const g = advance(new_game(world.create_runner_world()), 24.0)
+  const middle = (g.before.entities[0].pos.y + g.now.entities[0].pos.y) * 0.5
+  return g.now.frame == 1 && fabs(shown(g).entities[0].pos.y - middle) < 0.000001
+}

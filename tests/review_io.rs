@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use rift::host::{Trace, TraceEntry, write_trace};
+use rift::host::{Trace, TraceArg, TraceEntry, write_trace};
 use rift::tasks::TaskId;
 use rift::value::Value;
 use std::fs;
@@ -81,7 +81,7 @@ fn eprint_write_failure_is_a_runtime_error_in_live_and_replay() {
                 channel: None,
                 task: TaskId::root(),
                 effect: "eprint".into(),
-                args: vec![Value::text("message")],
+                args: vec![TraceArg::Value(Value::text("message"))],
                 result: Ok(Value::Unit),
             }],
         }),

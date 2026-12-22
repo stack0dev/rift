@@ -1,0 +1,782 @@
+module formula
+
+/// What a cell shows.
+type Value = union {
+  Blank
+  Number(F64)
+  Words(Text)
+  Truth(Bool)
+  /// Such as `#REF!`.
+  Failed(Text)
+}
+
+/// A cell of a formula, from 0.
+type Ref = record {
+  row: I64
+  col: I64
+  /// Whether a copy of the formula keeps the row and the column, as in `$A$1`.
+  fixed_row: Bool
+  fixed_col: Bool
+}
+
+type Expr = union {
+  Constant(Value)
+  Cell(Ref)
+  /// The first and the last corner.
+  Range(Ref, Ref)
+  Unary(Text, Expr)
+  Binary(Text, Expr, Expr)
+  Call(Text, List<Expr>)
+}
+
+type Token = union {
+  Num(F64)
+  Str(Text)
+  Name(Text)
+  At(Ref)
+  Sign(Text)
+}
+
+/// Reads the values that a formula needs.
+type Source = record {
+  value: fn(I64, I64) -> Value
+  /// The values of the cells with content between two corners.
+  range: fn(Ref, Ref) -> List<Value>
+}
+
+// --- Names of cells ---
+
+function column_name(col: I64) -> Text
+example column_name(0) == "A"
+example column_name(25) == "Z"
+example column_name(26) == "AA"
+example column_name(701) == "ZZ"
+example column_name(702) == "AAA"
+{
+  var codes: List<I64> = []
+  var n = int_max(0, col) + 1
+  while n > 0 {
+    codes = list_push(codes, 65 + (n - 1) % 26)
+    n = (n - 1) / 26
+  }
+  return text_of_codes(list_reverse(codes))
+}
+
+function ref_name(r: Ref) -> Text
+example ref_name(cell_ref(4, 1)) == "B5"
+example ref_name(Ref { ..cell_ref(4, 1), fixed_row: true }) == "B$5"
+{
+  return (if r.fixed_col { "$" } else { "" }) + column_name(r.col) + (if r.fixed_row { "$" } else { "" }) + text_of_int(r.row + 1)
+}
+
+function cell_ref(row: I64, col: I64) -> Ref {
+  return Ref { row: row, col: col, fixed_row: false, fixed_col: false }
+}
+
+function max_rows() -> I64 {
+  return 100000
+}
+
+function max_cols() -> I64 {
+  return 702
+}
+
+/// Reads a name such as `$B$5`. The result is None for any other word.
+function parse_ref(word: Text) -> Option<Ref>
+example parse_ref("b5") == Some(cell_ref(4, 1))
+example parse_ref("$AA$10") == Some(Ref { row: 9, col: 26, fixed_row: true, fixed_col: true })
+example parse_ref("A0") == None
+example parse_ref("SUM") == None
+example parse_ref("A1B") == None
+example parse_ref("ZZZZZZZZZZZZZZZZZZZZZZ1") == None
+{
+  const codes = text_codes(text_upper_ascii(word))
+  const n = list_length(codes)
+  var i = 0
+  const fixed_col = n > 0 && codes[0] == 36
+  if fixed_col { i = 1 }
+  const letters = i
+  var col = 0
+  while i < n && codes[i] >= 65 && codes[i] <= 90 && i - letters < 4 {
+    col = col * 26 + codes[i] - 64
+    i += 1
+  }
+  if i == letters || col > max_cols() { return None }
+  const fixed_row = i < n && codes[i] == 36
+  if fixed_row { i += 1 }
+  const digits = i
+  var row = 0
+  while i < n && codes[i] >= 48 && codes[i] <= 57 && i - digits < 7 {
+    row = row * 10 + codes[i] - 48
+    i += 1
+  }
+  if i == digits || i < n || row < 1 || row > max_rows() { return None }
+  return Some(Ref { row: row - 1, col: col - 1, fixed_row: fixed_row, fixed_col: fixed_col })
+}
+
+// --- Reading a formula ---
+
+function is_digit(c: I64) -> Bool {
+  return c >= 48 && c <= 57
+}
+
+function is_word(c: I64) -> Bool {
+  return is_digit(c) || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 36 || c == 95 || c == 46
+}
+
+function tokens(source: Text) -> Result<List<Token>, Text> {
+  const codes = text_codes(source)
+  const n = list_length(codes)
+  var out: List<Token> = []
+  var i = 0
+  while i < n {
+    const c = codes[i]
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      i += 1
+    } else if is_digit(c) || c == 46 {
+      const from = i
+      while i < n && (is_digit(codes[i]) || codes[i] == 46) { i += 1 }
+      if i < n && (codes[i] == 69 || codes[i] == 101) {
+        const sign = if i + 1 < n && (codes[i + 1] == 43 || codes[i + 1] == 45) { 1 } else { 0 }
+        if i + 1 + sign < n && is_digit(codes[i + 1 + sign]) {
+          i += 1 + sign
+          while i < n && is_digit(codes[i]) { i += 1 }
+        }
+      }
+      match f64_of_text(text_slice(source, from, i)) {
+        Some(x) => out = list_push(out, Token.Num(x))
+        None => return Err("wrong number")
+      }
+    } else if is_word(c) {
+      const from = i
+      while i < n && is_word(codes[i]) { i += 1 }
+      const word = text_slice(source, from, i)
+      const called = i < n && codes[i] == 40
+      out = list_push(out, match parse_ref(word) {
+        Some(r) => if called { Token.Name(text_upper_ascii(word)) } else { Token.At(r) }
+        None => Token.Name(text_upper_ascii(word))
+      })
+    } else if c == 34 {
+      // A quote inside a text is written twice.
+      var text: List<I64> = []
+      i += 1
+      while i < n && (codes[i] != 34 || i + 1 < n && codes[i + 1] == 34) {
+        text = list_push(text, codes[i])
+        i += if codes[i] == 34 { 2 } else { 1 }
+      }
+      if i >= n { return Err("a text is not closed") }
+      i += 1
+      out = list_push(out, Token.Str(text_of_codes(text)))
+    } else {
+      const two = text_slice(source, i, int_min(n, i + 2))
+      if two == "<=" || two == ">=" || two == "<>" {
+        out = list_push(out, Token.Sign(two))
+        i += 2
+      } else {
+        const one = text_slice(source, i, i + 1)
+        if !text_contains("+-*/^&=<>(),:;%", one) { return Err("unknown sign " + one) }
+        out = list_push(out, Token.Sign(if one == ";" { "," } else { one }))
+        i += 1
+      }
+    }
+  }
+  return Ok(out)
+}
+
+type Reader = record {
+  tokens: List<Token>
+  at: I64
+}
+
+function next_is(r: Reader, sign: Text) -> Bool {
+  return r.at < list_length(r.tokens) && r.tokens[r.at] == Token.Sign(sign)
+}
+
+function sign_of(r: Reader) -> Text {
+  if r.at >= list_length(r.tokens) { return "" }
+  match r.tokens[r.at] {
+    Token.Sign(sign) => return sign
+    _ => return ""
+  }
+}
+
+function skip(inout r: Reader) -> Unit {
+  r = Reader { ..r, at: r.at + 1 }
+}
+
+/// How tightly a sign binds. 0 is not a sign between two values.
+function binding(sign: Text) -> I64 {
+  match sign {
+    "=" | "<>" | "<" | ">" | "<=" | ">=" => return 1
+    "&" => return 2
+    "+" | "-" => return 3
+    "*" | "/" => return 4
+    "^" => return 5
+    _ => return 0
+  }
+}
+
+/// The deepest formula, so that reading and calculating it need little stack.
+function max_depth() -> I64 {
+  return 200
+}
+
+function read_binary(inout r: Reader, weakest: I64, depth: I64) -> Result<Expr, Text> {
+  if depth > max_depth() { return Err("the formula is too deep") }
+  var left = read_unary(inout r, depth + 1)?
+  var signs = 0
+  while true {
+    const sign = sign_of(r)
+    const strength = binding(sign)
+    if strength == 0 || strength < weakest { return Ok(left) }
+    signs += 1
+    if signs > 1000 { return Err("the formula is too deep") }
+    skip(inout r)
+    left = Expr.Binary(sign, left, read_binary(inout r, strength + 1, depth + 1)?)
+  }
+  return Ok(left)
+}
+
+function read_unary(inout r: Reader, depth: I64) -> Result<Expr, Text> {
+  if depth > max_depth() { return Err("the formula is too deep") }
+  const sign = sign_of(r)
+  if sign == "-" || sign == "+" {
+    skip(inout r)
+    return Ok(Expr.Unary(sign, read_unary(inout r, depth + 1)?))
+  }
+  var value = read_value(inout r, depth + 1)?
+  while next_is(r, "%") {
+    skip(inout r)
+    value = Expr.Binary("/", value, Expr.Constant(Value.Number(100.0)))
+  }
+  return Ok(value)
+}
+
+function read_value(inout r: Reader, depth: I64) -> Result<Expr, Text> {
+  if r.at >= list_length(r.tokens) { return Err("the formula ends too soon") }
+  const token = r.tokens[r.at]
+  skip(inout r)
+  match token {
+    Token.Num(x) => return Ok(Expr.Constant(Value.Number(x)))
+    Token.Str(text) => return Ok(Expr.Constant(Value.Words(text)))
+    Token.At(from) => {
+      if !next_is(r, ":") { return Ok(Expr.Cell(from)) }
+      skip(inout r)
+      if r.at < list_length(r.tokens) {
+        match r.tokens[r.at] {
+          Token.At(to) => {
+            skip(inout r)
+            return Ok(Expr.Range(from, to))
+          }
+          _ => {}
+        }
+      }
+      return Err("a range needs two cells")
+    }
+    Token.Name(name) => {
+      if name == "TRUE" || name == "FALSE" { return Ok(Expr.Constant(Value.Truth(name == "TRUE"))) }
+      if !next_is(r, "(") { return Err("unknown name " + name) }
+      skip(inout r)
+      var arguments: List<Expr> = []
+      if next_is(r, ")") {
+        skip(inout r)
+        return Ok(Expr.Call(name, arguments))
+      }
+      while true {
+        arguments = list_push(arguments, read_binary(inout r, 1, depth + 1)?)
+        const sign = sign_of(r)
+        skip(inout r)
+        if sign == ")" { return Ok(Expr.Call(name, arguments)) }
+        if sign != "," { return Err("a function needs a closing parenthesis") }
+      }
+      return Err("a function needs a closing parenthesis")
+    }
+    Token.Sign("(") => {
+      const inside = read_binary(inout r, 1, depth + 1)?
+      if !next_is(r, ")") { return Err("a parenthesis is not closed") }
+      skip(inout r)
+      return Ok(inside)
+    }
+    Token.Sign(sign) => return Err("a value is missing before " + sign)
+  }
+}
+
+/// Reads the part of a formula after its `=`.
+function parse(source: Text) -> Result<Expr, Text> {
+  var r = Reader { tokens: tokens(source)?, at: 0 }
+  const whole = read_binary(inout r, 1, 0)?
+  if r.at < list_length(r.tokens) { return Err("the formula has a part too many") }
+  return Ok(whole)
+}
+
+// --- The cells of a formula ---
+
+type Refs = record {
+  cells: List<Ref>
+  ranges: List<Span>
+}
+
+/// Two corners, the first at the top left.
+type Span = record {
+  top: I64
+  left: I64
+  bottom: I64
+  right: I64
+}
+
+function span_of(a: Ref, b: Ref) -> Span {
+  return Span { top: int_min(a.row, b.row), left: int_min(a.col, b.col), bottom: int_max(a.row, b.row), right: int_max(a.col, b.col) }
+}
+
+function in_span(s: Span, row: I64, col: I64) -> Bool {
+  return row >= s.top && row <= s.bottom && col >= s.left && col <= s.right
+}
+
+function add_refs(inout refs: Refs, e: Expr) -> Unit {
+  match e {
+    Expr.Constant(_) => {}
+    Expr.Cell(r) => refs = Refs { ..refs, cells: list_push(refs.cells, r) }
+    Expr.Range(a, b) => refs = Refs { ..refs, ranges: list_push(refs.ranges, span_of(a, b)) }
+    Expr.Unary(_, inner) => add_refs(inout refs, inner)
+    Expr.Binary(_, a, b) => {
+      add_refs(inout refs, a)
+      add_refs(inout refs, b)
+    }
+    Expr.Call(_, arguments) => {
+      for argument in arguments { add_refs(inout refs, argument) }
+    }
+  }
+}
+
+function refs_of(e: Expr) -> Refs {
+  var refs = Refs { cells: [], ranges: [] }
+  add_refs(inout refs, e)
+  return refs
+}
+
+/// Moves the cells of a formula, as a copy to another place does. `$` keeps a row or a column.
+function moved(source: Text, rows: I64, cols: I64) -> Text
+example moved("SUM(A1:$B$2)+c3 & \"A1\"", 1, 2) == "SUM(C2:$B$2)+E4 & \"A1\""
+example moved("A1", -1, 0) == "#REF!"
+example moved("LOG10(A1)", 1, 0) == "LOG10(A2)"
+{
+  const codes = text_codes(source)
+  const n = list_length(codes)
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    const from = i
+    if codes[i] == 34 {
+      i += 1
+      while i < n && codes[i] != 34 { i += 1 }
+      i = int_min(n, i + 1)
+      parts = list_push(parts, text_slice(source, from, i))
+    } else if is_word(codes[i]) {
+      while i < n && is_word(codes[i]) { i += 1 }
+      const word = text_slice(source, from, i)
+      const called = i < n && codes[i] == 40
+      parts = list_push(parts, match parse_ref(word) {
+        Some(r) => {
+          const row = if r.fixed_row { r.row } else { r.row + rows }
+          const col = if r.fixed_col { r.col } else { r.col + cols }
+          if called { word } else if row < 0 || col < 0 || row >= max_rows() || col >= max_cols() { "#REF!" } else { ref_name(Ref { ..r, row: row, col: col }) }
+        }
+        None => word
+      })
+    } else {
+      i += 1
+      parts = list_push(parts, text_slice(source, from, i))
+    }
+  }
+  return text_join(parts, "")
+}
+
+// --- Calculating ---
+
+function number_of(v: Value) -> Result<F64, Value> {
+  match v {
+    Value.Blank => return Ok(0.0)
+    Value.Number(x) => return Ok(x)
+    Value.Truth(b) => return Ok(if b { 1.0 } else { 0.0 })
+    Value.Words(text) => {
+      match f64_of_text(text_trim(text)) {
+        Some(x) => return if f64_is_finite(x) { Ok(x) } else { Err(Value.Failed("#VALUE!")) }
+        None => return Err(Value.Failed("#VALUE!"))
+      }
+    }
+    Value.Failed(_) => return Err(v)
+  }
+}
+
+function truth_of(v: Value) -> Result<Bool, Value> {
+  match v {
+    Value.Truth(b) => return Ok(b)
+    Value.Words(text) => {
+      const word = text_upper_ascii(text)
+      if word == "TRUE" || word == "FALSE" { return Ok(word == "TRUE") }
+      return Err(Value.Failed("#VALUE!"))
+    }
+    _ => {
+      const x = number_of(v)?
+      return Ok(x != 0.0)
+    }
+  }
+}
+
+/// A number with at most 10 digits after the point, and no zeros at its end.
+function show_number(x: F64) -> Text
+example show_number(3.0) == "3"
+example show_number(0.1 + 0.2) == "0.3"
+example show_number(-1234.5) == "-1234.5"
+example show_number(-0.00000000000001) == "-1e-14"
+example show_number(1000000000000000000000.0) == "1e21"
+{
+  const size = f64_abs(x)
+  if size != 0.0 && (size < 0.000001 || size >= 1000000000000000.0) { return text_of_f64(x) }
+  const fixed = text_of_f64_fixed(x, 10)
+  const cut = text_trim_set("." + text_trim_set("x" + fixed, "0"), ".")
+  const shown = text_slice(cut, 1, text_length(cut))
+  return if shown == "-0" { "0" } else { shown }
+}
+
+function words_of(v: Value) -> Text {
+  match v {
+    Value.Blank => return ""
+    Value.Number(x) => return show_number(x)
+    Value.Words(text) => return text
+    Value.Truth(b) => return if b { "TRUE" } else { "FALSE" }
+    Value.Failed(error) => return error
+  }
+}
+
+function result_of(x: F64) -> Value {
+  return if f64_is_finite(x) { Value.Number(x) } else { Value.Failed("#NUM!") }
+}
+
+function value_or_error(r: Result<Value, Value>) -> Value {
+  match r {
+    Ok(v) => return v
+    Err(v) => return v
+  }
+}
+
+/// -1, 0, or 1. Numbers come before text, and text before TRUE and FALSE.
+function order_of(a: Value, b: Value) -> Result<I64, Value> {
+  const ra = rank(a, b)
+  const rb = rank(b, a)
+  match a {
+    Value.Failed(_) => return Err(a)
+    _ => {}
+  }
+  match b {
+    Value.Failed(_) => return Err(b)
+    _ => {}
+  }
+  if ra != rb { return Ok(if ra < rb { -1 } else { 1 }) }
+  if ra == 1 {
+    const x = text_lower(words_of(a))
+    const y = text_lower(words_of(b))
+    return Ok(if x < y { -1 } else if x == y { 0 } else { 1 })
+  }
+  const x = number_of(a)?
+  const y = number_of(b)?
+  return Ok(if x < y { -1 } else if x == y { 0 } else { 1 })
+}
+
+/// The kind of a value in an order. A blank cell is like the value next to it.
+function rank(v: Value, other: Value) -> I64 {
+  match v {
+    Value.Words(_) => return 1
+    Value.Truth(_) => return 2
+    Value.Blank => {
+      match other {
+        Value.Words(_) => return 1
+        Value.Truth(_) => return 2
+        _ => return 0
+      }
+    }
+    _ => return 0
+  }
+}
+
+function binary(sign: Text, a: Value, b: Value) -> Result<Value, Value> {
+  if sign == "&" {
+    match a {
+      Value.Failed(_) => return Err(a)
+      _ => {}
+    }
+    match b {
+      Value.Failed(_) => return Err(b)
+      _ => {}
+    }
+    return Ok(Value.Words(words_of(a) + words_of(b)))
+  }
+  if binding(sign) == 1 {
+    const order = order_of(a, b)?
+    return Ok(Value.Truth(match sign {
+      "=" => order == 0
+      "<>" => order != 0
+      "<" => order < 0
+      ">" => order > 0
+      "<=" => order <= 0
+      _ => order >= 0
+    }))
+  }
+  const x = number_of(a)?
+  const y = number_of(b)?
+  if sign == "/" && y == 0.0 { return Err(Value.Failed("#DIV/0!")) }
+  return Ok(result_of(match sign {
+    "+" => x + y
+    "-" => x - y
+    "*" => x * y
+    "/" => x / y
+    _ => f64_pow(x, y)
+  }))
+}
+
+/// The value of a formula.
+function evaluate(e: Expr, source: Source) -> Value {
+  match e {
+    Expr.Constant(v) => return v
+    Expr.Cell(r) => {
+      const read = source.value
+      return read(r.row, r.col)
+    }
+    Expr.Range(_, _) => return Value.Failed("#VALUE!")
+    Expr.Unary(sign, inner) => {
+      match number_of(evaluate(inner, source)) {
+        Ok(x) => return Value.Number(if sign == "-" { 0.0 - x } else { x })
+        Err(error) => return error
+      }
+    }
+    Expr.Binary(sign, a, b) => return value_or_error(binary(sign, evaluate(a, source), evaluate(b, source)))
+    Expr.Call(name, arguments) => return value_or_error(call(name, arguments, source))
+  }
+}
+
+type Totals = record {
+  sum: F64
+  numbers: I64
+  filled: I64
+  least: F64
+  most: F64
+}
+
+/// Adds up the numbers of the arguments. As in other spreadsheets, text in a range does not count.
+function totals(arguments: List<Expr>, source: Source) -> Result<Totals, Value> {
+  var t = no_totals()
+  const read = source.range
+  for argument in arguments {
+    match argument {
+      Expr.Range(a, b) => {
+        for v in read(a, b) { t = with_value(t, v)? }
+      }
+      Expr.Cell(_) => t = with_value(t, evaluate(argument, source))?
+      _ => t = with_value(t, Value.Number(number_of(evaluate(argument, source))?))?
+    }
+  }
+  return Ok(t)
+}
+
+function no_totals() -> Totals {
+  return Totals { sum: 0.0, numbers: 0, filled: 0, least: 0.0, most: 0.0 }
+}
+
+function with_value(t: Totals, v: Value) -> Result<Totals, Value> {
+  match v {
+    Value.Blank => return Ok(t)
+    Value.Failed(_) => return Err(v)
+    Value.Number(x) => {
+      const first = t.numbers == 0
+      return Ok(Totals {
+        sum: t.sum + x,
+        numbers: t.numbers + 1,
+        filled: t.filled + 1,
+        least: if first { x } else { f64_min(t.least, x) },
+        most: if first { x } else { f64_max(t.most, x) },
+      })
+    }
+    _ => return Ok(Totals { ..t, filled: t.filled + 1 })
+  }
+}
+
+function number_at(arguments: List<Expr>, i: I64, source: Source) -> Result<F64, Value> {
+  return number_of(evaluate(arguments[i], source))
+}
+
+/// The value of an argument, or its error.
+function plain_at(arguments: List<Expr>, i: I64, source: Source) -> Result<Value, Value> {
+  const v = evaluate(arguments[i], source)
+  match v {
+    Value.Failed(_) => return Err(v)
+    _ => return Ok(v)
+  }
+}
+
+function round_to(x: F64, digits: F64) -> F64 {
+  const scale = f64_pow(10.0, f64_max(-15.0, f64_min(15.0, f64_round(digits))))
+  const scaled = f64_abs(x) * scale
+  if !f64_is_finite(scaled) || scale == 0.0 { return x }
+  // A product such as 1.005 * 100 is a little too small, so the last bits do not count.
+  const rounded = f64_floor(scaled + 0.5 + scaled * 0.000000000000001) / scale
+  return if x < 0.0 { 0.0 - rounded } else { rounded }
+}
+
+function call(name: Text, arguments: List<Expr>, source: Source) -> Result<Value, Value> {
+  const n = list_length(arguments)
+  const wrong = Value.Failed("#N/A")
+  match name {
+    "SUM" => return Ok(result_of(totals(arguments, source)?.sum))
+    "COUNT" => return Ok(Value.Number(f64_of_int(totals(arguments, source)?.numbers)))
+    "COUNTA" => return Ok(Value.Number(f64_of_int(totals(arguments, source)?.filled)))
+    "MIN" => return Ok(Value.Number(totals(arguments, source)?.least))
+    "MAX" => return Ok(Value.Number(totals(arguments, source)?.most))
+    "AVERAGE" => {
+      const t = totals(arguments, source)?
+      if t.numbers == 0 { return Err(Value.Failed("#DIV/0!")) }
+      return Ok(result_of(t.sum / f64_of_int(t.numbers)))
+    }
+    "IF" => {
+      if n < 2 || n > 3 { return Err(wrong) }
+      const yes = truth_of(evaluate(arguments[0], source))?
+      if yes { return Ok(evaluate(arguments[1], source)) }
+      return Ok(if n == 3 { evaluate(arguments[2], source) } else { Value.Truth(false) })
+    }
+    "IFERROR" => {
+      if n != 2 { return Err(wrong) }
+      const v = evaluate(arguments[0], source)
+      match v {
+        Value.Failed(_) => return Ok(evaluate(arguments[1], source))
+        _ => return Ok(v)
+      }
+    }
+    "AND" | "OR" => {
+      if n == 0 { return Err(wrong) }
+      var all = true
+      var any = false
+      for argument in arguments {
+        const yes = truth_of(evaluate(argument, source))?
+        all = all && yes
+        any = any || yes
+      }
+      return Ok(Value.Truth(if name == "AND" { all } else { any }))
+    }
+    "CONCAT" => {
+      const read = source.range
+      var parts: List<Text> = []
+      for argument in arguments {
+        const values = match argument {
+          Expr.Range(a, b) => read(a, b)
+          _ => [evaluate(argument, source)]
+        }
+        for v in values {
+          match v {
+            Value.Failed(_) => return Err(v)
+            _ => parts = list_push(parts, words_of(v))
+          }
+        }
+      }
+      return Ok(Value.Words(text_join(parts, "")))
+    }
+    "ROUND" => {
+      if n < 1 || n > 2 { return Err(wrong) }
+      const digits = if n == 2 { number_at(arguments, 1, source)? } else { 0.0 }
+      return Ok(result_of(round_to(number_at(arguments, 0, source)?, digits)))
+    }
+    "MOD" => {
+      if n != 2 { return Err(wrong) }
+      const x = number_at(arguments, 0, source)?
+      const y = number_at(arguments, 1, source)?
+      if y == 0.0 { return Err(Value.Failed("#DIV/0!")) }
+      return Ok(result_of(x - y * f64_floor(x / y)))
+    }
+    _ => {}
+  }
+  if n != 1 || !is_function_of_one(name) { return Err(if is_function_of_one(name) { wrong } else { Value.Failed("#NAME?") }) }
+  if name == "NOT" { return Ok(Value.Truth(!truth_of(evaluate(arguments[0], source))?)) }
+  if name == "ISBLANK" { return Ok(Value.Truth(evaluate(arguments[0], source) == Value.Blank)) }
+  if name == "LEN" || name == "UPPER" || name == "LOWER" || name == "TRIM" {
+    const text = words_of(plain_at(arguments, 0, source)?)
+    return Ok(match name {
+      "LEN" => Value.Number(f64_of_int(text_length(text)))
+      "UPPER" => Value.Words(text_upper(text))
+      "LOWER" => Value.Words(text_lower(text))
+      _ => Value.Words(text_trim(text))
+    })
+  }
+  const x = number_at(arguments, 0, source)?
+  if name == "SQRT" && x < 0.0 { return Err(Value.Failed("#NUM!")) }
+  return Ok(result_of(match name {
+    "ABS" => f64_abs(x)
+    "SQRT" => f64_sqrt(x)
+    "INT" => f64_floor(x)
+    _ => f64_exp(x)
+  }))
+}
+
+function is_function_of_one(name: Text) -> Bool {
+  return list_contains(["NOT", "ISBLANK", "LEN", "UPPER", "LOWER", "TRIM", "ABS", "SQRT", "INT", "EXP"], name)
+}
+
+/// Calculates a formula in a small sheet: A1 is 1, B1 is 2, and so on by rows of 3 to C3 = 9.
+/// D1 is a text, D2 is an error, and the rest is blank.
+function in_test(source: Text) -> Text
+example in_test("1+2*3^2") == "19"
+example in_test("(1+2)*3-10/4") == "6.5"
+example in_test("-2^2") == "4"
+example in_test("2^-1") == "0.5"
+example in_test("50%*8") == "4"
+example in_test("SUM(A1:C3)") == "45"
+example in_test("sum(a1:a3, 100, d1)") == "112"
+example in_test("AVERAGE(A1:C1)&\" ok\"") == "2 ok"
+example in_test("MAX(A1:C3)-MIN(A2:C3)") == "5"
+example in_test("COUNT(A1:D1)&\"/\"&COUNTA(A1:D1)") == "3/4"
+example in_test("IF(A1<B1,\"less\",\"more\")") == "less"
+example in_test("IF(E1=0,D2+1,1/0)") == "#REF!"
+example in_test("IFERROR(1/0,\"none\")") == "none"
+example in_test("AND(A1=1,B1>=2,NOT(C1<>3))") == "TRUE"
+example in_test("ROUND(1.005,2)") == "1.01"
+example in_test("ROUND(-2.5)") == "-3"
+example in_test("MOD(-7,3)") == "2"
+example in_test("\"say \"\"hi\"\"\"") == "say \"hi\""
+example in_test("1/0") == "#DIV/0!"
+example in_test("D1*2") == "#VALUE!"
+example in_test("SUM(D2:D3)") == "#REF!"
+example in_test("NOPE(1)") == "#NAME?"
+example in_test("SQRT(-1)") == "#NUM!"
+example in_test("10-4-3") == "3"
+example in_test("1.5e3+.5") == "1500.5"
+example in_test("\"apple\"<\"Banana\"") == "TRUE"
+{
+  const value = fn(row: I64, col: I64) -> Value {
+    if row < 3 && col < 3 { return Value.Number(f64_of_int(row * 3 + col + 1)) }
+    if row == 0 && col == 3 { return Value.Words("text") }
+    return if row == 1 && col == 3 { Value.Failed("#REF!") } else { Value.Blank }
+  }
+  const range = fn(a: Ref, b: Ref) -> List<Value> {
+    const s = span_of(a, b)
+    var out: List<Value> = []
+    for row in list_range(s.top, s.bottom + 1) {
+      for col in list_range(s.left, s.right + 1) { out = list_push(out, value(row, col)) }
+    }
+    return out
+  }
+  match parse(source) {
+    Ok(e) => return words_of(evaluate(e, Source { value: value, range: range }))
+    Err(message) => return "wrong: " + message
+  }
+}
+
+function wrong_formulas_are_errors() -> Bool
+example wrong_formulas_are_errors()
+{
+  const deep = text_join(list_map(list_range(0, 5000), fn(_: I64) -> Text { return "(" }), "")
+  const long = "1" + text_join(list_map(list_range(0, 5000), fn(_: I64) -> Text { return "+1" }), "")
+  for source in ["", "1+", "(1", "SUM(1", "SUM(1 2)", "A1:", "A1:2", "1 2", "\"open", "nope", "1..2", "~", "A1:B2:C3", ")", deep, long] {
+    match parse(source) {
+      Ok(_) => return false
+      Err(_) => {}
+    }
+  }
+  return true
+}

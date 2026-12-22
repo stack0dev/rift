@@ -24,6 +24,8 @@ pub const OP_BR_TABLE: u8 = 0x0e;
 pub const OP_RETURN: u8 = 0x0f;
 pub const OP_CALL: u8 = 0x10;
 pub const OP_CALL_INDIRECT: u8 = 0x11;
+/// Leaves the first of two values when the number on top is not zero, else the second.
+pub const OP_SELECT: u8 = 0x1b;
 pub const OP_DROP: u8 = 0x1a;
 
 pub const OP_LOCAL_GET: u8 = 0x20;
