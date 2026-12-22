@@ -59,8 +59,12 @@ void rn_close(void);
 
 // Handles window events until the next frame is due, then returns JSON:
 // The first events hold ["dark",b], and the user can change it later.
-//   {"reason":"frame"|"timeout"|"closed","time":s,"width":w,"height":h,"scale":k,"events":[...]}
+//   {"reason":"frame"|"timeout"|"closed","time":s,"width":w,"height":h,"scale":k,
+//    "insets":[top,right,bottom,left],"events":[...]}
+// The system covers the insets: on iOS the status bar, the round corners, and the keyboard.
 // ["modifiers",bits] tells that the user pressed or released Shift, Control, Option, or Command.
+// ["background"] tells that the user left the app. On iOS the system can stop it after the next
+// rn_frame, so the app saves its state first.
 // With animate false, a frame is due only after an event. A timeout_ms of 0 waits without
 // a limit. Returns NULL on an error. On macOS, do not call this inside an @autoreleasepool.
 const char *rn_frame(bool animate, double timeout_ms);
@@ -70,8 +74,11 @@ const char *rn_frame(bool animate, double timeout_ms);
 // While it is on, rn_frame gives, with the range of `text` that is replaced or -1, -1:
 //   ["text",text,from,to]                                 typed text
 //   ["compose",text,selection start,selection end,from,to]  text that is not final yet
-// and "key_down" only for the keys that the input method does not use.
-bool rn_text_input(const char *text, int64_t start, int64_t end, double x, double y, double width, double height);
+//   ["select",from,to]                                     a new selection, from the keyboard of iOS
+// and "key_down" only for the keys that the input method does not use. `field` is false for a place
+// that takes typed text and is not a text field. iOS shows no keyboard for it.
+bool rn_text_input(const char *text, int64_t start, int64_t end, double x, double y, double width, double height,
+                   bool field);
 bool rn_text_input_end(void);
 
 // The text on the clipboard, or NULL when there is none. It stays valid until the next call.
@@ -82,6 +89,10 @@ bool rn_clipboard_write(const char *text);
 //   [{"title":s,"items":[{"id":s,"title":s,"shortcut":"Command+Shift+z","enabled":b,"checked":b},{}]}]
 // {} is a line. rn_frame gives ["menu",id] when the user picks an item.
 bool rn_set_menus(const char *menus);
+
+// The bytes of the font file of the system, or 0 where an app reads that file itself.
+uint64_t rn_system_font(void);
+int64_t rn_system_font_length(void);
 
 // Moves the window with the pointer. Call it for a press on an empty part of the title bar.
 bool rn_drag_window(void);

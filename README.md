@@ -284,7 +284,7 @@ unstarted jobs left on a queue when a run stops are freed with their arguments.
 | `src/daemon.rs`, `src/mcp.rs`, `src/tools.rs` | Per-project daemon (Unix sockets / authenticated Windows loopback) and MCP server |
 | `src/format.rs`, `src/report.rs`, `src/prelude.rift` | Formatter, JSON diagnostics, built-in prelude |
 | `packages/rift-std/`, `packages/rift-web/`, `packages/rift-ui/`, `packages/rift-react/` | Pure-Rift standard library, web/DB/serverless stack, deterministic WASM/Retina/Metal UI framework, and React bridge |
-| `packages/rift-native/`, `packages/rift-ui-native/`, `packages/rift-engine-native/`, `packages/rift-sheet/` | macOS window, input, and GPU drawing for `rift-ui` and `rift-engine`, and a spreadsheet app |
+| `packages/rift-native/`, `packages/rift-ui-native/`, `packages/rift-engine-native/`, `packages/rift-sheet/` | macOS and iOS window, input, and GPU drawing for `rift-ui` and `rift-engine`, and a spreadsheet app |
 | `packages/rift-browser/`, `packages/rift-engine/`, `packages/rift-agent/`, `packages/rift-3d/`, `packages/rift-vision/` | Pure-Rift agent browser, deterministic 3D game engine, coding agent, 3D SDF/CAD/roof-mesh/PNG/STL/OBJ/GLB engine (+ validator & live studio), and computer vision package |
 | `tools/rift-coder/`, `site/` | Local model training/eval/MCP harness (`rift-coder`) and Pylon website (`rift.stack0.app`) |
 | `docs/guide.md`, `docs/guide-brief.md`, `docs/plan.md` | Embedded agent guides and roadmap |

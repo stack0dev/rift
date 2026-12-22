@@ -152,35 +152,35 @@ effects { ffi }
   return Ok(true)
 }
 
-/// Adds every command, and gives false when the atlas is full.
-function draw_list(font: ttf.Font, inout atlas: Atlas, inout frame: List<F64>, list: display.DisplayList, scale: F64) -> Result<Bool, Text>
+/// Adds every command, moved by `left` and `top`, and gives false when the atlas is full.
+function draw_list(font: ttf.Font, inout atlas: Atlas, inout frame: List<F64>, list: display.DisplayList, left: F64, top: F64, scale: F64) -> Result<Bool, Text>
 effects { ffi }
 {
-  var clip = paint.rect(0.0, 0.0, f64_of_int(list.width), f64_of_int(list.height))
+  var clip = paint.rect(left, top, f64_of_int(list.width), f64_of_int(list.height))
   var outer: List<paint.Rect> = []
   for command in list.commands {
     match command {
       display.DrawCmd.FillRoundedRect(x, y, w, h, radius, ink, alpha) => {
-        paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(x, y, w, h), clip, color(ink, alpha)), radius: radius })
+        paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(x + left, y + top, w, h), clip, color(ink, alpha)), radius: radius })
       }
       display.DrawCmd.StrokeRoundedRect(x, y, w, h, radius, width, ink, alpha) => {
-        const empty = paint.solid(paint.rect(x, y, w, h), clip, color(ink, 0.0))
+        const empty = paint.solid(paint.rect(x + left, y + top, w, h), clip, color(ink, 0.0))
         paint.draw(inout frame, paint.Quad { ..empty, radius: radius, border: color(ink, alpha), border_width: width })
       }
       display.DrawCmd.DropShadow(x, y, w, h, radius, blur, down, ink, alpha) => {
-        paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(x, y + down, w, h), clip, color(ink, alpha)), radius: radius, blur: blur })
+        paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(x + left, y + top + down, w, h), clip, color(ink, alpha)), radius: radius, blur: blur })
       }
       display.DrawCmd.DrawLine(x0, y0, x1, y1, thickness, ink, alpha) => {
-        paint.line(inout frame, x0, y0, x1, y1, thickness, clip, color(ink, alpha))
+        paint.line(inout frame, x0 + left, y0 + top, x1 + left, y1 + top, thickness, clip, color(ink, alpha))
       }
       display.DrawCmd.DrawText(x, y, text, px, weight, ink, max_width) => {
-        if !draw_text(ttf.face(font, weight, px), inout atlas, inout frame, x, y, text, px, max_width, scale, clip, color(ink, 1.0))? {
+        if !draw_text(ttf.face(font, weight, px), inout atlas, inout frame, x + left, y + top, text, px, max_width, scale, clip, color(ink, 1.0))? {
           return Ok(false)
         }
       }
       display.DrawCmd.ClipPush(x, y, w, h) => {
         outer = list_push(outer, clip)
-        clip = intersect(clip, paint.rect(f64_of_int(x), f64_of_int(y), f64_of_int(w), f64_of_int(h)))
+        clip = intersect(clip, paint.rect(f64_of_int(x) + left, f64_of_int(y) + top, f64_of_int(w), f64_of_int(h)))
       }
       display.DrawCmd.ClipPop => {
         const n = list_length(outer)
@@ -199,8 +199,15 @@ effects { ffi }
 function frame_of(font: ttf.Font, inout atlas: Atlas, list: display.DisplayList, scale: F64) -> Result<List<F64>, Text>
 effects { ffi }
 {
+  return frame_at(font, inout atlas, list, 0.0, 0.0, scale)
+}
+
+/// As `frame_of`, with the list at `left` and `top` of the window.
+function frame_at(font: ttf.Font, inout atlas: Atlas, list: display.DisplayList, left: F64, top: F64, scale: F64) -> Result<List<F64>, Text>
+effects { ffi }
+{
   var frame: List<F64> = []
-  if draw_list(font, inout atlas, inout frame, list, scale)? { return Ok(frame) }
+  if draw_list(font, inout atlas, inout frame, list, left, top, scale)? { return Ok(frame) }
   // The atlas is full. It can hold glyphs that this frame does not use, so start it again at
   // the same size first.
   var size = atlas.size
@@ -208,7 +215,7 @@ effects { ffi }
     window.atlas_reset(size)?
     atlas = empty_atlas(size)
     frame = []
-    if draw_list(font, inout atlas, inout frame, list, scale)? { return Ok(frame) }
+    if draw_list(font, inout atlas, inout frame, list, left, top, scale)? { return Ok(frame) }
     size = size * 2
   }
   return Err("the glyphs of one frame do not fit in the largest atlas")

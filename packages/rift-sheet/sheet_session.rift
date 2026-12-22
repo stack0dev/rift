@@ -12,7 +12,7 @@ import sheet_view
 // Sessions of a user, on the same path as in the window but with no window.
 
 function opened(s: sheet_app.State) -> headless.HeadlessSession<sheet_app.State> {
-  const hs = headless.start(s, sheet_view.view, layout.card_viewport(720, 420), false, None)
+  const hs = headless.start(s, sheet_view.view, layout.card_viewport(720, 350), false, None)
   return headless.settle(hs, sheet_app.update, sheet_view.view)
 }
 
@@ -187,6 +187,39 @@ example an_input_method_edits_the_cell()
   if hs.focus_action != "cell" { return false }
   hs = keys(hs, [">日本", "Enter"])
   return shows(hs, "A1") == "日本"
+}
+
+/// The app after its window has another size.
+function sized(hs: headless.HeadlessSession<sheet_app.State>, w: I64, h: I64) -> headless.HeadlessSession<sheet_app.State> {
+  return headless.settle(headless.HeadlessSession<sheet_app.State> { ..hs, viewport: layout.card_viewport(w, h) }, sheet_app.update, sheet_view.view)
+}
+
+function a_narrow_app_shows_the_sidebar_alone() -> Bool
+example a_narrow_app_shows_the_sidebar_alone()
+{
+  var hs = sized(empty(), 402, 300)
+  if state(hs).sidebar || state(hs).w != 402 { return false }
+  hs = keys(hs, ["@sidebar"])
+  if headless.surface_of(headless.current_layout(hs), "grid") != None { return false }
+  hs = keys(hs, ["@new"])
+  return !state(hs).sidebar && hs.focus_action == "title"
+}
+
+function a_wide_app_shows_both_again() -> Bool
+example a_wide_app_shows_both_again()
+{
+  const hs = keys(sized(sized(empty(), 402, 300), 720, 300), ["@sidebar"])
+  return !state(hs).narrow && state(hs).sidebar && headless.surface_of(headless.current_layout(hs), "grid") != None
+}
+
+function the_keyboard_of_a_phone_does_not_cover_the_edited_cell() -> Bool
+example the_keyboard_of_a_phone_does_not_cover_the_edited_cell()
+{
+  var hs = sized(empty(), 402, 300)
+  hs = keys(hs, ["ArrowDown", "ArrowDown", ">1"])
+  if state(hs).y != 0 { return false }
+  hs = sized(hs, 402, 170)
+  return state(hs).editing != None && state(hs).y > 0
 }
 
 function the_file_keeps_the_sheets() -> Bool

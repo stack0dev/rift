@@ -72,6 +72,8 @@ type State = record {
   w: I64
   h: I64
   sidebar: Bool
+  /// Whether the app is too narrow for a sidebar beside the grid, as on a phone.
+  narrow: Bool
   search: Text
   /// The ids of the sheets that match the search.
   found: List<I64>
@@ -107,6 +109,7 @@ function state_of(sheets: List<grid.Sheet>, current: I64) -> State {
     w: 0,
     h: 0,
     sidebar: true,
+    narrow: false,
     search: "",
     found: list_map(all, fn(s: grid.Sheet) -> I64 { return s.id }),
     undo: [],
@@ -641,11 +644,34 @@ function pointer_drag(s: State, spot: app.Spot) -> State {
   }
 }
 
+/// The width of the sidebar beside the grid.
+function side_width() -> I64 {
+  return 220
+}
+
+/// The state for a new size of the grid.
+function fitted(s: State, w: I64, h: I64) -> State {
+  const beside = s.sidebar && !s.narrow
+  const narrow = (if beside { w + side_width() } else { w }) < 600
+  // An app that becomes narrow closes the sidebar, which would cover the grid.
+  const next = State { ..s, w: w, h: h, narrow: narrow, sidebar: s.sidebar && (s.narrow || !narrow) }
+  // The keyboard of a phone takes a part of the grid while the user edits a cell.
+  return match s.editing {
+    Some(e) => if h < s.h { scrolled_to(next, e.at) } else { next }
+    None => next
+  }
+}
+
+/// Closes a sidebar that covers the grid.
+function uncovered(s: State) -> State {
+  return State { ..s, sidebar: s.sidebar && !s.narrow }
+}
+
 function surface_event(s: State, event: app.SurfaceEvent) -> app.Step<State> {
   match event {
     app.SurfaceEvent.Shown(w, h) => {
       const first = s.w == 0
-      const next = State { ..s, w: w, h: h }
+      const next = fitted(s, w, h)
       return if first { focus(next, "grid") } else { app.pure_step(next) }
     }
     app.SurfaceEvent.Scrolled(x, y) => return app.pure_step(State { ..s, x: x, y: y })
@@ -804,7 +830,7 @@ function clicked(before: State, id: Text) -> app.Step<State> {
   if id == "clear" { return focus(clear(s), "grid") }
   if id == "sidebar" { return focus(State { ..s, sidebar: !s.sidebar }, "grid") }
   if id == "find" { return focus(State { ..s, sidebar: true }, "search") }
-  if id == "new" { return focus(add_sheet(s), "title") }
+  if id == "new" { return focus(uncovered(add_sheet(s)), "title") }
   if id == "delete" { return focus(State { ..s, asks: true }, "delete:no") }
   if id == "delete:no" { return focus(State { ..s, asks: false }, "grid") }
   if id == "delete:yes" { return focus(delete_sheet(s), "grid") }
@@ -832,7 +858,7 @@ function clicked(before: State, id: Text) -> app.Step<State> {
   match int_of_text(option_unwrap_or(after(id, "sheet:"), "")) {
     Some(sheet_id) => {
       match index_of(s, sheet_id) {
-        Some(i) => return focus(show_sheet(s, i), "grid")
+        Some(i) => return focus(uncovered(show_sheet(s, i)), "grid")
         None => {}
       }
     }

@@ -32,7 +32,13 @@ effects { ffi }
 extern "C" "librift_native" function rn_write_png(path: Text) -> Bool
 effects { ffi }
 
-extern "C" "librift_native" function rn_text_input(text: Text, start: I64, end: I64, x: F64, y: F64, width: F64, height: F64) -> Bool
+extern "C" "librift_native" function rn_text_input(text: Text, start: I64, end: I64, x: F64, y: F64, width: F64, height: F64, field: Bool) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_system_font() -> U64
+effects { ffi }
+
+extern "C" "librift_native" function rn_system_font_length() -> I64
 effects { ffi }
 
 extern "C" "librift_native" function rn_text_input_end() -> Bool
@@ -110,6 +116,10 @@ type Event = union {
   Typed(Text, Option<Span>)
   /// Text that an input method composes, the selection in it, and the part that it replaces.
   Compose(Text, Span, Option<Span>)
+  /// A new selection in the field, from the keyboard of iOS.
+  Select(Span)
+  /// The user left the app. On iOS the system can stop the app after the next `next`.
+  Background
   /// The id of a menu item that the user picked.
   Menu(Text)
 }
@@ -150,6 +160,15 @@ type Reason = union {
   Closed
 }
 
+/// The parts at the edges that the system covers, in points: on iOS the status bar, the round
+/// corners, and the keyboard.
+type Insets = record {
+  top: F64
+  right: F64
+  bottom: F64
+  left: F64
+}
+
 /// What the app needs to draw its next frame.
 type Tick = record {
   reason: Reason
@@ -157,6 +176,7 @@ type Tick = record {
   time: F64
   width: F64
   height: F64
+  insets: Insets
   scale: F64
   events: List<Event>
 }
@@ -243,16 +263,26 @@ effects { ffi }
 
 /// Sends typed text to an input method first. `text` is the text of the field, `start` and `end`
 /// are its selection in code points, and `x` to `height` is the caret. Call it after each change.
-function text_input(text: Text, start: I64, end: I64, x: F64, y: F64, width: F64, height: F64) -> Result<Unit, Text>
+/// `field` is false for a place that takes typed text and is not a text field. iOS shows no
+/// keyboard for it.
+function text_input(text: Text, start: I64, end: I64, x: F64, y: F64, width: F64, height: F64, field: Bool) -> Result<Unit, Text>
 effects { ffi }
 {
-  return done(rn_text_input(text, start, end, x, y, width, height))
+  return done(rn_text_input(text, start, end, x, y, width, height, field))
 }
 
 function text_input_end() -> Result<Unit, Text>
 effects { ffi }
 {
   return done(rn_text_input_end())
+}
+
+/// The font file of the system, or None where an app reads that file itself.
+function system_font() -> Option<Bytes>
+effects { ffi }
+{
+  const at = rn_system_font()
+  return if at == 0 { None } else { Some(c_read_bytes(at, rn_system_font_length())) }
 }
 
 function clipboard() -> Option<Text>
@@ -434,6 +464,7 @@ function event(raw: Json) -> Result<Event, Text> {
       match p[0] {
         Json.Text("resize") => return Ok(Event.Resize)
         Json.Text("leave") => return Ok(Event.Leave)
+        Json.Text("background") => return Ok(Event.Background)
         Json.Text("down") => return Ok(Event.Down(pointer(p)?))
         Json.Text("up") => return Ok(Event.Up(pointer(p)?))
         Json.Text("key_down") => return Ok(Event.KeyDown(key(p)?))
@@ -451,6 +482,9 @@ function event(raw: Json) -> Result<Event, Text> {
           if n == 6 {
             return Ok(Event.Compose(words(p[1])?, Span { from: integer(p[2])?, to: integer(p[3])? }, replaced(p[4], p[5])?))
           }
+        }
+        Json.Text("select") => {
+          if n == 3 { return Ok(Event.Select(Span { from: integer(p[1])?, to: integer(p[2])? })) }
         }
         Json.Text("dark") => {
           if n == 2 { return Ok(Event.Dark(boolean(p[1])?)) }
@@ -481,8 +515,20 @@ function reason_of(raw: Json) -> Result<Reason, Text> {
   }
 }
 
+function insets(raw: Json) -> Result<Insets, Text> {
+  match raw {
+    Json.Array(p) => {
+      if list_length<Json>(p) == 4 {
+        return Ok(Insets { top: number(p[0])?, right: number(p[1])?, bottom: number(p[2])?, left: number(p[3])? })
+      }
+    }
+    _ => {}
+  }
+  return Err("the shim sent wrong insets")
+}
+
 function tick_of_text(raw: Text) -> Result<Tick, Text>
-example tick_of_text("{\"reason\":\"frame\",\"time\":1.5,\"width\":8,\"height\":6,\"scale\":2,\"events\":[[\"move\",3,4.5],[\"leave\"]]}") == Ok(Tick { reason: Reason.Frame, time: 1.5, width: 8.0, height: 6.0, scale: 2.0, events: [Event.Move(3.0, 4.5), Event.Leave] })
+example tick_of_text("{\"reason\":\"frame\",\"time\":1.5,\"width\":8,\"height\":6,\"insets\":[62,0,34.5,0],\"scale\":2,\"events\":[[\"move\",3,4.5],[\"leave\"]]}") == Ok(Tick { reason: Reason.Frame, time: 1.5, width: 8.0, height: 6.0, insets: Insets { top: 62.0, right: 0.0, bottom: 34.5, left: 0.0 }, scale: 2.0, events: [Event.Move(3.0, 4.5), Event.Leave] })
 {
   const all = json_parse(raw)?
   const reason = reason_of(field(all, "reason")?)?
@@ -500,6 +546,7 @@ example tick_of_text("{\"reason\":\"frame\",\"time\":1.5,\"width\":8,\"height\":
     time: number(field(all, "time")?)?,
     width: number(field(all, "width")?)?,
     height: number(field(all, "height")?)?,
+    insets: insets(field(all, "insets")?)?,
     scale: number(field(all, "scale")?)?,
     events: events,
   })

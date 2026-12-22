@@ -1,6 +1,6 @@
 # `rift-ui-native`
 
-Runs a `rift-ui` app in a macOS window and draws it on the GPU with `rift-native`.
+Runs a `rift-ui` app in a macOS window, or on iOS, and draws it on the GPU with `rift-native`.
 
 - `gpu.rift` turns a `display.DisplayList` into quads, and keeps the glyphs in an atlas.
 - `desktop.rift` opens the window and gives its events to the app. `run_window` takes the same
@@ -17,7 +17,11 @@ Runs a `rift-ui` app in a macOS window and draws it on the GPU with `rift-native
 - `theme` is light, dark, or the appearance of the system.
 - `full_size_content` lets the app draw the title bar, 48 points high. An empty part of it moves
   the window.
-- `file` saves the state: 600 ms after a change, and when the window closes.
+- `file` saves the state: 600 ms after a change, when the window closes, and when the user leaves
+  an app on iOS.
+
+On iOS the app is inside of the parts that the system covers. `packages/rift-native/build_ios.sh`
+makes the app.
 
 Text inputs have a caret, a selection, undo, the clipboard, and input methods. A
 `node.surface` shows a part of large content: the app keeps the scroll offset and gives only the

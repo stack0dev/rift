@@ -4,6 +4,7 @@ import desktop
 import gpu
 import headless
 import layout
+import node
 import sample
 import sheet_app
 import sheet_file
@@ -75,6 +76,19 @@ function menus(s: sheet_app.State) -> List<window.Menu> {
 function main() -> Result<Unit, Text>
 effects { env, ffi, fs }
 {
+  return open_app(sheet_view.view)
+}
+
+/// Opens the app on iOS, where a window has no buttons.
+function phone() -> Result<Unit, Text>
+effects { env, ffi, fs }
+{
+  return open_app(sheet_view.page_view)
+}
+
+function open_app(view: fn(sheet_app.State) -> node.Node) -> Result<Unit, Text>
+effects { env, ffi, fs }
+{
   const args = program_args()
   const path = if list_length(args) > 0 { args[0] } else {
     match env_get("HOME") {
@@ -94,7 +108,7 @@ effects { env, ffi, fs }
     file: Some(file),
     menus: menus,
     update: sheet_app.update,
-    view: sheet_view.view,
+    view: view,
   }, first)
 }
 

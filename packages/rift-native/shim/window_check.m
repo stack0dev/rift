@@ -54,7 +54,7 @@ static void check_text_input(void) {
             view = (NSView<NSTextInputClient> *)window.contentView;
 
     // The emoji is one code point and two UTF-16 units.
-    rn_text_input("a\xF0\x9F\x98\x80" "e", 3, 3, 10, 20, 1, 16);
+    rn_text_input("a\xF0\x9F\x98\x80" "e", 3, 3, 10, 20, 1, 16, true);
     expect(NSEqualRanges(view.selectedRange, NSMakeRange(4, 0)), "the selection is in UTF-16 units");
     expect([[view attributedSubstringForProposedRange:NSMakeRange(3, 9) actualRange:NULL].string isEqual:@"e"],
            "an input method reads the text");

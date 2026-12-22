@@ -221,6 +221,21 @@ function pointer_move<S>(
   return if action == hs.hover_action { None } else { Some(headless.HeadlessSession<S> { ..hs, hover_action: action }) }
 }
 
+/// The event with the position of the pointer in the app, which starts at `left` and `top` of the
+/// window.
+function placed(event: window.Event, left: F64, top: F64) -> window.Event
+example placed(window.Event.Move(10.0, 70.0), 0.0, 62.0) == window.Event.Move(10.0, 8.0)
+example placed(window.Event.Leave, 0.0, 62.0) == window.Event.Leave
+{
+  return match event {
+    window.Event.Down(p) => window.Event.Down(window.Pointer { ..p, x: p.x - left, y: p.y - top })
+    window.Event.Up(p) => window.Event.Up(window.Pointer { ..p, x: p.x - left, y: p.y - top })
+    window.Event.Move(x, y) => window.Event.Move(x - left, y - top)
+    window.Event.Scroll(x, y, dx, dy) => window.Event.Scroll(x - left, y - top, dx, dy)
+    _ => event
+  }
+}
+
 /// Gives an event of the window to the app. The result is None when the event changes nothing.
 function handle<S>(
   hs: headless.HeadlessSession<S>,
@@ -275,6 +290,7 @@ function handle<S>(
     window.Event.Compose(text, inside, part) => {
       return Some(headless.compose_text(with_replaced(hs, part), text, inside.from, inside.to, update, view))
     }
+    window.Event.Select(span) => return Some(with_replaced(hs, Some(span)))
     window.Event.Menu(id) => {
       if text_starts_with(id, "key:") { return Some(press(hs, text_slice(id, 4, text_length(id)), update, view)) }
       return Some(headless.dispatch(hs, app.UiEvent.Click(id), update, view))
@@ -346,8 +362,9 @@ function to_tell<S>(hs: headless.HeadlessSession<S>) -> Option<Told> {
   }
 }
 
-/// Tells the input method what changed in the input that has the focus.
-function tell(before: Option<Told>, now: Option<Told>) -> Result<Unit, Text>
+/// Tells the input method what changed in the input that has the focus. The app starts at `left`
+/// and `top` of the window.
+function tell(before: Option<Told>, now: Option<Told>, left: I64, top: I64) -> Result<Unit, Text>
 effects { ffi }
 {
   if before == now { return Ok(()) }
@@ -365,15 +382,19 @@ effects { ffi }
   match now {
     Some(new) => {
       const c = new.caret
-      return window.text_input(new.text, new.from, new.to, f64_of_int(c.x), f64_of_int(c.y), f64_of_int(c.w), f64_of_int(c.h))
+      return window.text_input(new.text, new.from, new.to, f64_of_int(c.x + left), f64_of_int(c.y + top), f64_of_int(c.w), f64_of_int(c.h), new.field)
     }
     None => return Ok(())
   }
 }
 
 function system_font() -> Result<ttf.Font, Text>
-effects { fs }
+effects { ffi, fs }
 {
+  match window.system_font() {
+    Some(data) => return ttf.parse_font(data)
+    None => {}
+  }
   match ttf.load_system_sans() {
     Some(font) => return Ok(font)
     None => return Err("no system font was found")
@@ -500,6 +521,8 @@ effects { ffi }
   var menus: List<window.Menu> = []
   var changed = true
   var saved = revision_of(desktop.file, hs.app_session.state)
+  var left = 0
+  var top = 0
   while true {
     const blinks = active && match told {
       Some(t) => t.field
@@ -513,16 +536,27 @@ effects { ffi }
       hs = headless.HeadlessSession<S> { ..hs, caret_shown: !hs.caret_shown }
       changed = true
     }
-    const w = int_max(1, int_of_f64(f64_ceil(tick.width)))
-    const h = int_max(1, int_of_f64(f64_ceil(tick.height)))
+    // The app is inside of the parts that the system covers.
+    const from_left = int_of_f64(f64_ceil(tick.insets.left))
+    const from_top = int_of_f64(f64_ceil(tick.insets.top))
+    if from_left != left || from_top != top {
+      left = from_left
+      top = from_top
+      told = None
+      changed = true
+    }
+    const w = int_max(1, int_of_f64(f64_ceil(tick.width - tick.insets.right)) - left)
+    const h = int_max(1, int_of_f64(f64_ceil(tick.height - tick.insets.bottom)) - top)
     if w != hs.viewport.width || h != hs.viewport.height {
       // The content can fit now, so the scroll offset is limited again.
       hs = headless.scroll_by(headless.HeadlessSession<S> { ..hs, viewport: layout.card_viewport(w, h) }, 0)
       changed = true
     }
+    var leaves = false
     for event in tick.events {
       match event {
         window.Event.Focus(on) => active = on
+        window.Event.Background => leaves = true
         window.Event.Dark(dark) => {
           if desktop.theme == Theme.System {
             hs = headless.HeadlessSession<S> { ..hs, dark: dark }
@@ -533,7 +567,7 @@ effects { ffi }
       }
       if pastes(event) { hs = headless.HeadlessSession<S> { ..hs, clipboard: option_unwrap_or(window.clipboard(), "") } }
       const copies = hs.copies
-      match handle(hs, inout input, event, update, view) {
+      match handle(hs, inout input, placed(event, f64_of_int(left), f64_of_int(top)), update, view) {
         Some(next) => {
           hs = next
           changed = true
@@ -553,7 +587,7 @@ effects { ffi }
     if changed {
       hs = headless.settle(hs, update, view)
       const now = to_tell(hs)
-      tell(told, now)?
+      tell(told, now, left, top)?
       told = now
       const wanted = desktop.menus(hs.app_session.state)
       if wanted != menus {
@@ -561,9 +595,10 @@ effects { ffi }
         menus = wanted
       }
       const list = headless.current_display_list(hs, false)
-      window.submit(gpu.frame_of(font, inout atlas, list, tick.scale)?, gpu.background(list))?
+      window.submit(gpu.frame_at(font, inout atlas, list, f64_of_int(left), f64_of_int(top), tick.scale)?, gpu.background(list))?
       changed = false
     }
+    if leaves { saved = save(desktop.file, hs.app_session.state, saved)? }
   }
   const _ = save(desktop.file, hs.app_session.state, saved)?
   return Ok(())
