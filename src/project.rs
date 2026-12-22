@@ -294,6 +294,8 @@ pub struct TxResult {
     pub failed_examples: Vec<Located>,
     /// The failed laws whose results changed because of the transaction.
     pub failed_laws: Vec<Located>,
+    /// What the changed definitions can reach; `None` when the changes were not applied.
+    pub impact: Option<ImpactSummary>,
     /// Each symbol the transaction changed and its new revision; `None` if removed.
     pub revisions: Vec<(String, Option<u64>)>,
     /// Old versions the transaction created.
@@ -303,6 +305,17 @@ pub struct TxResult {
     /// The path and text of every file as the changes would leave it. Set only by
     /// `transact_preview`, and only for a dry run that reached the roll back.
     pub preview: Option<Vec<(String, String)>>,
+}
+
+/// `crate::impact::Impact` of the definitions a transaction changed, in counts and names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImpactSummary {
+    /// The definitions that depend on a changed one and did not change themselves.
+    pub affected: Vec<String>,
+    pub laws: usize,
+    /// The functions with examples.
+    pub functions_with_examples: usize,
+    pub entries: Vec<String>,
 }
 
 impl TxResult {
@@ -317,6 +330,7 @@ impl TxResult {
             fixed: 0,
             failed_examples: Vec::new(),
             failed_laws: Vec::new(),
+            impact: None,
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
@@ -2611,6 +2625,7 @@ impl Project {
             fixed,
             failed_examples,
             failed_laws,
+            impact: Some(self.impact_of(&applied)),
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
@@ -2852,6 +2867,32 @@ impl Project {
         result.committed = true;
         result.snapshot = snapshot;
         Ok(result)
+    }
+
+    /// What the definitions that `applied` changed can reach, in the project as it is
+    /// with the changes.
+    fn impact_of(&self, applied: &Applied) -> ImpactSummary {
+        let changed: Vec<SymbolId> = match applied {
+            Applied::Incremental { touched, .. } => (touched.names.iter())
+                .filter_map(|name| self.resolve(name))
+                .collect(),
+            Applied::Rebuilt(before) => (0..self.ws.defs.len() as SymbolId)
+                .filter(|&id| self.ws.defs[id as usize].is_some() && !self.ws.is_builtin_def(id))
+                .filter(|&id| {
+                    let name = self.ws.qualified_name(id);
+                    let old = (name.split_once('.')).and_then(|(m, n)| before.lookup(m, n));
+                    old.is_none_or(|old| before.def_text(old) != self.ws.def_text(id))
+                })
+                .collect(),
+        };
+        let impact = crate::impact::of(&self.ws, &changed);
+        let name = |id| self.ws.qualified_name(id);
+        ImpactSummary {
+            affected: impact.reached.iter().map(|r| name(r.id)).collect(),
+            laws: impact.laws.len(),
+            functions_with_examples: impact.examples.len(),
+            entries: impact.entries.iter().map(|&id| name(id)).collect(),
+        }
     }
 
     fn target_file(

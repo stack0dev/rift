@@ -165,6 +165,7 @@ impl Twins {
             asked.push(("rift_read", format!(r#"{{"symbols":["{name}"]}}"#)));
             asked.push(("rift_context", format!(r#"{{"symbol":"{name}"}}"#)));
             asked.push(("rift_references", format!(r#"{{"symbol":"{name}"}}"#)));
+            asked.push(("rift_impact", format!(r#"{{"symbol":"{name}"}}"#)));
         }
         for (name, args) in asked {
             // `rift_status` has the project's folder, which is another for each copy.
@@ -963,6 +964,8 @@ fn the_tools_list_definitions_in_program_order_whatever_their_ids() {
         ("rift_context", r#"{"symbol":"util.area"}"#),
         ("rift_search", r#"{"query":"size"}"#),
         ("rift_search", r#"{"limit":100}"#),
+        ("rift_impact", r#"{"symbol":"util.double"}"#),
+        ("rift_impact", r#"{"symbol":"util.area"}"#),
     ];
     let before: Vec<String> = asked.iter().map(|(t, a)| tool(&mut p, t, a)).collect();
     // `total` is the first to name `double`, and the `size` added last is listed first.

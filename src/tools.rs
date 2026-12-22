@@ -11,7 +11,7 @@ use crate::host::{Host, LiveHost, ReplayHost, Returned, Trace, read_trace, write
 use crate::json::{self, Json};
 use crate::observe;
 use crate::par::default_threads;
-use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
+use crate::project::{ImpactSummary, Op, Project, TxOptions, TxResult, safe_join};
 use crate::report;
 use crate::sandbox::Sandbox;
 use crate::store::{FileKind, Located, Location, Workspace};
@@ -26,6 +26,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_context","description":"Return a definition, the signatures of everything it uses, and the names of the definitions that use it.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_search","description":"Find definitions by name, kind, parameter type, return type, or effect.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Part of the name, or a name with a typing error."},"kind":{"type":"string","enum":["function","type","law"]},"returns":{"type":"string","description":"The return type as written, for example Option<I64>."},"takes":{"type":"string","description":"A parameter type as written."},"effect":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]},"limit":{"type":"integer","description":"The most results to return. The default is 20."}},"additionalProperties":false}},
 {"name":"rift_references","description":"Return every place that names a definition.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
+{"name":"rift_impact","description":"Return what a change to a definition can reach, directly or through other definitions: the definitions that depend on it, the laws and examples that check them, and the entry points that reach it, each with its path. Use it before you change shared code.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."},"limit":{"type":"integer","description":"The most items in each list. The counts are always complete. The default is 50."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text (one or more definitions for replace and add). For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"reject_failed_laws":{"type":"boolean","description":"Commit only if no law in the project fails."},"reject_unproved_laws":{"type":"boolean","description":"Commit only if every law in the project is statically proved."},"reject_open_stops":{"type":"boolean","description":"Commit only if every stop site in the project is proved."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics, or pass `all: true` to apply every unambiguous repair across the project (optionally scoped to `file`).","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics (omit when `all: true`)."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"all":{"type":"boolean","description":"Apply all unambiguous (single-repair) fixes across user files in one call."},"file":{"type":"string","description":"With `all: true`: only fix diagnostics in this file."},"dry_run":{"type":"boolean"}},"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
@@ -51,6 +52,7 @@ fn compact_tool_description(name: &str, fallback: &str) -> String {
         "rift_context" => "Read one symbol (module.name), signatures it uses, and its callers.".into(),
         "rift_search" => "Find workspace, prelude, and built-in std/web module definitions by query, kind, returns, takes, or effect.".into(),
         "rift_references" => "Find every place that names a symbol (module.name).".into(),
+        "rift_impact" => "Everything a change to a symbol (module.name) can reach, directly or not: definitions, laws, examples, entry points.".into(),
         "rift_edit" => "Atomic multi-file transaction (replace|add|remove|rename|write_file|change_signature); existing files/symbols require expected_revision from rift_read. Supports dry_run and behavior.".into(),
         "rift_fix" => "Apply one repair by diagnostic id, or pass `all: true` (optional `file`) to apply all unambiguous repairs in one call.".into(),
         "rift_migrations" => "List old function versions and definitions still calling them.".into(),
@@ -201,6 +203,7 @@ pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Js
         "rift_context" => context(p, args),
         "rift_search" => search(p, args),
         "rift_references" => references(p, args),
+        "rift_impact" => impact(p, args),
         "rift_edit" => edit(p, args, client),
         "rift_fix" => fix(p, args, client),
         "rift_migrations" => Ok(migrations(p)),
@@ -857,6 +860,93 @@ fn references(p: &Project, args: &Json) -> Result<Json, String> {
     ]))
 }
 
+/// The most names in a path of `rift_impact`. A longer one keeps both of its ends.
+const MOST_IN_A_PATH: usize = 12;
+
+fn impact(p: &Project, args: &Json) -> Result<Json, String> {
+    let symbol = need_str(args, "symbol")?;
+    let id = p
+        .resolve(symbol)
+        .ok_or(format!("there is no definition `{symbol}`"))?;
+    let limit = arg_u64(args, "limit")?.unwrap_or(50) as usize;
+    let found = crate::impact::of(&p.ws, &[id]);
+    let name = |id: SymbolId| s(p.ws.qualified_name(id));
+    let with_path = |id: SymbolId| {
+        let mut path: Vec<Json> = found.path(id).into_iter().map(name).collect();
+        let omitted = path.len().saturating_sub(MOST_IN_A_PATH);
+        if omitted > 0 {
+            let half = MOST_IN_A_PATH / 2;
+            path.splice(half..half + omitted, [s("...")]);
+        }
+        let mut fields = vec![("symbol", name(id)), ("path", Json::Array(path))];
+        if omitted > 0 {
+            fields.push(("path_omitted", n(omitted)));
+        }
+        fields
+    };
+    let affected = found.reached.iter().take(limit).map(|r| {
+        let kind = (p.ws.headers[r.id as usize].as_ref()).map_or("?", |h| kind_name(h.shape));
+        obj(vec![
+            ("symbol", name(r.id)),
+            ("kind", s(kind)),
+            ("depth", n(r.depth)),
+            ("via", name(r.via)),
+        ])
+    });
+    let laws = found.laws.iter().take(limit).map(|&id| obj(with_path(id)));
+    let examples = found.examples.iter().take(limit).map(|&(id, count)| {
+        let mut fields = with_path(id);
+        fields.push(("examples", n(count)));
+        obj(fields)
+    });
+    let entries = found.entries.iter().take(limit);
+    let mut fields = vec![
+        ("symbol", s(symbol)),
+        ("affected_count", n(found.reached.len())),
+        ("affected", Json::Array(affected.collect())),
+        ("law_count", n(found.laws.len())),
+        ("laws", Json::Array(laws.collect())),
+        ("example_function_count", n(found.examples.len())),
+        ("example_functions", Json::Array(examples.collect())),
+        ("entry_count", n(found.entries.len())),
+        (
+            "entries",
+            Json::Array(entries.map(|&id| obj(with_path(id))).collect()),
+        ),
+    ];
+    // What a definition that does not parse depends on is not known.
+    let unread = (p.ws.defs.iter().flatten())
+        .filter(|def| def.parsed.is_none())
+        .count();
+    if unread > 0 {
+        fields.push(("definitions_that_do_not_parse", n(unread)));
+    }
+    Ok(obj(fields))
+}
+
+/// The most names in each list of the `impact` of a `rift_edit` result.
+const MOST_IN_A_SUMMARY: usize = 10;
+
+fn impact_summary_json(i: &ImpactSummary) -> Json {
+    let names = |all: &[String]| {
+        Json::Array(
+            all.iter()
+                .take(MOST_IN_A_SUMMARY)
+                .cloned()
+                .map(Json::Str)
+                .collect(),
+        )
+    };
+    obj(vec![
+        ("affected_count", n(i.affected.len())),
+        ("affected", names(&i.affected)),
+        ("law_count", n(i.laws)),
+        ("example_function_count", n(i.functions_with_examples)),
+        ("entry_count", n(i.entries.len())),
+        ("entries", names(&i.entries)),
+    ])
+}
+
 fn parse_op(j: &Json) -> Result<Op, String> {
     let op = need_str(j, "op")?;
     let expected =
@@ -972,6 +1062,10 @@ fn tx_json(r: &TxResult) -> Json {
                     .map(|d| report::located(d, None))
                     .collect(),
             ),
+        ),
+        (
+            "impact",
+            r.impact.as_ref().map_or(Json::Null, impact_summary_json),
         ),
         ("revisions", Json::Array(revisions)),
         (

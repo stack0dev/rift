@@ -29,6 +29,7 @@ pub mod r#gen;
 pub mod handle;
 pub mod hash;
 pub mod host;
+pub mod impact;
 pub mod items;
 pub mod json;
 pub mod json_value;

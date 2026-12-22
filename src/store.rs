@@ -2416,6 +2416,19 @@ impl Workspace {
         self.recording.take().unwrap_or_default()
     }
 
+    /// The definitions whose check read `id`, without `id` itself. A signature names a
+    /// function or a law only in `replaced_by`, so an old version does not depend on the
+    /// new one.
+    pub fn dependents(&self, id: SymbolId) -> impl Iterator<Item = SymbolId> + '_ {
+        let is_type =
+            (self.headers[id as usize].as_ref()).is_some_and(|h| matches!(h.shape, Shape::Type(_)));
+        let by_signature = is_type.then(|| self.iface_dependents[id as usize].iter());
+        (by_signature.into_iter().flatten())
+            .chain(self.body_dependents[id as usize].iter())
+            .copied()
+            .filter(move |&d| d != id)
+    }
+
     /// Every place that names `id`: the definition that contains the name, and its span.
     pub fn references_to(&self, id: SymbolId) -> Vec<(SymbolId, Span)> {
         self.references(id, true)

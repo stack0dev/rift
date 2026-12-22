@@ -174,6 +174,7 @@ project, so sessions with different `TMPDIR` values share one daemon.
 | `rift_context` | Get a definition, the signatures it uses, and its users. |
 | `rift_search` | Find workspace, prelude, and built-in standard module definitions by name, type, or effect. |
 | `rift_references` | Get every place that names a definition. |
+| `rift_impact` | Get everything that depends on a definition, directly or through other definitions: functions, types, laws, examples, and entry points. |
 | `rift_edit` | Apply changes as one transaction. |
 | `rift_run` | Run a function and get its output or run-time error. |
 | `rift_trace_events` | Replay a trace and get what each task did, with filters. |
@@ -188,6 +189,19 @@ How to edit:
    Use `dry_run: true` to see the errors a change causes first.
 3. If the result has `conflicts`, another session changed the code. Each conflict has
    the current text. Read it, adapt your change, and send it again.
+
+Before you change code that other code uses, call `rift_impact`. It returns the definitions
+that depend on `symbol` (`affected`, each with its `depth`), and the `laws`, the
+`example_functions`, and the `entries` that a change to it can reach, each with a `path`
+from it to `symbol`. A function that is only passed as a value counts, and so does a type
+that a body uses without its name. A definition that can be reached can still behave as
+before. Each list has at most `limit` items (50 by default), and the counts are complete.
+`definitions_that_do_not_parse`, when present, is how many definitions Rift cannot follow.
+
+The result of `rift_edit`, also with `dry_run: true`, has `impact`: the same counts for all
+changed definitions together, and the first 10 names of `affected` and `entries`. It
+describes the program after the change, so it does not follow a removed definition. It is
+`null` when there are conflicts.
 
 To see how a change affects the program, record runs with `rift_run` and `record: true`, then
 send the change with `dry_run: true` and `behavior: true`. `behavior` needs `dry_run`. Rift
