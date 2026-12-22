@@ -1652,3 +1652,62 @@ function mixed(n: I64, other: Size) -> Option<I64> {
         1
     );
 }
+
+#[test]
+fn returned_integer_expressions_prove_only_the_matching_equations() {
+    let p = program(
+        "function debit(balance: I64, amount: I64) -> I64
+requires amount >= 0 && balance >= amount
+ensures result >= 0
+ensures result <= balance
+ensures result == balance - amount
+{ return balance - amount }
+
+function product(a: I64, b: I64) -> I64
+ensures (a + 2) * b == result
+{ return (a + 2) * b }
+
+function wrong(a: I64, b: I64) -> I64
+ensures result == a - b
+{
+  if a == 1 { return a - b }
+  return b - a
+}
+
+function changed(a: I64, b: I64) -> I64
+ensures result == (a + 2) * b
+{ return (a + 3) * b }
+
+function swapped(a: I64, b: I64) -> I64
+ensures result == a + b
+{ return a - b }",
+    );
+    let proved = |name| {
+        let sites = p.sites_of(name);
+        assert!(sites.iter().any(|s| s.kind == Kind::Ensures));
+        sites
+            .iter()
+            .filter(|s| s.kind == Kind::Ensures)
+            .all(|s| s.verdict == Verdict::Proved)
+    };
+    assert!(proved("debit"));
+    assert!(proved("product"));
+    assert!(
+        p.sites_of("product")
+            .iter()
+            .any(|s| s.kind == Kind::Overflow && matches!(s.verdict, Verdict::Open(_)))
+    );
+    let args = |a, b| vec![Value::Int(a), Value::Int(b)];
+    assert_eq!(
+        run_all(&p, "debit", vec![args(i64::MAX, 0), args(0, 0), args(9, 4)]),
+        0
+    );
+    assert_eq!(
+        run_all(&p, "product", vec![args(i64::MAX, 2), args(3, 4)]),
+        1
+    );
+    for name in ["wrong", "changed", "swapped"] {
+        assert!(!proved(name), "{name}");
+        assert_eq!(run_all(&p, name, vec![args(9, 4)]), 1);
+    }
+}

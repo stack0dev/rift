@@ -38,6 +38,7 @@ function login<T>(sessions: Map<Text, AuthSession<T>>) -> Login<T> {
 
 function balance_ok(n: I64) -> Bool
 example balance_ok(0)
+example balance_ok(1000000000)
 example !balance_ok(1000000001)
 {
   return n >= 0 && n <= 1000000000
@@ -45,6 +46,8 @@ example !balance_ok(1000000001)
 
 function amount_ok(n: I64) -> Bool
 example !amount_ok(0)
+example amount_ok(1000000000)
+example !amount_ok(1000000001)
 {
   return n > 0 && n <= 1000000000
 }
@@ -54,6 +57,10 @@ function debit(balance: I64, amount: I64) -> I64
 requires amount >= 0 && balance >= amount
 ensures result >= 0
 ensures result <= balance
+ensures result == balance - amount
+example debit(10, 0) == 10
+example debit(10, 10) == 0
+example debit(10, 3) == 7
 {
   return balance - amount
 }

@@ -328,3 +328,48 @@ fn repeated_json_containers_need_bounded_storage_and_release_it_on_error() {
     ));
     assert_eq!(counting::live(), live);
 }
+
+#[test]
+fn short_decimals_share_fields_and_keep_their_sign_and_spelling_semantics() {
+    let numbers = ["-0.0", "0.0", "-9.25", "9.25", "1e10", "1e-10", "0.0000003"];
+    let input = format!("[{}]", vec![numbers.join(","); 2048].join(","));
+    let live = counting::live();
+    let (array, allocations) = counting::made_by(|| parsed(&input));
+    let Value::Variant(5, Some(fields)) = &array else {
+        panic!("expected an array")
+    };
+    let rows = fields[0].as_list().values();
+    assert_eq!(rows.len(), numbers.len() * 2048);
+    // At least the first spelling shares its allocation. Hash collisions can
+    // send other spellings through the ordinary parser.
+    assert!(allocations < rows.len() as u64 - 1000);
+    for (v, spelling) in rows.iter().zip(numbers.iter().cycle()) {
+        let Value::Variant(3, Some(fields)) = v else {
+            panic!("expected a float")
+        };
+        assert_eq!(
+            fields[0].as_f64().to_bits(),
+            spelling.parse::<f64>().unwrap().to_bits()
+        );
+    }
+    drop(array);
+    assert_eq!(counting::live(), live);
+    assert!(matches!(
+        json_value::parse(&input[..input.len() - 1]),
+        Value::Variant(1, _)
+    ));
+    assert_eq!(counting::live(), live);
+}
+
+#[test]
+fn distinct_decimals_and_collisions_keep_their_values_after_misses() {
+    let input = format!(
+        "[{}]",
+        (0..12000)
+            .map(|i| format!("{i}.25"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let value = parsed(&input);
+    assert_eq!(json_value::to_text(&value).as_text(), input);
+}

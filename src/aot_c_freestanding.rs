@@ -1711,7 +1711,7 @@ impl<'a> FnEmitter<'a> {
             Res::Nominal => self.emit_expr(args[0]),
             Res::Refine(range) => {
                 let arg = self.emit_expr(args[0])?;
-                let x = self.materialize(&CTy::I64, "checked_", arg);
+                let x = self.materialize(&self.cty_of(args[0]), "checked_", arg);
                 let cname = self.reg.c_name(ret_cty);
                 let bound = |n: i64| {
                     if n == i64::MIN {

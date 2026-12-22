@@ -2078,7 +2078,7 @@ impl<'g> FnGen<'g> {
             };
             let folds = match last.op {
                 Op::Compare { kind, .. } => kind != Kind::Unit,
-                Op::Not { .. } => true,
+                Op::Not { .. } | Op::TagIs { .. } => true,
                 _ => false,
             };
             if folds && last.dst == Some(*cond) && count[cond.0 as usize] == 1 {
@@ -2557,14 +2557,100 @@ impl<'g> FnGen<'g> {
         l
     }
 
+    /// Return a constant before making a frame for a scalar or borrowed
+    /// argument. Neither path can have a step, a check or an owned argument
+    /// to drop. No jump targets block zero. The caller still counts the call.
+    fn constant_case(&mut self) -> Option<Label> {
+        let entry = &self.f.blocks[0];
+        let [param] = self.f.params.as_slice() else {
+            return None;
+        };
+        let End::Branch { cond, then, els } = &entry.end else {
+            return None;
+        };
+        if !self.fused[cond.0 as usize] || !then.args.is_empty() || !els.args.is_empty() {
+            return None;
+        }
+        let arm = &self.f.blocks[then.block.0 as usize];
+        let [
+            Inst {
+                dst: Some(v), op, ..
+            },
+        ] = arm.insts.as_slice()
+        else {
+            return None;
+        };
+        if arm.end != End::Return(*v) {
+            return None;
+        }
+        enum Return {
+            Word(u64),
+            EmptyCase(u16),
+        }
+        let result = match op {
+            Op::Const(Const::Int(n)) => Return::Word(*n as u64),
+            Op::Const(Const::Bool(b)) => Return::Word(u64::from(*b)),
+            Op::MakeVariant { tag, values } if values.is_empty() => Return::EmptyCase(*tag),
+            _ => return None,
+        };
+        let body;
+        match entry.insts.as_slice() {
+            [
+                Inst {
+                    op: Op::TagIs { a, tag },
+                    ..
+                },
+            ] if a == param && self.f.borrows.has(0) => {
+                body = self.a.label();
+                self.a.ldr_x(T0, X(0), TAG_WORD);
+                self.a.and_w_mask(T0, T0, 16, 23);
+                self.compare_tag(*tag);
+                self.a.b_cond(Cond::Ne, body);
+            }
+            [
+                Inst {
+                    dst: Some(z),
+                    op: Op::Const(Const::Int(0)),
+                    ..
+                },
+                Inst {
+                    op:
+                        Op::Compare {
+                            a,
+                            b,
+                            rel: Rel::Eq,
+                            kind: Kind::Int(_),
+                        },
+                    ..
+                },
+            ] if a == param && b == z && !self.written[z.0 as usize] => {
+                body = self.a.label();
+                self.a.cbnz(X(0), body);
+            }
+            _ => return None,
+        }
+        match result {
+            Return::Word(bits) => self.a.mov_imm(X(0), bits),
+            Return::EmptyCase(tag) => {
+                self.a.mov_imm(T0, variant_word(tag));
+                self.a.str_x(T0, RESULT, TAG_WORD);
+                self.a.str_x(XZR, RESULT, PAYLOAD_WORD);
+            }
+        }
+        self.a.ret();
+        self.a.bind(body);
+        Some(self.blocks[els.block.0 as usize])
+    }
+
     /// Writes the function's code: the prologue, the blocks, the start for proved calls,
     /// the cold code, the second copy of the blocks with its cold code when the function
     /// has one, and the epilogue. Returns where the cold code of the first copy starts
     /// and ends, and where the second copy does.
     fn emit(mut self) -> ((usize, usize), Option<(usize, usize)>) {
+        let fallthrough = self.constant_case();
         self.prologue();
         self.with_facts = true;
-        self.emit_blocks(None);
+        self.emit_blocks(None, fallthrough);
         self.with_facts = false;
         // Where a proved call enters (plan 097): the prologue again, the first block's
         // instructions again, which are drops of parameters no side reads (`verify`),
@@ -2637,7 +2723,7 @@ impl<'g> FnGen<'g> {
                 };
                 self.cold.push((self.blocks[body], reenter));
             }
-            self.emit_blocks(Some(&copied));
+            self.emit_blocks(Some(&copied), None);
             self.emit_cold();
             (start, self.a.position())
         });
@@ -2676,7 +2762,7 @@ impl<'g> FnGen<'g> {
 
     /// Writes the blocks of the function in order, each at its label: all of them, or
     /// those of `only`.
-    fn emit_blocks(&mut self, only: Option<&[bool]>) {
+    fn emit_blocks(&mut self, only: Option<&[bool]>, fallthrough: Option<Label>) {
         let written = |bi: usize| only.is_none_or(|o| o[bi]);
         let count = self.f.blocks.len();
         for bi in (0..count).filter(|&bi| written(bi)) {
@@ -2685,6 +2771,12 @@ impl<'g> FnGen<'g> {
                 _ => self.blocks[bi],
             };
             self.a.bind(start);
+            if bi == 0
+                && let Some(next) = fallthrough
+            {
+                self.a.b(next);
+                continue;
+            }
             let block = &self.f.blocks[bi];
             // Every site is made while its block is emitted, cold code's too.
             self.around = self.f.calls_around(block.inlined).into();
@@ -3709,6 +3801,25 @@ impl<'g> FnGen<'g> {
                     self.arith_immediate(*kind, *op, out(), imm, checked, stop);
                     return;
                 }
+                if *op == Arith::Rem
+                    && *kind == IntKind::I64
+                    && !self.audit
+                    && let Some(d) = self.ints[b.0 as usize]
+                    && d > 1
+                    && !(d as u64).is_power_of_two()
+                    && self.constant_remainder(out(), *a, *b, d as u64)
+                {
+                    return;
+                }
+                if skip.bounded_remainder {
+                    let x = self.read_x(*a, T0);
+                    let y = self.read_x(*b, T1);
+                    let r = self.dst_x(out(), T2);
+                    self.a.cmp(x, y);
+                    self.a.csel(r, x, XZR, Cond::Ne);
+                    self.write_x(out(), r);
+                    return;
+                }
                 if skip.all(*kind, *op) {
                     self.int_arith_proved(*kind, *op, out(), *a, *b);
                     return;
@@ -3823,7 +3934,8 @@ impl<'g> FnGen<'g> {
             Op::F64Arith { op, a, b } => num::f64_bin(self, *op, slot(out()), src(*a), src(*b)),
             Op::F64Neg { a } => num::f64_neg(self, slot(out()), src(*a)),
             // The block's branch computes the condition (`FnGen::test`).
-            Op::Compare { .. } | Op::Not { .. } if self.fused[out().0 as usize] => {}
+            Op::Compare { .. } | Op::Not { .. } | Op::TagIs { .. }
+                if self.fused[out().0 as usize] => {}
             Op::Compare { kind, rel, a, b } => self.compare(out(), *kind, *rel, *a, *b),
             Op::Not { a } => {
                 let x = self.read_x(*a, T0);
@@ -5394,8 +5506,14 @@ impl<'g> FnGen<'g> {
     /// byte, so the bytes at the case tag's place, which are padding then, decide
     /// nothing.
     fn tag_is(&mut self, v: Val, a: Val, tag: u16) {
-        let at = self.owned(a);
+        self.tag_flags(a, tag);
         let r = self.dst_x(v, T2);
+        self.a.cset(r, Cond::Eq);
+        self.write_x(v, r);
+    }
+
+    fn tag_flags(&mut self, a: Val, tag: u16) {
+        let at = self.owned(a);
         if let Some(Held {
             tag: Some(word), ..
         }) = self.held(a)
@@ -5408,10 +5526,16 @@ impl<'g> FnGen<'g> {
             self.load_half(T1, at + layout::VARIANT_TAG as u32);
             self.a.orr_lsl(T0, T0, T1, VARIANT_SHIFT);
         }
-        self.a.mov_imm(T1, variant_word(tag));
-        self.a.cmp(T0, T1);
-        self.a.cset(r, Cond::Eq);
-        self.write_x(v, r);
+        self.compare_tag(tag);
+    }
+
+    fn compare_tag(&mut self, tag: u16) {
+        if tag == 0 {
+            self.a.cmp_imm(T0, variant_word(tag) as u32);
+        } else {
+            self.a.mov_imm(T1, variant_word(tag));
+            self.a.cmp(T0, T1);
+        }
     }
 
     /// `ErrMade` or `ErrPassed` at `span` on the `Err` in `a`'s slot, through the runtime
@@ -5687,6 +5811,34 @@ impl<'g> FnGen<'g> {
             self.narrow(kind, r);
         }
         self.write_x(v, r);
+    }
+
+    /// For positive d between 2^s and 2^(s+1), m = ceil(2^(64+s)/d)
+    /// fits in 64 bits and has its top bit set. Replacing 1/d by m/2^(64+s)
+    /// adds less than 1/2^(s+1) to the magnitude of any signed quotient.
+    /// This is less than 1/d. Thus floor is exact for positive inputs.
+    /// For a negative input add one, even at exact multiples since d is
+    /// not a power of two. Signed high multiply sees m - 2^64.
+    fn constant_remainder(&mut self, v: Val, a: Val, b: Val, d: u64) -> bool {
+        let shift = d.ilog2();
+        let m = (1u128 << (64 + shift)).div_ceil(u128::from(d)) as u64;
+        // Limit this sequence to nine instructions with register operands.
+        // mov_imm emits one instruction per nonzero halfword.
+        if (0..4).all(|i| (m >> (16 * i)) as u16 != 0) {
+            return false;
+        }
+        let x = self.read_x(a, T0);
+        let y = self.read_x(b, T1);
+        self.a.mov_imm(T2, m);
+        self.a.smulh(T2, x, T2);
+        self.a.add_lsl(T2, T2, x, 0);
+        self.a.asr(T2, T2, shift);
+        self.a.lsr(T3, x, 63);
+        self.a.add_lsl(T2, T2, T3, 0);
+        let r = self.dst_x(v, T3);
+        self.a.msub(r, T2, y, x);
+        self.write_x(v, r);
+        true
     }
 
     /// `IntArith` of a kind other than `I64`, with its checks but the ones of `skip`: a
@@ -6000,17 +6152,37 @@ impl<'g> FnGen<'g> {
             Immediate::Quotient { reg, shift, .. } => {
                 let x = self.read_x(reg, T0);
                 let r = self.dst_x(v, T2);
-                self.a.lsr(r, x, shift);
+                if kind.signed() {
+                    self.biased_dividend(x, shift);
+                    self.a.asr(r, T2, shift);
+                } else {
+                    self.a.lsr(r, x, shift);
+                }
                 self.write_x(v, r);
             }
             Immediate::Remainder { reg, bits, .. } => {
                 let x = self.read_x(reg, T0);
                 let r = self.dst_x(v, T2);
-                self.a.and_low(r, x, bits);
+                if kind.signed() {
+                    self.biased_dividend(x, bits);
+                    self.a.and_low(T2, T2, bits);
+                    self.a.subs(r, T2, T1);
+                } else {
+                    self.a.and_low(r, x, bits);
+                }
                 self.write_x(v, r);
             }
             Immediate::Compare { .. } => unreachable!("a comparison is not arithmetic"),
         }
+    }
+
+    /// For d = 2^bits, add d - 1 to negative x so the arithmetic
+    /// shift rounds toward zero. T2 holds the sum. Subtracting the
+    /// bias in T1 from its low bits gives the signed remainder.
+    fn biased_dividend(&mut self, x: X, bits: u32) {
+        self.a.asr(T1, x, 63);
+        self.a.lsr(T1, T1, 64 - bits);
+        self.a.add_lsl(T2, x, T1, 0);
     }
 
     /// `v = x * 2^shift` of `kind` with the check of a multiplication, which branches to
@@ -6532,7 +6704,11 @@ impl<'g> FnGen<'g> {
                 Test::Flags(cond, self.a.position())
             }
             Op::Not { a } => Test::Zero(self.read_x(a, T0)),
-            _ => unreachable!("only a comparison or a `Not` is fused"),
+            Op::TagIs { a, tag } => {
+                self.tag_flags(a, tag);
+                Test::Flags(Cond::Eq, self.a.position())
+            }
+            _ => unreachable!("expected a fused branch condition"),
         }
     }
 

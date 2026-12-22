@@ -483,3 +483,176 @@ print("done")"#;
         }
     }
 }
+
+#[test]
+fn standalone_prelude_agrees_with_the_full_module_in_all_modes() {
+    let body = r#"const items = list_update<I64>([1], 0, fn(n: I64) -> I64 { return n + 1 })
+const m = map_update<Text, I64>(map_empty<Text, I64>(), "x", 0, fn(n: I64) -> I64 { return n + 1 })
+const lines = text_lines("a\nb")
+print(f"{items[0]} {map_size<Text, I64>(m)} {lines[1]} {1.5}")"#;
+    let dir = project(
+        "run_prelude",
+        &format!("module app\nfunction main() -> Unit effects {{ io }} {{\n{body}\n}}\n"),
+    );
+    for mode in ["typed", "tir", "off"] {
+        let run = |source: &str| script(&dir, &["run", "--native", mode, source], "");
+        let full = run(".");
+        assert!(full.status.success(), "{full:?}");
+        assert_eq!(full.stdout, b"2 1 b 1.5\n");
+        assert_eq!(run("app.rift"), full);
+        let inline = script(&dir, &["run", "--native", mode, "-e", body], "");
+        assert_eq!(inline, full);
+    }
+}
+
+#[cfg(unix)]
+mod cached_aot {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn command(home: &TestDir) -> Command {
+        fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rift"));
+        cmd.env("HOME", home.as_os_str())
+            .env_remove("RIFT_AUDIT_PROOFS")
+            .args(["run", "--cached-aot"]);
+        cmd
+    }
+
+    fn success(out: Output, expected: &[u8]) {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stdout, expected);
+    }
+
+    #[test]
+    fn reuses_code_with_new_arguments_and_invalidates_edits() {
+        let home = project("cached_args", ARGS_PROGRAM);
+        let file = home.join("app.rift");
+        let run = |arg| {
+            command(&home)
+                .arg(&file)
+                .args(["--", arg])
+                .output()
+                .unwrap()
+        };
+        success(run("one"), b"one\n");
+        let cache = home.join(".rift-run-cache");
+        let entries = || {
+            fs::read_dir(&cache)
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .collect::<Vec<_>>()
+        };
+        let first = entries();
+        assert_eq!(first.len(), 1);
+        // A hit needs no temporary directory for C source.
+        success(
+            command(&home)
+                .env("TMPDIR", home.join("missing"))
+                .arg(&file)
+                .args(["--", "two"])
+                .output()
+                .unwrap(),
+            b"two\n",
+        );
+        assert_eq!(first, entries());
+        fs::write(&file, GOOD).unwrap();
+        success(run("three"), b"hi\n");
+        assert_eq!(entries().len(), 2);
+        fs::write(&file, ARGS_PROGRAM).unwrap();
+        fs::write(first[0].join("program"), "broken").unwrap();
+        let out = run("four");
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("checksum"));
+    }
+
+    #[test]
+    fn separate_entries_and_failed_checks_cannot_reuse_main() {
+        let home = project(
+            "cache_entry",
+            &format!(
+                "{GOOD}\nfunction another() -> Unit effects {{ io }} {{ print(\"another\") }}\n"
+            ),
+        );
+        let path = home.join("app.rift");
+        success(command(&home).arg(&path).output().unwrap(), b"hi\n");
+        success(
+            command(&home)
+                .args(["--entry", "app.another"])
+                .arg(&path)
+                .output()
+                .unwrap(),
+            b"another\n",
+        );
+        fs::write(&path, "module app\nfunction main() -> Unit { unknown() }").unwrap();
+        let out = command(&home).arg(&path).output().unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            fs::read_dir(home.join(".rift-run-cache")).unwrap().count(),
+            2
+        );
+    }
+
+    #[test]
+    fn racing_compilers_publish_one_program() {
+        let home = TestDir::new("cache_race");
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    success(
+                        command(&home)
+                            .args(["-e", "print(\"ok\")"])
+                            .output()
+                            .unwrap(),
+                        b"ok\n",
+                    )
+                });
+            }
+        });
+        assert_eq!(
+            fs::read_dir(home.join(".rift-run-cache")).unwrap().count(),
+            1
+        );
+    }
+
+    #[test]
+    fn rejects_unavailable_controls_and_nonprivate_storage() {
+        let home = TestDir::new("cache_controls");
+        for flag in [
+            "--fs-root",
+            "--max-steps",
+            "--timeout-ms",
+            "--record",
+            "--native",
+            "--batch",
+            "--audit-proofs",
+            "--json",
+            "--deny-listen",
+        ] {
+            let out = command(&home).args([flag, "1"]).output().unwrap();
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains(flag));
+        }
+        let path = home.join(".rift-run-cache");
+        let refused = || {
+            let out = command(&home)
+                .args(["-e", "print(\"no\")"])
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("unsafe cache"));
+        };
+        symlink(&home, &path).unwrap();
+        refused();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        refused();
+    }
+}

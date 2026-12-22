@@ -1336,3 +1336,149 @@ function chunks() -> I64 {
         }
     }
 }
+
+#[test]
+fn record_sums_preserve_other_fields_overflow_and_every_step_limit() {
+    for (start, term, modulus, stops) in [
+        ("1", "i", "14", false),
+        ("0", "(i * 7 + 3) % 10", "37", false),
+        ("1", "3", "13", false),
+        ("1", "a.other", "14", false),
+        ("-5", "i", "14", false),
+        ("0", "1", "0", true),
+        ("9223372036854775806", "2", "9223372036854775807", true),
+    ] {
+        let src = format!("module t
+type Account = record {{ other: I64, balance: I64, history: List<I64> }}
+function go() -> I64 {{
+  var a = Account {{ other: 13, balance: {start}, history: [] }}
+  for i in list_range(0, 4) {{
+    a = Account {{ ..a, balance: (a.balance + ({term})) % {modulus}, history: list_push(a.history, a.balance) }}
+  }}
+  return a.balance + a.history[3]
+}}");
+        let ws = modes::workspace(&[("t.rift", &src)]);
+        let full = agree(&ws, "go", &[], None);
+        assert_eq!(full.result.is_err(), stops, "{src}");
+        for limit in 1..=full.steps {
+            agree(&ws, "go", &[], Some(limit));
+        }
+    }
+}
+
+#[test]
+fn signed_power_of_two_division_rounds_toward_zero_at_every_shift() {
+    for (kind, width, min, max) in [
+        ("I32", 32, i32::MIN as i64, i32::MAX as i64),
+        ("I64", 64, i64::MIN, i64::MAX),
+    ] {
+        let mut source = String::from("module t\n");
+        for shift in 1..width - 1 {
+            let d = 1_i64 << shift;
+            source.push_str(&format!(
+                "function pair_{shift}(x: {kind}) -> List<{kind}> {{ return [x / {d}, x % {d}] }}\n"
+            ));
+        }
+        let ws = modes::workspace(&[("t.rift", &source)]);
+        for shift in 1..width - 1 {
+            let d = 1_i64 << shift;
+            for x in [
+                min,
+                min + 1,
+                -d - 1,
+                -d,
+                -d + 1,
+                -1,
+                0,
+                1,
+                d - 1,
+                d,
+                d + 1,
+                max,
+            ] {
+                let out = agree(&ws, &format!("pair_{shift}"), &[Value::Int(x)], None);
+                let expected =
+                    Value::List([Value::Int(x / d), Value::Int(x % d)].into_iter().collect());
+                assert_eq!(out.result.unwrap(), format!("{expected:?}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn signed_constant_remainders_agree_at_multiples_and_limits() {
+    let mut source = String::from("module t\n");
+    let divisors = [
+        3,
+        5,
+        7,
+        10,
+        127,
+        257,
+        1000,
+        65537,
+        1000000007,
+        2147483647,
+        4294967297,
+        (1_i64 << 62) + 1,
+        i64::MAX,
+    ];
+    for d in divisors {
+        source.push_str(&format!(
+            "function rem_{d}(x: I64) -> I64 {{ return x % {d} }}\n"
+        ));
+    }
+    let ws = modes::workspace(&[("t.rift", &source)]);
+    for d in divisors {
+        for exact in [
+            -d,
+            0,
+            d,
+            i64::MIN / d * d,
+            i64::MAX / d * d,
+            i64::MIN,
+            i64::MAX,
+        ] {
+            for x in [exact.saturating_sub(1), exact, exact.saturating_add(1)] {
+                let out = agree(&ws, &format!("rem_{d}"), &[Value::Int(x)], None);
+                assert!(out.result.is_ok());
+            }
+        }
+    }
+}
+
+#[test]
+fn constant_returns_on_a_zero_or_a_case_keep_the_call_steps() {
+    let src = "module t
+type Chain = union { Link(Chain), End }
+function chain(n: I64) -> Chain {
+  if n == 0 { return Chain.End }
+  return Chain.Link(chain(n - 1))
+}
+function length(c: Chain) -> I64 {
+  match c {
+    Chain.End => return 0
+    Chain.Link(tail) => return 1 + length(tail)
+  }
+}
+function empty(c: Chain) -> Bool {
+  match c {
+    Chain.End => return true
+    Chain.Link(_) => return false
+  }
+}
+function go(n: I64) -> I64 {
+  const c = chain(n)
+  if empty(c) { return 42 }
+  return length(c)
+}";
+    let ws = modes::workspace(&[("t.rift", src)]);
+    for n in [0, 1, 9] {
+        let args = [Value::Int(n)];
+        let full = agree(&ws, "go", &args, None);
+        assert!(full.result.is_ok());
+        for limit in 0..=full.steps {
+            agree(&ws, "go", &args, Some(limit));
+        }
+    }
+}

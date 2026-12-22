@@ -147,11 +147,18 @@ impl<T> Lock<T> {
     /// Takes the lock, waiting while another thread holds it.
     #[inline]
     pub fn lock(&self) -> Guard<'_, T> {
+        self.lock_with(|| {})
+    }
+
+    /// Run `on_busy` once after a failed first attempt, before waiting.
+    #[inline]
+    pub(crate) fn lock_with(&self, on_busy: impl FnOnce()) -> Guard<'_, T> {
         if self
             .state
-            .compare_exchange_weak(0, LOCKED, Ordering::Acquire, Ordering::Relaxed)
+            .compare_exchange(0, LOCKED, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
+            on_busy();
             self.lock_slow();
         }
         Guard { lock: self }
@@ -398,6 +405,20 @@ mod tests {
         l.lock().push(2);
         assert_eq!(*l.lock(), [1, 2]);
         assert_eq!(l.into_inner(), [1, 2]);
+    }
+
+    #[test]
+    fn the_backoff_runs_once_on_a_miss_before_the_lock_joins_the_queue() {
+        let l = Lock::new(0);
+        let mut owner = l.lock_with(|| panic!("a free lock needs no backoff"));
+        *owner = 42;
+        let next = l.lock_with(|| {
+            assert_eq!(l.state.load(Ordering::Relaxed), LOCKED);
+            drop(owner);
+        });
+        assert_eq!(*next, 42);
+        drop(next);
+        assert_eq!(l.state.load(Ordering::Relaxed), 0);
     }
 
     #[test]

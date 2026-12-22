@@ -319,13 +319,11 @@ impl<'w> Generator<'w> {
                 }
             }
             Ty::Named(id, args) => match ws.ifaces.get(*id as usize).and_then(Option::as_ref) {
-                Some(Iface::Nominal { range: Some(r), .. }) => Value::Int(int_in_range(
-                    IntKind::I64,
-                    r.lo.into(),
-                    r.hi.into(),
-                    size,
-                    rng,
-                )),
+                Some(Iface::Nominal {
+                    inner: Ty::Int(kind),
+                    range: Some(r),
+                    ..
+                }) => Value::Int(int_in_range(*kind, r.lo.into(), r.hi.into(), size, rng)),
                 Some(Iface::Nominal { inner, .. }) => {
                     self.make(&subst(inner, args), size, below, rng)
                 }

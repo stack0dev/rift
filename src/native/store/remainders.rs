@@ -2,9 +2,9 @@
 //! Keep the original checked sum, step instructions and block edges.
 use crate::check::IntKind;
 use crate::compile::{Arith, BitOp};
-use crate::tir::loops::{Facts, Loop};
+use crate::tir::loops::{Facts, Loop, upper};
 use crate::tir::{Const, Func, Inst, Kind, Op, Proved, Val};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn reduce(f: &Func) -> Option<Func> {
     if !f.blocks.iter().flat_map(|b| &b.insts).any(|inst| {
@@ -21,8 +21,9 @@ pub(super) fn reduce(f: &Func) -> Option<Func> {
     }
     let facts = Facts::collect(f);
     let mut reduced = HashSet::new();
+    let mut redundant = HashMap::new();
     for bi in 0..f.blocks.len() {
-        let Some(info) = Loop::find(f, &facts, bi) else {
+        let Some(info) = Loop::with_increment(f, &facts, bi) else {
             continue;
         };
         let Some((n, _)) = facts
@@ -43,16 +44,41 @@ pub(super) fn reduce(f: &Func) -> Option<Func> {
             {
                 reduced.insert(result);
             }
+            if let Some(Op::UpdateRecord {
+                base,
+                values,
+                positions,
+            }) = facts.def(result)
+                && *base == info.header.params[j]
+                && let Some(Op::MakeRecord { fields }) = facts.def(info.init.args[j])
+            {
+                for (&index, &value) in positions.iter().zip(values) {
+                    let initial = fields[index as usize];
+                    if let Some(sum) = record_sum(&facts, &info, n, *base, index, initial, value) {
+                        redundant.insert(value, sum);
+                    }
+                }
+            }
         }
     }
-    if reduced.is_empty() {
+    if reduced.is_empty() && redundant.is_empty() {
         return None;
     }
 
     let mut body = f.clone();
     for block in &mut body.blocks {
         let mut out = Vec::with_capacity(block.insts.len());
-        for inst in std::mem::take(&mut block.insts) {
+        for mut inst in std::mem::take(&mut block.insts) {
+            if inst.dst.is_some_and(|v| redundant.contains_key(&v)) {
+                continue;
+            }
+            if let Op::UpdateRecord { values, .. } = &mut inst.op {
+                for value in values {
+                    if let Some(&sum) = redundant.get(value) {
+                        *value = sum;
+                    }
+                }
+            }
             if let Some(result) = inst.dst
                 && reduced.contains(&result)
                 && let Op::IntArith { a, b, .. } = inst.op
@@ -73,6 +99,7 @@ pub(super) fn reduce(f: &Func) -> Option<Func> {
                 let proved = Proved {
                     overflow: true,
                     zero: false,
+                    bounded_remainder: false,
                 };
                 let diff = emit(Op::IntArith {
                     kind,
@@ -112,14 +139,111 @@ pub(super) fn reduce(f: &Func) -> Option<Func> {
         }
         block.insts = out;
     }
+    if !redundant.is_empty() {
+        crate::tir::compact(&mut body);
+    }
     crate::tir::verify(&body, false).ok()?;
     Some(body)
+}
+
+// The same field starts at a nonnegative constant and receives the sum
+// on each back edge. If every partial sum is below the positive divisor,
+// the remainder is the sum itself. Keep the original checked addition.
+fn record_sum(
+    facts: &Facts,
+    info: &Loop,
+    n: i64,
+    record: Val,
+    index: u16,
+    initial: Val,
+    result: Val,
+) -> Option<Val> {
+    let &Op::IntArith {
+        kind: IntKind::I64,
+        op: Arith::Rem,
+        a: sum,
+        b: divisor,
+        ..
+    } = facts.def(result)?
+    else {
+        return None;
+    };
+    let &Op::IntArith {
+        kind: IntKind::I64,
+        op: Arith::Add,
+        a,
+        b,
+        ..
+    } = facts.def(sum)?
+    else {
+        return None;
+    };
+    let field = Op::FieldNumber { record, index };
+    let term = if facts.def(a) == Some(&field) {
+        b
+    } else if facts.def(b) == Some(&field) {
+        a
+    } else {
+        return None;
+    };
+    let &Op::Box { a } = facts.def(initial)? else {
+        return None;
+    };
+    let start = facts.int(a)?;
+    let d = facts.int(divisor)?;
+    if start < 0
+        || start >= d
+        || facts.uses[result.0 as usize] != 1
+        || !info.body.insts.iter().any(|inst| inst.dst == Some(result))
+    {
+        return None;
+    }
+    let max = upper(facts, Some((info.counter, n - 1)), term, 8)?;
+    (start.checked_add(n.checked_mul(max)?)? < d).then_some(sum)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::Workspace;
+
+    #[test]
+    fn removing_a_record_remainder_requires_a_bound_on_the_same_field() {
+        for (start, term, field, modulus, removed) in [
+            ("1", "i", "balance", "14", true),
+            ("1", "3", "balance", "13", false),
+            ("1", "3", "balance", "14", true),
+            ("1", "3", "other", "14", false),
+            ("-1", "3", "balance", "14", false),
+            ("0", "i - 1", "balance", "14", false),
+            ("0", "3", "balance", "0", false),
+            ("0", "9223372036854775807", "balance", "99", false),
+        ] {
+            let src = format!(
+                "module t
+type Account = record {{ balance: I64, other: I64 }}
+function go() -> I64 {{
+  var a = Account {{ balance: {start}, other: 100 }}
+  for i in list_range(0, 4) {{
+    a = Account {{ ..a, balance: (({term}) + a.{field}) % {modulus} }}
+  }}
+  return a.balance
+}}"
+            );
+            let (ws, _) = Workspace::build(vec![("t.rift".into(), src.clone())], 1);
+            let f = ws.typed(ws.lookup("t", "go").unwrap()).unwrap();
+            let ranged = super::super::ranges::lower(f).unwrap();
+            let reduced = reduce(&ranged);
+            let has_rem = reduced
+                .as_ref()
+                .unwrap_or(&ranged)
+                .blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .any(|i| matches!(i.op, Op::IntArith { op: Arith::Rem, .. }));
+            assert_eq!(!has_rem, removed, "{src}");
+        }
+    }
 
     #[test]
     fn require_a_bound_for_the_whole_iteration_and_an_initial_value_in_range() {

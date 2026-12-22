@@ -571,6 +571,12 @@ impl Facts {
         if !tracked {
             return Facts::default();
         }
+        // Outside loops the generator keeps all checks. Avoid the data-flow
+        // analysis entirely when no instruction can use its result.
+        let in_loops = in_loops(func);
+        if !everywhere && !in_loops.iter().any(|&inside| inside) {
+            return Facts::default();
+        }
         // The facts made on the way into loops (the module's comment). Each is taken as
         // made, the facts are worked out, and one that some pass does not keep to the
         // next is given up, until all that are left are kept.
@@ -597,7 +603,6 @@ impl Facts {
         let mut relied: HashSet<(u32, Relied)> = HashSet::new();
         // The instructions that rely on a fact: the slot, the block, and the index.
         let mut reliers: Vec<(u32, usize, usize)> = Vec::new();
-        let in_loops = in_loops(func);
         for (bi, b) in func.blocks.iter().enumerate() {
             let mut state = (starts[bi].clone()).expect("every block is reached from the entry");
             for (ii, inst) in b.insts.iter().enumerate() {

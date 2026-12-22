@@ -188,6 +188,9 @@ pub struct Site {
     /// The site is the `requires` of a spawned call: the error stops the task, and the
     /// function that spawned it only at a `wait` for the task.
     pub in_task: bool,
+    /// At this unsigned remainder, every reached dividend is at most the divisor.
+    /// Only usable with a proof that the divisor is positive.
+    pub bounded_remainder: bool,
 }
 
 /// The sites of function or law `id`, in source order, or `None` when it has no body.

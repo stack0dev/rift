@@ -399,3 +399,71 @@ effects { io }
         Some(&Json::Num("1".into()))
     );
 }
+
+#[test]
+fn a_pure_zero_argument_function_in_return_position_gets_a_call_repair() {
+    let source = "module example_app\nfunction answer() -> I64 { return 42 }\nfunction read() -> I64 { return answer }\n";
+    let errors = common::diags(source);
+    let error = errors.iter().find(|d| d.code == "TYP001").unwrap();
+    assert_eq!(error.repairs[0].kind, "call_function");
+    let dir = TempDir::new("missing-call");
+    let file = dir.path().join("app.rift");
+    std::fs::write(&file, source).unwrap();
+    let out = run_rift(
+        "fix missing call",
+        Command::new(rift_bin()).arg("fix").arg(dir.path()),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        std::fs::read_to_string(file)
+            .unwrap()
+            .contains("return answer()")
+    );
+    for name in ["now_ms", "text_length", "wrong"] {
+        let source = format!(
+            "module example_app\nfunction wrong() -> Bool {{ return false }}\nfunction read() -> I64 {{ return {name} }}"
+        );
+        let diagnostics = common::diags(&source);
+        assert!(diagnostics.iter().any(|d| d.code == "TYP001"));
+        assert!(
+            diagnostics
+                .iter()
+                .all(|d| d.repairs.iter().all(|r| r.kind != "call_function"))
+        );
+    }
+}
+
+#[test]
+fn expression_bodies_check_format_and_run_like_returns() {
+    let dir = TempDir::new("expression-bodies");
+    let src = r#"module tiny
+function twice(n: I64) -> I64
+requires n >= 0
+ensures result == n + n
+example twice(3) == 6
+=> n * 2
+
+function plus(xs: List<I64>, k: I64) -> List<I64> =>
+  list_map(xs, fn(n: I64) -> I64 => twice(n) + k)
+
+function main() -> Unit effects { io } => print(text_of_int(plus([2, 4], 1)[1]))
+"#;
+    let file = dir.path().join("tiny.rift");
+    std::fs::write(&file, src).unwrap();
+    for verb in ["check", "fmt", "check"] {
+        let result = run_rift(verb, Command::new(rift_bin()).arg(verb).arg(dir.path()));
+        assert!(result.status.success(), "{result:?}");
+    }
+    for mode in ["off", "tir", "typed"] {
+        let result = run_rift(
+            mode,
+            Command::new(rift_bin())
+                .args(["run", "--native", mode])
+                .arg(dir.path()),
+        );
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(String::from_utf8(result.stdout).unwrap().trim(), "9");
+    }
+    assert!(common::codes("module app\nfunction f() -> I64 => true").contains(&"TYP001"));
+    assert!(!common::codes("module app\nfunction f() -> I64 =>").is_empty());
+}

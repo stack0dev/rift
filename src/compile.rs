@@ -1500,7 +1500,8 @@ impl<'a> Gen<'a> {
         self.emit(Op::MapPutAt, span);
     }
 
-    fn emit_call(&mut self, id: ExprId, argc: u16, span: Span) {
+    fn emit_call(&mut self, id: ExprId, args: &[ExprId], span: Span) {
+        let argc = args.len() as u16;
         match self.res(id) {
             Res::Call(func) => {
                 let op = if matches!(
@@ -1534,13 +1535,14 @@ impl<'a> Gen<'a> {
             Res::Nominal => {}
             Res::Refine(range) => {
                 let IntRange { lo, hi } = *range;
+                let num = Num::of(self.ty(args[0]));
                 self.emit(Op::Dup, span);
                 self.constant(Value::Int(lo), span);
-                self.emit(Op::Ge(Num::I64), span);
+                self.emit(Op::Ge(num), span);
                 let low = self.emit(Op::JumpIfFalse(0), span);
                 self.emit(Op::Dup, span);
                 self.constant(Value::Int(hi), span);
-                self.emit(Op::Le(Num::I64), span);
+                self.emit(Op::Le(num), span);
                 let high = self.emit(Op::JumpIfFalse(0), span);
                 self.emit(Op::MakeVariant { tag: 0, n: 1 }, span);
                 let done = self.emit(Op::Jump(0), span);
@@ -2113,7 +2115,7 @@ impl<'a> Gen<'a> {
                 if value {
                     self.emit(Op::CallValue(args.len() as u16), span);
                 } else {
-                    self.emit_call(id, args.len() as u16, span);
+                    self.emit_call(id, args, span);
                 }
                 if !inout_args.is_empty() {
                     let tmp = self.nlocals;

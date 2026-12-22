@@ -95,6 +95,7 @@ pub(super) fn count_steps(g: &mut Func, info: &Loop, n: i64, steps: &[&Inst]) ->
             proved: Proved {
                 overflow: true,
                 zero: false,
+                bounded_remainder: false,
             },
         },
         span: at.span,

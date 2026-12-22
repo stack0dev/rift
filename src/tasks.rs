@@ -24,7 +24,9 @@
 //! `Run::start_scheduler`), in one order fixed by the program. On more threads the jobs
 //! go on the run's queue (`Pool`) for the threads of the pool.
 //!
-//! Steps: the run has one budget, held in an atomic. A task takes steps from it in chunks
+//! A run with a step limit has one atomic budget. Without a limit each worker
+//! counts steps in `Ready::steps`. Workers then skip the shared budget and the
+//! checks for tasks waiting on that budget. A task takes steps in chunks
 //! of `CHUNK` and counts them where it runs (machine code in `x20`, the interpreters in
 //! their counters), so counting a step costs what it cost before the budget was shared.
 //! When a chunk is used up, the task takes the next (`Effects::take_steps`), and when the
@@ -58,9 +60,10 @@
 //!   it a short while (`Run::spin`; at most `SPINNERS` threads at once), then sleeps on
 //!   `Run::work`; a thread that puts a stack run on a queue wakes one that sleeps when none
 //!   spins.
-//! - Parked stack runs are in the lists of the task or the channel they wait for, and in
-//!   no list of the pool. `running` counts the threads that run work and the stack runs on
-//!   the queues. When it falls to 0 with no job queued, the run is settled
+//! - Each worker tracks the stack runs it parked for cancellation (`Ready::parked`).
+//!   A worker that resumes a stack run removes the entry on the original worker.
+//!   The task or channel also keeps a list of its waiters. `running` counts the
+//!   threads that run work and the stack runs on the queues. When it falls to 0 with no job queued, the run is settled
 //!   (`Run::settle_locked`): every stack run that lives is parked. Then a stop wakes each
 //!   of them to leave through its stop path, and otherwise every task waits and none can
 //!   go on (`every_task_waits`). So a stop wakes the parked stack runs once the tasks that
@@ -773,6 +776,9 @@ pub const CHUNK: u64 = 4096;
 /// between, so at that take every holder waited and held nothing. The reads are kept in
 /// the order of the code by fences (`Run::take_steps`).
 struct Holders {
+    /// Only a finite shared step budget can make a task wait for another
+    /// task to return unused steps.
+    limited: bool,
     /// The count in the low half, and how many times it changed in the high half.
     holding: AtomicU64,
     waiting: AtomicUsize,
@@ -784,7 +790,9 @@ const HOLD_CHANGE: u64 = 1 << 32;
 impl Holders {
     /// A task starts to hold steps.
     fn hold(&self) {
-        self.holding.fetch_add(HOLD_CHANGE + 1, Ordering::SeqCst);
+        if self.limited {
+            self.holding.fetch_add(HOLD_CHANGE + 1, Ordering::SeqCst);
+        }
     }
 
     /// A task stops holding steps.
@@ -852,7 +860,13 @@ impl Drop for Aside {
 /// The stack runs ready to resume on one thread of the pool (`Run::queues`), first in
 /// first out: woken by the tasks that ran on the thread, or when the run settled.
 struct Ready {
+    /// In a run without a step limit, steps issued on this worker less
+    /// unused steps returned here. A stack can resume on another worker.
+    steps: AtomicU64,
     runs: Lock<VecDeque<RunPtr>>,
+    /// Stack runs parked by this worker. The address stays registered
+    /// here even when another worker takes the next turn.
+    parked: Mutex<Parked>,
     /// How many runs are in it, for a thread that looks for work without its lock.
     len: AtomicUsize,
 }
@@ -860,7 +874,9 @@ struct Ready {
 impl Ready {
     fn new() -> Ready {
         Ready {
+            steps: AtomicU64::new(0),
             runs: Lock::new(VecDeque::new()),
+            parked: Mutex::new(Parked::default()),
             len: AtomicUsize::new(0),
         }
     }
@@ -919,6 +935,13 @@ enum SlotHolder {
 // lives until retired under that same mutex.
 unsafe impl Send for SlotHolder {}
 
+// Workers update slot state on every stack switch. Keep independent
+// slots on separate cache lines on Apple silicon. Only POOL_SLOTS
+// slots per run can pay for this padding, regardless of the task count.
+#[cfg_attr(
+    all(target_arch = "aarch64", target_vendor = "apple"),
+    repr(align(128))
+)]
 struct SlotState {
     holder: Option<SlotHolder>,
     /// Ready tasks bound to this slot waiting for the current `Running` holder to leave.
@@ -1066,7 +1089,8 @@ pub type Body<'a> = Box<dyn FnOnce(Option<Leave>) + Send + 'a>;
 /// it; each hand-over is under a lock (the pool's, a queue's, a channel's) or through the
 /// task's list (`WaitNode`). `Pool::live` names it too, from its start to its end, but
 /// reads it only when the run settled and every stack run in it is parked
-/// (`Run::wake_live`).
+/// (`Run::wake_live`). Cancellation may also read a parked channel wait
+/// while holding the lock that prevents this stack run from resuming.
 #[repr(C)]
 pub struct StackRun {
     /// Its node in the list of waiters of the task it waits for: the first field, so the
@@ -1119,8 +1143,8 @@ pub struct StackRun {
     /// may wake it immediately (`false` in replay while `taken < cap` or `NotCancelled`).
     task_tree: TaskTree,
     cancel_ready: bool,
-    /// Whether this stack run has an entry in `Run::parked`. Written only by the thread
-    /// that holds the stack run exclusively during `park` / `resume`.
+    /// Whether a resume must check the last worker's `Ready::parked` entries.
+    /// Only the worker that owns this stack run can change this flag.
     in_parked: bool,
     /// ThreadSanitizer's fiber for the stack run, and the fiber of the thread that resumed
     /// it, in a build for ThreadSanitizer only (`tsan`).
@@ -1177,18 +1201,57 @@ enum Wait {
     Cancel(TaskTree),
 }
 
-/// An entry in `Run::parked` describing how to wake a parked stack run if its subtree is
-/// cancelled. Unlinked under `Run::parked` lock, woken after dropping `Run::parked`.
+/// How to wake a parked stack run if its subtree is cancelled. Unlink under
+/// the worker's parked lock and wake after releasing the locks.
 struct ParkedEntry {
     task_tree: TaskTree,
-    at: usize,
     cancel_ready: bool,
     kind: ParkedKind,
 }
 
+/// Keep one wait in the worker itself. A pair of tasks can exchange
+/// values repeatedly without allocating a map or hashing the address.
+#[derive(Default)]
+struct Parked {
+    first: Option<(usize, ParkedEntry)>,
+    more: HashMap<usize, ParkedEntry>,
+}
+
+impl Parked {
+    fn insert(&mut self, addr: usize, entry: ParkedEntry) {
+        debug_assert!(!matches!(self.first, Some((key, _)) if key == addr));
+        debug_assert!(!self.more.contains_key(&addr));
+        if self.first.is_none() {
+            self.first = Some((addr, entry));
+        } else {
+            self.more.insert(addr, entry);
+        }
+    }
+
+    fn remove(&mut self, addr: usize) {
+        if matches!(self.first, Some((key, _)) if key == addr) {
+            self.first = None;
+        } else {
+            self.more.remove(&addr);
+        }
+    }
+
+    fn drain_cancelled(&mut self, root: &TaskTree, mut unlink: impl FnMut(usize, ParkedKind)) {
+        let cancelled = |e: &ParkedEntry| e.cancel_ready && root.contains(&e.task_tree);
+        if let Some((addr, entry)) = self.first.take_if(|(_, e)| cancelled(e)) {
+            unlink(addr, entry.kind);
+        }
+        for (addr, entry) in self.more.extract_if(|_, e| cancelled(e)) {
+            unlink(addr, entry.kind);
+        }
+    }
+}
+
 enum ParkedKind {
     Task(Task),
-    Channel(Channel),
+    /// The suspended stack run already owns the channel in `waits`.
+    /// Its worker's parked lock protects this reference until removal.
+    Channel(Leave),
     Select(Arc<Selecting>),
     Socket(Socket, Dir),
     Effect(Arc<Flight>),
@@ -1987,7 +2050,7 @@ pub struct RunPtr(NonNull<StackRun>);
 unsafe impl Send for RunPtr {}
 
 impl RunPtr {
-    /// The raw address of this stack run, used as its identity key in `Run::parked` and
+    /// The raw address of this stack run, used as its identity key in `Ready::parked` and
     /// `Socket::cancel_waiter`.
     pub(crate) fn addr(&self) -> usize {
         self.0.as_ptr() as usize
@@ -2050,12 +2113,14 @@ pub(crate) unsafe fn wake_timed_out(node: *mut WaitNode) {
     }
 }
 
-/// The stack run a task runs on, as its `Here` holds it, to suspend it in a `wait`.
+/// A non-owning reference to a stack run. Its task uses it to suspend.
+/// Cancellation uses it to find the channel of a suspended task.
 #[derive(Clone, Copy)]
 pub struct Leave(NonNull<StackRun>);
 
 // SAFETY: as for `RunPtr`: the `Here` that holds it is on the stack run's own stack, and
-// moves between threads with it.
+// moves between threads with it. A channel registration may read its
+// wait only under the parked lock, which also guards resumption.
 unsafe impl Send for Leave {}
 
 /// The start of every stack run: runs each body it is given, then switches back to the
@@ -2404,9 +2469,10 @@ pub const ROOT: u64 = 0;
 /// How many threads of a pool look for work at once before they sleep (`Run::spin`).
 const SPINNERS: usize = 2;
 
-/// How many rounds a thread looks for work before it sleeps: some microseconds, about
-/// what a thread takes to sleep and be woken.
-const SPIN_ROUNDS: u32 = 1 << 10;
+/// Each unsuccessful round reads every worker queue. Limit those reads
+/// when a few tasks exchange messages in a large pool. Workers waiting
+/// for a slow effect still use the separate time limit below.
+const SPIN_ROUNDS: u32 = 64;
 
 /// How long a thread looks for work while slow effects are in flight (`Run::spin`).
 const FLIGHT_SPIN: std::time::Duration = std::time::Duration::from_micros(50);
@@ -2415,7 +2481,7 @@ const FLIGHT_SPIN: std::time::Duration = std::time::Duration::from_micros(50);
 /// steps, and the queue of jobs.
 pub struct Run<'h> {
     host: Mutex<&'h mut dyn Host>,
-    /// The steps the run may still take. A run without a limit starts with `u64::MAX`.
+    /// The steps remaining in a run with a limit. Unused without a limit.
     budget: AtomicU64,
     /// The step limit, or `u64::MAX` for none.
     max_steps: u64,
@@ -2551,9 +2617,6 @@ pub struct Run<'h> {
     any_cancelled: AtomicBool,
     /// Whether the host is a `ReplayHost` (`host.replay_cancel(&root).is_some()`).
     replaying: bool,
-    /// Parked stack runs keyed by `StackRun` address, so `cancel<T>` can atomically
-    /// unlink and wake any parked task in the cancelled subtree without ABA races.
-    parked: Mutex<HashMap<usize, ParkedEntry>>,
     /// Stack runs currently parked in `Wait::Cancel(target)` waiting for `target.live() == 0`.
     cancel_waiters: Mutex<Vec<(TaskTree, RunPtr, usize)>>,
     /// Optional runtime capability sandbox read once from `Host::sandbox()`.
@@ -2597,7 +2660,8 @@ impl<'h> Run<'h> {
     /// entry's task holds steps.
     pub fn new(host: &'h mut dyn Host, max_steps: Option<u64>, tasks: usize) -> Run<'h> {
         assert!(tasks >= 1, "a run uses at least one thread");
-        let max_steps = host.step_limit(max_steps).unwrap_or(u64::MAX);
+        let limit = host.step_limit(max_steps);
+        let max_steps = limit.unwrap_or(u64::MAX);
         let counts = Counts::of(host.counts());
         let ends_waits = host.ends_waits();
         let orders = host.orders_channels();
@@ -2613,6 +2677,7 @@ impl<'h> Run<'h> {
             counts,
             ends_waits,
             holders: Holders {
+                limited: limit.is_some(),
                 holding: AtomicU64::new(1),
                 waiting: AtomicUsize::new(0),
             },
@@ -2671,7 +2736,6 @@ impl<'h> Run<'h> {
             slots: StackSlots::new(),
             any_cancelled: AtomicBool::new(false),
             replaying,
-            parked: Mutex::new(HashMap::new()),
             cancel_waiters: Mutex::new(Vec::new()),
             sandbox,
             timeout_ms,
@@ -2865,9 +2929,16 @@ impl<'h> Run<'h> {
         }
     }
 
-    /// The steps the run counted: those taken from the budget and not given back, and
+    /// The steps the run counted. Include every step taken and not given back, and
     /// one more when the run went over its limit, for the step that found it over.
     pub fn counted(&self) -> u64 {
+        if !self.holders.limited {
+            // The run joins all workers before it reads their total. A
+            // worker that returned another worker's steps can be in debit.
+            return self.queues.iter().fold(0u64, |total, queue| {
+                total.wrapping_add(queue.steps.load(Ordering::Relaxed))
+            });
+        }
         let left = self.budget.load(Ordering::Acquire);
         self.max_steps - left + self.over.load(Ordering::Acquire) as u64
     }
@@ -3073,7 +3144,7 @@ impl<'h> Run<'h> {
     /// A task stopped holding steps: it waits for another task, or it ended. On one
     /// thread the entry's task is the only one, and no task waits for steps after it.
     fn release(&self) {
-        if self.tasks == 1 {
+        if self.tasks == 1 || !self.holders.limited {
             return;
         }
         self.holders.let_go();
@@ -3605,12 +3676,13 @@ impl<'h> Run<'h> {
         let ptr = run.0;
         let r = ptr.as_ptr();
         // SAFETY: `backing` never changes between construction and `StackRun::free`, and
-        // `run` stays alive until it runs again and retires.
+        // `run` stays alive until it runs again and retires. ArenaState::slots
+        // retains the mutex for the entire run, including a transfer to a waiter.
         let (slot, low, top) = match unsafe { &(*r).backing } {
             StackBacking::Home | StackBacking::Dedicated(_) => return Some(run),
-            StackBacking::Slot { slot, low, top, .. } => (Arc::clone(slot), *low, *top),
+            StackBacking::Slot { slot, low, top, .. } => (slot.as_ref(), *low, *top),
         };
-        let mut st = lock(&slot);
+        let mut st = lock(slot);
         match st.holder {
             None => {
                 st.holder = Some(SlotHolder::Running(ptr));
@@ -3665,19 +3737,21 @@ impl<'h> Run<'h> {
         Some(run)
     }
 
-    /// Releases `ptr`'s shared stack slot after `self.park(run, me)` finishes. Keeps `ptr`
+    /// Releases `ptr`'s shared stack slot after `Run::park` finishes. Keeps `ptr`
     /// resident (zero copy) when no other task waits for the slot; otherwise saves `ptr`'s
     /// live bytes `[save_from .. top)` and wakes the next slot-mate.
     fn on_park_slot(&self, ptr: NonNull<StackRun>) {
         let r = ptr.as_ptr();
         // SAFETY: `backing` is immutable and `ptr` cannot be resumed or freed while this
-        // thread still holds `SlotHolder::Running(ptr)` on its slot.
+        // thread still holds `SlotHolder::Running(ptr)` on its slot. Only the
+        // mutex is borrowed across unlock. ArenaState::slots keeps it alive
+        // even if another worker immediately resumes and retires this task.
         let (slot, low, top) = match unsafe { &(*r).backing } {
             StackBacking::Home | StackBacking::Dedicated(_) => return,
-            StackBacking::Slot { slot, low, top, .. } => (Arc::clone(slot), *low, *top),
+            StackBacking::Slot { slot, low, top, .. } => (slot.as_ref(), *low, *top),
         };
         let wake = {
-            let mut st = lock(&slot);
+            let mut st = lock(slot);
             debug_assert!(matches!(st.holder, Some(SlotHolder::Running(h)) if h == ptr));
             // SAFETY: this thread still holds `SlotHolder::Running(ptr)` on this slot.
             let (sp, fsp) = unsafe { ((*r).sp, (*r).foreign_sp) };
@@ -3724,13 +3798,19 @@ impl<'h> Run<'h> {
     /// Then it resumes the stack run that one handed off (`StackRun::handoff`), and so on.
     pub fn resume(&self, run: RunPtr, me: usize) {
         let mut run = run;
+        // Bound both direct wakes and retries so other work gets a turn.
+        const MAX_PARK_HANDOFFS: usize = 32;
+        let mut handoffs = 0;
         loop {
-            // Clear any `Run::parked` registration before resuming or reusing this stack run,
-            // synchronizing with any concurrent `wake_parked_under` holding `self.parked`.
-            // SAFETY: this thread holds `run` exclusively after dequeuing it from `queues`.
-            if unsafe { (*run.0.as_ptr()).in_parked } {
-                let addr = run.addr();
-                lock(&self.parked).remove(&addr);
+            // Remove the entry on the worker that parked this stack run before
+            // changing its thread number. Cancellation holds the same lock
+            // while it unlinks waiters, so it cannot see the address reused.
+            // SAFETY: this worker owns the dequeued or handed-off stack run.
+            if let Some(previous) = unsafe {
+                let r = run.0.as_ptr();
+                (*r).in_parked.then_some((*r).thread)
+            } {
+                lock(&self.queues[previous].parked).remove(run.addr());
                 // SAFETY: exclusive ownership of `run` as above.
                 unsafe { (*run.0.as_ptr()).in_parked = false };
             }
@@ -3745,10 +3825,18 @@ impl<'h> Run<'h> {
             let m = resume_switch(&run);
             // SAFETY: the stack run switched back, so this thread holds it until it is
             // parked or retired below.
-            let next = unsafe { (*ptr.as_ptr()).handoff.take() };
+            let mut next = unsafe { (*ptr.as_ptr()).handoff.take() };
             match m {
                 SUSPENDED => {
-                    self.park(run, me);
+                    let keep = next.is_none()
+                        && self.tasks > 1
+                        && !self.orders
+                        && handoffs < MAX_PARK_HANDOFFS;
+                    if let Some(ready) = self.park(run, me, keep) {
+                        debug_assert!(keep);
+                        next = Some(ready);
+                        handoffs += 1;
+                    }
                     self.on_park_slot(ptr);
                 }
                 FINISHED => self.retire(run),
@@ -3767,7 +3855,9 @@ impl<'h> Run<'h> {
     /// saved. When it can go on already (the task finished, or the operation can go on),
     /// it goes on the queue of thread `me` at once. A stack run parked while the run is
     /// stopping is woken when the run settles (`settle_locked`), as is any other.
-    fn park(&self, run: RunPtr, me: usize) {
+    /// When `keep` is true, the caller can run a sender woken by a receiver
+    /// or retry an operation that became ready during the stack switch.
+    fn park(&self, run: RunPtr, me: usize, keep: bool) -> Option<RunPtr> {
         let r = run.0.as_ptr();
         let addr = r as usize;
         // SAFETY: the stack run is suspended and this thread holds it exclusively until
@@ -3776,7 +3866,7 @@ impl<'h> Run<'h> {
         let (waits, task_tree, cancel_ready) = unsafe {
             (
                 (*r).waits.as_ref().expect("a stack run waits"),
-                (*r).task_tree.clone(),
+                std::mem::take(&mut (*r).task_tree),
                 (*r).cancel_ready,
             )
         };
@@ -3784,7 +3874,7 @@ impl<'h> Run<'h> {
             // It only gave up its thread: to the end of the queue.
             Wait::Yield => {
                 self.push_ready(me, run);
-                return;
+                return None;
             }
             // Aside until this thread finds no stack run ready (`end_turn`), behind the
             // ones aside already, and counted as on a queue from now on, while this
@@ -3794,14 +3884,13 @@ impl<'h> Run<'h> {
                 let mut p = lock(&self.pool);
                 let aside = p.aside.push(run);
                 self.aside.store(aside, Ordering::Release);
-                return;
+                return None;
             }
             _ => {}
         }
-        // Hold `self.parked` around linking so parking + registering is atomic with
-        // respect to both `Run::resume` (which removes `addr` under `self.parked` before
-        // reusing `run`) and `cancel_subtree` (which drains and unlinks under `self.parked`).
-        let mut p = lock(&self.parked);
+        // Link and register under one worker's lock. A resume must remove
+        // this registration before the stack run can park on another worker.
+        let mut p = lock(&self.queues[me].parked);
         if cancel_ready && self.any_cancelled.load(Ordering::Acquire) && task_tree.is_cancelled() {
             match waits {
                 Wait::Effect(flight) => {
@@ -3819,24 +3908,20 @@ impl<'h> Run<'h> {
                     self.push_ready(me, run);
                 }
             }
-            return;
+            return None;
         }
         // Set `in_parked = true` BEFORE linking (while this thread holds `run` exclusively),
-        // so any thread that wakes and resumes `run` synchronizes on `self.parked`.
+        // so a worker resuming `run` takes this lock before reusing the node.
         // SAFETY: exclusive ownership of `run` before linking it into any wait list.
         unsafe { (*r).in_parked = true };
-        let mut failed_wake: Option<WakeAction> = None;
         let mut extra_wake = channel::Woken(std::ptr::null_mut());
-        let parked_kind: Option<ParkedKind> = match waits {
+        let linked = match waits {
             // SAFETY: the node of a suspended stack run that waits for `task` and is in
             // no list. It stays alive until the list is taken: a stack run is freed only
             // after it finished.
             Wait::Task(task) => match unsafe { task.push_waiter(r.cast()) } {
-                true => Some(ParkedKind::Task(task.clone())),
-                false => {
-                    failed_wake = Some(WakeAction::Ready(me, run));
-                    None
-                }
+                true => Ok(ParkedKind::Task(task.clone())),
+                false => Err(WakeAction::Ready(me, run)),
             },
             // SAFETY: as for a task: the node is in no list, and the stack run lives
             // until it is unlinked (by an operation of the channel or `remove`).
@@ -3853,25 +3938,19 @@ impl<'h> Run<'h> {
                 };
                 extra_wake = woken;
                 match ok {
-                    true => Some(ParkedKind::Channel(chan.clone())),
-                    false => {
-                        failed_wake = Some(WakeAction::Ready(me, run));
-                        None
-                    }
+                    true => Ok(ParkedKind::Channel(Leave(run.0))),
+                    false => Err(WakeAction::Ready(me, run)),
                 }
             }
             Wait::Effect(flight) => {
                 let flight = Arc::clone(flight);
                 match flight.park(run, me) {
-                    Ok(()) => Some(ParkedKind::Effect(flight)),
-                    Err(run) => {
-                        failed_wake = Some(WakeAction::Flight(flight, me, run));
-                        None
-                    }
+                    Ok(()) => Ok(ParkedKind::Effect(flight)),
+                    Err(run) => Err(WakeAction::Flight(flight, me, run)),
                 }
             }
             // Woken when the run settles while stopping (`wake_live`) or on `cancel`.
-            Wait::Never => Some(ParkedKind::Never(run)),
+            Wait::Never => Ok(ParkedKind::Never(run)),
             Wait::Select { sel, arms } => {
                 // SAFETY: the arms are in a frame of the suspended stack run, which this
                 // thread holds: nothing changes them until the stack run is resumed, and
@@ -3881,11 +3960,8 @@ impl<'h> Run<'h> {
                 let (ok, woken) = Selecting::link(sel, arms);
                 extra_wake = woken;
                 match ok {
-                    true => Some(ParkedKind::Select(Arc::clone(sel))),
-                    false => {
-                        failed_wake = Some(WakeAction::Ready(me, run));
-                        None
-                    }
+                    true => Ok(ParkedKind::Select(Arc::clone(sel))),
+                    false => Err(WakeAction::Ready(me, run)),
                 }
             }
             Wait::Socket {
@@ -3902,48 +3978,49 @@ impl<'h> Run<'h> {
                 // change while this thread holds it.
                 let timer = unsafe { (*r).timer };
                 match socket.clone().park(*dir, *waiting, parked, timer) {
-                    Ok(()) => Some(ParkedKind::Socket(socket.clone(), *dir)),
-                    Err(parked) => {
-                        failed_wake = Some(WakeAction::Socket(parked));
-                        None
-                    }
+                    Ok(()) => Ok(ParkedKind::Socket(socket.clone(), *dir)),
+                    Err(parked) => Err(WakeAction::Socket(parked)),
                 }
             }
             Wait::Cancel(target) => {
                 let mut cw = lock(&self.cancel_waiters);
                 if target.live() == 0 || self.stopping() {
-                    failed_wake = Some(WakeAction::Ready(me, run));
-                    None
+                    Err(WakeAction::Ready(me, run))
                 } else {
                     cw.push((target.clone(), run, me));
-                    Some(ParkedKind::Cancel)
+                    Ok(ParkedKind::Cancel)
                 }
             }
             Wait::Yield | Wait::Turn => unreachable!("handled above"),
         };
-        if let Some(kind) = parked_kind {
-            p.insert(
-                addr,
-                ParkedEntry {
-                    task_tree,
-                    at: me,
-                    cancel_ready,
-                    kind,
-                },
-            );
-            drop(p);
-        } else {
-            // Never linked, so we still hold `run` exclusively; clear `in_parked` before waking.
-            // SAFETY: linking failed so no other thread holds `run`.
-            unsafe { (*r).in_parked = false };
-            drop(p);
-            if let Some(action) = failed_wake {
-                self.apply_wakes(vec![action]);
+        match linked {
+            Ok(kind) => {
+                p.insert(
+                    addr,
+                    ParkedEntry {
+                        task_tree,
+                        cancel_ready,
+                        kind,
+                    },
+                );
+                drop(p);
+            }
+            Err(action) => {
+                // Never linked, so we still hold `run` exclusively; clear `in_parked` before waking.
+                // SAFETY: linking failed so no other thread holds `run`.
+                unsafe { (*r).in_parked = false };
+                drop(p);
+                if keep
+                    && matches!(waits, Wait::Channel { .. })
+                    && let WakeAction::Ready(_, ready) = action
+                {
+                    debug_assert!(extra_wake.0.is_null());
+                    return Some(ready);
+                }
+                self.apply_wake(action);
             }
         }
-        if !extra_wake.0.is_null() {
-            self.wake_list(me, extra_wake.0);
-        }
+        self.wake_or_keep(extra_wake, me, keep)
     }
 
     /// Whether a slow effect of a task on a stack run leaves its thread while it waits
@@ -4230,9 +4307,29 @@ impl<'h> Run<'h> {
         }
     }
 
-    /// Puts the stack runs a channel operation woke on the queue of thread `at`.
-    fn wake(&self, woken: Woken, at: usize) {
-        self.wake_list(at, woken.0);
+    /// Schedule the waiters from a channel. On a worker that can take a
+    /// handoff, keep the first ordinary stack run under the worker's
+    /// existing running count. A single thread always uses FIFO order.
+    #[inline]
+    fn wake_or_keep(&self, woken: Woken, at: usize, keep: bool) -> Option<RunPtr> {
+        if woken.0.is_null() {
+            return None;
+        }
+        // SAFETY: `woken.0` is not null, and the operation gave its nodes to this thread.
+        // An arm's node is no stack run to keep: `wake_list` claims its select.
+        if self.tasks == 1 || !keep || unsafe { WaitNode::is_arm(woken.0) } {
+            self.wake_list(at, woken.0);
+            return None;
+        }
+        // SAFETY: the operation unlinked the nodes and gave them to this thread; the
+        // first one's `next` is read before any of them is on the queue.
+        let rest = unsafe { WaitNode::next(woken.0) };
+        // A normal send or receive wakes just one task.
+        if !rest.is_null() {
+            self.wake_list(at, rest);
+        }
+        // SAFETY: `woken.0` is not null.
+        Some(RunPtr(unsafe { NonNull::new_unchecked(woken.0.cast()) }))
     }
 
     /// Puts the stack runs of a list of waiters that this thread took on the queue of
@@ -4593,22 +4690,21 @@ impl<'h> Run<'h> {
         for (flight, thread, run) in flight_wakes {
             self.deliver_flight(&flight, thread, run);
         }
-        // 3. Unlink & wake parked tasks in `root`'s subtree under `self.parked` lock.
-        let mut wakes: Vec<WakeAction> = Vec::new();
+        // 3. Only cancellation needs a snapshot across workers. Take all
+        // parked locks in worker order before unlinking a node. Normal park
+        // and resume operations take only one. Wake outside the locks.
+        let mut wakes = Vec::new();
         {
-            let mut p = lock(&self.parked);
-            let addrs: Vec<usize> = p
-                .iter()
-                .filter(|(_, e)| e.cancel_ready && root.contains(&e.task_tree))
-                .map(|(&addr, _)| addr)
-                .collect();
-            for addr in addrs {
-                if let Some(entry) = p.remove(&addr) {
-                    self.unlink_parked_locked(addr, entry.at, entry.kind, &mut wakes);
-                }
+            let mut parked: Vec<_> = self.queues.iter().map(|q| lock(&q.parked)).collect();
+            for (at, p) in parked.iter_mut().enumerate() {
+                p.drain_cancelled(root, |addr, kind| {
+                    self.unlink_parked_locked(addr, at, kind, &mut wakes);
+                });
             }
         }
-        self.apply_wakes(wakes);
+        for action in wakes {
+            self.apply_wake(action);
+        }
         // 4. Wake any blocking waits (`wait_for`, `wait_until`, `wait_for_live`) and threads
         // waiting on `steps_lock`.
         {
@@ -4626,23 +4722,20 @@ impl<'h> Run<'h> {
         kind: ParkedKind,
         wakes: &mut Vec<WakeAction>,
     ) {
-        let run_ptr = addr as *mut StackRun;
         match kind {
             ParkedKind::Task(task) => {
-                let target = run_ptr.cast::<WaitNode>();
                 for round in 0..64u32 {
                     let mut node = task.take_waiters();
                     let mut found = false;
                     while !node.is_null() {
                         // SAFETY: this thread took the waiter list and holds its nodes.
                         let next = unsafe { WaitNode::next(node) };
-                        if node == target {
+                        if node.addr() == addr {
                             found = true;
-                            // SAFETY: `run_ptr` is non-null (came from a live `StackRun`).
-                            wakes.push(WakeAction::Ready(
-                                at,
-                                RunPtr(unsafe { NonNull::new_unchecked(run_ptr) }),
-                            ));
+                            // The address identifies this task's stack run.
+                            // Keep the pointer from the list that owned it.
+                            let ptr = NonNull::new(node.cast()).expect("a linked waiter");
+                            wakes.push(WakeAction::Ready(at, RunPtr(ptr)));
                         // SAFETY: `node` came from `task.take_waiters()` and is in no list.
                         } else if !unsafe { task.push_waiter(node) } {
                             wakes.push(WakeAction::TaskNode(at, node));
@@ -4659,22 +4752,25 @@ impl<'h> Run<'h> {
                     }
                 }
             }
-            ParkedKind::Channel(chan) => {
-                if chan.remove(run_ptr.cast()) {
-                    // SAFETY: `run_ptr` is non-null (came from a live `StackRun`).
-                    wakes.push(WakeAction::Ready(
-                        at,
-                        RunPtr(unsafe { NonNull::new_unchecked(run_ptr) }),
-                    ));
+            ParkedKind::Channel(leave) => {
+                let ptr = leave.0.as_ptr();
+                debug_assert_eq!(ptr.addr(), addr);
+                // SAFETY: Run::park installed the registration under the
+                // worker's parked lock. We still hold it. Even if a peer
+                // already unlinked this node, Run::resume must acquire
+                // that lock before the task can clear its wait or retire.
+                let Some(Wait::Channel { chan, .. }) = (unsafe { (*ptr).waits.as_ref() }) else {
+                    unreachable!("a parked channel operation retains its wait")
+                };
+                if chan.remove(ptr.cast()) {
+                    wakes.push(WakeAction::Ready(at, RunPtr(leave.0)));
                 }
             }
             ParkedKind::Select(sel) => {
                 if sel.fire() {
-                    // SAFETY: `run_ptr` is non-null (came from a live `StackRun`).
-                    wakes.push(WakeAction::Ready(
-                        at,
-                        RunPtr(unsafe { NonNull::new_unchecked(run_ptr) }),
-                    ));
+                    let owner = sel.owner();
+                    debug_assert_eq!(owner.addr(), addr);
+                    wakes.push(WakeAction::Ready(at, owner));
                 }
             }
             ParkedKind::Socket(socket, dir) => {
@@ -4700,19 +4796,17 @@ impl<'h> Run<'h> {
         }
     }
 
-    fn apply_wakes(&self, wakes: Vec<WakeAction>) {
-        for action in wakes {
-            match action {
-                WakeAction::Ready(at, run) => self.push_ready(at, run),
-                WakeAction::Flight(flight, at, run) => self.deliver_flight(&flight, at, run),
-                WakeAction::Socket(parked) => {
-                    // SAFETY: `parked` was taken out of its socket under its lock.
-                    unsafe { parked.wake() };
-                }
-                WakeAction::TaskNode(at, node) => {
-                    // SAFETY: `node` was taken from a task's list whose push failed on finish.
-                    unsafe { self.wake_waiter(at, node) };
-                }
+    fn apply_wake(&self, action: WakeAction) {
+        match action {
+            WakeAction::Ready(at, run) => self.push_ready(at, run),
+            WakeAction::Flight(flight, at, run) => self.deliver_flight(&flight, at, run),
+            WakeAction::Socket(parked) => {
+                // SAFETY: `parked` was taken out of its socket under its lock.
+                unsafe { parked.wake() };
+            }
+            WakeAction::TaskNode(at, node) => {
+                // SAFETY: `node` was taken from a task's list whose push failed on finish.
+                unsafe { self.wake_waiter(at, node) };
             }
         }
     }
@@ -4896,7 +4990,8 @@ impl<'h> Run<'h> {
         unsafe { (*me).waits = Some(waits) };
         let home_ptr = RunPtr(home.0);
         let body: Body<'_> = Box::new(move |_| {
-            self.park(home_ptr, 0);
+            let next = self.park(home_ptr, 0, false);
+            debug_assert!(next.is_none());
             serve();
         });
         // SAFETY: only the lifetime changes; the caller guarantees that `body` runs and
@@ -5268,8 +5363,26 @@ impl Here<'_, '_> {
     /// Tries `op` on `c` at `turn`, and wakes the waiters it lets go on. Records the
     /// operation when the run records.
     fn attempt(&mut self, c: &Channel, op: Op, turn: Turn) -> Tried {
+        self.try_channel(c, op, turn, false)
+    }
+
+    /// Only the first attempt of an ordinary live transfer may back off.
+    /// Timed receives, select arms and retries after a wake use `attempt`.
+    fn try_channel(&mut self, c: &Channel, op: Op, turn: Turn, backoff: bool) -> Tried {
         let kind = op.kind();
-        let (a, woken) = c.attempt(op, turn, self.run.orders && turn != Turn::Any);
+        let (a, woken) =
+            c.attempt_with_backoff(op, turn, self.run.orders && turn != Turn::Any, backoff);
+        self.finish_channel(c, kind, turn, a, woken)
+    }
+
+    fn finish_channel(
+        &mut self,
+        c: &Channel,
+        kind: Kind,
+        turn: Turn,
+        a: Attempt,
+        woken: Woken,
+    ) -> Tried {
         self.wake(woken);
         match a {
             Attempt::Done(d) => {
@@ -5320,18 +5433,9 @@ impl Here<'_, '_> {
             return;
         }
         let at = self.thread();
-        // SAFETY: `woken.0` is not null, and the operation gave its nodes to this thread.
-        // An arm's node is no stack run to keep: `wake_list` claims its select.
-        if self.run.tasks == 1 || self.leave.is_none() || unsafe { WaitNode::is_arm(woken.0) } {
-            self.run.wake(woken, at);
+        let Some(first) = self.run.wake_or_keep(woken, at, self.leave.is_some()) else {
             return;
-        }
-        // SAFETY: the operation unlinked the nodes and gave them to this thread; the
-        // first one's `next` is read before any of them is on the queue.
-        let rest = unsafe { WaitNode::next(woken.0) };
-        self.run.wake_list(at, rest);
-        // SAFETY: `woken.0` is not null.
-        let first = RunPtr(unsafe { NonNull::new_unchecked(woken.0.cast()) });
+        };
         if let Some(before) = self.ready_next.replace(first) {
             self.run.push_ready(at, before);
         }
@@ -5480,7 +5584,7 @@ impl Here<'_, '_> {
             return Ok(None);
         }
         // As `wait_running`: a task that waits holds no steps.
-        self.run.give_back(unused());
+        self.give_back(unused());
         self.publish();
         self.run.release();
         let call = Arc::clone(&flight);
@@ -5627,7 +5731,7 @@ impl Here<'_, '_> {
         }
         // As `wait_running`: a task that is not on a thread holds no steps, so that a
         // task that waits for steps does not wait for this one.
-        self.run.give_back(unused());
+        self.give_back(unused());
         self.publish();
         self.run.release();
         // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
@@ -5651,7 +5755,7 @@ impl Here<'_, '_> {
         let stack = (self.leave).and_then(|leave| Some((leave, self.scheduler_for(leave).ok()?)));
         let Some((leave, scheduler)) = stack else {
             // As `wait_running`: a task that waits holds no steps.
-            self.run.give_back(unused());
+            self.give_back(unused());
             self.publish();
             self.run.release();
             let _ = self.run.host(|h| h.flush());
@@ -5682,7 +5786,7 @@ impl Here<'_, '_> {
             }
             return Err(STOPPED.into());
         }
-        self.run.give_back(unused());
+        self.give_back(unused());
         self.publish();
         self.run.release();
         let target: Arc<dyn Expires> = flight.clone();
@@ -5761,7 +5865,7 @@ impl Here<'_, '_> {
                     Tried::Done(v) => Ok(received(v)),
                     Tried::Failed(message) => Err(message),
                     Tried::Waits(pending) => {
-                        self.run.give_back(unused());
+                        self.give_back(unused());
                         self.channel_wait(c, pending).map(received)
                     }
                 };
@@ -5789,7 +5893,7 @@ impl Here<'_, '_> {
         // Also a limit too far for the clock (`poller::NEVER`): the call is a `receive`,
         // which is listed when every task waits.
         if turn != Turn::Any || deadline == poller::NEVER {
-            self.run.give_back(unused());
+            self.give_back(unused());
             return self.channel_wait(c, pending).map(received);
         }
         let got = match poller::now() >= deadline {
@@ -5830,7 +5934,7 @@ impl Here<'_, '_> {
             return Err(TASK_CANCELLED.into());
         }
         // As `wait_running`: a task that waits holds no steps.
-        self.run.give_back(unused());
+        self.give_back(unused());
         self.publish();
         self.run.release();
         let node: *mut WaitNode = leave.0.as_ptr().cast();
@@ -5953,7 +6057,7 @@ impl Here<'_, '_> {
             return Err(TASK_CANCELLED.into());
         }
         // As `wait_running`: a task that waits holds no steps.
-        self.run.give_back(unused());
+        self.give_back(unused());
         self.publish();
         self.run.release();
         let r = loop {
@@ -6759,7 +6863,7 @@ impl Here<'_, '_> {
             return Err(TASK_CANCELLED.into());
         }
         // As `wait_running`: a task that waits holds no steps.
-        self.run.give_back(unused());
+        self.give_back(unused());
         self.publish();
         self.run.release();
         let timer = match deadline {
@@ -7013,7 +7117,7 @@ impl Here<'_, '_> {
             Tried::Done(v) => Ok(v),
             Tried::Failed(message) => Err(message),
             Tried::Waits(pending) => {
-                self.run.give_back(unused());
+                self.give_back(unused());
                 self.channel_wait(c, pending)
             }
         };
@@ -7084,7 +7188,7 @@ impl Here<'_, '_> {
                         break Err(msg.into());
                     };
                     if !waited {
-                        self.run.give_back(unused());
+                        self.give_back(unused());
                         self.publish();
                         self.run.release();
                         waited = true;
@@ -7134,7 +7238,7 @@ impl Here<'_, '_> {
             };
             if !waited {
                 // As `wait_running`: a task that waits holds no steps.
-                self.run.give_back(unused());
+                self.give_back(unused());
                 self.publish();
                 self.run.release();
                 waited = true;
@@ -7760,11 +7864,23 @@ impl Effects for Here<'_, '_> {
                 self.ready_aged = true;
             }
         }
+        if !self.run.holders.limited && !self.run.stopping() {
+            self.run.queues[self.thread()]
+                .steps
+                .fetch_add(CHUNK, Ordering::Relaxed);
+            return Ok(CHUNK);
+        }
         self.run.take_steps(self.token)
     }
 
     fn give_back(&mut self, steps: u64) {
-        self.run.give_back(steps)
+        if self.run.holders.limited {
+            self.run.give_back(steps);
+        } else if steps != 0 {
+            self.run.queues[self.thread()]
+                .steps
+                .fetch_sub(steps, Ordering::Relaxed);
+        }
     }
 
     fn spawn_job(
@@ -7827,7 +7943,8 @@ impl Effects for Here<'_, '_> {
         if let Some(before) = self.next.replace(task.clone()) {
             self.enqueue(before);
         }
-        if let Some(start) = self.start
+        // Each entry needs to try once. Later spawns can skip the atomic swap.
+        if let Some(start) = self.start.take()
             && !self.run.started.swap(true, Ordering::AcqRel)
         {
             start();
@@ -7921,6 +8038,15 @@ impl Effects for Here<'_, '_> {
         if self.is_cancelled() {
             return Tried::Failed(TASK_CANCELLED.into());
         }
+        if !self.run.orders && c.capacity() != 0 {
+            let kind = op.kind();
+            return match c.buffered(op) {
+                channel::Buffered::Done(got) => Tried::Done(got),
+                channel::Buffered::General(a, woken) => {
+                    self.finish_channel(c, kind, Turn::Any, a, woken)
+                }
+            };
+        }
         let turn = match self.run.orders {
             false => Turn::Any,
             true => {
@@ -7950,7 +8076,7 @@ impl Effects for Here<'_, '_> {
                 turn
             }
         };
-        self.attempt(c, op, turn)
+        self.try_channel(c, op, turn, !self.run.orders)
     }
 
     fn channel_wait(&mut self, c: &Channel, pending: Pending) -> Result<Option<Value>, String> {
@@ -7958,7 +8084,9 @@ impl Effects for Here<'_, '_> {
             return Err(NO_STACK.into());
         };
         let Pending { mut op, turn } = pending;
-        let waits = match op.kind() {
+        let kind = op.kind();
+        let exchange = self.run.tasks > 1 && !self.run.orders;
+        let waits = match kind {
             Kind::Receive => Waits::Receive,
             Kind::Send | Kind::Close => Waits::Send,
         };
@@ -7974,13 +8102,35 @@ impl Effects for Here<'_, '_> {
             }
             let wait = Wait::Channel {
                 chan: c.clone(),
-                kind: op.kind(),
+                kind,
                 turn,
             };
-            // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
-            // comment in `Leave::suspend` for what is live across the switch.
-            if unsafe { self.suspend(leave, wait) }.is_err() {
+            // A shared stack slot can move while the task waits. Keep the
+            // operation in the stable node so a peer can complete it there.
+            let local = if exchange {
+                // SAFETY: this task owns its stack run. The node is not linked yet.
+                unsafe { (*leave.0.as_ptr()).node.exchange = Some(op) };
+                None
+            } else {
+                Some(op)
+            };
+            // SAFETY: this task runs on `leave` and this frame is on its stack.
+            let suspended = unsafe { self.suspend(leave, wait) };
+            op = match local {
+                Some(op) => op,
+                // SAFETY: this task owns the unlinked node again, even if
+                // suspension failed. A peer can swap the operation but never
+                // remove it. Clear the slot before any exit or reuse.
+                None => unsafe { (*leave.0.as_ptr()).node.exchange.take() }.unwrap(),
+            };
+            if suspended.is_err() {
                 break Err(NO_STACK.into());
+            }
+            // An exchanged operation is the peer's half of the rendezvous.
+            match (kind, op) {
+                (Kind::Receive, Op::Send(value)) => break Ok(Some(value)),
+                (Kind::Send, Op::Receive) => break Ok(None),
+                (_, pending) => op = pending,
             }
             match self.attempt(c, op, turn) {
                 Tried::Done(v) => break Ok(v),
@@ -8035,7 +8185,7 @@ impl Effects for Here<'_, '_> {
                 };
                 if t.outcome().is_none() {
                     self.carry(t);
-                    self.run.give_back(unused());
+                    self.give_back(unused());
                     self.wait_running(t)?;
                 }
                 Ok(none(arm))
@@ -8176,7 +8326,7 @@ impl Effects for Here<'_, '_> {
         }
         // Wait until `target_tree` AND every descendant under it have finished (`live == 0`).
         if target_tree.live() > 0 {
-            self.run.give_back(unused());
+            self.give_back(unused());
             self.publish();
             self.run.release();
             let wait_res = match self.leave {
@@ -10036,6 +10186,82 @@ mod tests {
             code: None,
         };
         TaskTree::of(Task::pending_in_tree(job, parent.clone().into_task(), k))
+    }
+
+    #[test]
+    fn cancellation_uses_the_parked_channel_without_an_extra_reference_or_double_wake() {
+        for kind in [Kind::Receive, Kind::Send] {
+            for peer_won in [false, true] {
+                let mut host = Quiet;
+                let run = Run::new(&mut host, None, 2);
+                let home = StackRun::home();
+                let ptr = home.leave().0;
+                let value = channel_of(1, 0);
+                let chan = crate::vm::as_channel(&value);
+                let wait = Wait::Channel {
+                    chan: (*chan).clone(),
+                    kind,
+                    turn: Turn::Any,
+                };
+                // SAFETY: the test owns the home run and has not linked it yet.
+                unsafe { (*ptr.as_ptr()).waits = Some(wait) };
+                assert!(run.park(RunPtr(ptr), 0, false).is_none());
+                assert_eq!(chan.waiters(), 1);
+                let refs = chan.count();
+                // Simulate a peer taking the node before cancellation
+                // acquires the worker lock but before the task resumes.
+                if peer_won {
+                    assert!(chan.remove(ptr.as_ptr().cast()));
+                }
+                let mut wakes = Vec::new();
+                lock(&run.queues[0].parked).drain_cancelled(&TaskTree::root(), |addr, wait| {
+                    run.unlink_parked_locked(addr, 0, wait, &mut wakes);
+                });
+                assert_eq!(chan.waiters(), 0);
+                // SAFETY: the node is unlinked and unregistered. The test
+                // holds it and no thread can resume it.
+                unsafe { (*ptr.as_ptr()).waits = None };
+                assert_eq!(refs, 2);
+                assert_eq!(chan.count(), 1);
+                if peer_won {
+                    assert!(wakes.is_empty());
+                } else {
+                    assert!(matches!(wakes.as_slice(), [WakeAction::Ready(0, r)] if r.0 == ptr));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_checks_both_the_inline_wait_and_the_map() {
+        let root = TaskTree::root();
+        let group = test_tree_child(&root, 1);
+        let sibling = test_tree_child(&root, 2);
+        let wait = |task_tree, cancel_ready| ParkedEntry {
+            task_tree,
+            cancel_ready,
+            kind: ParkedKind::Cancel,
+        };
+        let mut parked = Parked::default();
+        parked.insert(1, wait(group.clone(), true));
+        parked.insert(2, wait(test_tree_child(&group, 1), true));
+        parked.insert(3, wait(group.clone(), false));
+        parked.insert(4, wait(sibling.clone(), true));
+        let mut removed = Vec::new();
+        parked.drain_cancelled(&group, |addr, _| removed.push(addr));
+        removed.sort_unstable();
+        assert_eq!(removed, [1, 2]);
+        // A normal wake can follow cancellation. Reuse the inline slot
+        // while the replay wait and the sibling remain in the map.
+        parked.remove(1);
+        parked.insert(1, wait(sibling.clone(), true));
+        removed.clear();
+        parked.drain_cancelled(&sibling, |addr, _| removed.push(addr));
+        removed.sort_unstable();
+        assert_eq!(removed, [1, 4]);
+        assert!(parked.more.contains_key(&3));
+        parked.remove(3);
+        assert!(parked.first.is_none() && parked.more.is_empty());
     }
 
     #[test]

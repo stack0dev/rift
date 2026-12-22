@@ -455,7 +455,8 @@ fn compare(what: [&str; 2], make: fn(bool) -> String, allocations: i64, lines: b
                 if tasks == 1 {
                     // Each call not started is kept until it runs, in a cycle or not.
                     for full in &m.full {
-                        assert_eq!(full.allocations, 5 * BATCH, "{name}: {full:?}");
+                        // The channel contains its slot. The task, job and arguments each allocate once.
+                        assert_eq!(full.allocations, 4 * BATCH, "{name}: {full:?}");
                     }
                 }
             }
@@ -531,24 +532,24 @@ fn left_by_a_stop(src: &str, mode: Native, tasks: usize) -> Kept {
 }
 
 #[test]
-fn a_message_that_holds_its_channel_keeps_three_allocations_each_round() {
+fn a_message_that_holds_its_channel_keeps_two_allocations_each_round() {
     let _s = serial();
     let _bound = common::Bound::new("the runs of the message", common::WAIT_BOUND);
-    // The channel, the room for its values, and the fields of the message.
+    // The channel with its inline slot and the fields of the message.
     let what = ["message in its channel", "message in another channel"];
-    compare(what, message, 3, true);
+    compare(what, message, 2, true);
 }
 
 #[test]
-fn a_function_value_that_captures_its_channel_keeps_four_allocations_each_round() {
+fn a_function_value_that_captures_its_channel_keeps_three_allocations_each_round() {
     let _s = serial();
     let _bound = common::Bound::new("the runs of the function value", common::WAIT_BOUND);
-    // The channel, the room for its values, the function value, and what it captures.
+    // The channel with its inline slot, the function value and its captures.
     let what = [
         "function value in its channel",
         "function value in another channel",
     ];
-    compare(what, captured, 4, true);
+    compare(what, captured, 3, true);
 }
 
 #[test]

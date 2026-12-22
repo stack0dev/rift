@@ -36,6 +36,10 @@ example available()
 fn malformed_ranges_and_invalid_handlers_fail_at_check_time() {
     for (code, body) in [
         ("SYN007", "type Bad = refined I64(2, 1)"),
+        ("SYN007", "type Bad = refined U8(-1, 1)"),
+        ("SYN007", "type Bad = refined U8(1, 256)"),
+        ("SYN007", "type Bad = refined U32(1, 4294967296)"),
+        ("SYN007", "type Bad = refined I32(-2147483649, 1)"),
         ("SYN007", "type Bad = refined U64(0, 1)"),
         ("SYN004", "type Bad = refined I64(0, 9223372036854775808)"),
         (
@@ -148,4 +152,81 @@ function divide(n: I64, other: Size) -> Option<I64> {
         "function parse(n: I64, other: Size) -> Option<Size> { return Some(other) }".into(),
     );
     check(&mut ws, false);
+}
+
+#[test]
+fn generic_index_checks_belong_to_the_original_list() {
+    use rift::stops::{Kind, Verdict};
+    let mut ws = common::modes::workspace(&[(
+        "t.rift",
+        r#"module t
+type Index = refined I64(0, 100000)
+function index_for<T>(xs: List<T>, n: I64) -> Option<Index> {
+  if n >= list_length<T>(xs) { return None }
+  return Index(n)
+}
+function read(xs: List<I64>, n: I64) -> Option<I64> {
+  const i = index_for<I64>(xs, n)?
+  return Some(xs[i.value])
+}
+function wrong(xs: List<Text>, ys: List<Text>, n: I64) -> Option<Text> {
+  const i = index_for<Text>(xs, n)?
+  return Some(ys[i.value])
+}
+"#,
+    )]);
+    let check = |ws: &mut rift::store::Workspace, safe: bool| {
+        ws.prove_stops();
+        for (name, proved) in [("read", safe), ("wrong", false)] {
+            let id = ws.lookup("t", name).unwrap();
+            let site = ws
+                .stop_sites(id)
+                .unwrap()
+                .iter()
+                .find(|site| site.kind == Kind::Index)
+                .unwrap();
+            assert_eq!(site.verdict == Verdict::Proved, proved, "{name}");
+        }
+    };
+    check(&mut ws, true);
+    let helper = ws.lookup("t", "index_for").unwrap();
+    ws.replace_def(
+        helper,
+        "function index_for<T>(xs: List<T>, n: I64) -> Option<Index> { return Index(n) }".into(),
+    );
+    check(&mut ws, false);
+}
+
+#[test]
+fn handled_effectful_functions_can_pass_through_an_imported_service() {
+    let mut ws = common::modes::workspace(&[
+        (
+            "service.rift",
+            r#"module service
+function live() -> I64 effects { clock } { return now_ms() }
+function read(clock: fn() -> I64) -> I64 effects { ..clock } { return clock() }
+function serve(clock: fn() -> I64) -> I64 effects { ..clock } { return read(clock) }
+"#,
+        ),
+        (
+            "t.rift",
+            r#"module t
+import service
+function fixed() -> I64 { return 17 }
+function test() -> I64
+handle service.live = fixed
+handle now_ms = fixed
+example test() == 51
+{ return service.serve(service.live) + service.serve(now_ms) + service.live() }
+"#,
+        ),
+    ]);
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (1, 0));
+    let fixed = ws.lookup("t", "fixed").unwrap();
+    ws.replace_def(
+        fixed,
+        "function fixed() -> I64 effects { clock } { return now_ms() }".into(),
+    );
+    assert!(ws.errors().iter().any(|d| d.code == "EFF001"));
 }
