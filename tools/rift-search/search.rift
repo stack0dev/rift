@@ -1,0 +1,193 @@
+module search
+
+type Posting = record {
+  line: I64
+  frequency: I64
+  length: I64
+}
+
+type Shard = record {
+  postings: Map<Text, List<Posting>>
+  words: I64
+}
+
+type Index = record {
+  shards: List<Shard>
+  documents: I64
+  words: I64
+}
+
+type Hit = record {
+  line: I64
+  score: F64
+}
+
+/// Index letters and digits. Keep non-ASCII code points together.
+function tokens(text: Text) -> List<Text>
+example tokens("Red, RED! 42") == ["red", "red", "42"]
+{
+  var out: List<Text> = []
+  var word: List<I64> = []
+  for code in text_codes(text_lower(text)) {
+    if code >= 128 || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) {
+      word = list_push(word, code)
+    } else if list_length(word) > 0 {
+      out = list_push(out, text_of_codes(word))
+      word = []
+    }
+  }
+  if list_length(word) > 0 { out = list_push(out, text_of_codes(word)) }
+  return out
+}
+
+/// Store one posting per distinct word in each document.
+function build(lines: List<Text>, start: I64, end: I64) -> Shard {
+  var postings: Map<Text, List<Posting>> = map_empty()
+  var words = 0
+  for i in list_range(start, end) {
+    const terms = tokens(lines[i])
+    const length = list_length(terms)
+    words += length
+    var counts: Map<Text, I64> = map_empty()
+    for term in terms {
+      counts = map_set(counts, term, map_get_or(counts, term, 0) + 1)
+    }
+    for term in map_keys(counts) {
+      const entry = Posting { line: i + 1, frequency: map_get_or(counts, term, 0), length: length }
+      postings = map_update(postings, term, [], fn(rows: List<Posting>) -> List<Posting> => list_push(rows, entry))
+    }
+  }
+  return Shard { postings: postings, words: words }
+}
+
+/// Use the same document numbers and statistics at every worker count.
+function index_lines(lines: List<Text>) -> Index {
+  const n = list_length(lines)
+  const width = int_max(512, (n + 7) / 8)
+  var jobs: List<Task<Shard>> = []
+  var start = 0
+  while start < n {
+    const end = int_min(start + width, n)
+    jobs = list_push(jobs, spawn build(lines, start, end))
+    start = end
+  }
+  var shards: List<Shard> = []
+  var words = 0
+  for job in jobs {
+    const shard = wait(job)
+    words += shard.words
+    shards = list_push(shards, shard)
+  }
+  return Index { shards: shards, documents: n, words: words }
+}
+
+function better(a: Hit, b: Hit) -> Bool => a.score > b.score || (a.score == b.score && a.line < b.line)
+
+/// The worst retained hit is at the root. Keep at most limit entries.
+function retain(heap: List<Hit>, candidate: Hit, limit: I64) -> List<Hit> {
+  var result = heap
+  var i = list_length(result)
+  if i < limit {
+    result = list_push(result, candidate)
+    while i > 0 {
+      const parent = (i - 1) / 2
+      if !better(result[parent], candidate) { break }
+      result = list_set(result, i, result[parent])
+      i = parent
+    }
+  } else {
+    if !better(candidate, result[0]) { return result }
+    i = 0
+    while 2 * i + 1 < limit {
+      var child = 2 * i + 1
+      if child + 1 < limit && better(result[child], result[child + 1]) { child += 1 }
+      if !better(candidate, result[child]) { break }
+      result = list_set(result, i, result[child])
+      i = child
+    }
+  }
+  return list_set(result, i, candidate)
+}
+
+/// BM25 with k1 = 1.2 and b = 0.75. Count each query term once.
+function search(index: Index, query: Text, limit: I64) -> List<Hit> {
+  if limit <= 0 || index.words == 0 { return [] }
+  const n = f64_of_int(index.documents)
+  const average = f64_of_int(index.words) / n
+  var seen: Map<Text, Bool> = map_empty()
+  var scores: Map<I64, F64> = map_empty()
+  for term in tokens(query) {
+    if map_has(seen, term) { continue }
+    seen = map_set(seen, term, true)
+    var documents = 0
+    for shard in index.shards {
+      documents += list_length(map_get_or(shard.postings, term, []))
+    }
+    if documents == 0 { continue }
+    const df = f64_of_int(documents)
+    const weight = f64_log(1.0 + (n - df + 0.5) / (df + 0.5))
+    for shard in index.shards {
+      for row in map_get_or(shard.postings, term, []) {
+        const tf = f64_of_int(row.frequency)
+        const norm = 1.2 * (0.25 + 0.75 * f64_of_int(row.length) / average)
+        const score = weight * tf * 2.2 / (tf + norm)
+        scores = map_set(scores, row.line, map_get_or(scores, row.line, 0.0) + score)
+      }
+    }
+  }
+  var best: List<Hit> = []
+  for line in map_keys(scores) {
+    const hit = Hit { line: line, score: map_get_or(scores, line, 0.0) }
+    best = retain(best, hit, limit)
+  }
+  return list_sort_by(best, better)
+}
+
+function answer(lines: List<Text>, hits: List<Hit>) -> Text {
+  var results: List<Json> = []
+  for hit in hits {
+    var fields: Map<Text, Json> = map_empty()
+    fields = map_set(fields, "line", Json.Int(hit.line))
+    fields = map_set(fields, "score", Json.Float(hit.score))
+    fields = map_set(fields, "text", Json.Text(lines[hit.line - 1]))
+    results = list_push(results, Json.Object(fields))
+  }
+  return json_text(Json.Array(results))
+}
+
+function run(args: List<Text>) -> Result<Unit, Text>
+effects { fs, io }
+{
+  if list_length(args) < 1 || list_length(args) > 2 {
+    return Err("usage: search FILE [LIMIT]")
+  }
+  var limit = 10
+  if list_length(args) == 2 {
+    limit = match int_of_text(args[1]) {
+      Some(k) => k
+      None => 0
+    }
+    if limit < 1 || limit > 100 { return Err("limit must be 1 to 100") }
+  }
+  const lines = text_lines(file_read(args[0])?)
+  const index = index_lines(lines)
+  while true {
+    match read_line() {
+      Some(query) => print_raw(answer(lines, search(index, query, limit)) + "\n")
+      None => break
+    }
+  }
+  return Ok(())
+}
+
+function main() -> Unit
+effects { env, fs, io }
+{
+  match run(program_args()) {
+    Err(message) => {
+      eprint(message)
+      set_exit_status(1)
+    }
+    Ok(_) => {}
+  }
+}

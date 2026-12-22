@@ -53,3 +53,29 @@ Object keys in different orders produce different group strings.
 
 The exit status is 0 on success, 1 for a data error, and 2 for an option error.
 A parse error includes the physical line number. Earlier output remains on standard output.
+
+## Benchmark
+
+Run these commands from the project root. Install jq and Python 3 first.
+The test needs 1 GiB of temporary disk space. Use a new output file.
+
+```sh
+cargo build --release
+target/release/rift build --aot-c --deny-open tools/rift-log -o target/rlog
+python3 -B bench/lang/logs.py --output /tmp/rift-logs.csv
+```
+
+The runner generates 1 GiB of JSON Lines data before it starts the timer.
+It repeats a 1 MiB block of 2,048 events. Each event has a level, an ID,
+an HTTP status and path, and a fixed message. Some status 500 events have
+level `info`. The filter must exclude them.
+
+Each process reads the file from standard input. The runner compares compiled
+`rlog`, `rift run`, jq with `reduce inputs`, and Python with `json.loads`
+and `Counter`. All four stream the input. The runner checks the exact output
+against the expected counts. It randomizes the order in each round.
+The CSV excludes the first round. It contains CPU time, elapsed time, peak
+resident memory and output for each process.
+
+For a short check, add `--mib 4 --runs 1`. See the
+[full results](../../docs/scorecard.md#counting-errors-in-1-gib-of-logs).
