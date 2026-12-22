@@ -34,6 +34,42 @@ Print it with `rift guide`. It always matches the installed compiler.
   `block_unproved_laws` (including laws left undecided by errors), and
   `block_open_stops` for CI. Like `rift verify`, paths passed to `rift check --policy`
   must belong to a single project root.
+- `rift challenge [PATH...] --fn MODULE.FUNCTION` tests whether the contracts,
+  examples, and laws detect changes to a function. Use a pure user function with
+  integer or Bool parameters and result. The function cannot have type parameters,
+  spread parameters, or `inout` parameters. Rift first checks the original program.
+  It then tries constants, parameters, and changes to individual operators.
+  Each trial starts from the original source in memory. Rift never writes the edits.
+  Use `--limit N` to set the trial limit (default 32), `--threads N` for checking,
+  and `--json` for locations, replacements, outcomes, and counts.
+  Rift uses up to 64 deterministic sample calls in the bytecode interpreter.
+  It tries small inputs, integer literals and their neighbors, and generated values.
+  Each call has a limit of 100,000 steps. Rift keeps calls that return a value.
+  A `missed` change passes the checks and returns on all retained calls.
+  At least one answer differs. The JSON `witness` gives `args`, `original`, and
+  `changed` as Rift source strings. This preserves all 64 bits of an integer.
+  `caught` means a check found the change. `stopped` means a sample call stopped.
+  `invalid` means the edit failed to compile. An `inconclusive` trial gives no
+  evidence of a missed answer. Exit 1 means Rift found a missed change.
+  Exit 2 means Rift could not run the test. Exit 0 means no trial found a missed
+  change. This result does not prove that the specification is complete.
+- `rift challenge [PATH...] --fn MODULE.FUNCTION --unique` checks whether two
+  different results can satisfy the same contract for one input. The function
+  restrictions above apply. Rift checks the original program first. Only
+  `requires` and `ensures` restrict the allowed answers. Examples and laws
+  can reject a change that the contract alone permits.
+  Rift tests alternative answers against the original conditions in memory.
+  `--limit N` bounds the alternatives per successful input (default 32).
+  If the search finds no pair, Rift checks for a direct equation or tries to
+  prove that two results satisfying the postconditions must agree. It supports
+  scalar expressions over parameters, literals, operators, and simple conditions.
+  A call in the contract can prevent a proof.
+  `--json` reports `status`, `probes`, `attempts`, and `witness`.
+  Exit 0 (`unique`) means that at most one result is possible for each input.
+  This does not prove that a result exists for every input or that the specified
+  answer is correct. Exit 1 (`ambiguous`) gives an input and two allowed
+  `answers` as source strings. Exit 2 indicates an unresolved proof
+  (`inconclusive`), no successful input, or a command error.
 - `rift verify [PATH...]` runs a single read-only verification gate combining static
   checks, examples, laws, stop proofs, `.rift/policy.json` gates, unambiguous repair
   counts, optional formatting check (`--check-fmt`), read-only `rift.json`/`rift.lock`
@@ -49,6 +85,17 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --entry module.function` runs another function with no parameters. It
   returns `Unit` or `Result<Unit, Text>`, like `main`.
 - `rift run --batch` keeps one process open for multiple requests. See "Batch runs".
+- `rift run --cached-aot examples/greet -- Ada` compiles a native executable on
+  the first launch on Unix. It requires a C compiler. Use this for repeated
+  launches of trusted programs that support `rift build --aot-c`. The first
+  launch can take much longer than a normal run. Each launch reads the sources
+  and checks the executable checksum. Arguments, input and effects are fresh.
+  You can use `--entry`, `--threads`, `-e` or `--script`. Other run options,
+  proof auditing and external link libraries are unavailable. The C backend
+  replaces the VM, so `RIFT_NATIVE` has no effect. No VM sandbox applies.
+  Rift stores native code in `~/.rift-run-cache` (mode 0700). Source, entry,
+  Rift binary or compiler changes can create new entries. Entries persist
+  until you delete them. Clear the directory after SDK or system header changes.
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
@@ -86,13 +133,20 @@ Print it with `rift guide`. It always matches the installed compiler.
   with one payload has a `value` field. A variant with more payloads has a `values`
   tuple. Functions and runtime handles use `unknown`. When modules declare types
   with the same name, each exported name starts with the module name and an underscore.
-- `rift build [PATH...] -o FILE [--entry module.function] [--deny-open] [--aot-c] [--emit-c FILE] [--freestanding] [--wasm] [--js]`
+- `rift build [PATH...] -o FILE [--entry module.function] [--deny-open] [--aot-c] [--static] [--emit-c FILE] [--freestanding] [--wasm] [--js]`
   checks the program and builds a standalone executable or WebAssembly module. Default mode
   embeds the checked program into a self-contained binary supporting every Rift feature
   (`program_args()`, tasks, channels, networking, `extern "C"`, and `RIFT_RECORD` /
   `RIFT_REPLAY`). `--aot-c` (or `--emit-c FILE`) compiles the reachable typed IR directly
   to standalone C99 via `cc -O3` with proved checks eliminated and direct `extern "C"`
-  calls. Adding `--freestanding` compiles `profile system` modules into zero-libc,
+  calls. Use `rift build app.rift --aot-c --static -o app` to pass `-static` to
+  the C compiler. Static linking can reduce startup time and increase executable
+  size. It requires a compiler and libraries that support static linking.
+  The default macOS system libraries do not support this mode. You can set
+  `CC` to a cross-compiler. Rift reports linker errors without a dynamic fallback.
+  The option requires an executable output and cannot be used with a bundle,
+  WebAssembly or a freestanding object.
+  Adding `--freestanding` compiles `profile system` modules into zero-libc,
   zero-heap freestanding C11 (`.c` via `--emit-c` and/or `.o` via `cc -std=c11 -O3 -ffreestanding -c`),
   including only `<stdint.h>`, `<stdbool.h>`, and `<stddef.h>`, with exact `repr(C)` struct
   layouts verified by `_Static_assert`. `--wasm` compiles the reachable typed IR directly in pure Rust (zero external
@@ -180,7 +234,7 @@ project, so sessions with different `TMPDIR` values share one daemon.
 | `rift_trace_events` | Replay a trace and get what each task did, with filters. |
 | `rift_stops` | Get each place where a run-time error can start, and whether it is proved. |
 | `rift_verify` | Run the complete verification gate (checks, proofs, policy, fmt, read-only dep audit, traces) in one call. |
-| `rift_migrations` | Get old versions of functions and the code that still calls them. |
+| `rift_migrations` | List old versions and callers. Use `plan` to preview caller edits. |
 
 How to edit:
 
@@ -244,7 +298,17 @@ When the function has callers, Rift does this in one transaction:
    behavior.
 3. It gives `name` the new text.
 
-Nothing breaks. Then move each caller to the new version with `replace`. A change may
+Move callers individually with `replace` or ask `rift_migrations` for an edit.
+For example, pass `{"plan":"util.double_v1","append":1}` to add a final
+argument of `1` to each direct call of the old function. Omit `append` to
+keep the arguments. The extra value can be an integer, Boolean or text.
+The tool checks all caller changes in one dry run. It leaves the old function
+in place. Inspect `preview`. If `edit` is present and non-null, review its
+replacement text and pass the object to `rift_edit` to apply it. Each caller
+has a revision check. Repeat the plan after a conflict. The tool refuses to
+append arguments to function references or to create a direct recursive call.
+A successful check does not prove that behavior stays the same.
+ A change may
 not add a call to an old version unless it sets `allow_old_versions: true`.
 `rift_migrations` lists each old version and its remaining callers. When an old version
 has no callers, remove it.
@@ -517,7 +581,9 @@ Read the inner value with `id.value`.
 
 ### Refined integers
 
-A refined type gives a name to an inclusive range of `I64` values.
+A refined type names an inclusive range of `I64`, `I32`, `U32` or `U8` values.
+Both bounds must fit the base type. For example, `type Percent = refined U8(0, 100)`
+accepts a `U8` and exposes a `U8` through `.value`.
 The bounds must be integer literals. The lower bound can equal the upper bound.
 
 ```rift
@@ -566,6 +632,26 @@ In `divide`, the `requires` clause proves the divisor is positive.
 An early return for invalid inputs also works. The proof applies to the value
 that passed the check. Replacing a variable or record field can change its bounds.
 
+A generic helper can also compare an index with the length of a list.
+The lower bound comes from `Index`. The guard proves the upper bound for `xs`.
+
+```rift
+type Index = refined I64(0, 9223372036854775807)
+
+function index_for<T>(xs: List<T>, n: I64) -> Option<Index> {
+  if n >= list_length<T>(xs) { return None }
+  return Index(n)
+}
+
+function read(xs: List<I64>, n: I64) -> Option<I64> {
+  const i = index_for<I64>(xs, n)?
+  return Some(xs[i.value])
+}
+```
+
+The proof applies to the list that the helper checked. Access to another list
+still needs a check.
+
 Generated JavaScript bindings check inputs and throw `RangeError` outside the range.
 Raw C and WebAssembly callers must check values before passing them as refined types.
 Range declarations do not support type parameters or `linear`.
@@ -582,6 +668,15 @@ type Pair<A, B> = record {
 Write the type arguments when you build one: `Pair<I64, Text> { first: 1, second: "a" }`.
 
 ## Functions
+
+A single expression can follow `=>` in a named function or a function value.
+Rift checks it as a return statement. Use braces for a body with statements.
+
+```rift
+function double(n: I64) -> I64 => n * 2
+function doubles(xs: List<I64>) -> List<I64> =>
+  list_map(xs, fn(n: I64) -> I64 => n * 2)
+```
 
 ```rift
 /// Removes one unit from stock.
@@ -743,7 +838,8 @@ not find a function whose clause is just `..f`. A spread is not allowed in a fun
 
 ### Static effect handlers
 
-Use `handle` to replace direct calls to a prelude effect operation in one function.
+Use `handle` to replace a prelude effect operation or a Rift function with effects.
+You can qualify either name, as in `handle db.read = fixtures.read`.
 The checker resolves the replacement at compile time.
 
 ```rift
@@ -765,8 +861,23 @@ Write one clause per operation after `effects` and before `requires`.
 Use a local function name or a qualified name such as `fixtures.fixed_time`.
 The replacement must be a different Rift function with the same parameter and return types.
 Both signatures must have fixed effects, no type parameters, and no `inout` parameters.
-The clause applies to direct calls written in this definition.
-It does not change calls inside other named functions or references passed as function values.
+The clause applies to direct calls and function values in this definition.
+Pass the operation as a function value to use the replacement in another function.
+
+```rift
+function service(clock: fn() -> I64) -> I64
+effects { ..clock }
+{ return clock() }
+
+function test_service() -> I64
+handle now_ms = fixed_time
+example test_service() == 1700
+{ return service(now_ms) }
+```
+
+Here `service` receives `fixed_time`. It can pass that function to other helpers.
+A direct call to `now_ms()` inside `service` would still use the real clock.
+Each function uses its own handler clauses.
 
 ## Tasks
 
@@ -2617,6 +2728,15 @@ stops there, and so does a replay that no longer matches its trace.
 
 ### Proved sites
 
+For unsigned `a % b`, Rift can prove that `a <= b` and `b > 0`.
+Then the remainder is zero when the operands are equal. Otherwise it is `a`.
+Rift uses both cases to check postconditions on a direct return.
+The native JIT can also use a comparison in place of division.
+For example, a circular buffer can use `return (i + 1) % n` with `requires i < n`.
+The postcondition `ensures result < n` alone permits a function that always returns
+zero. Add `ensures i + 1 != n || result == 0` and
+`ensures i + 1 >= n || result == i + 1` to specify both cases.
+
 A site is one place in a function or a law where a run-time error can start: an
 operator, an index, a call of a prelude function that stops on some arguments, a call of
 a function with a `requires`, or an `ensures` line. The checker decides each site:
@@ -3171,6 +3291,9 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 ```
 
 - Lines and columns start at 1. Columns count characters.
+- If a return expression names a function instead of its result, `TYP001`
+  can offer `call_function`. This adds `()` for a function with no parameters,
+  no effects and an exact return type match.
 - A repair is a list of edits. Apply all edits of one repair, from the last
   position to the first. Each repair produces code that checks clean for that error.
 - Each repair is computed against the text as it is now. Apply one repair, then

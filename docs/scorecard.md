@@ -16,17 +16,18 @@ gives its own date.
 | Agent success | TypeScript, Python | Not measured on frontier models (see Cheap-model success for local open-model baseline) |
 | Cheap-model success | TypeScript, Python | [Local open-model studies](#cheap-model-success): `inkling-2-mini` passed 22/24 neutral tasks in Rift MCP vs 18/24 in strict TypeScript; on `muse-glimmer-1.5` (30B), Rift CLI hit 12/12 neutral parity (`4.7 KB` mini guide), tied `ts-mcp` at 8/10 on hard tasks with `rift mcp --compact` (+20 pp over Rift CLI), and hit 6/6 (100%) parity against both strict TypeScript (6/6) and strict Typed Python (`mypy --strict`, 6/6) on `bench/python6.txt`. |
 | Check latency | TypeScript, Go, Python with a type checker | See [fresh CLI processes](#compiler-and-static-analysis) and [incremental checks](#check-latency). No cross-language comparison. |
-| Script startup | Node, Python | [One greeting](#script-startup) took 5.69 ms with inline Rift, 38.50 ms with Node, and 14.39 ms with Python. Median elapsed time for a fresh process. |
-| Repeated script calls | Separate Rift processes | [20 greetings](#repeated-script-calls) from a file took 7.18 ms in one batch and 110.64 ms with separate launches. |
+| Script startup | Node, Python | [One greeting](#script-startup) took 5.05 ms with inline Rift, 36.64 ms with Node, and 13.96 ms with Python. Median elapsed time for a fresh process. |
+| Repeated script calls | Separate Rift processes | [20 greetings](#repeated-script-calls) from a file took 6.75 ms in one batch and 95.86 ms with separate launches. |
 | Diagnostics an agent can act on | TypeScript, Rust | Not compared. `rift stops` gives each place a function can stop a verdict: proved, open, or fails (plan 096) |
 | Safe edits by several agents | Any language with git | Not compared |
 | Changing an interface | Any | Not compared |
 | Record and replay | Any | [Settlement replay](#settlement-replay) reproduced the fault and the corrected output on 1, 4, and 8 threads. No cross-language comparison. |
-| Run speed | Python, Node, Go, Rust | [Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go<br>Rift AOT vs Rust (7 lower, 3 close, 0 higher) and Go (9 lower, 1 close, 0 higher)<br>`rift run` vs Rust (2 lower, 0 close, 8 higher) and Go (4 lower, 0 close, 6 higher) |
-| Memory use | Python, Node, Go, Rust | [Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go<br>Rift AOT vs Rust (4 lower, 0 close, 6 higher) and Go (5 lower, 0 close, 5 higher)<br>`rift run` vs Rust (0 lower, 0 close, 10 higher) and Go (0 lower, 1 close, 9 higher) |
-| Program size | Python, Node, Go | Behind: about twice the bytes of Python |
+| Run speed | Python, Node, Go, Rust | [Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go<br>Rift AOT vs Rust (8 lower, 2 close, 0 higher) and Go (10 lower, 0 close, 0 higher)<br>`rift run` vs Rust (2 lower, 0 close, 8 higher) and Go (4 lower, 0 close, 6 higher) |
+| Memory use | Python, Node, Go, Rust | [Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go<br>Rift AOT vs Rust (4 lower, 0 close, 6 higher) and Go (6 lower, 0 close, 4 higher)<br>`rift run` vs Rust (0 lower, 0 close, 10 higher) and Go (1 lower, 0 close, 9 higher) |
+| Program size | Python, Node, Go | Rift source uses about twice the bytes of Python. |
+| Applications | Rust, Go | Compare [CLI and search time, memory and executable size](#application-benchmarks) and [HTTP performance](#http-json-responses). |
 | Expressiveness | TypeScript, Rust, Go | Behind |
-| Concurrency | Go, Rust | [HTTP JSON + 10k idle connections](#http-json-responses): `rift run` matched/edged Go on loopback JSON throughput (`97,048` vs `96,417` req/s, `p99 1.42 ms` vs `1.50 ms`) and held 10,000 kept-alive connections in `78.4 MB` (`7.16 KB/conn`) vs Go's `101.1 MB` after one request each. Earlier [task and channel measurements](#concurrency) cover worker scaling and channels. |
+| Concurrency | Go, Rust | Compare [calculations and channels across worker limits](#worker-scaling), [JSON throughput and latency](#http-json-responses) and [waiting tasks](#concurrency). `rift run` held 10,000 kept-alive connections in `78.4 MB` and Go in `101.1 MB` after one request each. |
 | Mutable data | All | Not built |
 | Libraries and packages | All | Behind. Content-addressed signed packages (`rift pkg`, Ed25519 verification, authority diffs) and first-party packages (`rift-std`, `rift-web` with batteries & serverless WASM adapter, `rift-ui`, `rift-react`, `rift-agent`, `rift-3d`, `rift-vision`) exist, but the ecosystem is early |
 | Systems programming | Rust, C | `profile system` shipped (`repr(C)`, `linear` resources, exclusive `inout`, zero-libc `--freestanding` C11 AOT backend, `Bytes` and bit ops); not yet benchmarked head-to-head against Rust/C systems code |
@@ -43,6 +44,10 @@ The [benchmark](../bench/README.md) has 36 paired tasks and two sets of four
 harder tasks. The measured comparison below used a local model. We still need
 a frontier model and typed Python tasks. We also need to control for differences
 in the tools and language guides.
+
+The [search merge task](../bench/tasks/build-search-merge/task.md) adds
+45 cases with up to 100,000 updates per case. The Rift and TypeScript
+reference solutions pass. We have no agent scores for this task.
 
 ## Cheap-model success
 
@@ -358,10 +363,11 @@ the count of lost or broken changes, against the same agents on files and git.
 
 ## Changing an interface
 
-What Rift has: `change_signature` keeps the old function as `name_vN`, points
-existing callers at it, and `rift_migrations` lists who still has to move
-(`tests/versions.rs`). Functions only; a type change still breaks every user in
-one transaction.
+`change_signature` keeps the previous function as `name_vN` and redirects
+existing callers to it. `rift_migrations` lists callers and can prepare one
+checked edit for all of them. The plan can add one literal argument to each
+direct call. [Tests](../tests/versions.rs) cover nested calls, module names,
+conflicts and rollback. Type definitions still have no version migration.
 
 Not compared. `bench/tasks/migrate-quantity` is the one task of this kind.
 
@@ -395,8 +401,8 @@ agent success on replay-debugging tasks, which is part of "Agent success".
 <!-- bench/lang/scorecard.py -->
 ### How to read these results
 
-The benchmark ran on 2026-12-15 on Apple M3 Ultra with macOS.
-Rift used compiler revision `b4bdde5` and Apple Clang 21.0.0.
+The benchmark ran on 2026-12-17 on Apple M3 Ultra with macOS.
+Rift used compiler revision `80185ab-dirty` and Apple Clang 21.0.0.
 The other tools were Rust 1.98.1, Go 1.25.4, Node 22.19.0,
 Python 3.13.7, and Java 17.0.17. Each build produced the expected output.
 
@@ -425,16 +431,16 @@ for trees with distinct labels.
 
 | Rift mode | Comparison | Lower CPU | Close | Higher CPU | Lower peak memory | Close | Higher peak memory |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Rift AOT | Rust tuned | 7 | 3 | 0 | 4 | 0 | 6 |
+| Rift AOT | Rust tuned | 8 | 2 | 0 | 4 | 0 | 6 |
 | Rift AOT | Rust | 9 | 1 | 0 | 8 | 1 | 1 |
-| Rift AOT | Go tuned | 9 | 1 | 0 | 5 | 0 | 5 |
+| Rift AOT | Go tuned | 10 | 0 | 0 | 6 | 0 | 4 |
 | Rift AOT | Go | 10 | 0 | 0 | 10 | 0 | 0 |
 | Rift AOT | Node | 10 | 0 | 0 | 10 | 0 | 0 |
 | Rift AOT | Python | 10 | 0 | 0 | 10 | 0 | 0 |
 | `rift run` | Rust tuned | 2 | 0 | 8 | 0 | 0 | 10 |
 | `rift run` | Rust | 5 | 1 | 4 | 3 | 0 | 7 |
-| `rift run` | Go tuned | 4 | 0 | 6 | 0 | 1 | 9 |
-| `rift run` | Go | 8 | 0 | 2 | 5 | 2 | 3 |
+| `rift run` | Go tuned | 4 | 0 | 6 | 1 | 0 | 9 |
+| `rift run` | Go | 8 | 0 | 2 | 6 | 1 | 3 |
 | `rift run` | Node | 10 | 0 | 0 | 10 | 0 | 0 |
 | `rift run` | Python | 10 | 0 | 0 | 10 | 0 | 0 |
 
@@ -449,46 +455,46 @@ within one row. See the [method and implementation differences](../bench/lang/RE
 
 | Program | Rift AOT | `rift run` | Rust | Rust tuned | Go | Go tuned | Node | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 7.684 | 13.855 | 8.490 | — | 9.999 | — | 50.326 | 210.908 |
-| loop | 2.373 | 5.632 | 299.100 | 2.642 | 301.878 | 35.709 | 359.855 | 9483.670 |
-| sieve | 12.463 | 15.491 | 15.547 | 12.529 | 26.523 | 12.637 | 124.735 | 1681.520 |
-| wordfreq | 24.240 | 46.430 | 65.306 | 25.892 | 107.315 | 32.925 | 379.260 | 453.463 |
-| sort | 11.109 | 13.639 | 20.724 | 17.200 | 119.872 | 68.666 | 547.991 | 326.768 |
-| json | 39.149 | 89.490 | 74.028 | 48.321 | 555.683 | 113.960 | 130.477 | 329.999 |
-| strings | 28.487 | 45.303 | 1129.331 | 1107.216 | 1705.864 | — | 641.003 | 685.479 |
-| trees | 18.089 | 80.625 | 92.080 | 21.991 | 740.272 | 25.216 | 182.916 | 703.511 |
-| nbody | 9.406 | 18.201 | 9.419 | — | 15.047 | — | 51.404 | 1481.507 |
-| records | 12.575 | 24.697 | 16.798 | 13.532 | 39.478 | 17.066 | 108.174 | 497.833 |
+| fib | 6.948 | 12.423 | 7.528 | — | 8.788 | — | 43.631 | 203.528 |
+| loop | 1.761 | 4.730 | 285.377 | 1.930 | 286.489 | 32.894 | 339.179 | 9305.730 |
+| sieve | 11.098 | 14.177 | 13.936 | 11.107 | 25.273 | 11.534 | 108.148 | 1454.931 |
+| wordfreq | 22.012 | 45.410 | 60.602 | 23.971 | 99.048 | 31.065 | 313.082 | 425.494 |
+| sort | 9.847 | 11.404 | 18.713 | 15.739 | 112.297 | 63.921 | 495.671 | 305.335 |
+| json | 34.592 | 82.301 | 66.021 | 43.412 | 568.503 | 103.666 | 110.162 | 244.178 |
+| strings | 25.178 | 40.816 | 1076.953 | 1056.876 | 1618.665 | — | 594.482 | 662.986 |
+| trees | 16.439 | 64.512 | 87.181 | 20.771 | 759.849 | 23.392 | 141.168 | 672.577 |
+| nbody | 8.421 | 17.145 | 8.634 | — | 14.052 | — | 45.435 | 1430.507 |
+| records | 11.391 | 21.609 | 15.920 | 12.385 | 35.495 | 15.598 | 96.877 | 488.287 |
 
 **Elapsed time in ms**
 
 | Program | Rift AOT | `rift run` | Rust | Rust tuned | Go | Go tuned | Node | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 9.304 | 15.798 | 10.022 | — | 11.619 | — | 53.633 | 213.923 |
-| loop | 3.978 | 7.449 | 302.139 | 4.217 | 304.527 | 37.376 | 364.553 | 9525.558 |
-| sieve | 14.259 | 17.618 | 17.453 | 14.327 | 18.735 | 13.823 | 119.394 | 1690.706 |
-| wordfreq | 26.260 | 48.721 | 67.877 | 27.835 | 76.988 | 34.357 | 316.702 | 457.888 |
-| sort | 13.154 | 15.908 | 22.626 | 19.253 | 116.169 | 69.863 | 548.543 | 330.828 |
-| json | 41.809 | 92.767 | 76.813 | 51.053 | 188.976 | 98.788 | 101.380 | 333.196 |
-| strings | 31.033 | 47.806 | 1136.451 | 1111.989 | 1708.305 | — | 608.535 | 691.039 |
-| trees | 19.800 | 82.517 | 94.011 | 23.692 | 117.622 | 27.066 | 121.282 | 708.181 |
-| nbody | 11.023 | 20.068 | 10.912 | — | 16.753 | — | 52.754 | 1489.583 |
-| records | 14.364 | 26.952 | 18.714 | 15.143 | 27.287 | 18.166 | 103.698 | 501.862 |
+| fib | 8.247 | 14.037 | 8.788 | — | 10.136 | — | 46.140 | 205.394 |
+| loop | 3.146 | 6.295 | 286.880 | 3.285 | 287.693 | 34.411 | 341.768 | 9309.147 |
+| sieve | 12.488 | 15.661 | 15.325 | 12.512 | 16.802 | 12.608 | 102.995 | 1457.497 |
+| wordfreq | 23.597 | 47.200 | 62.630 | 25.545 | 71.472 | 32.100 | 263.948 | 427.338 |
+| sort | 11.473 | 13.064 | 20.395 | 17.193 | 108.186 | 65.032 | 495.571 | 307.582 |
+| json | 36.974 | 84.347 | 68.466 | 45.494 | 174.049 | 90.210 | 86.886 | 246.408 |
+| strings | 26.842 | 42.689 | 1079.204 | 1059.171 | 1615.435 | — | 566.094 | 665.015 |
+| trees | 17.795 | 66.186 | 88.559 | 22.169 | 110.446 | 24.583 | 100.163 | 674.286 |
+| nbody | 9.867 | 18.497 | 10.046 | — | 15.319 | — | 46.426 | 1432.508 |
+| records | 12.979 | 23.282 | 17.625 | 13.820 | 24.125 | 16.734 | 93.623 | 490.585 |
 
 **Peak resident memory in MB**
 
 | Program | Rift AOT | `rift run` | Rust | Rust tuned | Go | Go tuned | Node | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 1.622 | 7.668 | 1.786 | — | 4.440 | — | 44.581 | 14.254 |
-| loop | 1.638 | 7.946 | 1.786 | 1.769 | 4.588 | 4.440 | 44.810 | 14.221 |
-| sieve | 6.652 | 13.206 | 9.011 | 6.816 | 22.790 | 10.306 | 160.055 | 56.541 |
-| wordfreq | 19.055 | 24.642 | 50.708 | 8.929 | 69.616 | 12.403 | 196.592 | 136.151 |
-| sort | 17.695 | 25.346 | 20.103 | 9.863 | 26.493 | 13.353 | 138.002 | 69.288 |
-| json | 96.813 | 63.848 | 98.222 | 58.999 | 107.528 | 53.740 | 135.397 | 107.774 |
-| strings | 32.588 | 34.046 | 55.542 | 13.763 | 35.848 | — | 174.064 | 100.647 |
-| trees | 7.471 | 8.159 | 3.932 | 3.916 | 18.596 | 6.586 | 82.985 | 22.675 |
-| nbody | 1.638 | 8.471 | 1.802 | — | 4.456 | — | 47.989 | 14.828 |
-| records | 22.036 | 40.911 | 34.521 | 11.796 | 48.431 | 15.172 | 114.246 | 131.039 |
+| fib | 1.638 | 7.782 | 1.786 | — | 4.440 | — | 44.237 | 14.172 |
+| loop | 1.622 | 8.045 | 1.769 | 1.786 | 4.456 | 4.440 | 44.450 | 14.156 |
+| sieve | 6.652 | 13.386 | 9.028 | 6.832 | 22.643 | 10.273 | 159.662 | 56.476 |
+| wordfreq | 19.022 | 24.838 | 50.676 | 8.929 | 71.074 | 12.419 | 165.003 | 135.971 |
+| sort | 17.678 | 25.428 | 20.103 | 9.863 | 25.362 | 13.287 | 137.609 | 68.682 |
+| json | 96.780 | 61.374 | 75.186 | 58.950 | 107.856 | 55.837 | 135.086 | 107.020 |
+| strings | 32.588 | 34.177 | 55.525 | 13.763 | 35.750 | — | 173.834 | 100.581 |
+| trees | 6.128 | 8.274 | 3.916 | 3.899 | 18.563 | 6.537 | 82.657 | 22.594 |
+| nbody | 1.638 | 8.651 | 1.819 | — | 4.456 | — | 47.677 | 14.713 |
+| records | 22.036 | 40.288 | 32.358 | 11.796 | 46.973 | 15.008 | 113.885 | 128.893 |
 
 ### Additional workloads and C comparisons
 
@@ -496,84 +502,257 @@ within one row. See the [method and implementation differences](../bench/lang/RE
 
 | Program | Rift AOT | `rift run` | Rust | Go | Node | Python | Java | C |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| stations | 7.623 | 14.783 | 10.169 | 12.365 | — | — | 269.352 | — |
-| stationsWide | 63.687 | 123.838 | 86.297 | 101.760 | — | — | 595.725 | — |
-| csv_rows | 6.077 | 13.878 | — | 8.118 | — | — | — | — |
-| events | 16.423 | 19.978 | 22.099 | 58.542 | 60.584 | 79.588 | — | — |
-| regex | 3.705 | 12.270 | — | 4.042 | — | — | — | — |
-| unicode | 9.197 | 14.752 | 9.050 | 12.861 | — | — | — | — |
-| graph | 12.103 | 18.433 | 12.489 | 15.938 | — | — | — | — |
-| lru | 7.319 | 11.714 | 7.531 | 8.598 | — | — | — | — |
-| weighted | 5.330 | 9.632 | 5.463 | 6.818 | — | — | — | — |
-| image | 3.816 | 9.546 | 4.903 | 6.861 | — | — | — | — |
-| rle | 5.103 | 16.024 | 5.090 | 8.547 | — | — | — | — |
-| matmul | 9.017 | 11.675 | — | — | — | — | — | 42.836 |
-| axpy | 26.929 | 22.862 | — | — | — | — | — | 13.343 |
-| fnv | 23.775 | 44.109 | 30.786 | 59.100 | — | — | — | — |
-| sha | 59.469 | 110.237 | 64.620 | 84.505 | — | — | — | — |
-| loop | 2.081 | 5.232 | — | — | — | — | — | 238.757 |
-| sieve | 12.268 | 15.468 | — | — | — | — | — | 13.450 |
-| nbody | 9.378 | 18.615 | — | — | — | — | — | 9.355 |
+| stations | 6.769 | 13.472 | 9.123 | 11.065 | — | — | 224.169 | — |
+| stationsWide | 58.849 | 114.636 | 79.055 | 91.548 | — | — | 501.437 | — |
+| csv_rows | 5.567 | 12.591 | — | 6.715 | — | — | — | — |
+| events | 14.697 | 18.855 | 20.589 | 52.621 | 53.441 | 72.477 | — | — |
+| regex | 2.979 | 11.099 | — | 3.252 | — | — | — | — |
+| unicode | 11.040 | 13.493 | 8.329 | 11.509 | — | — | — | — |
+| graph | 10.533 | 16.340 | 11.361 | 14.296 | — | — | — | — |
+| lru | 6.639 | 10.394 | 6.607 | 8.048 | — | — | — | — |
+| weighted | 4.592 | 8.849 | 4.754 | 5.765 | — | — | — | — |
+| image | 3.134 | 8.556 | 4.085 | 6.073 | — | — | — | — |
+| rle | 4.181 | 14.591 | 4.306 | 7.373 | — | — | — | — |
+| matmul | 7.486 | 9.829 | — | — | — | — | — | 39.569 |
+| axpy | 25.105 | 21.618 | — | — | — | — | — | 12.112 |
+| fnv | 22.004 | 53.251 | 28.647 | 53.978 | — | — | — | — |
+| sha | 56.216 | 129.041 | 59.590 | 79.294 | — | — | — | — |
+| loop | 1.710 | 4.612 | — | — | — | — | — | 233.906 |
+| sieve | 10.992 | 13.886 | — | — | — | — | — | 12.290 |
+| nbody | 8.462 | 17.139 | — | — | — | — | — | 8.444 |
 
 **Elapsed time in ms**
 
 | Program | Rift AOT | `rift run` | Rust | Go | Node | Python | Java | C |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| stations | 9.222 | 16.435 | 11.816 | 13.616 | — | — | 103.275 | — |
-| stationsWide | 65.523 | 126.378 | 88.253 | 99.630 | — | — | 294.200 | — |
-| csv_rows | 7.490 | 15.754 | — | 7.515 | — | — | — | — |
-| events | 18.195 | 21.976 | 23.931 | 57.109 | 62.681 | 81.889 | — | — |
-| regex | 4.973 | 13.893 | — | 5.297 | — | — | — | — |
-| unicode | 10.826 | 16.741 | 10.627 | 13.731 | — | — | — | — |
-| graph | 13.913 | 20.531 | 14.085 | 17.236 | — | — | — | — |
-| lru | 8.804 | 13.295 | 9.088 | 10.001 | — | — | — | — |
-| weighted | 6.806 | 11.422 | 7.013 | 8.009 | — | — | — | — |
-| image | 5.308 | 11.407 | 6.488 | 8.342 | — | — | — | — |
-| rle | 6.801 | 17.883 | 6.748 | 9.526 | — | — | — | — |
-| matmul | 10.763 | 13.547 | — | — | — | — | — | 45.052 |
-| axpy | 29.267 | 25.331 | — | — | — | — | — | 15.345 |
-| fnv | 25.719 | 46.124 | 32.765 | 39.728 | — | — | — | — |
-| sha | 61.804 | 112.579 | 66.633 | 77.066 | — | — | — | — |
-| loop | 3.643 | 6.888 | — | — | — | — | — | 240.917 |
-| sieve | 14.223 | 17.802 | — | — | — | — | — | 15.463 |
-| nbody | 10.906 | 20.402 | — | — | — | — | — | 11.078 |
+| stations | 8.074 | 14.983 | 10.426 | 12.179 | — | — | 88.879 | — |
+| stationsWide | 60.397 | 116.283 | 80.578 | 89.780 | — | — | 262.852 | — |
+| csv_rows | 6.820 | 13.953 | — | 6.355 | — | — | — | — |
+| events | 16.132 | 20.431 | 21.999 | 51.875 | 54.997 | 74.202 | — | — |
+| regex | 4.130 | 12.408 | — | 4.356 | — | — | — | — |
+| unicode | 12.417 | 15.045 | 9.688 | 12.314 | — | — | — | — |
+| graph | 11.982 | 18.096 | 12.742 | 15.313 | — | — | — | — |
+| lru | 7.868 | 11.595 | 7.892 | 9.270 | — | — | — | — |
+| weighted | 5.919 | 10.238 | 6.070 | 6.793 | — | — | — | — |
+| image | 4.359 | 9.812 | 5.272 | 7.263 | — | — | — | — |
+| rle | 5.526 | 15.984 | 5.579 | 8.074 | — | — | — | — |
+| matmul | 8.681 | 11.141 | — | — | — | — | — | 40.956 |
+| axpy | 26.596 | 23.304 | — | — | — | — | — | 13.534 |
+| fnv | 23.544 | 54.886 | 30.172 | 35.895 | — | — | — | — |
+| sha | 57.730 | 130.924 | 61.150 | 71.830 | — | — | — | — |
+| loop | 3.083 | 6.083 | — | — | — | — | — | 235.402 |
+| sieve | 12.297 | 15.326 | — | — | — | — | — | 13.617 |
+| nbody | 9.770 | 18.495 | — | — | — | — | — | 9.622 |
 
 **Peak resident memory in MB**
 
 | Program | Rift AOT | `rift run` | Rust | Go | Node | Python | Java | C |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| stations | 4.145 | 10.404 | 3.441 | 8.929 | — | — | 81.297 | — |
-| stationsWide | 8.045 | 12.993 | 6.357 | 16.368 | — | — | 180.830 | — |
-| csv_rows | 7.471 | 14.631 | — | 9.716 | — | — | — | — |
-| events | 11.354 | 12.812 | 6.210 | 15.335 | 71.533 | 39.387 | — | — |
-| regex | 2.556 | 11.944 | — | 5.079 | — | — | — | — |
-| unicode | 9.863 | 34.914 | 10.076 | 17.400 | — | — | — | — |
-| graph | 14.434 | 26.083 | 18.383 | 21.627 | — | — | — | — |
-| lru | 1.655 | 8.274 | 1.819 | 4.293 | — | — | — | — |
-| weighted | 10.060 | 16.646 | 10.224 | 13.550 | — | — | — | — |
-| image | 2.703 | 9.241 | 2.851 | 5.439 | — | — | — | — |
-| rle | 12.141 | 17.564 | 10.158 | 13.894 | — | — | — | — |
-| matmul | 2.621 | 9.306 | — | — | — | — | — | 2.621 |
-| axpy | 25.805 | 32.047 | — | — | — | — | — | 17.662 |
-| fnv | 18.432 | 27.296 | 20.824 | 59.507 | — | — | — | — |
-| sha | 18.432 | 27.296 | 20.824 | 54.428 | — | — | — | — |
-| loop | 1.638 | 7.946 | — | — | — | — | — | 1.622 |
-| sieve | 6.652 | 13.206 | — | — | — | — | — | 8.847 |
-| nbody | 1.638 | 8.487 | — | — | — | — | — | 1.606 |
+| stations | 4.162 | 10.420 | 3.441 | 8.913 | — | — | 80.790 | — |
+| stationsWide | 5.571 | 11.354 | 4.882 | 16.368 | — | — | 180.077 | — |
+| csv_rows | 7.471 | 14.811 | — | 9.601 | — | — | — | — |
+| events | 11.321 | 12.878 | 6.193 | 15.286 | 71.221 | 39.289 | — | — |
+| regex | 2.556 | 11.846 | — | 4.932 | — | — | — | — |
+| unicode | 9.863 | 35.029 | 10.076 | 17.334 | — | — | — | — |
+| graph | 14.418 | 26.280 | 18.383 | 21.627 | — | — | — | — |
+| lru | 1.638 | 8.372 | 1.802 | 4.391 | — | — | — | — |
+| weighted | 10.060 | 16.663 | 10.207 | 13.484 | — | — | — | — |
+| image | 2.703 | 9.388 | 2.867 | 5.325 | — | — | — | — |
+| rle | 12.141 | 17.662 | 10.158 | 13.795 | — | — | — | — |
+| matmul | 2.638 | 9.044 | — | — | — | — | — | 2.605 |
+| axpy | 25.772 | 32.145 | — | — | — | — | — | 17.678 |
+| fnv | 18.432 | 27.427 | 20.824 | 58.245 | — | — | — | — |
+| sha | 18.432 | 27.476 | 20.824 | 59.408 | — | — | — | — |
+| loop | 1.622 | 8.061 | — | — | — | — | — | 1.622 |
+| sieve | 6.652 | 13.386 | — | — | — | — | — | 8.847 |
+| nbody | 1.638 | 8.667 | — | — | — | — | — | 1.606 |
+
+### Application benchmarks
+
+The CLI reads 100,000 temperatures and prints statistics for 250 stations.
+The search tool indexes the Rift guide and answers 48 BM25 queries.
+BM25 ranks documents by word frequency and document length. The runner checks
+the line numbers, order, text and scores against a separate Python implementation.
+Rust and Go use one thread for indexing. Rift can use up to eight.
+
+Each row shows medians for 9 fresh launches after one warmup. Time includes
+startup, input, computation, output and exit. Rates include index construction.
+The greeting measures startup with one argument and one line of output.
+The packaged build removes symbols. The other Rift launches use a local release build.
+
+| Program | Build | Elapsed ms | CPU ms | Rows/s or queries/s | Peak MB | Executable MB | Extra cache MB |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Greeting | `rift run` | 3.68 | 2.48 | — | 6.73 | 12.838 | 0.000 |
+| Greeting | Packaged `rift run` | 3.78 | 2.54 | — | 6.70 | 11.120 | 0.000 |
+| Greeting | `--cached-aot` hit | 4.75 | 3.25 | — | 1.64 | 12.838 | 0.034 |
+| Station CLI | `rift run` | 12.45 | 11.17 | 8,033,500 | 9.73 | 12.838 | 0.000 |
+| Station CLI | `--cached-aot` hit | 9.37 | 7.63 | 10,666,809 | 4.44 | 12.838 | 0.054 |
+| Station CLI | Rift AOT | 7.01 | 5.82 | 14,268,643 | 4.47 | 0.054 | 0.000 |
+| Station CLI | Rust | 8.78 | 7.51 | 11,393,524 | 3.72 | 0.513 | 0.000 |
+| Station CLI | Go | 10.97 | 10.21 | 9,115,701 | 8.93 | 2.475 | 0.000 |
+| Guide search | `rift run` | 12.95 | 38.97 | 3,708 | 14.88 | 12.838 | 0.000 |
+| Guide search | `--cached-aot` hit | 11.61 | 27.02 | 4,136 | 6.96 | 12.838 | 0.092 |
+| Guide search | Rift AOT | 9.41 | 27.81 | 5,099 | 7.16 | 0.093 | 0.000 |
+| Guide search | Rust | 6.35 | 5.07 | 7,561 | 4.37 | 0.537 | 0.000 |
+| Guide search | Go | 8.12 | 7.18 | 5,914 | 10.06 | 2.832 | 0.000 |
+
+For `rift run`, executable size means the shared CLI. The cache adds one native
+program per build. AOT, Rust and Go sizes refer to each standalone executable.
+Sizes exclude source files and shared libraries. Peak memory for cached runs
+can reflect only the final process image. It excludes the compiler on a miss.
+
+**First launch with an empty cache**
+
+Each first launch below is a single observation. It includes C compilation.
+The next launches verify the executable and run it with fresh input.
+
+| Program | First ms | Cache hit ms | Default ms |
+|---|---:|---:|---:|
+| Greeting | 357.46 | 4.75 | 3.68 |
+| Station CLI | 542.46 | 9.37 | 12.45 |
+| Guide search | 749.82 | 11.61 | 12.95 |
+
+See the [method](../bench/lang/README.md#application-benchmarks), [runner](../bench/lang/applications.py) and [samples](../bench/lang/applications.csv).
 
 ### HTTP JSON responses
 
-Two loopback servers generated an ID and a Boolean on each request. The client
-checked each response. Rift used eight workers. Go used `GOMAXPROCS=8`. The client
+Three loopback servers generated an ID and a Boolean on each request. The client
+checked each response. Rift used eight workers. Go used `GOMAXPROCS=8`.
+Rust used one OS thread per connection. The client
 kept 64 connections open. Each of 5 rounds had one second of warmup and 5 measured seconds.
 The table gives the median of each per-round measurement. A separate server held
 256 connections open after one request on each. Memory includes the whole server.
+Listen time ends when the server prints its address. Rift size includes the shared CLI.
+Rust formats the two JSON fields directly. Go and Rift use their JSON encoders.
 See the [method](../bench/net/README.md) and [samples](../bench/net/results.csv).
 
-| Server | Requests/s | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle MB |
-|---|---:|---:|---:|---:|---:|---:|
-| `rift run` | 97,048 | 621.9 | 1,057.5 | 1,423.7 | 2,163.8 | 14.70 |
-| Go | 96,417 | 621.1 | 1,109.6 | 1,500.0 | 2,215.7 | 7.65 |
+| Server | Requests/s | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle MB | Listen ms | Executable MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `rift run` | 102,570 | 574.5 | 982.8 | 1,354.2 | 2,527.5 | 13.99 | 12.45 | 12.838 |
+| Rust | 101,377 | 595.9 | 787.4 | 1,077.1 | 2,094.4 | 6.88 | 9.96 | 0.547 |
+| Go | 100,552 | 586.9 | 1,020.2 | 1,376.9 | 2,548.1 | 7.54 | 10.98 | 3.588 |
+
+### Worker scaling
+
+The tables show median elapsed milliseconds over 9 runs per configuration.
+Lower values are better. Each process starts fresh. `rift run --native typed` includes
+compilation. Go and Rust run compiled binaries. The runner warms up each case once,
+randomizes the order in each round and checks every answer. The change column
+compares the two Rift builds. It marks a result as close when the middle 50%
+of elapsed times overlap.
+
+The first test splits 28 million arithmetic steps across the workers. The four
+channel tests use four senders and four receivers. Independent pairs each have a
+channel. Shared pairs use one channel. Each unbuffered test sends 40,000 integers.
+Each buffered test sends 400,000 integers through channels with 64 slots.
+
+Rift sets `--tasks`. Go sets `GOMAXPROCS`. Rust uses the specified number of
+native threads for calculations. Its channel tests always use eight native
+threads. A dash marks a configuration we did not measure. No test pins threads
+to cores. The Rust comparison uses the nightly standard library's multi-consumer
+channel. These results describe these implementations on one Apple M3 Ultra.
+
+Both builds let idle workers scan the queues up to 64 times.
+The new scheduler uses the channel handle that the waiting task already
+holds. It no longer copies that handle for cancellation.
+See [101 pairs of runs on independent channels](#independent-channels-over-101-runs)
+and [longer transfers](#longer-channel-transfers) for more samples.
+
+**Independent calculations**
+
+| Workers | Rift before | Rift now | Change | Go | Rust |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 92.00 | 92.66 | +0.7% (close) | 97.62 | 97.41 |
+| 2 | 51.52 | 51.57 | +0.1% (close) | 53.82 | 53.39 |
+| 4 | 28.46 | 28.52 | +0.2% (close) | 28.97 | 28.49 |
+| 8 | 16.77 | 16.88 | +0.7% (close) | 16.25 | 15.77 |
+| 16 | 11.37 | 11.46 | +0.8% (close) | 10.26 | 9.33 |
+| 28 | 12.16 | 12.44 | +2.3% (close) | 10.79 | 10.11 |
+
+**Independent, unbuffered**
+
+| Workers | Rift before | Rift now | Change | Go | Rust |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 18.37 | 18.43 | +0.3% (close) | 7.29 | — |
+| 2 | 8.56 | 8.77 | +2.4% (close) | 6.78 | — |
+| 4 | 7.98 | 7.36 | -7.8% (close) | 5.73 | — |
+| 8 | 10.73 | 10.16 | -5.3% (close) | 5.75 | 92.88 |
+| 16 | 10.41 | 9.76 | -6.3% (close) | 5.65 | — |
+| 28 | 11.34 | 9.73 | -14.2% | 5.40 | — |
+
+**Shared, unbuffered**
+
+| Workers | Rift before | Rift now | Change | Go | Rust |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 18.22 | 18.25 | +0.1% (close) | 7.16 | — |
+| 2 | 12.16 | 12.00 | -1.3% (close) | 8.32 | — |
+| 4 | 13.14 | 13.34 | +1.5% (close) | 8.93 | — |
+| 8 | 17.93 | 17.50 | -2.4% (close) | 11.44 | 209.45 |
+| 16 | 20.23 | 19.75 | -2.4% (close) | 12.02 | — |
+| 28 | 20.32 | 19.86 | -2.3% (close) | 11.91 | — |
+
+**Independent, buffered**
+
+| Workers | Rift before | Rift now | Change | Go | Rust |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 13.52 | 13.58 | +0.4% (close) | 12.10 | — |
+| 2 | 9.72 | 9.42 | -3.1% (close) | 8.06 | — |
+| 4 | 7.64 | 7.45 | -2.5% | 5.90 | — |
+| 8 | 9.55 | 13.73 | +43.9% (close) | 6.59 | 26.08 |
+| 16 | 8.89 | 9.93 | +11.7% (close) | 6.56 | — |
+| 28 | 10.55 | 8.71 | -17.4% | 6.55 | — |
+
+**Shared, buffered**
+
+| Workers | Rift before | Rift now | Change | Go | Rust |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 13.76 | 13.62 | -1.0% (close) | 12.02 | — |
+| 2 | 18.45 | 18.01 | -2.4% (close) | 15.43 | — |
+| 4 | 17.91 | 17.98 | +0.4% (close) | 17.50 | — |
+| 8 | 21.13 | 20.99 | -0.7% (close) | 23.51 | 79.80 |
+| 16 | 21.70 | 21.72 | +0.1% (close) | 23.79 | — |
+| 28 | 21.81 | 21.27 | -2.5% (close) | 23.52 | — |
+
+See [builds and commands](../bench/lang/README.md#worker-scaling),
+[runner](../bench/lang/worker_scaling.py) and [samples with CPU time and peak memory](../bench/lang/scaling/results.csv).
+
+### Message latency
+
+Four senders and four receivers used one shared channel on eight workers.
+Each round sent 40,000 integers. Each cell shows the median of nine round
+percentiles after one warmup. The timer starts before the send and stops
+after the receive. It includes queue time, scheduling and two calls to a
+shared host clock. A full buffer can hold 64 messages. A zero-slot channel
+requires the sender and receiver to meet. These timings describe this load
+on one machine. See the [measurement code](../tests/channel_latency.rs)
+and [samples](../bench/lang/controls/latency.csv).
+
+| Slots | p50 µs | p95 µs | p99 µs | p99.9 µs |
+|---:|---:|---:|---:|---:|
+| 0 | 0.583 | 20.875 | 107.584 | 141.958 |
+| 64 | 11.000 | 107.291 | 149.625 | 213.042 |
+
+### Counting errors in 1 GiB of logs
+
+We filtered 2,097,152 JSON Lines records by level and counted errors by HTTP status.
+Each tool read the same file from standard input and wrote the same three counts in order.
+The test checks the output of every process. The table shows medians from five rounds
+after one warmup. Elapsed time includes process startup. Throughput uses elapsed time.
+
+| Tool | CPU s | Elapsed s | MiB/s | Peak MB |
+|---|---:|---:|---:|---:|
+| Rift AOT | 3.266 | 3.268 | 313.4 | 2.05 |
+| `rift run` | 3.671 | 3.673 | 278.8 | 9.63 |
+| jq | 9.215 | 9.217 | 111.1 | 2.79 |
+| Python | 4.355 | 4.357 | 235.0 | 15.53 |
+
+We used an Apple M3 Ultra with macOS, jq 1.7.1 (Apple) and Python 3.13.7.
+Rift AOT uses the C backend. `rift run` includes compilation.
+The input repeats a synthetic block of 2,048 records. Each record has 512 bytes.
+This measures one filter and aggregation with three groups. Different queries, data
+and storage can change the result. This test does not affect the language rankings.
+See the [commands](../tools/rift-log/README.md#benchmark), [runner](../bench/lang/logs.py)
+and [samples](../bench/lang/controls/logs.csv).
 
 ### Compiler and static analysis
 
@@ -584,16 +763,16 @@ checker ruled out. An open site needs further analysis. See the [raw measurement
 
 | Program | Check ms | Build ms | Peak build MB | Binary bytes | Proved | Open |
 |---|---:|---:|---:|---:|---:|---:|
-| fib | 5.332 | 154.477 | 75.02 | 34,304 | 2 | 1 |
-| loop | 5.451 | 157.547 | 74.32 | 33,896 | 4 | 1 |
-| sieve | 5.334 | 161.913 | 76.23 | 34,424 | 7 | 0 |
-| wordfreq | 5.561 | 260.291 | 84.74 | 35,976 | 17 | 2 |
-| sort | 5.438 | 193.172 | 79.92 | 34,904 | 12 | 2 |
-| json | 5.373 | 393.038 | 91.26 | 54,120 | 5 | 2 |
-| strings | 5.437 | 230.288 | 82.82 | 35,368 | 4 | 2 |
-| trees | 5.312 | 171.976 | 77.77 | 35,144 | 2 | 5 |
-| nbody | 6.156 | 176.751 | 78.43 | 34,424 | 16 | 0 |
-| records | 5.822 | 237.336 | 84.33 | 36,120 | 26 | 13 |
+| fib | 4.519 | 135.700 | 74.94 | 34,304 | 2 | 1 |
+| loop | 4.530 | 135.556 | 74.15 | 33,896 | 4 | 1 |
+| sieve | 4.537 | 144.912 | 75.91 | 34,424 | 7 | 0 |
+| wordfreq | 4.647 | 231.696 | 84.31 | 35,976 | 17 | 2 |
+| sort | 4.631 | 170.845 | 79.72 | 34,904 | 12 | 2 |
+| json | 4.844 | 351.378 | 90.59 | 54,120 | 5 | 2 |
+| strings | 4.943 | 215.862 | 82.94 | 35,480 | 4 | 2 |
+| trees | 4.515 | 153.619 | 77.56 | 35,144 | 2 | 5 |
+| nbody | 5.041 | 155.332 | 78.04 | 34,424 | 16 | 0 |
+| records | 4.707 | 214.577 | 83.84 | 36,120 | 26 | 13 |
 
 ### Settlement replay
 
@@ -601,15 +780,15 @@ The [settlement task](../bench/tasks/trace-channel-race/task.md) includes a trac
 of an overdraft. Every replay of that trace reproduced the same incorrect balance.
 The corrected program processed the hidden test input on four threads. Its output
 matched the expected balances during live execution, recording, and replay.
-Each replay received no input. Median elapsed time was 64.45 ms live and
-65.57 ms with recording. The median trace size was
+Each replay received no input. Median elapsed time was 65.29 ms live and
+65.25 ms with recording. The median trace size was
 22,743 bytes.
 
 | Threads | Original fault reproduced | Fixed output matched | Median fixed replay ms |
 |---|---:|---:|---:|
-| 1 | 5/5 | 5/5 | 8.17 |
-| 4 | 5/5 | 5/5 | 8.05 |
-| 8 | 5/5 | 5/5 | 8.79 |
+| 1 | 5/5 | 5/5 | 6.66 |
+| 4 | 5/5 | 5/5 | 6.92 |
+| 8 | 5/5 | 5/5 | 7.48 |
 
 ### Script startup
 
@@ -621,14 +800,15 @@ The runner changed the order each round and checked every reply.
 
 | Command | Median elapsed ms | Middle 50% ms | Median CPU ms | Median peak MB |
 |---|---:|---:|---:|---:|
-| `rift run -e` | 5.691 | 5.471–5.963 | 4.074 | 7.77 |
-| `rift run examples/greet` | 5.738 | 5.611–5.986 | 4.108 | 7.82 |
-| `rift run -` with file input | 5.611 | 5.431–5.877 | 4.005 | 7.83 |
-| `rift run` with a module | 5.747 | 5.538–6.058 | 4.112 | 7.75 |
-| `node -e` | 38.495 | 37.403–39.725 | 34.710 | 40.58 |
-| `python3 -c` | 14.391 | 13.937–14.813 | 12.499 | 14.24 |
+| `rift run -e` | 5.048 | 4.788–5.264 | 3.393 | 6.62 |
+| `rift run examples/greet` | 5.053 | 4.916–5.356 | 3.387 | 6.68 |
+| `rift run -` with file input | 4.958 | 4.718–5.165 | 3.209 | 6.67 |
+| `rift run` with a module | 5.069 | 4.908–5.278 | 3.477 | 6.67 |
+| `node -e` | 36.636 | 36.267–37.575 | 33.054 | 40.52 |
+| `python3 -c` | 13.957 | 13.707–14.435 | 11.992 | 14.22 |
 
-The startup test measures a single short command. See the
+The startup test measures a single short command. The [paired Rift runs](#loading-built-in-functions-at-startup)
+compare two versions of the compiler in a separate session. See the
 [method](../bench/lang/README.md#script-startup),
 [runner](../bench/lang/startup.py) and [samples](../bench/lang/controls/startup.csv).
 
@@ -639,8 +819,8 @@ it sent the next request. Each cell shows a median over 31 rounds.
 
 | Source | 20 launches, ms | One batch of 20, ms | Less elapsed time |
 |---|---:|---:|---:|
-| Inline code | 109.355 | 6.977 | 93.6% |
-| Script file | 110.641 | 7.182 | 93.5% |
+| Inline code | 95.722 | 6.157 | 93.6% |
+| Script file | 95.860 | 6.746 | 93.0% |
 
 The timer includes Python client work, process startup, compilation,
 communication, output checks and shutdown. Each batch started a new
@@ -650,6 +830,146 @@ functions. Rift read the file again for each request in the file test.
 Neither script test affects the language rankings. See the
 [method](../bench/lang/README.md#repeated-script-calls),
 [runner](../bench/lang/batch.py) and [samples](../bench/lang/controls/batch.csv).
+
+### Rift AOT and Metal on ARM64
+
+Each command parses one iteration count and prints one integer.
+The table gives median elapsed milliseconds for 32 pairs per row.
+Each pair runs both programs. The timer includes launch and exit.
+A ratio above 1 means Metal took longer. A win means Rift finished first in a pair.
+
+Both programs ran on one virtual CPU in the same ARM64 Linux VM on an Apple M3 Ultra.
+Rift emitted C99 for GCC 12.2 with `-O3`. Metal generated a static ARM64 executable.
+Compilation ran before timing. These integer loops do not measure `rift run`,
+server workloads or the programs in Metal's Language Index.
+
+| Program | Iterations | Rift ms | Metal ms | Metal / Rift | Rift wins |
+|---|---:|---:|---:|---:|---:|
+| modulo | 0 | 0.2538 | 0.1700 | 0.67 | 1/32 |
+| modulo | 160 | 0.2464 | 0.1619 | 0.66 | 1/32 |
+| modulo | 1,280 | 0.2746 | 0.1735 | 0.63 | 0/32 |
+| modulo | 25,000 | 0.3203 | 0.2885 | 0.90 | 8/32 |
+| modulo | 100,000 | 0.4718 | 0.7158 | 1.52 | 31/32 |
+| modulo | 1,000,000 | 2.6731 | 5.4813 | 2.05 | 32/32 |
+| modulo | 10,000,000 | 22.7460 | 52.0535 | 2.29 | 32/32 |
+| random | 0 | 0.2752 | 0.1627 | 0.59 | 0/32 |
+| random | 160 | 0.2708 | 0.1772 | 0.65 | 2/32 |
+| random | 1,280 | 0.2577 | 0.1914 | 0.74 | 2/32 |
+| random | 25,000 | 0.3652 | 0.3944 | 1.08 | 27/32 |
+| random | 100,000 | 0.6944 | 1.0833 | 1.56 | 32/32 |
+| random | 1,000,000 | 4.0476 | 8.7820 | 2.17 | 32/32 |
+| random | 10,000,000 | 36.6717 | 84.7555 | 2.31 | 32/32 |
+| threshold | 0 | 0.2612 | 0.1566 | 0.60 | 0/32 |
+| threshold | 160 | 0.2297 | 0.1497 | 0.65 | 1/32 |
+| threshold | 1,280 | 0.2528 | 0.1477 | 0.58 | 1/32 |
+| threshold | 25,000 | 0.2554 | 0.2260 | 0.88 | 5/32 |
+| threshold | 100,000 | 0.3654 | 0.4474 | 1.22 | 28/32 |
+| threshold | 1,000,000 | 0.8440 | 2.8254 | 3.35 | 32/32 |
+| threshold | 10,000,000 | 5.5094 | 25.5712 | 4.64 | 32/32 |
+| bitmix | 0 | 0.2360 | 0.1476 | 0.63 | 0/32 |
+| bitmix | 160 | 0.2750 | 0.1911 | 0.69 | 2/32 |
+| bitmix | 1,280 | 0.2532 | 0.1658 | 0.65 | 1/32 |
+| bitmix | 25,000 | 0.2740 | 0.2434 | 0.89 | 8/32 |
+| bitmix | 100,000 | 0.2859 | 0.3937 | 1.38 | 29/32 |
+| bitmix | 1,000,000 | 0.5966 | 2.5567 | 4.29 | 32/32 |
+| bitmix | 10,000,000 | 3.2904 | 23.1957 | 7.05 | 32/32 |
+| branch | 0 | 0.2670 | 0.1843 | 0.69 | 1/32 |
+| branch | 160 | 0.2480 | 0.1566 | 0.63 | 2/32 |
+| branch | 1,280 | 0.2716 | 0.1865 | 0.69 | 1/32 |
+| branch | 25,000 | 0.3089 | 0.2511 | 0.81 | 4/32 |
+| branch | 100,000 | 0.3462 | 0.4721 | 1.36 | 29/32 |
+| branch | 1,000,000 | 0.9536 | 3.1758 | 3.33 | 32/32 |
+| branch | 10,000,000 | 6.1438 | 29.6850 | 4.83 | 32/32 |
+| lookup | 0 | 0.2853 | 0.1507 | 0.53 | 0/32 |
+| lookup | 160 | 0.2558 | 0.1844 | 0.72 | 0/32 |
+| lookup | 1,280 | 0.2508 | 0.1759 | 0.70 | 0/32 |
+| lookup | 25,000 | 0.2992 | 0.5541 | 1.85 | 31/32 |
+| lookup | 100,000 | 0.5053 | 1.7440 | 3.45 | 32/32 |
+| lookup | 1,000,000 | 2.1673 | 15.6174 | 7.21 | 32/32 |
+| lookup | 10,000,000 | 17.7801 | 152.9719 | 8.60 | 32/32 |
+
+#### Static linking control
+
+We repeated the test with static linking for Rift. Metal used the same executables.
+The two sessions ran separately. Compare programs within each session.
+
+| Program | Iterations | Rift ms | Metal ms | Metal / Rift | Rift wins |
+|---|---:|---:|---:|---:|---:|
+| modulo | 0 | 0.2122 | 0.1457 | 0.69 | 3/32 |
+| modulo | 160 | 0.1898 | 0.1436 | 0.76 | 3/32 |
+| modulo | 1,280 | 0.2341 | 0.1724 | 0.74 | 5/32 |
+| modulo | 25,000 | 0.2687 | 0.3075 | 1.14 | 24/32 |
+| modulo | 100,000 | 0.4675 | 0.7451 | 1.59 | 31/32 |
+| modulo | 1,000,000 | 2.6159 | 5.4415 | 2.08 | 32/32 |
+| modulo | 10,000,000 | 22.6646 | 52.4132 | 2.31 | 32/32 |
+| random | 0 | 0.1907 | 0.1699 | 0.89 | 8/32 |
+| random | 160 | 0.1948 | 0.1633 | 0.84 | 8/32 |
+| random | 1,280 | 0.1902 | 0.1559 | 0.82 | 4/32 |
+| random | 25,000 | 0.2970 | 0.3654 | 1.23 | 30/32 |
+| random | 100,000 | 0.6290 | 1.0733 | 1.71 | 32/32 |
+| random | 1,000,000 | 4.0178 | 8.7833 | 2.19 | 32/32 |
+| random | 10,000,000 | 36.6838 | 84.4727 | 2.30 | 32/32 |
+| threshold | 0 | 0.2181 | 0.1782 | 0.82 | 3/32 |
+| threshold | 160 | 0.1770 | 0.1634 | 0.92 | 6/32 |
+| threshold | 1,280 | 0.1884 | 0.1538 | 0.82 | 8/32 |
+| threshold | 25,000 | 0.2099 | 0.2169 | 1.03 | 19/32 |
+| threshold | 100,000 | 0.2786 | 0.4668 | 1.68 | 31/32 |
+| threshold | 1,000,000 | 0.7777 | 2.7624 | 3.55 | 32/32 |
+| threshold | 10,000,000 | 5.3843 | 25.6137 | 4.76 | 32/32 |
+| bitmix | 0 | 0.1855 | 0.1651 | 0.89 | 7/32 |
+| bitmix | 160 | 0.1960 | 0.1617 | 0.83 | 7/32 |
+| bitmix | 1,280 | 0.1952 | 0.1765 | 0.90 | 7/32 |
+| bitmix | 25,000 | 0.2135 | 0.2154 | 1.01 | 18/32 |
+| bitmix | 100,000 | 0.2221 | 0.3806 | 1.71 | 29/32 |
+| bitmix | 1,000,000 | 0.5337 | 2.5032 | 4.69 | 32/32 |
+| bitmix | 10,000,000 | 3.1939 | 23.0858 | 7.23 | 32/32 |
+| branch | 0 | 0.1996 | 0.1683 | 0.84 | 4/32 |
+| branch | 160 | 0.1870 | 0.1578 | 0.84 | 7/32 |
+| branch | 1,280 | 0.2021 | 0.1548 | 0.77 | 5/32 |
+| branch | 25,000 | 0.2360 | 0.2501 | 1.06 | 18/32 |
+| branch | 100,000 | 0.2766 | 0.4659 | 1.68 | 31/32 |
+| branch | 1,000,000 | 0.8552 | 3.1267 | 3.66 | 32/32 |
+| branch | 10,000,000 | 6.0731 | 29.3756 | 4.84 | 32/32 |
+| lookup | 0 | 0.2003 | 0.1563 | 0.78 | 6/32 |
+| lookup | 160 | 0.1941 | 0.1838 | 0.95 | 8/32 |
+| lookup | 1,280 | 0.2085 | 0.1812 | 0.87 | 11/32 |
+| lookup | 25,000 | 0.2511 | 0.5606 | 2.23 | 32/32 |
+| lookup | 100,000 | 0.4432 | 1.7421 | 3.93 | 32/32 |
+| lookup | 1,000,000 | 2.1556 | 15.6893 | 7.28 | 32/32 |
+| lookup | 10,000,000 | 17.6136 | 151.0719 | 8.58 | 32/32 |
+
+#### Rift startup with static linking
+
+This separate run paired two builds of each Rift program on ARM64 Linux.
+The default build used dynamic linking. The other used `rift build --aot-c --static`.
+Each row includes 32 pairs. Each build ran first in 16 pairs.
+The zero-iteration rows measure launch, input parsing, output and exit.
+Time saved is the reduction in median elapsed time relative to dynamic linking.
+The modulo executable grew from 71,424 bytes to 703,880 bytes.
+Compare times within this table. The Metal sessions ran separately.
+
+| Program | Iterations | Dynamic ms | Static ms | Time saved |
+|---|---:|---:|---:|---:|
+| modulo | 0 | 0.1657 | 0.1144 | 31.0% |
+| modulo | 1,280 | 0.1709 | 0.1167 | 31.7% |
+| random | 0 | 0.1671 | 0.1168 | 30.1% |
+| random | 1,280 | 0.1703 | 0.1304 | 23.4% |
+| threshold | 0 | 0.1605 | 0.1128 | 29.7% |
+| threshold | 1,280 | 0.1672 | 0.1170 | 30.0% |
+| bitmix | 0 | 0.1576 | 0.1136 | 27.9% |
+| bitmix | 1,280 | 0.1634 | 0.1186 | 27.4% |
+| branch | 0 | 0.1635 | 0.1175 | 28.1% |
+| branch | 1,280 | 0.1639 | 0.1205 | 26.5% |
+| lookup | 0 | 0.1665 | 0.1194 | 28.3% |
+| lookup | 1,280 | 0.1659 | 0.1174 | 29.2% |
+
+See the [paired startup samples](../bench/lang/metal/linking.csv).
+Static linking needs a compatible C compiler and static libraries.
+
+See the [programs and method](../bench/lang/metal/README.md),
+[default samples](../bench/lang/metal/default.csv) and
+[static samples](../bench/lang/metal/static.csv).
+These results are separate from the main language rankings.
 <!-- end bench/lang/scorecard.py -->
 
 ### Native runner comparisons
@@ -657,6 +977,18 @@ Neither script test affects the language rankings. See the
 The tests below measure startup, script calls and changes to the
 compiler and runtime. Each section gives the revisions and test method.
 
+- [Native core workloads](#native-core-workloads)
+- [Channel scheduling](#channel-scheduling)
+- [Independent channels over 101 runs](#independent-channels-over-101-runs)
+- [Longer channel transfers](#longer-channel-transfers)
+- [Channel storage and transfers](#channel-storage-and-transfers)
+- [Worker scans](#worker-scans)
+- [Shared channel backoff](#shared-channel-backoff)
+- [Channel rechecks](#channel-rechecks)
+- [Buffered channels and step counting](#buffered-channels-and-step-counting)
+- [Channel contention](#channel-contention)
+- [Channel transfers and record updates](#channel-transfers-and-record-updates)
+- [Temporary values and channels](#temporary-values-and-channels)
 - [JSON containers](#json-containers-in-the-native-runner)
 - [TOML scans](#toml-scans-in-the-native-runner)
 - [Decimal output](#decimal-output-in-the-native-runner)
@@ -678,6 +1010,554 @@ compiler and runtime. Each section gives the revisions and test method.
 - [Script startup](#script-startup) and [repeated calls](#repeated-script-calls)
 - [Numbered text joins](#numbered-text-joins) and [repeated joins](#repeated-text-joins)
 - [Fixed sums](#fixed-sums-in-the-native-runner) and [modular sums](#modular-sums)
+
+### Native core workloads
+
+We ran the same ten programs with two builds of `rift run --native typed`.
+Each row reports medians from 21 pairs of fresh processes after one warmup.
+The runner randomized build order and checked the output of each process.
+See the [builds and commands](../bench/lang/README.md#native-core-workloads)
+and [core samples](../bench/lang/controls/worker_core.csv).
+
+<!-- controls/worker_core.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| fib | 12.092 | 12.152 | +0.5% | 13.391 | 13.552 | 7.82 | 7.80 |
+| loop | 4.239 | 4.225 | −0.3% | 5.567 | 5.530 | 8.11 | 8.06 |
+| sieve | 14.080 | 14.068 | −0.1% | 15.502 | 15.430 | 13.43 | 13.43 |
+| wordfreq | 44.869 | 45.601 | +1.6% | 46.409 | 47.233 | 24.71 | 24.84 |
+| sort | 10.944 | 10.933 | −0.1% | 12.430 | 12.478 | 25.43 | 25.44 |
+| json | 83.616 | 83.289 | −0.4% | 85.473 | 85.106 | 61.34 | 61.36 |
+| strings | 41.801 | 41.780 | −0.1% | 43.475 | 43.504 | 34.19 | 34.14 |
+| trees | 64.982 | 64.487 | −0.8% | 66.396 | 65.962 | 8.29 | 8.31 |
+| nbody | 17.056 | 17.070 | +0.1% | 18.490 | 18.406 | 8.75 | 8.67 |
+| records | 22.797 | 21.296 | −6.6% | 24.405 | 22.964 | 40.14 | 40.29 |
+<!-- end controls/worker_core.csv -->
+
+### Channel scheduling
+
+The scheduler now reuses the channel handle that the waiting task holds.
+The tests below use the builds from [Native core workloads](#native-core-workloads).
+The [runtime tests](../bench/lang/controls/worker_controls.csv) use 21 pairs.
+They repeat the [storage and transfer tests](#channel-storage-and-transfers)
+to check the cost of the changes on small queues and single workers.
+
+<!-- controls/worker_controls.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| signed_division | 31.545 | 31.508 | −0.1% | 34.592 | 34.709 | 168.05 | 168.08 |
+| idle_channels | 5.056 | 5.026 | −0.6% | 6.396 | 6.354 | 17.17 | 17.12 |
+| mailboxes | 5.939 | 5.960 | +0.4% | 7.269 | 7.384 | 17.30 | 17.27 |
+| queued | 20.903 | 20.956 | +0.3% | 22.298 | 22.390 | 18.94 | 18.92 |
+| float_queue | 21.341 | 21.473 | +0.6% | 22.741 | 22.933 | 18.94 | 18.89 |
+| flags_queue | 20.794 | 20.871 | +0.4% | 22.153 | 22.243 | 9.40 | 9.45 |
+| handoff | 4.890 | 4.705 | −3.8% | 6.145 | 6.007 | 8.04 | 8.08 |
+| rendezvous1 | 9.666 | 9.585 | −0.8% | 10.984 | 10.890 | 8.39 | 8.39 |
+| rendezvous2 | 6.335 | 6.290 | −0.7% | 7.605 | 7.550 | 8.40 | 8.40 |
+| single1 | 19.052 | 19.104 | +0.3% | 20.348 | 20.466 | 8.40 | 8.39 |
+| single2 | 8.959 | 8.913 | −0.5% | 10.225 | 10.256 | 8.40 | 8.42 |
+| buffered1 | 14.262 | 14.190 | −0.5% | 15.642 | 15.531 | 8.40 | 8.39 |
+| buffered2 | 13.828 | 13.813 | −0.1% | 15.122 | 15.123 | 8.40 | 8.39 |
+<!-- end controls/worker_controls.csv -->
+
+The [contention tests](../bench/lang/controls/worker_contention.csv) use 41 pairs.
+Four senders and four receivers share one channel or use four independent
+channels. The last number in each name gives the worker limit. Each row
+shows medians. “Close” means the middle halves of the two sets of elapsed
+times overlap. All channel tables with an elapsed change use this rule.
+
+<!-- controls/worker_contention.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Elapsed change | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-2 | 12.181 | 11.247 | −7.7% | 9.271 | 8.705 | -6.1% (close) | 8.86 | 8.83 |
+| independent-unbuffered-8 | 19.585 | 17.157 | −12.4% | 10.630 | 9.399 | -11.6% (close) | 9.13 | 9.08 |
+| independent-buffered-2 | 13.277 | 13.006 | −2.0% | 9.801 | 9.687 | -1.2% (close) | 8.85 | 8.85 |
+| independent-buffered-8 | 18.265 | 15.358 | −15.9% | 9.800 | 8.468 | -13.6% (close) | 9.11 | 9.11 |
+| shared-unbuffered-2 | 11.183 | 10.948 | −2.1% | 12.097 | 12.029 | -0.6% (close) | 8.86 | 8.78 |
+| shared-unbuffered-8 | 22.768 | 20.558 | −9.7% | 17.886 | 17.472 | -2.3% (close) | 9.13 | 9.04 |
+| shared-buffered-2 | 21.297 | 19.086 | −10.4% | 18.128 | 16.980 | -6.3% (close) | 8.85 | 8.85 |
+| shared-buffered-8 | 24.876 | 25.855 | +3.9% | 20.438 | 20.887 | +2.2% (close) | 9.11 | 9.13 |
+| handoff | 4.894 | 4.662 | −4.7% | 6.272 | 6.000 | -4.3% | 8.06 | 8.08 |
+| rendezvous1 | 9.541 | 9.481 | −0.6% | 10.894 | 10.840 | -0.5% (close) | 8.37 | 8.37 |
+| rendezvous2 | 6.389 | 6.325 | −1.0% | 7.697 | 7.679 | -0.2% (close) | 8.40 | 8.40 |
+| single2 | 8.665 | 8.643 | −0.3% | 9.991 | 9.969 | -0.2% (close) | 8.40 | 8.40 |
+| buffered2 | 13.634 | 13.683 | +0.4% | 14.945 | 14.984 | +0.3% (close) | 8.42 | 8.40 |
+<!-- end controls/worker_contention.csv -->
+
+### Independent channels over 101 runs
+
+The [independent tests](../bench/lang/controls/worker_rechecks.csv) use
+101 pairs per worker limit. Each unbuffered test sends 40,000 messages.
+Each buffered test sends 400,000 messages with 64 slots per channel.
+These tests include startup and compilation.
+
+<!-- controls/worker_rechecks.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Elapsed change | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-1 | 16.578 | 16.552 | −0.2% | 17.931 | 17.923 | 0.0% (close) | 8.78 | 8.80 |
+| independent-unbuffered-2 | 12.229 | 10.352 | −15.3% | 9.238 | 8.476 | -8.2% (close) | 8.86 | 8.81 |
+| independent-unbuffered-4 | 12.820 | 11.776 | −8.1% | 7.926 | 7.368 | -7.0% | 8.96 | 8.95 |
+| independent-unbuffered-8 | 19.706 | 18.802 | −4.6% | 10.649 | 10.360 | -2.7% (close) | 9.13 | 9.09 |
+| independent-unbuffered-16 | 23.731 | 19.692 | −17.0% | 11.333 | 10.270 | -9.4% (close) | 9.36 | 9.31 |
+| independent-unbuffered-28 | 25.600 | 24.129 | −5.7% | 10.732 | 9.949 | -7.3% (close) | 9.72 | 9.67 |
+| independent-buffered-1 | 12.373 | 12.290 | −0.7% | 13.699 | 13.657 | -0.3% (close) | 8.78 | 8.78 |
+| independent-buffered-2 | 13.209 | 12.937 | −2.1% | 9.858 | 9.596 | -2.7% (close) | 8.85 | 8.85 |
+| independent-buffered-4 | 13.727 | 13.352 | −2.7% | 7.779 | 7.574 | -2.6% (close) | 8.96 | 8.96 |
+| independent-buffered-8 | 18.045 | 17.277 | −4.3% | 9.673 | 9.281 | -4.1% (close) | 9.13 | 9.09 |
+| independent-buffered-16 | 21.352 | 19.837 | −7.1% | 10.227 | 9.727 | -4.9% (close) | 9.34 | 9.32 |
+| independent-buffered-28 | 26.644 | 24.695 | −7.3% | 10.343 | 9.600 | -7.2% (close) | 9.72 | 9.67 |
+<!-- end controls/worker_rechecks.csv -->
+
+### Longer channel transfers
+
+These [21 pairs per workload](../bench/lang/controls/worker_sustained.csv)
+repeat the same work with ten times as many messages. Each unbuffered
+test sends 400,000 messages. Each buffered test sends 4 million.
+A longer test reduces the share of time spent on startup and compilation.
+It still includes both costs.
+
+<!-- controls/worker_sustained.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Elapsed change | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-4 | 95.012 | 92.804 | −2.3% | 34.194 | 27.912 | -18.4% | 8.96 | 8.95 |
+| independent-unbuffered-8 | 108.221 | 94.306 | −12.9% | 38.178 | 31.035 | -18.7% | 9.13 | 9.08 |
+| independent-unbuffered-28 | 102.772 | 101.847 | −0.9% | 34.641 | 30.598 | -11.7% (close) | 9.72 | 9.58 |
+| independent-buffered-4 | 101.212 | 98.519 | −2.7% | 32.414 | 30.966 | -4.5% (close) | 8.96 | 8.96 |
+| independent-buffered-8 | 119.250 | 109.166 | −8.5% | 39.566 | 34.765 | -12.1% (close) | 9.11 | 9.09 |
+| independent-buffered-28 | 115.001 | 112.124 | −2.5% | 34.829 | 33.020 | -5.2% (close) | 9.70 | 9.68 |
+| shared-unbuffered-4 | 98.535 | 92.020 | −6.6% | 85.118 | 82.015 | -3.6% | 8.96 | 8.96 |
+| shared-unbuffered-8 | 205.740 | 180.857 | −12.1% | 138.194 | 133.440 | -3.4% | 9.14 | 9.11 |
+| shared-unbuffered-28 | 417.441 | 354.758 | −15.0% | 159.272 | 156.057 | -2.0% (close) | 9.76 | 9.65 |
+| shared-buffered-4 | 191.929 | 192.680 | +0.4% | 123.578 | 124.477 | +0.7% (close) | 8.98 | 8.96 |
+| shared-buffered-8 | 226.500 | 234.344 | +3.5% | 163.362 | 164.855 | +0.9% (close) | 9.13 | 9.13 |
+| shared-buffered-28 | 256.164 | 270.320 | +5.5% | 168.151 | 170.901 | +1.6% (close) | 9.73 | 9.73 |
+<!-- end controls/worker_sustained.csv -->
+
+### Combined channel changes
+
+These [101 pairs per worker limit](../bench/lang/controls/worker_combined.csv)
+compare the current scheduler with the build from before the channel
+storage changes. They measure the two changes together. Each pair ran
+on the same host. See the [earlier baseline](../bench/lang/README.md#channel-storage).
+
+<!-- controls/worker_combined.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Elapsed change | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-1 | 15.908 | 16.509 | +3.8% | 17.336 | 17.962 | +3.6% | 8.60 | 8.78 |
+| independent-unbuffered-2 | 10.793 | 11.305 | +4.7% | 8.774 | 8.880 | +1.2% (close) | 8.72 | 8.83 |
+| independent-unbuffered-4 | 13.881 | 11.842 | −14.7% | 8.272 | 7.553 | -8.7% | 8.81 | 8.96 |
+| independent-unbuffered-8 | 20.995 | 17.599 | −16.2% | 11.012 | 9.767 | -11.3% (close) | 8.98 | 9.09 |
+| independent-unbuffered-16 | 22.735 | 19.604 | −13.8% | 10.911 | 10.251 | -6.0% (close) | 9.21 | 9.31 |
+| independent-unbuffered-28 | 28.436 | 25.352 | −10.8% | 11.324 | 10.313 | -8.9% (close) | 9.54 | 9.67 |
+| independent-buffered-1 | 13.992 | 12.476 | −10.8% | 15.446 | 13.942 | -9.7% | 8.60 | 8.80 |
+| independent-buffered-2 | 14.441 | 13.150 | −8.9% | 10.751 | 9.970 | -7.3% | 8.73 | 8.85 |
+| independent-buffered-4 | 16.188 | 13.752 | −15.0% | 8.722 | 8.043 | -7.8% (close) | 8.83 | 8.96 |
+| independent-buffered-8 | 19.970 | 17.277 | −13.5% | 9.916 | 9.400 | -5.2% (close) | 8.98 | 9.11 |
+| independent-buffered-16 | 23.098 | 19.396 | −16.0% | 10.618 | 9.452 | -11.0% (close) | 9.19 | 9.34 |
+| independent-buffered-28 | 30.300 | 24.215 | −20.1% | 11.684 | 9.483 | -18.8% (close) | 9.58 | 9.68 |
+<!-- end controls/worker_combined.csv -->
+
+### Shorter idle scans
+
+We also tested [a build with fewer scans](../bench/lang/README.md#shorter-idle-scans).
+It used the same baseline and the same 21 pairs per test. The new scheduler
+keeps the original limit of 64 scans. With 28 workers sharing one unbuffered
+channel, the shorter limit increased elapsed time in every pair.
+See the [samples](../bench/lang/controls/reduced_scans.csv).
+
+<!-- controls/reduced_scans.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Elapsed change | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-4 | 105.670 | 94.188 | −10.9% | 34.511 | 28.303 | -18.0% (close) | 8.96 | 8.91 |
+| independent-unbuffered-8 | 115.055 | 116.469 | +1.2% | 40.436 | 34.206 | -15.4% (close) | 9.13 | 9.08 |
+| independent-unbuffered-28 | 114.666 | 100.634 | −12.2% | 36.719 | 30.937 | -15.7% | 9.75 | 9.67 |
+| independent-buffered-4 | 126.724 | 126.314 | −0.3% | 41.126 | 41.061 | -0.2% (close) | 8.96 | 8.95 |
+| independent-buffered-8 | 126.693 | 114.875 | −9.3% | 41.677 | 36.951 | -11.3% | 9.14 | 9.09 |
+| independent-buffered-28 | 136.984 | 135.221 | −1.3% | 42.835 | 40.829 | -4.7% (close) | 9.70 | 9.65 |
+| shared-unbuffered-4 | 98.892 | 93.520 | −5.4% | 84.638 | 81.653 | -3.5% | 8.96 | 8.93 |
+| shared-unbuffered-8 | 217.495 | 212.710 | −2.2% | 140.362 | 138.566 | -1.3% (close) | 9.11 | 9.08 |
+| shared-unbuffered-28 | 422.627 | 602.376 | +42.5% | 163.473 | 186.611 | +14.2% | 9.72 | 9.67 |
+| shared-buffered-4 | 170.078 | 141.804 | −16.6% | 118.818 | 112.177 | -5.6% | 8.98 | 8.95 |
+| shared-buffered-8 | 231.585 | 230.093 | −0.6% | 163.272 | 161.428 | -1.1% (close) | 9.13 | 9.09 |
+| shared-buffered-28 | 263.979 | 265.354 | +0.5% | 169.519 | 166.437 | -1.8% (close) | 9.76 | 9.70 |
+<!-- end controls/reduced_scans.csv -->
+
+### Core tests for channel storage
+
+The [earlier builds](../bench/lang/README.md#channel-storage) both used
+a limit of 64 scans. The [core tests](../bench/lang/controls/buffer_core.csv)
+used 21 pairs of fresh processes.
+
+<!-- controls/buffer_core.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| fib | 13.282 | 13.277 | 0.0% | 14.957 | 14.873 | 7.83 | 7.86 |
+| loop | 4.989 | 4.980 | −0.2% | 6.403 | 6.425 | 8.06 | 8.11 |
+| sieve | 15.050 | 15.004 | −0.3% | 16.596 | 16.663 | 13.35 | 13.47 |
+| wordfreq | 45.634 | 45.991 | +0.8% | 47.615 | 48.069 | 24.64 | 24.82 |
+| sort | 11.974 | 11.921 | −0.4% | 13.693 | 13.680 | 25.40 | 25.43 |
+| json | 86.042 | 86.051 | 0.0% | 88.190 | 88.223 | 61.47 | 61.42 |
+| strings | 43.802 | 44.187 | +0.9% | 45.801 | 46.298 | 34.55 | 34.65 |
+| trees | 67.912 | 68.534 | +0.9% | 69.682 | 70.336 | 8.27 | 8.32 |
+| nbody | 18.134 | 18.252 | +0.7% | 19.760 | 19.927 | 8.70 | 8.75 |
+| records | 23.105 | 22.976 | −0.6% | 25.001 | 24.973 | 41.01 | 41.30 |
+<!-- end controls/buffer_core.csv -->
+
+### Channel storage and transfers
+
+These tests use the builds from [Core tests for channel storage](#core-tests-for-channel-storage).
+The first pending message fits in the channel. Once a second message arrives,
+the channel allocates a queue. Each integer and float uses eight bytes.
+Each Boolean uses one byte. The memory columns include the whole process.
+
+The [runtime tests](../bench/lang/controls/runtime_controls.csv) use 21 pairs.
+`idle_channels` opens 50,000 channels and uses one. `mailboxes` sends one
+message to each of 50,000 channels. The next three tests fill a queue with
+1,048,576 integers, floats or Booleans. They check the order on receipt.
+The integer test closes the channel before it reads the messages.
+`signed_division` tests division and remainder on positive and negative
+integers with constant divisors of 8 and 64.
+
+<!-- controls/runtime_controls.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| signed_division | 49.447 | 33.837 | −31.6% | 52.140 | 36.839 | 168.05 | 168.10 |
+| idle_channels | 5.912 | 5.862 | −0.8% | 7.546 | 7.497 | 17.07 | 17.17 |
+| mailboxes | 8.368 | 6.933 | −17.1% | 10.075 | 8.589 | 20.45 | 17.37 |
+| queued | 27.000 | 22.324 | −17.3% | 28.963 | 24.120 | 27.23 | 18.94 |
+| float_queue | 27.827 | 22.669 | −18.5% | 29.737 | 24.569 | 27.23 | 18.94 |
+| flags_queue | 28.013 | 21.870 | −21.9% | 30.019 | 23.539 | 27.23 | 9.45 |
+| handoff | 6.022 | 5.578 | −7.4% | 7.494 | 7.068 | 8.03 | 8.08 |
+| rendezvous1 | 10.490 | 10.571 | +0.8% | 11.855 | 12.144 | 8.32 | 8.42 |
+| rendezvous2 | 7.137 | 7.200 | +0.9% | 8.594 | 8.687 | 8.39 | 8.44 |
+| single1 | 19.902 | 20.677 | +3.9% | 21.551 | 22.332 | 8.31 | 8.40 |
+| single2 | 9.733 | 9.801 | +0.7% | 11.296 | 11.400 | 8.37 | 8.44 |
+| buffered1 | 16.935 | 15.230 | −10.1% | 18.560 | 16.813 | 8.31 | 8.42 |
+| buffered2 | 16.911 | 14.938 | −11.7% | 18.408 | 16.532 | 8.37 | 8.47 |
+<!-- end controls/runtime_controls.csv -->
+
+The [contention tests](../bench/lang/controls/buffer_contention.csv)
+use 41 pairs. Four senders and four receivers use four independent channels
+or one shared channel. They send 40,000 messages without a buffer or
+400,000 with a buffer of 64 slots. The last number gives the worker limit.
+In this table and the next, “close” means the middle halves of the two sets
+of elapsed times overlap.
+
+<!-- controls/buffer_contention.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Elapsed change | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-2 | 15.471 | 15.297 | −1.1% | 11.643 | 11.811 | +1.4% (close) | 8.68 | 8.83 |
+| independent-unbuffered-8 | 21.181 | 20.765 | −2.0% | 11.120 | 11.463 | +3.1% (close) | 8.99 | 9.13 |
+| independent-buffered-2 | 16.412 | 16.704 | +1.8% | 12.120 | 12.458 | +2.8% (close) | 8.72 | 8.86 |
+| independent-buffered-8 | 19.643 | 19.845 | +1.0% | 10.431 | 10.667 | +2.3% (close) | 8.98 | 9.13 |
+| shared-unbuffered-2 | 12.228 | 12.485 | +2.1% | 13.126 | 13.370 | +1.9% (close) | 8.72 | 8.85 |
+| shared-unbuffered-8 | 35.105 | 33.015 | −6.0% | 21.279 | 20.840 | -2.1% (close) | 8.93 | 9.13 |
+| shared-buffered-2 | 21.831 | 18.144 | −16.9% | 20.251 | 17.424 | -14.0% | 8.73 | 8.85 |
+| shared-buffered-8 | 35.142 | 31.789 | −9.5% | 26.088 | 22.905 | -12.2% | 8.98 | 9.13 |
+| handoff | 6.099 | 5.633 | −7.6% | 7.595 | 7.160 | -5.7% | 8.03 | 8.09 |
+| rendezvous1 | 10.629 | 10.976 | +3.3% | 12.343 | 12.660 | +2.6% (close) | 8.32 | 8.40 |
+| rendezvous2 | 7.528 | 7.641 | +1.5% | 9.155 | 9.182 | +0.3% (close) | 8.37 | 8.45 |
+| single2 | 10.131 | 10.130 | 0.0% | 11.806 | 11.854 | +0.4% (close) | 8.39 | 8.44 |
+| buffered2 | 17.311 | 15.484 | −10.6% | 18.957 | 17.198 | -9.3% | 8.37 | 8.45 |
+<!-- end controls/buffer_contention.csv -->
+
+### Channel storage over 101 runs
+
+The [longer runs](../bench/lang/controls/buffer_rechecks.csv) use 101 pairs.
+They repeat the independent tests at all six worker limits. The scheduler
+now separates the data for each stack slot on Apple silicon. This limits
+cache sharing between workers when they switch tasks. The limit of 256
+stack slots per run bounds the extra memory.
+
+<!-- controls/buffer_rechecks.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Elapsed change | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-1 | 17.357 | 18.027 | +3.9% | 19.000 | 19.786 | +4.1% | 8.60 | 8.77 |
+| independent-unbuffered-2 | 14.810 | 14.050 | −5.1% | 11.423 | 11.011 | -3.6% (close) | 8.70 | 8.83 |
+| independent-unbuffered-4 | 19.992 | 21.146 | +5.8% | 10.985 | 11.585 | +5.5% (close) | 8.81 | 8.98 |
+| independent-unbuffered-8 | 20.465 | 21.685 | +6.0% | 11.030 | 11.530 | +4.5% (close) | 8.98 | 9.13 |
+| independent-unbuffered-16 | 23.475 | 25.053 | +6.7% | 11.757 | 12.252 | +4.2% (close) | 9.22 | 9.34 |
+| independent-unbuffered-28 | 27.878 | 28.724 | +3.0% | 11.711 | 12.158 | +3.8% (close) | 9.55 | 9.70 |
+| independent-buffered-1 | 14.851 | 13.384 | −9.9% | 16.468 | 15.018 | -8.8% | 8.63 | 8.77 |
+| independent-buffered-2 | 16.766 | 14.723 | −12.2% | 12.103 | 11.132 | -8.0% (close) | 8.75 | 8.83 |
+| independent-buffered-4 | 19.851 | 19.671 | −0.9% | 10.450 | 10.857 | +3.9% (close) | 8.85 | 8.98 |
+| independent-buffered-8 | 19.360 | 19.454 | +0.5% | 10.191 | 10.751 | +5.5% (close) | 9.01 | 9.13 |
+| independent-buffered-16 | 22.376 | 22.657 | +1.3% | 10.652 | 11.130 | +4.5% (close) | 9.27 | 9.34 |
+| independent-buffered-28 | 29.223 | 30.459 | +4.2% | 11.003 | 11.781 | +7.1% (close) | 9.60 | 9.70 |
+<!-- end controls/buffer_rechecks.csv -->
+
+### Worker scans
+
+The earlier core tests used 21 pairs of fresh processes.
+The baseline already has [channel backoff](#shared-channel-backoff).
+The newer ARM64 runner can return constants before it builds a stack frame.
+It uses multiplication and shifts for signed remainders with suitable
+constant divisors. Large JSON inputs can share repeated short decimals.
+The [earlier builds](../bench/lang/README.md#worker-scans)
+and [raw samples](../bench/lang/controls/native_core.csv) are separate
+from the cross-language comparison.
+
+<!-- controls/native_core.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| fib | 13.502 | 13.369 | −1.0% | 14.995 | 15.064 | 8.04 | 7.83 |
+| loop | 5.102 | 5.056 | −0.9% | 6.547 | 6.765 | 8.31 | 8.08 |
+| sieve | 15.253 | 15.281 | +0.2% | 17.025 | 17.016 | 13.65 | 13.34 |
+| wordfreq | 46.035 | 46.229 | +0.4% | 48.044 | 48.270 | 24.94 | 24.64 |
+| sort | 13.159 | 12.279 | −6.7% | 15.004 | 14.170 | 25.64 | 25.40 |
+| json | 89.082 | 86.281 | −3.1% | 91.494 | 88.790 | 64.13 | 61.44 |
+| strings | 44.600 | 44.458 | −0.3% | 46.585 | 46.796 | 34.39 | 34.55 |
+| trees | 73.254 | 68.699 | −6.2% | 75.191 | 70.792 | 8.54 | 8.27 |
+| nbody | 18.469 | 18.518 | +0.3% | 20.385 | 20.306 | 8.93 | 8.72 |
+| records | 23.695 | 23.665 | −0.1% | 25.709 | 25.743 | 40.32 | 41.01 |
+<!-- end controls/native_core.csv -->
+
+### Channel rechecks
+
+An [intermediate build](../bench/lang/controls/before_short_spin.csv)
+took 9.4% longer on 16 workers and 11.5% longer on 28 workers.
+Each idle worker could scan every queue 1,024 times before sleeping.
+We reduced this limit to 64 and repeated the three tests.
+The table compares the same two builds as the
+[worker scan tests](#worker-scans). Each row uses 101 pairs of
+fresh processes. The last number in each name is the worker limit.
+Each test uses four channels. The unbuffered test sends 40,000 messages.
+The buffered tests send 400,000 messages with 64 slots per channel.
+See the [samples](../bench/lang/controls/channel_rechecks.csv).
+
+<!-- controls/channel_rechecks.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-16 | 26.980 | 23.572 | −12.6% | 12.937 | 12.096 | 9.47 | 9.19 |
+| independent-buffered-1 | 14.883 | 14.851 | −0.2% | 16.525 | 16.564 | 8.90 | 8.60 |
+| independent-buffered-28 | 31.022 | 28.347 | −8.6% | 12.349 | 11.633 | 9.88 | 9.58 |
+<!-- end controls/channel_rechecks.csv -->
+
+### Shared channel backoff
+
+Four senders and four receivers share a channel with 64 slots. The last
+digit gives the worker limit. We repeated these two tests because the
+[previous build](#buffered-channels-and-step-counting) had higher median
+times on both. The table shows medians from 41 pairs of fresh processes.
+
+<!-- controls/backoff_shared.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| shared-buffered-2 | 59.367 | 27.875 | −53.0% | 37.444 | 23.055 | 8.86 | 8.99 |
+| shared-buffered-4 | 112.320 | 27.720 | −75.3% | 44.493 | 21.664 | 9.01 | 9.09 |
+<!-- end controls/backoff_shared.csv -->
+
+When two senders or two receivers have queued together, a worker that
+finds the channel lock busy can give the current worker time to finish
+more transfers. On Unix the worker requests one pause of 64 microseconds
+before it tries again. The OS can take longer to resume the worker.
+This can delay an individual transfer. A free lock needs no pause.
+The hint expires after 32 consecutive waits without another waiter on
+the same side. Timed receives, select arms, close, recording and replay
+skip the pause.
+
+The next table uses 21 pairs for each of the [channel contention](#channel-contention)
+workloads. Each pair includes compilation. The runner randomizes the order
+and checks every result. Both tables use the builds in the
+[earlier scaling run](../bench/lang/scaling/backoff.csv).
+
+<!-- controls/backoff.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-2 | 15.487 | 15.109 | −2.4% | 12.425 | 12.322 | 8.85 | 8.96 |
+| independent-unbuffered-8 | 23.056 | 25.241 | +9.5% | 12.291 | 13.816 | 9.14 | 9.24 |
+| independent-buffered-2 | 17.720 | 17.421 | −1.7% | 13.192 | 12.947 | 8.85 | 8.96 |
+| independent-buffered-8 | 23.615 | 23.236 | −1.6% | 12.222 | 12.945 | 9.16 | 9.29 |
+| shared-unbuffered-2 | 31.041 | 13.752 | −55.7% | 22.254 | 14.516 | 8.88 | 8.98 |
+| shared-unbuffered-8 | 280.380 | 42.842 | −84.7% | 52.157 | 23.691 | 9.14 | 9.29 |
+| shared-buffered-2 | 37.920 | 26.816 | −29.3% | 36.310 | 22.567 | 8.90 | 8.99 |
+| shared-buffered-8 | 231.884 | 43.919 | −81.1% | 55.084 | 28.635 | 9.14 | 9.27 |
+| handoff | 6.682 | 6.655 | −0.4% | 8.374 | 8.459 | 8.18 | 8.27 |
+| rendezvous1 | 11.007 | 11.117 | +1.0% | 12.775 | 12.964 | 8.44 | 8.57 |
+| rendezvous2 | 7.824 | 7.796 | −0.4% | 9.742 | 9.638 | 8.47 | 8.59 |
+| single2 | 10.471 | 10.434 | −0.4% | 12.289 | 12.552 | 8.50 | 8.62 |
+| buffered2 | 17.662 | 17.950 | +1.6% | 19.547 | 19.805 | 8.50 | 8.63 |
+<!-- end controls/backoff.csv -->
+
+At eight workers, the shared channel took 54.6% less elapsed time without
+a buffer and 48.0% less with a buffer. The independent pairs took 12.4%
+and 5.9% more time respectively. The middle 50% of the elapsed times
+overlap for each independent test. They do not overlap for the shared
+tests at two or eight workers.
+
+See the [commands](../bench/lang/README.md#shared-channel-backoff),
+[shared channel samples](../bench/lang/controls/backoff_shared.csv)
+and [all workloads](../bench/lang/controls/backoff.csv).
+
+### Buffered channels and step counting
+
+These tests use the two builds in the [earlier scaling run](../bench/lang/scaling/buffered.csv).
+Each row shows the median of 21 pairs of fresh processes after one warmup
+pair. The runner randomizes the order and checks every answer. Both builds
+include compilation in the elapsed time.
+
+The last digit gives the worker limit. `rendezvous` sends 20,000 messages
+without a buffer. `single` sends 50,000 messages through one slot.
+`buffered` sends 500,000 messages through 64 slots. Compare the builds
+within each row. The message counts differ across tests.
+
+<!-- controls/refills.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| handoff | 6.492 | 6.336 | −2.4% | 7.997 | 7.984 | 8.27 | 8.18 |
+| rendezvous1 | 11.024 | 10.931 | −0.8% | 12.915 | 12.733 | 8.59 | 8.44 |
+| rendezvous2 | 7.644 | 7.693 | +0.6% | 9.547 | 9.470 | 8.65 | 8.47 |
+| single1 | 20.118 | 20.082 | −0.2% | 22.037 | 22.125 | 8.59 | 8.40 |
+| single2 | 18.148 | 10.105 | −44.3% | 20.053 | 11.940 | 8.63 | 8.49 |
+| buffered1 | 16.913 | 17.052 | +0.8% | 18.663 | 18.804 | 8.59 | 8.44 |
+| buffered2 | 16.852 | 16.953 | +0.6% | 18.767 | 18.677 | 8.65 | 8.50 |
+| records | 23.766 | 24.009 | +1.0% | 26.358 | 26.580 | 41.29 | 41.30 |
+| trees | 73.101 | 73.737 | +0.9% | 74.962 | 75.737 | 8.50 | 8.40 |
+<!-- end controls/refills.csv -->
+
+With two workers, the one-slot test took 40.5% less elapsed time. The
+same test on one worker changed by less than 1%.
+
+We repeated the two shared buffered cases that took longer in the nine
+rounds of that earlier run. Four senders and four receivers
+share one channel with 64 slots. The last digit gives the worker limit.
+The table shows medians for 41 more pairs. Both medians increased again.
+The middle 50% of elapsed times for the two builds overlap in each case.
+
+<!-- controls/shared.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| shared-buffered-2 | 37.561 | 40.237 | +7.1% | 26.629 | 28.765 | 9.01 | 8.86 |
+| shared-buffered-4 | 98.582 | 103.764 | +5.3% | 39.837 | 42.417 | 9.14 | 9.01 |
+<!-- end controls/shared.csv -->
+
+See the [builds and command](../bench/lang/README.md#buffered-channels-and-step-counting),
+[transfer samples](../bench/lang/controls/refills.csv) and [shared channel samples](../bench/lang/controls/shared.csv).
+
+### Channel contention
+
+Four producers send integers to four consumers. In the independent tests,
+each pair has its own channel. In the shared tests, all eight tasks use one
+channel. The last number is the worker limit. The unbuffered tests send
+40,000 messages in total. The buffered tests send 400,000 messages through
+channels with 64 slots. The last five rows repeat the smaller tests from
+[Channel transfers and record updates](#channel-transfers-and-record-updates).
+
+The baseline is the second build in that comparison. The new build tracks
+waiting tasks separately for each worker. A worker can now register a wait
+while another worker registers a different wait. Cancellation checks all
+workers before it wakes the tasks in the cancelled group. If a channel
+becomes ready while a task suspends, a worker can retry the operation
+directly. The scheduler limits direct retries and handoffs to 32 per turn.
+
+Both builds ran on the same Apple M3 Ultra with macOS. Each row shows the
+median of 21 pairs of fresh processes after one warmup pair. The runner
+randomizes the order within each pair. Each process compiles the program
+and runs it with `rift run --native typed`. The runner checks each sum.
+
+<!-- controls/contention.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| independent-unbuffered-2 | 39.510 | 26.059 | −34.0% | 27.511 | 16.841 | 8.86 | 8.77 |
+| independent-unbuffered-8 | 166.059 | 150.799 | −9.2% | 52.435 | 33.604 | 9.14 | 9.04 |
+| independent-buffered-2 | 17.116 | 17.254 | +0.8% | 12.584 | 12.341 | 8.81 | 8.77 |
+| independent-buffered-8 | 34.211 | 25.354 | −25.9% | 14.848 | 12.436 | 9.16 | 9.06 |
+| shared-unbuffered-2 | 54.076 | 61.493 | +13.7% | 36.675 | 39.790 | 8.90 | 8.83 |
+| shared-unbuffered-8 | 751.465 | 458.229 | −39.0% | 144.991 | 96.061 | 9.13 | 9.04 |
+| shared-buffered-2 | 95.221 | 91.314 | −4.1% | 53.163 | 51.585 | 8.86 | 8.77 |
+| shared-buffered-8 | 356.910 | 266.919 | −25.2% | 74.806 | 59.171 | 9.16 | 9.08 |
+| handoff | 5.925 | 5.979 | +0.9% | 7.367 | 7.475 | 8.21 | 8.16 |
+| rendezvous1 | 10.611 | 10.045 | −5.3% | 12.111 | 11.558 | 8.50 | 8.42 |
+| rendezvous2 | 16.282 | 16.102 | −1.1% | 12.522 | 12.479 | 8.55 | 8.45 |
+| single2 | 19.229 | 17.771 | −7.6% | 20.846 | 19.415 | 8.54 | 8.49 |
+| buffered2 | 16.928 | 16.799 | −0.8% | 18.600 | 18.422 | 8.59 | 8.50 |
+<!-- end controls/contention.csv -->
+
+The shared unbuffered test took less time with two workers than with
+eight in both builds. The change reduced elapsed time with eight workers
+and increased it with two. More workers can spend more time waiting for
+access to the same channel.
+
+See the [instructions](../bench/lang/README.md#channel-contention),
+[runner](../bench/lang/contention.py) and [samples](../bench/lang/controls/contention.csv).
+
+### Channel transfers and record updates
+
+We compared two local release builds of `rift run --native typed` on the same
+Apple M3 Ultra with macOS. The baseline includes the storage changes in
+[Temporary values and channels](#temporary-values-and-channels). The new
+build also schedules a waiting sender on the current worker when possible.
+It skips an integer remainder when a record field stays below its divisor
+throughout a counted loop. Both builds use the same Rift programs.
+
+The table shows medians from 21 pairs of fresh processes after one warmup
+pair. Each process compiles and runs its program. The runner randomizes the
+order within each pair. It checks the sum of the received integers in each run.
+
+<!-- controls/transfers.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| handoff | 5.928 | 5.860 | −1.1% | 7.246 | 7.300 | 8.08 | 8.22 |
+| rendezvous1 | 10.609 | 10.502 | −1.0% | 12.014 | 12.011 | 8.31 | 8.49 |
+| rendezvous2 | 20.878 | 15.342 | −26.5% | 14.294 | 12.271 | 8.37 | 8.57 |
+| single1 | 21.156 | 20.569 | −2.8% | 22.536 | 22.091 | 8.29 | 8.52 |
+| single2 | 19.970 | 19.369 | −3.0% | 21.694 | 21.041 | 8.39 | 8.52 |
+| buffered1 | 18.231 | 16.810 | −7.8% | 19.713 | 18.364 | 8.29 | 8.49 |
+| buffered2 | 18.283 | 16.821 | −8.0% | 19.754 | 18.426 | 8.37 | 8.57 |
+| records | 24.017 | 22.788 | −5.1% | 26.116 | 24.763 | 40.17 | 40.39 |
+| trees | 72.029 | 72.614 | +0.8% | 73.711 | 74.301 | 8.31 | 8.42 |
+<!-- end controls/transfers.csv -->
+
+The number at the end of each test name is the worker limit. Each test runs
+one producer and one consumer. `rendezvous` sends 20,000 integers without a
+buffer. `single` sends 50,000 through a channel with one slot. `buffered`
+sends 500,000 through a channel with 64 slots. Compare each row with its
+own baseline. The number of messages varies between tests.
+
+`handoff` sends and receives 100,000 messages in one task. The `records`
+and `trees` programs come from the core suite. The record loop starts at zero.
+Each of its one million updates adds at most 999. The total cannot reach
+the divisor of 1,000,000,007. The compiler keeps the original addition and
+its overflow check. The [benchmark instructions](../bench/lang/README.md#channel-transfers-and-record-updates)
+include the [runner](../bench/lang/transfers.py) and [samples](../bench/lang/controls/transfers.csv).
+
+### Temporary values and channels
+
+We compared `rift run --native typed` at `80185ab` with the build that adds
+these controls. The machine was an Apple M3 Ultra with macOS. The table shows
+medians from 21 pairs of fresh processes after one warmup pair. The runner
+randomizes the order within each pair. It checks every answer.
+
+<!-- controls/allocations.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| access | 8.646 | 8.332 | −3.6% | 8.111 | 7.972 | 13.11 | 13.17 |
+| transient | 32.230 | 15.339 | −52.4% | 33.397 | 16.590 | 8.14 | 8.08 |
+| wrapped | 27.113 | 13.001 | −52.0% | 28.241 | 14.210 | 8.14 | 8.03 |
+| idle_channels | 10.530 | 4.866 | −53.8% | 11.991 | 6.099 | 68.70 | 17.10 |
+| handoff | 5.081 | 5.060 | −0.4% | 6.197 | 6.188 | 8.11 | 8.03 |
+| spawns | 20.040 | 19.379 | −3.3% | 13.450 | 13.289 | 8.98 | 8.88 |
+| trees | 74.899 | 66.285 | −11.5% | 76.173 | 67.513 | 8.29 | 8.26 |
+| records | 22.177 | 21.993 | −0.8% | 23.766 | 23.407 | 40.08 | 40.09 |
+| json | 79.627 | 78.939 | −0.9% | 81.235 | 80.579 | 63.83 | 63.85 |
+<!-- end controls/allocations.csv -->
+
+`access` compiles 256 small functions and calls each once. The compiler
+skips loop analysis on list operations in functions without loops.
+`transient` builds one million temporary records. `wrapped` returns one
+million optional integers. The runtime can reuse the storage of a discarded
+value after it releases the fields. These tests measure CPU time and peak
+memory. They do not count allocations.
+
+`idle_channels` creates 50,000 channels with capacity 64 and uses one.
+`handoff` sends and receives 100,000 messages on one thread through one
+channel with capacity 1. `spawns` starts and waits for 50,000 small tasks.
+The last three programs come from the core suite. The tree workload builds
+many identical leaves. The records workload mostly updates existing values.
+
+See the [runner](../bench/lang/allocations.py) and
+[samples](../bench/lang/controls/allocations.csv). Run the comparison with
+`python3 -B bench/lang/allocations.py --baseline PATH_TO_OLD_RIFT --output /tmp/allocations.csv`.
 
 ### Numbered text joins
 
@@ -1025,6 +1905,60 @@ The runner checked the full output against Python's TOML parser.
 These samples do not affect the language rankings. See the
 [method](../bench/lang/README.md#toml-in-the-native-runner),
 [runner](../bench/lang/toml.py) and [samples](../bench/lang/controls/toml.csv).
+
+### Loading built-in functions at startup
+
+A standalone `rift run` can load a subset of the prelude, the definitions
+that Rift makes available without an import. We compared two local release
+builds on an Apple M3 Ultra with macOS 26.4.1. Both used the typed JIT.
+The first build loaded the complete prelude. The second selected functions
+from the program and its dependencies.
+
+<!-- controls/run_prelude.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Elapsed change | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| greet | 3.897 | 3.355 | −13.9% | 5.468 | 4.892 | -10.5% | 8.01 | 6.68 |
+| paths | 4.752 | 4.383 | −7.8% | 6.457 | 6.019 | -6.8% (close) | 9.42 | 8.49 |
+| timestamps | 6.304 | 5.998 | −4.9% | 8.038 | 7.752 | -3.6% (close) | 10.73 | 10.01 |
+| short | 9.847 | 9.500 | −3.5% | 11.721 | 11.295 | -3.6% (close) | 12.37 | 11.50 |
+| toml | 11.903 | 11.517 | −3.2% | 13.849 | 13.429 | -3.0% (close) | 13.39 | 12.57 |
+| nbody | 18.683 | 18.165 | −2.8% | 20.552 | 20.126 | -2.1% (close) | 8.83 | 7.78 |
+| records | 23.484 | 22.888 | −2.5% | 25.793 | 25.215 | -2.2% (close) | 41.34 | 40.26 |
+<!-- end controls/run_prelude.csv -->
+
+The greeting took 10.5% less elapsed time and used 1.33 MB less peak memory.
+For the other six programs, the middle 50% of elapsed times overlapped.
+The path, time, regular expression and TOML programs import standard modules.
+Each row uses 61 pairs after one warmup per build. The runner randomized
+the order in each pair and checked every answer.
+See the [method](../bench/lang/README.md#loading-built-in-functions-at-startup),
+[runner](../bench/lang/compiler.py) and [samples](../bench/lang/controls/run_prelude.csv).
+
+### Startup of the source runner
+
+We compared two local release builds on the same Apple M3 Ultra with macOS.
+The second build skips body checks on external declarations with no expressions
+or handlers. For small inputs it splits and parses each file in a single pass.
+Both builds check the signatures and compile the program on each run.
+
+<!-- controls/short_startup.csv -->
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Elapsed change | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| greet | 3.574 | 3.655 | +2.3% | 5.073 | 5.268 | +3.8% (close) | 8.06 | 8.01 |
+| paths | 4.292 | 4.322 | +0.7% | 5.796 | 5.848 | +0.9% (close) | 9.40 | 9.42 |
+| timestamps | 6.146 | 6.172 | +0.4% | 7.819 | 7.940 | +1.6% (close) | 10.72 | 10.73 |
+| short | 9.803 | 9.632 | −1.7% | 11.487 | 11.456 | -0.3% (close) | 12.32 | 12.21 |
+| toml | 11.543 | 11.473 | −0.6% | 13.223 | 13.159 | -0.5% (close) | 13.22 | 13.32 |
+| nbody | 18.111 | 18.217 | +0.6% | 19.851 | 20.010 | +0.8% (close) | 8.81 | 8.81 |
+| records | 23.340 | 23.252 | −0.4% | 25.445 | 25.466 | +0.1% (close) | 40.35 | 40.35 |
+<!-- end controls/short_startup.csv -->
+
+The [runner](../bench/lang/compiler.py) checked the output of each program.
+It used 21 pairs per program. The middle 50% of elapsed times overlapped
+on every row. These [samples](../bench/lang/controls/short_startup.csv)
+show no clear improvement in total command time.
+The [static linking test](#rift-startup-with-static-linking) measures
+prebuilt Linux executables separately.
 
 ### Compilation and short runs
 

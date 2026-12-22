@@ -414,7 +414,7 @@ fn collect_locked(state: &CyclesState, quiescent: bool) -> CollectedWork {
         let mut seen_containers: HashSet<usize> = HashSet::new();
         let mut newly_found: Vec<Task> = Vec::new();
         for guard in guards.iter().flatten() {
-            let roots: Vec<&Value> = guard.values().iter().collect();
+            let roots: Vec<&Value> = guard.values().collect();
             discover_tasks_in_values(
                 &roots,
                 &mut seen_containers,
@@ -648,7 +648,7 @@ fn collect_locked(state: &CyclesState, quiescent: bool) -> CollectedWork {
     let mut broken = 0usize;
     for kept_idx in dead_channels {
         if let Some(guard) = guards[kept_idx].as_mut() {
-            if !guard.values().is_empty() {
+            if !guard.is_empty() {
                 broken += 1;
             }
             guard.drain_values(&mut drained_values);

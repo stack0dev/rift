@@ -29,7 +29,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_impact","description":"Return what a change to a definition can reach, directly or through other definitions: the definitions that depend on it, the laws and examples that check them, and the entry points that reach it, each with its path. Use it before you change shared code.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."},"limit":{"type":"integer","description":"The most items in each list. The counts are always complete. The default is 50."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text (one or more definitions for replace and add). For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"reject_failed_laws":{"type":"boolean","description":"Commit only if no law in the project fails."},"reject_unproved_laws":{"type":"boolean","description":"Commit only if every law in the project is statically proved."},"reject_open_stops":{"type":"boolean","description":"Commit only if every stop site in the project is proved."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics, or pass `all: true` to apply every unambiguous repair across the project (optionally scoped to `file`).","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics (omit when `all: true`)."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"all":{"type":"boolean","description":"Apply all unambiguous (single-repair) fixes across user files in one call."},"file":{"type":"string","description":"With `all: true`: only fix diagnostics in this file."},"dry_run":{"type":"boolean"}},"additionalProperties":false}},
-{"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+{"name":"rift_migrations","description":"List old versions and callers. With plan, preview an atomic rift_edit for the callers of one old version. Optionally append a literal argument to every direct call. This tool never commits.","inputSchema":{"type":"object","properties":{"plan":{"type":"string","description":"Old version as module.name_v1."},"append":{"type":["integer","boolean","string"],"description":"Literal value for a new final parameter."}},"additionalProperties":false}},
 {"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"args":{"type":"array","items":{"type":"string"},"description":"Command-line arguments passed to program_args(). The default is an empty list."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."},"sandbox":{"type":"object","description":"More limits for this run (deny_effects, fs_root, net_allow, net_deny_private, deny_listen, env_allow). Every run is refused changes to .rift, .rift files, rift.json and rift.lock, and process and ffi unless the owner sets allow_run_process or allow_run_ffi in .rift/policy.json. With a limit on files, network or environment, process and ffi need allow_effects too.","properties":{"allow_effects":{"type":"array","items":{"type":"string","enum":["process","ffi"]}},"deny_effects":{"type":"array","items":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]}},"fs_root":{"type":"string"},"net_allow":{"type":"array","items":{"type":"string"}},"net_deny_private":{"type":"boolean"},"deny_listen":{"type":"boolean"},"env_allow":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}},"additionalProperties":false}},
 {"name":"rift_stops","description":"Return each place where a run-time error can start (an overflow, a division by zero, an index outside a list, a false requires, and the rest) and whether it is proved that the error cannot happen. A site is proved, open, or fails. An open site has the condition that would prove it, as Rift source.","inputSchema":{"type":"object","properties":{"fn":{"type":"string","description":"Only the sites of this function, as name or module.name."},"kind":{"type":"string","enum":["overflow","zero_division","shift","index","range","separator","requires","ensures","argument"]},"open":{"type":"boolean","description":"Only the sites that are not proved."},"prelude":{"type":"boolean","description":"The sites of the prelude's own code too."},"limit":{"type":"integer","description":"The most sites to return. The default is 200."}},"additionalProperties":false}},
 {"name":"rift_trace_events","description":"Replay a trace file and return what each task did, one event per item: effects, channel operations with their values, spawns, waits, the end of each task, and the error that ended the run. Each event has seq, task, fn, kind, and at. The filters narrow the events. An event must match every filter given.","inputSchema":{"type":"object","properties":{"replay":{"type":"string","description":"The trace file, relative to the project root."},"entry":{"type":"string","description":"The function the trace was recorded for, as module.name. The default is the only main."},"tasks":{"type":"integer","description":"Replay on up to this many threads. The default is 1. The events are the same on any number."},"task":{"type":"array","items":{"type":"string"},"description":"Only the events of these tasks. The entry's id is the empty text."},"fn":{"type":"string","description":"Only the tasks spawned with this function, as module.name or name."},"channel":{"type":"string","description":"Only the operations on this channel, such as #2."},"effect":{"type":"string","description":"Only the calls of this effect, such as print."},"from":{"type":"integer","description":"Only the events from this seq."},"to":{"type":"integer","description":"Only the events up to this seq."},"grep":{"type":"string","description":"Only the events whose JSON text holds this text."},"around":{"type":"integer","description":"Only the events near the event with this seq, of the tasks that took part in it."},"context":{"type":"integer","description":"How many events before and after around. The default is 5."},"message":{"type":"string","description":"Only the send and the receive of one message, as CHANNEL:N, such as #2:5."},"summary":{"type":"boolean","description":"Return counts per task and per channel instead of events."},"limit":{"type":"integer","description":"The most events to return. The default is 100 and the most is 10000."},"value_bytes":{"type":"integer","description":"Cut each value to this many bytes. The default is 200."},"timeout_ms":{"type":"integer","description":"Stop the replay after this many milliseconds. The default is 60000 and the most is 600000."}},"required":["replay"],"additionalProperties":false}},
@@ -206,7 +206,7 @@ pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Js
         "rift_impact" => impact(p, args),
         "rift_edit" => edit(p, args, client),
         "rift_fix" => fix(p, args, client),
-        "rift_migrations" => Ok(migrations(p)),
+        "rift_migrations" => migration_request(p, args, client),
         "rift_run" => run(p, args),
         "rift_trace_events" => trace_events(p, args),
         "rift_stops" => stops(p, args),
@@ -341,6 +341,72 @@ fn stops(p: &Project, args: &Json) -> Result<Json, String> {
     fields.push(("more".into(), n(total.saturating_sub(limit))));
     fields.insert(0, ("snapshot".into(), n(p.snapshot)));
     Ok(Json::Object(fields))
+}
+
+fn migration_request(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
+    let Some(old) = arg_str(args, "plan")? else {
+        if args.get("append").is_some() {
+            return Err("`append` requires `plan`".into());
+        }
+        return Ok(migrations(p));
+    };
+    let literal = match args.get("append") {
+        None => None,
+        Some(v @ (Json::Bool(_) | Json::Str(_))) => Some(v.to_string()),
+        Some(Json::Num(n)) if n.parse::<i64>().is_ok() => Some(n.clone()),
+        _ => return Err("`append` must be an integer, boolean or string".into()),
+    };
+    let ops = p.migration_edits(old, literal.as_deref())?;
+    if ops.is_empty() {
+        return Err(format!("`{old}` has no callers to migrate"));
+    }
+    let changes = ops
+        .iter()
+        .map(|op| {
+            let Op::Replace {
+                symbol,
+                text,
+                expected,
+            } = op
+            else {
+                unreachable!()
+            };
+            obj(vec![
+                ("op", s("replace")),
+                ("symbol", s(symbol)),
+                ("text", s(text)),
+                ("expected_revision", n(expected)),
+            ])
+        })
+        .collect();
+    let result = p.transact_preview(
+        ops,
+        &TxOptions {
+            dry_run: true,
+            reject_new_errors: true,
+            reject_failed_laws: true,
+            author: client.into(),
+            ..TxOptions::default()
+        },
+    )?;
+    let edit = if result.errors == 0
+        && result.preview.is_some()
+        && result.failed_examples.is_empty()
+        && result.failed_laws.is_empty()
+    {
+        obj(vec![
+            ("changes", Json::Array(changes)),
+            ("reject_new_errors", Json::Bool(true)),
+            ("reject_failed_laws", Json::Bool(true)),
+        ])
+    } else {
+        Json::Null
+    };
+    Ok(obj(vec![
+        ("old", s(old)),
+        ("preview", tx_json(&result)),
+        ("edit", edit),
+    ]))
 }
 
 fn migrations(p: &Project) -> Json {

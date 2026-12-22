@@ -2890,7 +2890,7 @@ impl<'a> Lowerer<'a> {
             Res::Refine(range) => {
                 let range = *range;
                 let x = self.expr(args[0]);
-                let kind = Kind::Int(IntKind::I64);
+                let kind = self.kind(args[0]);
                 let mut join = Join {
                     vars: self.vars.len(),
                     extra: vec![Kind::Value],

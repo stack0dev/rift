@@ -917,7 +917,7 @@ unsafe extern "C" fn rt_drop(raw: *mut RawContext, at: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`.
     let done = unsafe {
         with_context(raw, |cx| match at.take() {
-            Value::Variant(_, Some(fields)) if matches!(&*fields, [Value::Int(_)]) => {
+            Value::Variant(_, Some(fields)) if fields.len() == 1 => {
                 cx.rust.scratch().records.save_fields(fields)
             }
             other @ Value::Text(_) => cx.rust.scratch().texts.release(other),
@@ -2891,6 +2891,15 @@ unsafe extern "C" fn rt_make_variant(
         with_context(raw, |cx| {
             let fields = match count {
                 0 => None,
+                1 => {
+                    let spare = (cx.rust.scratch.0.as_deref_mut()).and_then(|s| s.records.take(1));
+                    Some(if let Some(mut fields) = spare {
+                        fields.get_mut().expect("a spare has one owner")[0] = values.take();
+                        fields
+                    } else {
+                        values.take_fields(1)
+                    })
+                }
                 2 => Some(
                     cx.rust
                         .scratch()

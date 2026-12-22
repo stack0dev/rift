@@ -801,6 +801,77 @@ effects {{ io, clock }}
 }
 
 #[test]
+fn live_cancellation_removes_only_the_waiters_in_each_subtree() {
+    let _s = serial();
+    // The two cancellations can overlap. All three groups share a channel.
+    // Reuse the channel across rounds to expose stale waiters after a wake.
+    let src = r#"module t
+
+function reader(ready: Channel<I64>, data: Channel<I64>) -> I64 {
+  send<I64>(ready, 1)
+  match receive<I64>(data) {
+    Some(n) => return n
+    None => return -1
+  }
+}
+
+function group(ready: Channel<I64>, data: Channel<I64>) -> I64 {
+  var children: List<Task<I64>> = []
+  for _ in list_range(0, 8) {
+    children = list_push(children, spawn reader(ready, data))
+  }
+  var sum = 0
+  for child in children {
+    sum += wait<I64>(child)
+  }
+  return sum
+}
+
+function stop_group(parent: Task<I64>) -> Bool {
+  match cancel<I64>(parent) {
+    None => return true
+    Some(_) => return false
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const ready = channel<I64>(0)
+  const data = channel<I64>(0)
+  var total = 0
+  for i in list_range(1, 17) {
+    const first = spawn group(ready, data)
+    const survivor = spawn reader(ready, data)
+    const second = spawn group(ready, data)
+    for _ in list_range(0, 17) {
+      const _ = receive<I64>(ready)
+    }
+    const a = spawn stop_group(first)
+    const b = spawn stop_group(second)
+    const x = wait<Bool>(a)
+    const y = wait<Bool>(b)
+    if !x || !y { return }
+    send<I64>(data, i)
+    total += wait<I64>(survivor)
+  }
+  print(text_of_int(total))
+}
+"#;
+    let ws = workspace(&[("t.rift", src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks)).unwrap();
+            drop(host);
+            assert_eq!(out, b"136\n", "{mode:?} on {tasks} threads");
+        }
+    }
+}
+
+#[test]
 fn self_cancel_and_ancestor_cancel_end_cleanly_without_deadlock() {
     let _s = serial();
     let self_src = r#"module t

@@ -1,0 +1,32 @@
+module oracle_driver
+import ranking
+
+function run_oracle() -> Unit
+effects { io }
+{
+  for seed in list_range(0, 45) {
+    const size = if seed == 44 { 1000 } else { seed }
+    const groups = if seed == 44 { 100 } else { seed % 9 }
+    var shards: List<List<ranking.Update>> = []
+    var state = seed + 1
+    for _ in list_range(0, groups) {
+      var rows: List<ranking.Update> = []
+      for _ in list_range(0, size) {
+        state = (state * 48271) % 2147483647
+        const row = ranking.Update {
+          id: state % (size * 5 + 1),
+          version: state / 7 % 3,
+          score: state / 47 % 11 - 5,
+          group: state / 13 % 7,
+          deleted: state % 11 == 0
+        }
+        rows = list_push(rows, row)
+      }
+      shards = list_push(shards, rows)
+    }
+    const result = ranking.merge(shards, seed % 17 - 1, seed % 5 - 1)
+    var ids: List<Text> = []
+    for id in result { ids = list_push(ids, text_of_int(id)) }
+    print(text_of_int(seed) + "=" + text_join(ids, ","))
+  }
+}

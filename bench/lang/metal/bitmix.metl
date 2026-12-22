@@ -1,0 +1,4 @@
+fn run(n) req 0 <= n <= 100000000 ens 0 <= out <= 137438953471 =
+  fold i in n, s=0 inv 0 <= s <= 137438953471 { bxor(s,i*701+37) }
+
+fn main(n) = run(min(100000000,max(0,n)))

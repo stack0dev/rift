@@ -1,0 +1,13 @@
+module ranking
+
+type Update = record {
+  id: I64
+  version: I64
+  score: I64
+  group: I64
+  deleted: Bool
+}
+
+function merge(shards: List<List<Update>>, limit: I64, quota: I64) -> List<I64> {
+  return []
+}

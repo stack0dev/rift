@@ -590,6 +590,7 @@ struct Loop {
 
 /// What the passes over one site found.
 struct Seen {
+    bounded_remainder: Option<bool>,
     what: String,
     reached: bool,
     proved: bool,
@@ -765,10 +766,10 @@ fn run_inner(ws: &Workspace, id: SymbolId, lemma_stack: &[SymbolId]) -> Option<s
     }
     en.block(body, &mut s);
     if !s.is_dead() {
-        en.ret(AVal::Top, &s);
+        en.ret(AVal::Top, None, &s);
     }
     // The sites inside the `ensures` lines exist even when no `return` is reached.
-    en.ret(AVal::Top, &State::dead());
+    en.ret(AVal::Top, None, &State::dead());
     let gave_up = en.gave_up;
     let sites = (en.sites.into_iter())
         .map(|((start, end, kind, part), seen)| Site {
@@ -785,6 +786,7 @@ fn run_inner(ws: &Workspace, id: SymbolId, lemma_stack: &[SymbolId]) -> Option<s
             },
             gave_up: seen.gave_up,
             in_task: seen.in_task,
+            bounded_remainder: seen.bounded_remainder == Some(true),
         })
         .collect();
     Some(super::Analysis { sites, gave_up })
@@ -2022,6 +2024,7 @@ impl<'a> Engine<'a> {
         let text = (reached && !proved).then(|| condition(self));
         let gave_up = self.gave_up;
         let seen = self.sites.entry(key).or_insert_with(|| Seen {
+            bounded_remainder: None,
             what: what.to_string(),
             reached: false,
             proved: true,
@@ -2256,6 +2259,13 @@ impl<'a> Engine<'a> {
                     b.as_constant() == Some(0),
                     &|me| format!("{} != 0", me.src(r)),
                 );
+                if op == BinOp::Rem && !k.signed() && self.quiet == 0 && !s.is_dead() {
+                    // A loop may visit the same source site with successively wider bounds.
+                    let bounded = above && self.implies_le(s, a, 0, b);
+                    let key = (span.start, span.end, Kind::ZeroDivision, 0);
+                    let seen = self.sites.get_mut(&key).expect("recorded divisor");
+                    *seen.bounded_remainder.get_or_insert(true) &= bounded;
+                }
                 if b.as_constant() == Some(0) {
                     s.kill();
                 } else if self.implies_le(s, &zero, 0, b) {
@@ -2719,11 +2729,20 @@ impl<'a> Engine<'a> {
                 s.kill();
             }
             Stmt::Return { value, .. } => {
+                if let Some(id) = value
+                    && self.lambdas == 0
+                    && self.frames.len() == 1
+                    && !self.frame().f.ensures.is_empty()
+                    && self.return_remainder(*id, s)
+                {
+                    s.kill();
+                    return;
+                }
                 let v = match value {
                     Some(v) => self.value(*v, s),
                     None => AVal::Top,
                 };
-                self.ret(v, s);
+                self.ret(v, *value, s);
                 s.kill();
             }
             Stmt::Expr { expr, .. } => {
@@ -3037,8 +3056,90 @@ impl<'a> Engine<'a> {
         });
     }
 
+    /// Keep the two possible results separate while checking postconditions.
+    /// Evaluate the operands once, in source order, and record the normal division check.
+    fn return_remainder(&mut self, id: ExprId, s: &mut State) -> bool {
+        let fr = self.frame();
+        let expr = &fr.f.exprs[id.0 as usize];
+        let ExprKind::Binary(BinOp::Rem, l, r) = expr.kind else {
+            return false;
+        };
+        let ty = &fr.ann.tys[l.0 as usize];
+        let Ty::Int(kind) = *ty else { return false };
+        if kind.signed() {
+            return false;
+        }
+        self.tick();
+        let left = self.value(l, s);
+        let right = self.value(r, s);
+        let a = self.int_of(&left, ty);
+        let b = self.int_of(&right, ty);
+        let result = self.arith(s, expr.span, BinOp::Rem, kind, l, r, &a, &b);
+        if !s.is_dead() && self.implies_le(s, &a, 0, &b) {
+            // After the check, 0 <= a <= b and b > 0. If b <= a they are equal.
+            let mut equal = s.clone();
+            self.assume_le(&mut equal, &b, 0, &a);
+            self.ret(AVal::Int(AInt::constant(0)), Some(id), &equal);
+            self.assume_le(s, &a, 1, &b);
+            self.ret(AVal::Int(a), Some(id), s);
+        } else {
+            self.ret(AVal::Int(result), Some(id), s);
+        }
+        true
+    }
+
+    // The zone cannot store an equation between three terms such as
+    // result == balance - amount. If the return and the equation use the
+    // same integer expression on immutable parameters, equality follows
+    // whenever evaluation finishes. Calls and reads of other locals do not
+    // qualify. The normal value and condition passes still check every
+    // operation in both expressions, including overflow and division by zero.
+    fn repeats_return(&mut self, equation: ExprId, returned: ExprId) -> bool {
+        let fr = self.frame();
+        let expr = |id: ExprId| &fr.f.exprs[id.0 as usize].kind;
+        let ty = |id: ExprId| &fr.ann.tys[id.0 as usize];
+        let ExprKind::Binary(BinOp::Eq, l, r) = *expr(equation) else {
+            return false;
+        };
+        let result = |id| matches!(expr(id), ExprKind::Name(n) if &*n.text == "result");
+        let rhs = if result(l) {
+            r
+        } else if result(r) {
+            l
+        } else {
+            return false;
+        };
+        if !fr.f.inout_params.is_empty() {
+            return false;
+        }
+        let mut pairs = vec![(returned, rhs)];
+        while let Some((a, b)) = pairs.pop() {
+            self.tick();
+            if self.gave_up || !matches!(ty(a), Ty::Int(_)) || ty(a) != ty(b) {
+                return false;
+            }
+            match (expr(a), expr(b)) {
+                (ExprKind::Int(x), ExprKind::Int(y)) if x == y => {}
+                (ExprKind::Byte(x), ExprKind::Byte(y)) if x == y => {}
+                (ExprKind::Name(x), ExprKind::Name(y))
+                    if x.text == y.text
+                        && self.lookup(&x.text).is_some_and(|i| i < fr.f.params.len()) => {}
+                (ExprKind::Unary(op, x), ExprKind::Unary(other, y)) if op == other => {
+                    pairs.push((*x, *y));
+                }
+                (ExprKind::Binary(op, x, y), ExprKind::Binary(other, u, v))
+                    if op == other || mutant(87) =>
+                {
+                    pairs.extend([(*x, *u), (*y, *v)]);
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
     /// A `return` of `v` at `s`: each `ensures` line is a site.
-    fn ret(&mut self, v: AVal, s: &State) {
+    fn ret(&mut self, v: AVal, returned: Option<ExprId>, s: &State) {
         if self.lambdas > 0 {
             return;
         }
@@ -3067,7 +3168,8 @@ impl<'a> Engine<'a> {
         for &e in &fr.f.ensures {
             let span = fr.f.exprs[e.0 as usize].span;
             let (t, f) = self.cond(e, st.clone());
-            let proved = f.is_dead() || mutant(27);
+            let proved =
+                f.is_dead() || mutant(27) || returned.is_some_and(|id| self.repeats_return(e, id));
             self.record(
                 &st,
                 span,
@@ -3424,7 +3526,7 @@ impl<'a> Engine<'a> {
                     _ => (top_of(ty), AVal::Top, true),
                 };
                 if can_return && !mutant(28) {
-                    self.ret(returned, s);
+                    self.ret(returned, None, s);
                 }
                 if matches!(kept, AVal::Never) || mutant(69) {
                     s.kill();
@@ -4480,7 +4582,8 @@ impl<'a> Engine<'a> {
         };
         let refined_helper = self.refined_base(result).is_some()
             && matches!(self.frame().ann.res[id.0 as usize], Res::Call(_))
-            && sig.tparams.is_empty()
+            // The result has a concrete range. A generic list still has a
+            // length even when the helper knows nothing about its elements.
             && sig.spread.is_empty();
         let can_unfold = (self.law || refined_helper)
             && !self.gave_up

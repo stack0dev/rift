@@ -184,6 +184,22 @@ fn a_product_and_an_unsigned_quotient_by_a_power_of_two_are_shifts() {
     }
 }
 
+#[test]
+fn signed_division_by_a_positive_power_of_two_needs_no_divide() {
+    for kind in ["I32", "I64"] {
+        for op in ["/", "%"] {
+            let words = code(
+                &format!("function f(x: {kind}) -> {kind} {{ return x {op} 16 }}\n"),
+                "f",
+            );
+            assert!(
+                !words.iter().any(|&w| w & 0xFFE0_FC00 == 0x9AC0_0C00),
+                "{kind} {op}"
+            );
+        }
+    }
+}
+
 /// The backward branches of `words`: where each is and where it goes.
 fn back_edges(words: &[u32]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();

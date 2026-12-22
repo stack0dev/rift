@@ -3301,6 +3301,110 @@ impl Project {
         })
     }
 
+    /// Prepare one replacement per caller. The old definition, including any
+    /// recursive calls it makes, stays available until explicitly removed.
+    pub(crate) fn migration_edits(
+        &self,
+        symbol: &str,
+        append: Option<&str>,
+    ) -> Result<Vec<Op>, String> {
+        use crate::ast::ExprKind;
+        use crate::lexer::{Tok, lex};
+        let old = self.symbol_id(symbol)?;
+        if !self.is_old_version(old) {
+            return Err(format!("`{symbol}` has no replacement"));
+        }
+        let new = self.newer_name(old);
+        let (module, name) = new.split_once('.').ok_or("missing replacement module")?;
+        if Some(module) != symbol.split_once('.').map(|p| p.0) {
+            return Err("a migration needs both versions in the same module".into());
+        }
+        let mut callers = BTreeMap::<_, Vec<_>>::new();
+        for (holder, span) in self.ws.calls_to(old) {
+            if holder != old {
+                callers.entry(holder).or_default().push(span);
+            }
+        }
+        let mut changes = Vec::new();
+        for (holder, spans) in callers {
+            let caller = self.ws.qualified_name(holder);
+            if caller == new {
+                return Err(format!(
+                    "moving calls inside `{new}` would introduce recursion"
+                ));
+            }
+            let entry = self.ws.defs[holder as usize]
+                .as_ref()
+                .ok_or("missing caller")?;
+            let mut text = entry.text.clone();
+            let mut edits = Vec::new();
+            let (tokens, _) = lex(&text);
+            let mut calls = HashMap::new();
+            if let Some(arg) = append {
+                let Some(DefKind::Function(f) | DefKind::Law(f)) =
+                    entry.parsed.as_ref().map(|d| &d.kind)
+                else {
+                    return Err(format!("cannot migrate `{caller}`"));
+                };
+                for expr in &f.exprs {
+                    let ExprKind::Call { callee, args, .. } = &expr.kind else {
+                        continue;
+                    };
+                    let id = match &f.exprs[callee.0 as usize].kind {
+                        ExprKind::Name(id) | ExprKind::Field(_, id) => id,
+                        _ => continue,
+                    };
+                    let end = expr.span.end - 1;
+                    let at = tokens.partition_point(|t| t.span.start < end);
+                    if at > 0
+                        && tokens
+                            .get(at)
+                            .is_some_and(|t| t.tok == Tok::RParen && t.span.start == end)
+                    {
+                        let separator = if args.is_empty() || tokens[at - 1].tok == Tok::Comma {
+                            ""
+                        } else {
+                            ", "
+                        };
+                        calls.insert(
+                            id.span,
+                            (Span { start: end, end }, format!("{separator}{arg}")),
+                        );
+                    }
+                }
+            }
+            for span in spans {
+                // Qualify local calls too. A parameter or binding can have
+                // the same name as the new version.
+                let at = tokens.partition_point(|t| t.span.start < span.start);
+                let qualified = at > 0 && tokens[at - 1].tok == Tok::Dot;
+                edits.push((
+                    span,
+                    if qualified {
+                        name.to_owned()
+                    } else {
+                        new.clone()
+                    },
+                ));
+                if append.is_some() {
+                    edits.push(calls.remove(&span).ok_or_else(|| {
+                        format!("adding an argument needs a direct call in `{caller}`")
+                    })?);
+                }
+            }
+            edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+            for (span, with) in edits {
+                text.replace_range(span.start as usize..span.end as usize, &with);
+            }
+            changes.push(Op::Replace {
+                expected: self.revision(&caller).ok_or("missing caller revision")?,
+                symbol: caller,
+                text,
+            });
+        }
+        Ok(changes)
+    }
+
     /// Every old version and the definitions that still use it.
     pub fn migrations(&self) -> Vec<Migration> {
         // Who made each old version, from the journal.

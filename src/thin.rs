@@ -599,7 +599,9 @@ const SMALL: usize = 4;
 ///
 /// The `N` elements at `data` are initialized and nothing else reads them, `free` frees
 /// the memory they are in, and the caller neither reads nor drops them after the call.
-#[inline(always)]
+// In a debug build, inlining all four sizes reserves space for all their
+// temporaries in each recursive frame. Only one size runs at each level.
+#[cfg_attr(not(debug_assertions), inline(always))]
 unsafe fn free_small<T, const N: usize>(data: *mut T, free: Free, each: impl FnMut(T)) {
     // SAFETY: the `N` elements are initialized and `[T; N]` has `T`'s alignment; they are
     // read once, and the memory is freed only after they are copied out.

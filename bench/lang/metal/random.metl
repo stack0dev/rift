@@ -1,0 +1,4 @@
+fn run(n) req 0 <= n <= 100000000 ens 0 <= out < 2147483647 =
+  fold i in n, s=1 inv 0 <= s < 2147483647 { (s * 48271 + i) % 2147483647 }
+
+fn main(n) = run(min(100000000,max(0,n)))

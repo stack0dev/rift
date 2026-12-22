@@ -10963,7 +10963,7 @@ fn emit_extern(
 
 /// Picks a C compiler binary: `$CC` if set, otherwise `cc` on Unix or the first available
 /// of `clang`, `gcc`, `cc`, `cl` on Windows.
-pub(crate) fn pick_c_compiler() -> String {
+pub fn pick_c_compiler() -> String {
     if let Ok(cc) = std::env::var("CC")
         && !cc.trim().is_empty()
     {
@@ -11001,6 +11001,24 @@ pub(crate) fn is_msvc_cl(cc: &str) -> bool {
 
 /// Compiles generated C99 source to a native executable at `out_path` via the host C compiler.
 pub fn compile_c(c_source: &str, libs: &[String], out_path: &Path) -> Result<(), String> {
+    link_c(c_source, libs, out_path, false)
+}
+
+/// Ask the configured C compiler for a static executable. Do not retry with dynamic linking.
+pub fn compile_c_static(c_source: &str, libs: &[String], out_path: &Path) -> Result<(), String> {
+    link_c(c_source, libs, out_path, true)
+}
+
+fn link_c(
+    c_source: &str,
+    libs: &[String],
+    out_path: &Path,
+    static_link: bool,
+) -> Result<(), String> {
+    let cc = pick_c_compiler();
+    if static_link && is_msvc_cl(&cc) {
+        return Err("`--static` requires a C compiler that supports `-static`".into());
+    }
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -11014,7 +11032,6 @@ pub fn compile_c(c_source: &str, libs: &[String], out_path: &Path) -> Result<(),
     std::fs::write(&tmp_c, c_source)
         .map_err(|e| format!("cannot write temporary C source {}: {e}", tmp_c.display()))?;
 
-    let cc = pick_c_compiler();
     let mut cmd = Command::new(&cc);
     if is_msvc_cl(&cc) {
         cmd.arg("/nologo")
@@ -11026,6 +11043,9 @@ pub fn compile_c(c_source: &str, libs: &[String], out_path: &Path) -> Result<(),
             cmd.arg(lib);
         }
     } else {
+        if static_link {
+            cmd.arg("-static");
+        }
         cmd.arg("-O3")
             .arg("-std=c99")
             .arg("-Wno-unused-variable")

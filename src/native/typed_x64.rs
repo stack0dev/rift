@@ -5490,6 +5490,14 @@ impl<'a, 'f> FnGen<'a, 'f> {
             },
             Arith::Div | Arith::Rem => {
                 let done_div = self.a.label();
+                if !self.audit && proved.bounded_remainder {
+                    self.a.cmp_rr(RAX, RCX);
+                    self.a.jcc(Cond::Ne, done_div);
+                    self.a.xor32_rr(RAX, RAX);
+                    self.a.bind(done_div);
+                    self.store_int(dst, RAX);
+                    return;
+                }
                 if check_zero {
                     self.a.test_rr(RCX, RCX);
                     self.emit_stop_branch(Cond::E, span, SiteKind::Arith(kind, op), flagged_zero);

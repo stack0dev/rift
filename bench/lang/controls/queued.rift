@@ -1,0 +1,29 @@
+module queued
+
+/// Keep the entire queue live before draining it. Check FIFO order.
+function drain(n: I64) -> I64 {
+  const c = channel<I64>(n)
+  for i in list_range(0, n) {
+    send(c, i)
+  }
+  close(c)
+  var total = 0
+  var expected = 0
+  while true {
+    match receive(c) {
+      Some(value) => {
+        if value != expected { return -1 }
+        expected += 1
+        total += value
+      }
+      None => break
+    }
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(drain(1048576)))
+}

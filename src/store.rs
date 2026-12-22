@@ -679,6 +679,14 @@ fn check_entry(
 ) -> Option<BodyOut> {
     let d = d?;
     let def = d.parsed.as_ref()?;
+    // Most prelude entries are declarations. Their signatures have already
+    // been checked. There are no local bindings to prepare for a body pass
+    // unless the declaration also contains a contract, example or handler.
+    if matches!(&def.kind, DefKind::Function(f) if f.is_extern
+        && f.body.is_none() && f.exprs.is_empty() && f.handlers.is_empty())
+    {
+        return None;
+    }
     let scope = scope_of(&files[d.file as usize])?;
     match env.ifaces.get(id as usize)? {
         Some(Iface::Function(sig) | Iface::Law(sig)) => {
@@ -699,41 +707,69 @@ fn duplicate_diag(name: &str, module: &str, span: Span) -> Diag {
     )
 }
 
+mod run_prelude;
+
 impl Workspace {
     /// Checks a whole program from scratch. The prelude is added automatically.
     pub fn build(inputs: Vec<(String, String)>, threads: usize) -> (Workspace, BuildTimings) {
-        Self::build_inputs(inputs, None, threads)
+        Self::build_inputs(inputs, None, crate::PRELUDE.to_owned(), threads)
     }
 
     /// A single CLI source may contain statements instead of a module. Project
     /// builds keep the normal module grammar, even for one-file directories.
     pub fn build_standalone(
         path: String,
+        text: String,
+        threads: usize,
+    ) -> (Workspace, BuildTimings) {
+        Self::standalone(path, text, crate::PRELUDE.to_owned(), threads)
+    }
+
+    /// Only for executing a fixed source with the default entry. Diagnostics
+    /// need the full prelude for suggestions, including misspelled names.
+    /// Use `build_standalone` for edits, named entries and other commands.
+    pub fn standalone_run(path: String, text: String, threads: usize) -> Workspace {
+        if let Some(prelude) = run_prelude::select(&text) {
+            let (ws, _) = Self::standalone(path.clone(), text.clone(), prelude, threads);
+            if ws.error_count() == 0 {
+                return ws;
+            }
+        }
+        Self::build_standalone(path, text, threads).0
+    }
+
+    fn standalone(
+        path: String,
         mut text: String,
+        prelude: String,
         threads: usize,
     ) -> (Workspace, BuildTimings) {
         if text.starts_with("#!") {
             text.replace_range(..2, "//");
         }
         if crate::parser::script::is_script(&text) {
-            Self::build_inputs(Vec::new(), Some((path, text)), threads)
+            Self::build_inputs(Vec::new(), Some((path, text)), prelude, threads)
         } else {
-            Self::build(vec![(path, text)], threads)
+            Self::build_inputs(vec![(path, text)], None, prelude, threads)
         }
     }
 
     fn build_inputs(
         mut inputs: Vec<(String, String)>,
         script: Option<(String, String)>,
+        prelude: String,
         threads: usize,
     ) -> (Workspace, BuildTimings) {
-        inputs.insert(0, (PRELUDE_PATH.to_string(), crate::PRELUDE.to_string()));
+        inputs.insert(0, (PRELUDE_PATH.to_string(), prelude));
         let mut timings = BuildTimings::default();
 
         let t = Instant::now();
         let total_bytes: usize = inputs.iter().map(|(_, text)| text.len()).sum();
         let max_bytes = inputs.iter().map(|(_, text)| text.len()).max().unwrap_or(0);
+        // A small script and its prelude fit in one parser job. Avoid
+        // staging their definitions in separate text and file vectors.
         let fuse_files = threads <= 1
+            || (inputs.len() <= 2 && total_bytes <= crate::PRELUDE.len() + 8192)
             || (inputs.len() >= threads * 2
                 && max_bytes.saturating_mul(threads) <= total_bytes.saturating_mul(2));
         let (mut files, mut def_items): (Vec<FileEntry>, Vec<(FileId, String, ParsedDef)>) =

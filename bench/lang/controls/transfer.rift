@@ -1,0 +1,35 @@
+module transfer
+
+function produce(c: Channel<I64>, count: I64) -> Unit {
+  for i in list_range(0, count) {
+    send<I64>(c, i)
+  }
+  close<I64>(c)
+}
+
+function transfer(capacity: I64, count: I64) -> I64 {
+  const c = channel<I64>(capacity)
+  const producer = spawn produce(c, count)
+  var total = 0
+  while true {
+    match receive<I64>(c) {
+      Some(n) => { total += n }
+      None => break
+    }
+  }
+  const _ = wait<Unit>(producer)
+  return total
+}
+
+function main() -> Unit
+effects { io, env }
+{
+  const mode = program_args()[0]
+  if mode == "rendezvous" {
+    print(text_of_int(transfer(0, 20000)))
+  } else if mode == "single" {
+    print(text_of_int(transfer(1, 50000)))
+  } else {
+    print(text_of_int(transfer(64, 500000)))
+  }
+}

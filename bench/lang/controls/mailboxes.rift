@@ -1,0 +1,25 @@
+module mailboxes
+
+/// Each channel has 64 slots and one pending message.
+function drain(n: I64) -> I64 {
+  var channels: List<Channel<I64>> = []
+  for i in list_range(0, n) {
+    const c = channel<I64>(64)
+    send(c, i)
+    channels = list_push(channels, c)
+  }
+  var total = 0
+  for c in channels {
+    match receive(c) {
+      Some(value) => { total += value }
+      None => return -1
+    }
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(drain(50000)))
+}

@@ -1041,6 +1041,9 @@ function find_pos(xs: List<Text>, needle: Text) -> Option<I64> {
   return None
 }
 
+type Octet = refined U8(1, 254)
+function octet(x: Octet) -> U8 { return x.value }
+function octets(xs: List<Octet>) -> I64 { return int_of_u8(xs[0].value) }
 type Grade = refined I64(-5, 5)
 function grade(x: Grade) -> I64 { return x.value }
 function grades(xs: List<Grade>) -> I64 { return list_length<Grade>(xs) }
@@ -1128,7 +1131,9 @@ assertEq(sdk.find_pos(["a", "b", "c"], "b"), 1n, "find_pos some");
 assertEq(sdk.find_pos(["a", "b", "c"], "z"), null, "find_pos none");
 assertEq(sdk.grade(-5n), -5n, "grade");
 assertEq(sdk.grades([5n]), 1n, "grades");
-for (const call of [() => sdk.grade(-6n), () => sdk.grades([1n, 6n])]) {{
+assertEq(sdk.octet(254), 254, "octet");
+assertEq(sdk.octets([254]), 254n, "octets");
+for (const call of [() => sdk.octet(257), () => sdk.octets([1, -2]), () => sdk.grade(-6n), () => sdk.grades([1n, 6n])]) {{
   try {{ call(); throw new Error("invalid grade accepted"); }}
   catch (err) {{ if (!(err instanceof RangeError)) throw err; }}
 }}
@@ -4092,6 +4097,9 @@ fn refined_constructors_and_static_handlers_agree_across_targets() {
     let source = r#"module ranges
 
 type Port = refined I64(1, 65535)
+type Octet = refined U8(1, 254)
+type Offset = refined I32(-2147483648, -1)
+type Address = refined U32(2147483648, 4294967295)
 
 function fixed() -> I64 { return 2 }
 
@@ -4106,6 +4114,19 @@ function main() -> Unit
 effects { io }
 handle now_ms = fixed
 {
+  match Octet(254) {
+    Some(v) => print(text_of_int(int_of_u8(v.value)))
+    None => print("invalid")
+  }
+  match Offset(-2147483648) {
+    Some(v) => print(text_of_int(int_of_i32(v.value)))
+    None => print("invalid")
+  }
+  match Address(4294967295) {
+    Some(v) => print(text_of_int(int_of_u32(v.value)))
+    None => print("invalid")
+  }
+  if Octet(255) == None && Offset(0) == None && Address(2147483647) == None { print("rejected") }
   print(text_of_int(divide(0)))
   print(text_of_int(divide(1)))
   print(text_of_int(divide(65535)))
@@ -4116,7 +4137,7 @@ handle now_ms = fixed
   print(text_of_int(map_size<Text, I64>(map_remove<Text, I64>(m, key))) + key)
 }
 "#;
-    let expected = "-1\n100\n0\n-1\n50\n02\n";
+    let expected = "254\n-2147483648\n4294967295\nrejected\n-1\n100\n0\n-1\n50\n02\n";
     let dir = common::TestDir::new("checked-range");
     let src = dir.join("ranges.rift");
     std::fs::write(&src, source).unwrap();
@@ -4257,4 +4278,82 @@ function main() -> Unit effects { io } {
     let src = dir.join("ranges.rift");
     std::fs::write(&src, source).unwrap();
     check_wasm_output(&src, "0 818\n-2\n-7 9223372036854775802\n");
+}
+
+#[test]
+fn static_handlers_pass_replacements_to_other_functions_on_all_targets() {
+    let source = r#"module handlers
+function live() -> I64 effects { clock } { return now_ms() }
+function read(clock: fn() -> I64) -> I64 effects { ..clock } { return clock() }
+function serve(clock: fn() -> I64) -> I64 effects { ..clock } { return read(clock) }
+function fixed() -> I64 { return 17 }
+
+function main() -> Unit
+effects { io }
+handle live = fixed
+handle now_ms = fixed
+{ print(text_of_int(serve(live) + serve(now_ms) + live())) }
+"#;
+    let dir = common::TestDir::new("service-handlers");
+    let src = dir.join("handlers.rift");
+    std::fs::write(&src, source).unwrap();
+    let output = Command::new(rift_bin())
+        .args(["run", "--deny-effect", "clock"])
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"51\n");
+    compare_aot_with_bytecode("handlers", source);
+    check_wasm_output(&src, "51\n");
+}
+
+#[test]
+fn static_linking_requires_a_hosted_c_executable() {
+    let dir = common::TestDir::new("static-output");
+    for flags in [
+        &["-o", "bundle"][..],
+        &["--wasm", "-o", "app.wasm"],
+        &["--freestanding", "-o", "app.o"],
+        &["--emit-c", "app.c"],
+    ] {
+        let out = Command::new(rift_bin())
+            .current_dir(&dir)
+            .args(["build", "--static"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("`--static` requires"), "{err}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn static_linking_is_explicit_and_never_retries_a_failed_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = common::TestDir::new("static-link");
+    let src = dir.join("demo.rift");
+    std::fs::write(&src, "module demo\nfunction main() -> Unit { }\n").unwrap();
+    let cc = dir.join("cc");
+    std::fs::write(&cc, "#!/bin/sh\necho call >> args\nprintf '%s\\n' \"$@\" >> args\necho failed-link >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for static_link in [true, false] {
+        std::fs::write(dir.join("args"), "").unwrap();
+        let mut cmd = Command::new(rift_bin());
+        cmd.current_dir(&dir)
+            .env("CC", &cc)
+            .args(["build", "demo.rift", "--aot-c", "-o", "demo"]);
+        if static_link {
+            cmd.arg("--static");
+        }
+        let output = cmd.output().unwrap();
+        assert!(!output.status.success());
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains("failed-link"), "{err}");
+        let args = std::fs::read_to_string(dir.join("args")).unwrap();
+        assert_eq!(args.lines().filter(|&a| a == "call").count(), 1);
+        assert_eq!(args.lines().any(|a| a == "-static"), static_link);
+    }
 }

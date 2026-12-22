@@ -70,7 +70,7 @@ pub enum Profile {
     System,
 }
 
-/// Inclusive bounds on an I64 nominal type. Construction returns Option.
+/// Inclusive bounds on a nominal integer type. Construction returns Option.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IntRange {
     pub lo: i64,
@@ -107,6 +107,7 @@ pub struct ExternC {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handler {
+    pub operation_module: Option<Ident>,
     pub operation: Ident,
     pub module: Option<Ident>,
     pub target: Ident,

@@ -399,7 +399,7 @@ function main() -> Unit {
             run();
             run();
             // The counts are the whole process's, and other threads free memory at any
-            // time; a run that left the cycle would leave five allocations, so ten runs
+            // time; a run that left the cycle would leave four allocations, so ten runs
             // that leave fewer than ten in one of five tries freed it.
             let freed = (0..5).any(|_| {
                 let before = all_live();
@@ -1848,6 +1848,166 @@ fn a_send_that_waits_for_the_end_of_a_replay_frees_the_value_it_holds() {
                     &format!("{mode:?} on {tasks}: a replay with a send that waits"),
                 );
                 every_stack_unmapped(&format!("{mode:?} on {tasks}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn live_rendezvous_preserve_order_and_release_their_stacks_on_a_stop() {
+    let _s = serial();
+    let _bound = common::Bound::new("live channel handoffs", common::WAIT_BOUND);
+    // The normal comparison helper records. Use a live host here to
+    // exercise direct handoffs across many turns of the worker queue.
+    let src = one_to_one(0, 1024);
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in [2, 8] {
+            let before = threads();
+            for budget in [None, Some(500)] {
+                let mut out = Vec::new();
+                let mut host = LiveHost::new(&mut out, false);
+                let result = vm::run(
+                    &ws,
+                    main,
+                    Vec::new(),
+                    &mut host,
+                    limits(mode, budget, tasks),
+                );
+                drop(host);
+                match budget {
+                    None => {
+                        result.unwrap();
+                        assert_eq!(out, b"1024 523776 in order\n1024\n", "{mode:?} on {tasks}");
+                    }
+                    Some(_) => {
+                        let message = result.unwrap_err().message;
+                        assert!(
+                            message.contains("more than 500 steps"),
+                            "{mode:?} on {tasks}: {message}"
+                        );
+                    }
+                }
+                every_stack_unmapped("after a live rendezvous");
+                no_thread_left(before, "after a live rendezvous");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_live_buffered_transfer_counts_each_step_once_with_and_without_a_limit() {
+    let _s = serial();
+    let _bound = common::Bound::new("live channel steps", common::WAIT_BOUND);
+    let src = one_to_one(1, 1024);
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        let mut expected = None;
+        for tasks in [1, 2, 8] {
+            let run = |budget| {
+                let mut out = Vec::new();
+                let mut host = LiveHost::new(&mut out, false);
+                let (result, stats) = vm::run_with_stats(
+                    &ws,
+                    main,
+                    Vec::new(),
+                    &mut host,
+                    limits(mode, budget, tasks),
+                );
+                drop(host);
+                every_stack_unmapped("after a buffered transfer");
+                if result.is_ok() {
+                    assert_eq!(out, b"1024 523776 in order\n1024\n", "{mode:?} on {tasks}");
+                }
+                (result, stats.steps)
+            };
+            let (result, steps) = run(None);
+            result.unwrap();
+            assert_eq!(*expected.get_or_insert(steps), steps, "{mode:?} on {tasks}");
+            for limit in [u64::MAX, steps] {
+                let (result, counted) = run(Some(limit));
+                result.unwrap();
+                assert_eq!(counted, steps, "{mode:?} on {tasks}");
+            }
+            let (result, counted) = run(Some(steps - 1));
+            assert!(
+                result
+                    .unwrap_err()
+                    .message
+                    .contains(&format!("more than {} steps", steps - 1))
+            );
+            assert_eq!(counted, steps, "{mode:?} on {tasks}");
+        }
+    }
+}
+
+#[test]
+fn live_readers_receive_every_message_once_across_close() {
+    let _s = serial();
+    let _bound = common::Bound::new("live channel exchange", common::WAIT_BOUND);
+    let src = program(
+        r#"type Message = record {
+  index: I64
+  label: Text
+}
+
+function writer(c: Channel<Message>, start: I64) -> Unit {
+  for i in list_range(start, start + 128) {
+    send<Message>(c, Message { index: i, label: text_of_int(i) })
+  }
+}
+
+function reader(c: Channel<Message>) -> List<I64> {
+  var indices: List<I64> = []
+  while true {
+    match receive<Message>(c) {
+      Some(m) => {
+        if m.label != text_of_int(m.index) { return [-1] }
+        indices = list_push(indices, m.index)
+      }
+      None => break
+    }
+  }
+  return indices
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<Message>(0)
+  var writers: List<Task<Unit>> = []
+  var readers: List<Task<List<I64>>> = []
+  for k in list_range(0, 4) {
+    readers = list_push(readers, spawn reader(c))
+    writers = list_push(writers, spawn writer(c, 128 * k))
+  }
+  for w in writers { wait<Unit>(w) }
+  close<Message>(c)
+  var all: List<I64> = []
+  for r in readers {
+    all = list_concat(all, wait<List<I64>>(r))
+  }
+  if list_sort(all) == list_range(0, 512) { print("complete") }
+}
+"#,
+    );
+    for capacity in [0, 1, 7, 64] {
+        let src = src.replace(
+            "channel<Message>(0)",
+            &format!("channel<Message>({capacity})"),
+        );
+        let ws = workspace(&[("t.rift", &src)]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        for mode in MODES {
+            for tasks in [2, 8] {
+                let mut out = Vec::new();
+                let mut host = LiveHost::new(&mut out, false);
+                vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks)).unwrap();
+                drop(host);
+                assert_eq!(out, b"complete\n", "{mode:?} on {tasks} workers");
+                every_stack_unmapped("after many readers and writers");
             }
         }
     }

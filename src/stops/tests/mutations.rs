@@ -1104,6 +1104,14 @@ function t1() -> I64 {
   return f(0)
 }",
     ),
+    (
+        87,
+        "a return matches the equation even with a different operator",
+        "function f(a: I64, b: I64) -> I64
+ensures result == a + b
+{ return a - b }
+function t1() -> I64 { return f(9, 4) }",
+    ),
 ];
 
 fn program(src: &str) -> Program {

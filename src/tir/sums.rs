@@ -91,6 +91,7 @@ pub(crate) fn defer(f: &Func) -> Option<Func> {
                             proved: Proved {
                                 overflow: true,
                                 zero: true,
+                                bounded_remainder: false,
                             },
                         },
                         span: rem.span,

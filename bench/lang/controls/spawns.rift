@@ -1,0 +1,14 @@
+module spawns
+
+function identity(i: I64) -> I64 { return i }
+
+function main() -> Unit
+effects { io }
+{
+  var total = 0
+  for i in list_range(0, 50000) {
+    const task = spawn identity(i)
+    total += wait<I64>(task)
+  }
+  print(text_of_int(total))
+}
