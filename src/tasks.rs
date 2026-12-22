@@ -1889,25 +1889,27 @@ impl Flight {
     }
 
     /// The run stops: kills the call's child process, and when the task is parked, gives
-    /// its stack run back to be made ready.
+    /// its stack run back to be made ready. The flight is abandoned before the child is
+    /// killed, so that the kill is never taken for the end of the call.
     fn abandon(&self) -> Option<(RunPtr, usize)> {
-        self.cancel.stop();
         let mut s = lock(&self.state);
-        match std::mem::replace(&mut *s, FlightState::Abandoned) {
-            FlightState::Running => None,
+        let parked = match std::mem::replace(&mut *s, FlightState::Abandoned) {
+            FlightState::Running | FlightState::Abandoned => None,
             FlightState::Parked { run, at } => Some((run, at)),
             // The task takes the end that came first.
             ended @ FlightState::Ended(_) => {
                 *s = ended;
                 None
             }
-            FlightState::Abandoned => None,
             // The task took the end and is about to leave the run's list.
             FlightState::Taken => {
                 *s = FlightState::Taken;
                 None
             }
-        }
+        };
+        drop(s);
+        self.cancel.stop();
+        parked
     }
 
     /// The end of the call, for the task that was resumed: `None` when the run stopped
@@ -9141,6 +9143,36 @@ mod tests {
         fn counts(&self) -> Counting {
             Counting::Follows
         }
+    }
+
+    #[test]
+    fn a_flight_is_abandoned_before_its_child_process_is_killed() {
+        let flight = Flight {
+            sleeps: false,
+            task_tree: TaskTree::root(),
+            cancel_ready: true,
+            state: Mutex::new(FlightState::Running),
+            cancel: Cancel::default(),
+            // Read only in `Parked`, which this flight never is.
+            run: NonNull::dangling(),
+            slot: AtomicUsize::new(0),
+        };
+        std::thread::scope(|scope| {
+            // While this thread holds the state, the flight cannot be abandoned, so its
+            // child must live.
+            let state = lock(&flight.state);
+            let stop = scope.spawn(|| assert!(flight.abandon().is_none()));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!flight.cancel.is_stopped());
+            drop(state);
+            stop.join().unwrap();
+        });
+        assert!(flight.cancel.is_stopped());
+        flight.end(Ok(Ok(Value::Unit)));
+        assert!(
+            flight.take().is_none(),
+            "the end of the killed call is dropped"
+        );
     }
 
     #[test]
