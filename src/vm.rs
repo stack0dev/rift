@@ -6357,6 +6357,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             Op::Pop => {
                 self.pop();
             }
+            Op::Step => self.count_step()?,
             Op::DropOperands => {
                 let operands = self.cur.base + self.cur.chunk.nlocals as usize;
                 self.stack[operands..self.cur.top].fill(Value::Unit);

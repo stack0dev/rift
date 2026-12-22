@@ -2280,6 +2280,7 @@ impl Workspace {
                 "net_accept" => CallKind::NetSelect(crate::compile::NetSelectOp::Accept),
                 "net_read" => CallKind::NetSelect(crate::compile::NetSelectOp::Read),
                 "udp_recv" => CallKind::NetSelect(crate::compile::NetSelectOp::UdpRecv),
+                "list_range" => CallKind::ListRange,
                 _ => CallKind::Extern,
             },
             _ => CallKind::Extern,

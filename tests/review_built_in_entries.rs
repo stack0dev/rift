@@ -1960,13 +1960,19 @@ function inner(lo: I64, hi: I64) -> I64 {
         ] {
             let args = [Value::Int(lo), Value::Int(hi)];
             let case = format!("{name}({lo}, {hi})");
-            let full = agree_in_every_mode(&ws, entry, &args, None, &case);
-            assert_eq!(
-                full.result.is_err(),
-                lo == i64::MIN && hi == i64::MAX,
-                "{case}"
-            );
-            for limit in 1..=full.steps {
+            // The list of all numbers is too long for the machine. A loop over them makes
+            // no list and has no end, so it stops only at a step limit.
+            let endless = (lo, hi) == (i64::MIN, i64::MAX);
+            let steps = if endless && name != "count" {
+                let o = agree_in_every_mode(&ws, entry, &args, Some(40), &case);
+                assert!(common::modes::by_step_limit(&o), "{case}: {o:?}");
+                40
+            } else {
+                let full = agree_in_every_mode(&ws, entry, &args, None, &case);
+                assert_eq!(full.result.is_err(), endless, "{case}");
+                full.steps
+            };
+            for limit in 1..=steps {
                 agree_in_every_mode(&ws, entry, &args, Some(limit), &case);
                 no_leak(&ws, entry, &args, Native::Typed, Some(limit), &case);
             }
@@ -2015,6 +2021,8 @@ function shared(n: I64) -> I64 {
     for (name, n, expected, allocates) in [
         ("first", 200_000, 0, false),
         ("last", 200_000, 199_999, false),
+        ("first", 4_194_305, 0, false),
+        ("last", 4_194_305, 4_194_304, false),
         ("shared", 200_000, 199_999, true),
         ("size", 4_194_304, 4_194_304, false),
         ("size", 4_194_305, 4_194_305, true),

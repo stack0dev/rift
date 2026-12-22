@@ -1923,7 +1923,8 @@ Type arguments are inferred from the arguments or context when unambiguous
   `==` works on.
 - `list_insert` puts the item at `index`, from 0 up to the length. `list_remove`
   removes the element at `index`.
-- `list_range(0, 3)` is `[0, 1, 2]`. Write `for i in list_range(0, n)` to count.
+- `list_range(0, 3)` is `[0, 1, 2]`. Write `for i in list_range(0, n)` to count. A `for`
+  over the call itself makes no list, so a long count uses no more memory than a short one.
 - `list_sort_by_keys` sorts items by a key for each item; items with equal keys keep
   their order. Build the keys with `list_map`:
   `list_sort_by_keys<Person, I64>(people, list_map<Person, I64>(people, age_of))`.
@@ -2669,7 +2670,7 @@ a function.
 
 No site stands for these errors, and none of them is proved not to happen: more than
 100,000 nested calls, the step limit, a `send` to a closed channel, a second `close`,
-every task waiting, a `list_range` that needs more memory than there is.
+every task waiting, a list from `list_range` that needs more memory than there is.
 
 What the checker knows at a site:
 
