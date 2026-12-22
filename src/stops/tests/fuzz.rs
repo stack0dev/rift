@@ -978,6 +978,28 @@ fn program(seed: u64) -> (String, Vec<String>) {
     }
     let mut all: Vec<String> = g.made.clone();
     all.extend(g.helpers.iter().map(|h| h.0.clone()));
+    // Exercise both the equality and the checks inside it. Change one
+    // operator in some contracts, keeping the operands and types identical.
+    if g.rng.chance(40) {
+        let ops = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"];
+        let actual = g.rng.pick(&ops);
+        let expected = if g.rng.chance(50) {
+            actual
+        } else {
+            g.rng.pick(&ops)
+        };
+        let left = g.rng.pick(&["n", "(n + 1)", "(n ^ m)"]);
+        let right = g.rng.pick(&["m", "(m - 1)", "n"]);
+        let expression = format!("{left} {expected} {right}");
+        g.line("function equation(n: I64, m: I64) -> I64");
+        if g.rng.chance(50) {
+            g.line(&format!("ensures result == {expression}"));
+        } else {
+            g.line(&format!("ensures {expression} == result"));
+        }
+        g.line(&format!("{{ return {left} {actual} {right} }}"));
+        all.push("equation".into());
+    }
     (g.out, all)
 }
 

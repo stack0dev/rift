@@ -1,0 +1,19 @@
+module wrapped
+
+function positive(i: I64) -> Option<I64> {
+  if i <= 0 { return None }
+  return Some(i)
+}
+
+function main() -> Unit
+effects { io }
+{
+  var total = 0
+  for i in list_range(0, 1000000) {
+    match positive(i) {
+      Some(n) => { total += n }
+      None => {}
+    }
+  }
+  print(text_of_int(total))
+}

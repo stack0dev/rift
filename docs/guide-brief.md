@@ -26,7 +26,7 @@
 ## Types
 - Primitives: `I64` (default int literal), `I32`, `U8`, `U32`, `U64`, `F64`, `Bool`, `Text`, `Bytes`, `Unit` (`()`).
 - Built-in generics: `List<T>`, `Map<K, V>`, `Option<T>` (`Some(v)` / `None`), `Result<T, E>` (`Ok(v)` / `Err(e)`), `Task<T>`, `Channel<T>`.
-- `type Port = refined I64(1, 65535)` includes both bounds. `Port(n)` returns `Option<Port>`. Match `Some(p)` to read `p.value`.
+- `type Port = refined I64(1, 65535)` includes both bounds. Use `I64`, `I32`, `U32` or `U8`. `Port(n)` returns `Option<Port>`. Match `Some(p)` to read `p.value`.
 - Records (nominal):
   ```rift
   type Point = record {
@@ -59,10 +59,10 @@ example add(2, 3) == 5
   return a + b
 }
 ```
-- **Call-site type arguments are inferred when unambiguous**: `list_push(xs, 1)`, `list_length(xs)`, `map_get(m, "k")`, `const m: Map<Text, I64> = map_empty()`, `send(ch, v)`, `wait(t)`. Write explicit `<T>` when a type cannot be determined from arguments or expected return type (or anytime for clarity).
+- Rift infers type arguments in calls such as `list_push(xs, 1)`, `list_length(xs)`, `map_get(m, "k")`, `const m: Map<Text, I64> = map_empty()`, `send(ch, v)`, and `wait(t)`. Write `<T>` if the arguments and expected result leave the type unclear.
 - Empty list literals need a type annotation: `var out: List<I64> = []`.
 - Function values / closures: `fn(x: I64) -> Bool { return x > 0 }`; type is `fn(I64) -> Bool`.
-- Place `handle now_ms = fixed_time` between `effects` and `requires`. It replaces direct calls. Match the parameter and result types. Declare the new effects.
+- Place `handle now_ms = fixed_time` between `effects` and `requires`. It replaces calls and function values in this definition. Pass the function value to share the replacement. Match the parameter and result types. Declare the new effects.
 - Effects MUST be declared on functions that perform them: `effects { io, fs, net, clock, random, env, process, ffi }` or polymorphic `effects { ..f }`.
 - C FFI: `extern "C" "libm" function sin(x: F64) -> F64 effects { ffi }` (optional 3rd string for custom C symbol; supports primitives, `Text`, `Bytes` params, primitives/`Unit`/`Text`/`Option<Text>` returns; recorded and replayed deterministically).
 - Laws: `law prop(x: I64) requires x >= 0 { return x + 1 > x }` (must return `Bool`, no effects).
@@ -142,8 +142,8 @@ Pure-Rift batteries embedded in the compiler and loaded lazily on `import` (loca
 - `web_ws`: WebSockets (`WsMessage`, `WsConn`, `is_upgrade`, `accept`, `send_text`, `send_binary`, `recv`, `close`).
 
 ## Common Gotchas
-- Type arguments on generic calls are inferred from arguments or expected return type (`list_length(xs)`, `map_get(m, k)`); write `<T>` explicitly when ambiguous (for example `const m = map_empty<Text, I64>()`).
-- Always use `return` explicitly in function bodies (`return x`, not bare `x`); `match`/`if` value expressions do not need `return` inside arms.
+- Write type arguments when nothing else fixes them, as in `const m = map_empty<Text, I64>()`.
+- Use `return x` inside a function block. A named function or function value can also use a single expression, as in `function double(n: I64) -> I64 => n * 2` or `fn(n: I64) -> I64 => n * 2`.
 - Do not use `let`; bindings are `const` (immutable) and `var` (mutable).
 - Records have no methods (`p.x` accesses fields; functions are standalone `fn(p)`).
 - `Option<T>` and `Result<T, E>` have NO `.value` or `.unwrap()` — always extract with `match x { Some(v) => ... None => ... }` / `match r { Ok(v) => ... Err(e) => ... }` or `?`.

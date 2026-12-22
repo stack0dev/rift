@@ -1,4 +1,6 @@
 mod batch;
+#[cfg(unix)]
+mod run_cache;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -67,6 +69,11 @@ Commands:
       --timing        Print phase timings
       --deny-open     Report each site that is not proved as STP001
       --policy        Enforce active gates from .rift/policy.json (fails closed)
+  challenge [PATH...] --fn MODULE.FUNCTION
+                      Try changes in memory and show missed differences in behavior
+      --unique        Check if the contract permits two results for one input
+      --limit N       Limit changes or alternative answers per input (default 32)
+      --json          Print the trials and observed differences as JSON
   verify [PATH...]    Run complete verification gate (check, proofs, policy, fmt, deps, traces)
       --json          Print unified verification verdict and next_actions as JSON
       --strict        Enforce all proof gates (no failed/unproved laws, no open stops)
@@ -90,6 +97,7 @@ Commands:
                       `program_args()` returns the ARGs.
   -e, --eval CODE     Run inline Rift source. Also works with check, stops and trace.
       --script FILE   Run FILE and pass all remaining arguments to the program.
+      --cached-aot    Reuse a native C build between launches (Unix only).
       --batch         Read JSON requests from stdin. Reuse unchanged code.
                       Each line can supply args, stdin, record or replay.
       --entry M.F     Run function F in module M instead of `main`
@@ -127,6 +135,7 @@ Commands:
                       exports the functions of that module and no others
       --deny-open     Refuse to build if any open stop site remains
       --aot-c         Compile reachable TIR to standalone C99 via `cc -O3`
+      --static        Request static linking for an AOT C executable (`cc -static`)
       --emit-c FILE   Write generated C99 source to FILE
       --freestanding  Emit/compile zero-libc, zero-heap freestanding C11 from `profile system` modules
       --wasm          Compile reachable TIR directly to a standalone `.wasm` binary (no external toolchain)
@@ -613,10 +622,15 @@ fn print_exit(ws: &Workspace, status: u8, returned_error: Option<&str>, path: Op
 fn check_sources(
     sources: RunSources,
     threads: usize,
-    audit: bool,
+    args: &Args,
 ) -> Result<Workspace, Vec<Located>> {
-    let (mut ws, _) = sources.build(threads);
-    if audit {
+    let mut ws = if sources.standalone && args.value("entry").is_none() {
+        let input = sources.files.into_iter().next().expect("one source");
+        Workspace::standalone_run(input.name, input.text, threads)
+    } else {
+        sources.build(threads).0
+    };
+    if args.has("audit-proofs") {
         ws.audit_proofs();
     }
     let errors: Vec<Located> = ws
@@ -654,6 +668,15 @@ fn run_limits(args: &Args) -> Result<Limits, String> {
     })
 }
 
+fn checked_run(sources: RunSources, threads: usize, args: &Args) -> Result<Workspace, String> {
+    check_sources(sources, threads, args).map_err(|errors| {
+        for d in &errors {
+            report_raw!("{}", human(d));
+        }
+        format!("{} error(s); fix them before running", errors.len())
+    })
+}
+
 fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
@@ -681,12 +704,19 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             "net-deny-private",
             "deny-listen",
             "batch",
+            "cached-aot",
         ],
         true,
     )?
     else {
         return Ok(ExitCode::SUCCESS);
     };
+    if args.has("cached-aot") {
+        #[cfg(unix)]
+        return run_cache::run(&args);
+        #[cfg(not(unix))]
+        return Err("--cached-aot requires Unix".into());
+    }
     let mut sandbox = match args.value("sandbox-json") {
         Some(path) => {
             let text = std::fs::read_to_string(path)
@@ -757,12 +787,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     } else {
         String::new()
     };
-    let ws = check_sources(sources, threads, args.has("audit-proofs")).map_err(|errors| {
-        for d in &errors {
-            report_raw!("{}", human(d));
-        }
-        format!("{} error(s); fix them before running", errors.len())
-    })?;
+    let ws = checked_run(sources, threads, &args)?;
     let entry = vm::find_entry(&ws, args.value("entry"))?;
     let limits = run_limits(&args)?;
     let stdout = std::io::BufWriter::new(std::io::stdout());
@@ -3219,7 +3244,7 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
         &["threads", "out", "entry", "emit-c"],
-        &["deny-open", "aot-c", "freestanding", "wasm", "js"],
+        &["deny-open", "aot-c", "static", "freestanding", "wasm", "js"],
         false,
     )?
     else {
@@ -3231,6 +3256,10 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     let emit_js = args.has("js");
     let freestanding = args.has("freestanding");
     let use_aot_c = args.has("aot-c") || emit_c_path.is_some() || freestanding;
+    let static_link = args.has("static");
+    if static_link && (!use_aot_c || freestanding || use_wasm || out_path.is_none()) {
+        return Err("`build`: `--static` requires an AOT C executable (`--aot-c -o FILE`)".into());
+    }
     if emit_js && !use_wasm {
         return Err("`build`: `--js` requires `--wasm`".into());
     }
@@ -3430,7 +3459,11 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
                 .map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
         }
         if let Some(bin_path) = &out_path {
-            rift::aot_c::compile_c(&emitted.c_source, &emitted.libs, bin_path)?;
+            if static_link {
+                rift::aot_c::compile_c_static(&emitted.c_source, &emitted.libs, bin_path)?;
+            } else {
+                rift::aot_c::compile_c(&emitted.c_source, &emitted.libs, bin_path)?;
+            }
             say!("built {} (aot-c, entry {})", bin_path.display(), entry_name);
         } else if let Some(c_path) = &emit_c_path {
             say!("emitted {} (entry {})", c_path.display(), entry_name);
@@ -3557,6 +3590,8 @@ fn run_embedded_bundle(
     }
 }
 
+mod challenge;
+
 fn main() -> ExitCode {
     if let Ok(exe) = std::env::current_exe() {
         match rift::bundle::read_embedded(&exe) {
@@ -3584,6 +3619,7 @@ fn main() -> ExitCode {
     let result = match raw.first().map(String::as_str) {
         Some("new") => cmd_new(rest),
         Some("check") => cmd_check(rest),
+        Some("challenge") => challenge::command(rest),
         Some("verify") => cmd_verify(rest),
         Some("ts-types") => cmd_ts_types(rest),
         Some("stops") => cmd_stops(rest),

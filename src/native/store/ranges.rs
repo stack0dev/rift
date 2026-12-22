@@ -73,6 +73,7 @@ pub(super) fn lower(f: &Func) -> Option<Func> {
                     proved: Proved {
                         overflow: true,
                         zero: false,
+                        bounded_remainder: false,
                     },
                 };
                 edits.insert(item, Some((item, value)));

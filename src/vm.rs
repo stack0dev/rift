@@ -6357,6 +6357,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             Op::Pop => {
                 self.pop();
             }
+            Op::Step => self.count_step()?,
             Op::DropOperands => {
                 let operands = self.cur.base + self.cur.chunk.nlocals as usize;
                 self.stack[operands..self.cur.top].fill(Value::Unit);
@@ -6648,13 +6649,20 @@ pub fn find_entry(ws: &Workspace, spec: Option<&str>) -> Result<SymbolId, String
         }
     };
     match &ws.ifaces[id as usize] {
-        Some(Iface::Function(sig)) if sig.params.is_empty() && is_entry_return(&sig.ret) => Ok(id),
+        Some(Iface::Function(_)) if is_entry(ws, id) => Ok(id),
         Some(Iface::Function(_)) => Err(format!(
             "the entry `{}` must take no parameters and return Unit or Result<Unit, Text>",
             ws.qualified_name(id)
         )),
         _ => Err(format!("`{}` is not a function", ws.qualified_name(id))),
     }
+}
+
+/// Whether a run may start at `id`: a function without parameters that returns `Unit` or
+/// `Result<Unit, Text>`.
+pub fn is_entry(ws: &Workspace, id: SymbolId) -> bool {
+    matches!(&ws.ifaces[id as usize], Some(Iface::Function(sig))
+        if sig.params.is_empty() && is_entry_return(&sig.ret))
 }
 
 /// Whether an entry may return `ty`: `Unit` or `Result<Unit, Text>`.

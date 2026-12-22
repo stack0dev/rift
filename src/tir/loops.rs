@@ -62,6 +62,21 @@ pub(crate) struct Loop<'a> {
 impl<'a> Loop<'a> {
     /// Only the true edge of the header can reach this body.
     pub(crate) fn find(f: &'a Func, facts: &Facts<'a>, bi: usize) -> Option<Self> {
+        Self::find_inner(f, facts, bi, false)
+    }
+
+    /// A range loop can put the increment and its step in a separate
+    /// block. Only use this form for passes that keep both blocks.
+    pub(crate) fn with_increment(f: &'a Func, facts: &Facts<'a>, bi: usize) -> Option<Self> {
+        Self::find_inner(f, facts, bi, true)
+    }
+
+    fn find_inner(
+        f: &'a Func,
+        facts: &Facts<'a>,
+        bi: usize,
+        allow_increment: bool,
+    ) -> Option<Self> {
         let header = &f.blocks[bi];
         let End::Branch { cond, then, .. } = &header.end else {
             return None;
@@ -71,16 +86,28 @@ impl<'a> Loop<'a> {
         let End::Jump(back) = &body.end else {
             return None;
         };
-        if back.block.0 as usize != bi
-            || facts.incoming[body_id].len() != 1
-            || !then.args.is_empty()
-        {
+        if facts.incoming[body_id].len() != 1 || !then.args.is_empty() {
             return None;
         }
+        let (from, back) = if back.block.0 as usize == bi {
+            (body_id, back)
+        } else {
+            let increment = back.block.0 as usize;
+            if !allow_increment || !back.args.is_empty() || facts.incoming[increment].len() != 1 {
+                return None;
+            }
+            let End::Jump(edge) = &f.blocks[increment].end else {
+                return None;
+            };
+            if edge.block.0 as usize != bi {
+                return None;
+            }
+            (increment, edge)
+        };
         let [left, right] = facts.incoming[bi].as_slice() else {
             return None;
         };
-        let &(entry, init) = if left.0 == body_id { right } else { left };
+        let &(entry, init) = if left.0 == from { right } else { left };
         let &Op::Compare {
             kind: Kind::Int(IntKind::I64),
             rel,

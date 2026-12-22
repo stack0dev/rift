@@ -224,6 +224,8 @@ fn js_to_wasm(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
         let checked = js_checked_int(range, expr);
         return if boxed {
             format!("__rift_box_i64({checked})")
+        } else if !matches!(ty, Ty::Int(IntKind::I64)) {
+            format!("Number({checked})")
         } else {
             checked
         };
@@ -292,7 +294,12 @@ fn js_write_list(ws: &Workspace, inner: &Ty, expr: &str) -> String {
     let (inner, range) = nominal_base(ws, inner);
     if let Some(range) = range {
         let check = js_checked_int(range, "item");
-        return format!("writeListI64(Array.from({expr}, item => {check}), false)");
+        let check = if matches!(inner, Ty::Int(IntKind::I64)) {
+            check
+        } else {
+            format!("Number({check})")
+        };
+        return js_write_list(ws, inner, &format!("Array.from({expr}, item => {check})"));
     }
     match inner {
         Ty::Int(IntKind::I64) => format!("writeListI64({expr}, false)"),

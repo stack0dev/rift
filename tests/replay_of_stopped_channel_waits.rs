@@ -3519,12 +3519,26 @@ fn a_task_that_the_stop_found_at_a_request_for_a_step_must_ask_for_it_in_a_repla
 }
 
 /// Four tasks that loop, three that read the clock in a loop, and a `main` that waits.
-const BUSY: &str = "function clocks(n: I64) -> I64
+/// Seven tasks that work past any step limit of the test. None starts its work before
+/// all of them run, so the stop finds each in its own code however late the threads of
+/// the pool start.
+const BUSY: &str = "function begin(ready: Channel<I64>, go: Channel<I64>) -> Unit {
+  send<I64>(ready, 1)
+  const _ = receive<I64>(go)
+}
+
+function spins(ready: Channel<I64>, go: Channel<I64>) -> I64 {
+  begin(ready, go)
+  return spin(100000000)
+}
+
+function clocks(ready: Channel<I64>, go: Channel<I64>) -> I64
 effects { clock }
 {
+  begin(ready, go)
   var i = 0
   var t = 0
-  while i < n {
+  while i < 100000000 {
     t = now_ms()
     i = i + 1
   }
@@ -3534,13 +3548,21 @@ effects { clock }
 function main() -> Unit
 effects { io, clock }
 {
-  const a = spawn spin(100000000)
-  const b = spawn spin(100000000)
-  const c = spawn spin(100000000)
-  const d = spawn spin(100000000)
-  const e = spawn clocks(100000000)
-  const f = spawn clocks(100000000)
-  const g = spawn clocks(100000000)
+  const ready = channel<I64>(7)
+  const go = channel<I64>(1)
+  const a = spawn spins(ready, go)
+  const b = spawn spins(ready, go)
+  const c = spawn spins(ready, go)
+  const d = spawn spins(ready, go)
+  const e = spawn clocks(ready, go)
+  const f = spawn clocks(ready, go)
+  const g = spawn clocks(ready, go)
+  var started = 0
+  while started < 7 {
+    const _ = receive<I64>(ready)
+    started = started + 1
+  }
+  close<I64>(go)
   print(text_of_int(wait<I64>(a) + wait<I64>(b) + wait<I64>(c) + wait<I64>(d)))
   print(text_of_int(wait<I64>(e) + wait<I64>(f) + wait<I64>(g)))
 }

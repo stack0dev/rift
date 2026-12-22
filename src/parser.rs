@@ -584,7 +584,7 @@ impl<'a> P<'a> {
 
     fn range_bound(&mut self) -> PResult<i64> {
         let negative = self.eat(Tok::Minus);
-        let token = self.expect(Tok::Int, "an I64 bound")?;
+        let token = self.expect(Tok::Int, "an integer bound")?;
         let magnitude = i128::from(self.int_value(token)?);
         i64::try_from(if negative { -magnitude } else { magnitude })
             .map_err(|_| Diag::error("SYN004", "bound does not fit I64", token.span))
@@ -623,11 +623,11 @@ impl<'a> P<'a> {
                     || !params.is_empty()
                     || inner.module.is_some()
                     || !inner.args.is_empty()
-                    || &*inner.name.text != "I64"
+                    || !matches!(&*inner.name.text, "I64" | "I32" | "U32" | "U8")
                 {
                     return Err(Diag::error(
                         "SYN007",
-                        "a refined type needs a plain I64 base and no type parameters or linear modifier",
+                        "a refined type needs an I64, I32, U32 or U8 base and no type parameters or linear modifier",
                         inner.span,
                     ));
                 }
@@ -640,6 +640,19 @@ impl<'a> P<'a> {
                     return Err(Diag::error(
                         "SYN007",
                         "the lower bound exceeds the upper bound",
+                        open.span.to(close.span),
+                    ));
+                }
+                let fits = |n| match &*inner.name.text {
+                    "I32" => i32::try_from(n).is_ok(),
+                    "U32" => u32::try_from(n).is_ok(),
+                    "U8" => u8::try_from(n).is_ok(),
+                    _ => true,
+                };
+                if !fits(lo) || !fits(hi) {
+                    return Err(Diag::error(
+                        "SYN007",
+                        format!("both bounds must fit in {}", inner.name.text),
                         open.span.to(close.span),
                     ));
                 }
@@ -790,7 +803,12 @@ impl<'a> P<'a> {
                     kw.span,
                 ));
             }
-            let operation = self.ident("an effect operation")?;
+            let name = self.ident("an effect operation")?;
+            let (operation_module, operation) = if self.eat(Tok::Dot) {
+                (Some(name), self.ident("an effect operation")?)
+            } else {
+                (None, name)
+            };
             self.expect(Tok::Eq, "`=` before the handler")?;
             let name = self.ident("a handler function")?;
             let (module, target) = if self.eat(Tok::Dot) {
@@ -799,6 +817,7 @@ impl<'a> P<'a> {
                 (None, name)
             };
             handlers.push(Handler {
+                operation_module,
                 operation,
                 module,
                 target,
@@ -840,13 +859,10 @@ impl<'a> P<'a> {
         let body = if is_extern {
             None
         } else {
-            if !self.at(Tok::LBrace) {
-                return Err(self.unexpected("`{` to start the function body"));
-            }
             let remaining = self.toks.len().saturating_sub(self.pos);
             self.exprs.reserve(remaining / 4 + 4);
             self.body_start = Some(self.pos);
-            Some(self.block()?)
+            Some(self.function_body()?)
         };
         self.end()?;
         let extern_c = extern_c_spec.map(|(lib, sym)| ExternC {
@@ -1124,11 +1140,8 @@ impl<'a> P<'a> {
             Some((effects, _)) => effects,
             None => Vec::new(),
         };
-        if !self.at(Tok::LBrace) {
-            return Err(self.unexpected("`{` to start the function body"));
-        }
         let first = self.exprs.len();
-        let body = self.block()?;
+        let body = self.function_body()?;
         let span = kw.span.to(body.span);
         // Every expression in the body was pushed after `first`.
         let tallest = self.heights[first..].iter().copied().max().unwrap_or(0);
@@ -1166,6 +1179,27 @@ impl<'a> P<'a> {
             self.pos = saved;
             None
         }
+    }
+
+    /// Both forms use the same return checks, contracts and code generation.
+    /// Keep the arrow in the body span so a body edit keeps the signature.
+    fn function_body(&mut self) -> PResult<Block> {
+        if self.at(Tok::LBrace) {
+            return self.block();
+        }
+        if !self.at(Tok::FatArrow) {
+            return Err(self.unexpected("`{` or `=>` to start the function body"));
+        }
+        let arrow = self.bump();
+        let value = self.expr(false)?;
+        let span = arrow.span.to(self.toks[self.pos - 1].span);
+        Ok(Block {
+            span,
+            stmts: vec![Stmt::Return {
+                value: Some(value),
+                span,
+            }],
+        })
     }
 
     fn block(&mut self) -> PResult<Block> {

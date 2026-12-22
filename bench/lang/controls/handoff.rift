@@ -1,0 +1,16 @@
+module handoff
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(1)
+  var total = 0
+  for i in list_range(0, 100000) {
+    send<I64>(c, i)
+    match receive<I64>(c) {
+      Some(n) => { total += n }
+      None => {}
+    }
+  }
+  print(text_of_int(total))
+}

@@ -984,6 +984,25 @@ fn replace_repair(span: Span, with: &str) -> Repair {
     )
 }
 
+/// Names that other languages give to functions of the prelude. `suggest` finds none of
+/// them, or another function (`read_line` for `read_file`). Only a name that can mean one
+/// function is here.
+pub const NAMES_ELSEWHERE: [(&str, &str); 7] = [
+    ("range", "list_range"),
+    ("parse_int", "int_of_text"),
+    ("parse_float", "f64_of_text"),
+    ("read_file", "file_read"),
+    ("write_file", "file_write"),
+    ("getenv", "env_get"),
+    ("sqrt", "f64_sqrt"),
+];
+
+fn prelude_name_for(name: &str) -> Option<&'static str> {
+    (NAMES_ELSEWHERE.iter())
+        .find(|(elsewhere, _)| *elsewhere == name)
+        .map(|(_, ours)| *ours)
+}
+
 const BUILTIN_TYPES: [&str; 19] = [
     "Unit",
     "Bool",
@@ -3317,7 +3336,32 @@ impl<'a> BodyCk<'a> {
 
     fn expect_expr(&mut self, id: ExprId, expected: &Ty) {
         let t = self.expr(id, Some(expected));
-        self.expect_ty(expected, &t, self.ex(id).span);
+        let expr = self.ex(id);
+        // Only a named, effect-free function with an exact result type can
+        // be called here without adding arguments or changing the effects.
+        if let Ty::Fn(f) = &t
+            && f.params.is_empty()
+            && f.effects == Effects(0)
+            && &f.ret == expected
+            && !ty_has_error(expected)
+            && matches!(expr.kind, ExprKind::Name(_) | ExprKind::Field(..))
+        {
+            let end = expr.span.end as usize;
+            let message = format!(
+                "expected `{}`, found `{}`",
+                self.show(expected),
+                self.show(&t)
+            );
+            self.err(
+                Diag::error("TYP001", message, expr.span).repair(Repair::new(
+                    "call_function",
+                    "Call the function",
+                    vec![Edit::def(Span::new(end, end), "()")],
+                )),
+            );
+            return;
+        }
+        self.expect_ty(expected, &t, expr.span);
     }
 
     /// Checks call arguments when the callee is unknown, so errors inside them still show.
@@ -3401,9 +3445,9 @@ impl<'a> BodyCk<'a> {
     }
 
     // Resolve both names here so changes to either signature invalidate the body.
-    // Only direct calls are rewritten. The normal call checker checks the target's effects.
+    // Check calls and function values against the replacement signature.
     fn bind_handler(&mut self, h: &Handler) {
-        let Some(op) = self.handler_symbol(None, &h.operation) else {
+        let Some(op) = self.handler_symbol(h.operation_module.as_ref(), &h.operation) else {
             return;
         };
         let Some(target) = self.handler_symbol(h.module.as_ref(), &h.target) else {
@@ -3415,11 +3459,15 @@ impl<'a> BodyCk<'a> {
             .header(op)
             .is_some_and(|hdr| Some(hdr.module) == self.env.prelude);
         let source = match self.r.iface(op) {
-            Some(Iface::Function(s)) if builtin && s.is_extern && s.effects.0 != 0 && plain(s) => s,
+            Some(Iface::Function(s))
+                if (builtin || !s.is_extern) && s.effects.0 != 0 && plain(s) =>
+            {
+                s
+            }
             _ => {
                 self.err(Diag::error(
                     "EFF005",
-                    "`handle` needs a non-generic prelude effect operation",
+                    "`handle` needs a non-generic effectful Rift function or prelude operation",
                     h.operation.span,
                 ));
                 return;
@@ -3434,7 +3482,7 @@ impl<'a> BodyCk<'a> {
             return;
         }
         if !matches!(self.r.iface(target), Some(Iface::Function(s))
-            if target != self.id && !s.is_extern && plain(s) && s.ret == source.ret
+            if target != self.id && target != op && !s.is_extern && plain(s) && s.ret == source.ret
             && s.params.iter().map(|(_, ty)| ty).eq(source.params.iter().map(|(_, ty)| ty)))
         {
             self.err(Diag::error(
@@ -3452,10 +3500,10 @@ impl<'a> BodyCk<'a> {
         extra.extend(["Some", "None", "Ok", "Err"]);
         let mut d = Diag::error("NAM001", format!("unknown name `{}`", n.text), n.span);
         // A law cannot be used here, so its name is not a suggestion.
-        if let Some(s) = self
-            .r
-            .suggest_visible(&n.text, &extra, |h| h.shape != Shape::Law)
-        {
+        let known = prelude_name_for(&n.text).map(str::to_string);
+        let suggestion =
+            known.or_else(|| (self.r).suggest_visible(&n.text, &extra, |h| h.shape != Shape::Law));
+        if let Some(s) = suggestion {
             d = d.repair(replace_repair(n.span, &s));
         }
         let modules = self.env.modules;
@@ -4124,8 +4172,17 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// Apply at most one replacement in the current definition.
+    fn handled_symbol(&self, id: SymbolId) -> SymbolId {
+        self.handlers
+            .iter()
+            .find(|(op, _)| *op == id)
+            .map_or(id, |&(_, target)| target)
+    }
+
     /// A named function used as a value, or an error for a type or a generic function.
     fn function_value(&mut self, at: ExprId, id: SymbolId, n: &Ident) -> Ty {
+        let id = self.handled_symbol(id);
         if self.r.scope.profile == Profile::System {
             self.err(
                 Diag::error(
@@ -4691,11 +4748,7 @@ impl<'a> BodyCk<'a> {
         inout_args: &'a [u16],
         expected: Option<&Ty>,
     ) -> Ty {
-        let id = self
-            .handlers
-            .iter()
-            .find(|(op, _)| *op == id)
-            .map_or(id, |&(_, target)| target);
+        let id = self.handled_symbol(id);
         match self.r.iface(id) {
             Some(Iface::Function(sig)) => {
                 self.resolved(at, Res::Call(id));

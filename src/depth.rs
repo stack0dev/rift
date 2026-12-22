@@ -68,8 +68,9 @@ pub fn effect(op: Op, chunk: &Chunk) -> (u32, u32) {
         | Op::TagIs(_)
         | Op::Payload(_)
         | Op::ListLen => (1, 1),
-        // Jumps and the typed number instructions work on locals only.
-        Op::Jump(_)
+        // Jumps, steps, and the typed number instructions work on locals only.
+        Op::Step
+        | Op::Jump(_)
         | Op::JumpUnlessTag { .. }
         | Op::AddLocal { .. }
         | Op::I64Bin { .. }

@@ -922,6 +922,9 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
         } => {
             // A flag only where there is a check to leave out (plan 097).
             let divides = matches!(op, Arith::Div | Arith::Rem);
+            if proved.bounded_remainder && (*op != Arith::Rem || k.signed() || !proved.zero) {
+                return Err("invalid unsigned remainder bound".into());
+            }
             if proved.zero && !divides {
                 return Err("a proved divisor on an instruction that does not divide".into());
             }
@@ -1529,12 +1532,14 @@ mod tests {
         f.blocks[2].insts[1].op = add(Proved {
             overflow: true,
             zero: false,
+            bounded_remainder: false,
         });
         assert_eq!(verify(&f, false), Ok(()));
         // A sum has no divisor.
         f.blocks[2].insts[1].op = add(Proved {
             overflow: false,
             zero: true,
+            bounded_remainder: false,
         });
         fails(
             &f,
@@ -1547,6 +1552,7 @@ mod tests {
             proved: Proved {
                 overflow: true,
                 zero: true,
+                bounded_remainder: false,
             },
             kind: IntKind::U64,
             op: Arith::Div,

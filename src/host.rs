@@ -940,7 +940,7 @@ impl Cancel {
     }
 
     /// Whether `stop` has been called on this cancel token.
-    fn is_stopped(&self) -> bool {
+    pub(crate) fn is_stopped(&self) -> bool {
         lock(&self.state).stopped
     }
 

@@ -656,6 +656,11 @@ impl Asm {
         self.put(0x9A9F_07E0 | inverse << 12 | x(rd));
     }
 
+    /// Select rn when the condition holds and rm otherwise.
+    pub fn csel(&mut self, rd: X, rn: X, rm: X, cond: Cond) {
+        self.put(0x9A80_0000 | x(rm) << 16 | (cond as u32) << 12 | x(rn) << 5 | x(rd));
+    }
+
     /// `orr rd, rn, rm, lsl #shift`.
     pub fn orr_lsl(&mut self, rd: X, rn: X, rm: X, shift: u32) {
         assert!(shift < 64);
@@ -1167,6 +1172,7 @@ mod tests {
         assert_eq!(one(|a| a.udiv(X(0), X(28), X(1))), [0x9ac10b80]); // udiv x0, x28, x1
         assert_eq!(one(|a| a.umulh(X(15), X(12), X(13))), [0x9bcd7d8f]); // umulh x15, x12, x13
         assert_eq!(one(|a| a.umulh(X(28), X(0), X(9))), [0x9bc97c1c]); // umulh x28, x0, x9
+        assert_eq!(one(|a| a.csel(X(0), X(0), XZR, Cond::Ne)), [0x9a9f1000]);
         assert_eq!(one(|a| a.cset(X(0), Cond::Hs)), [0x9a9f37e0]); // cset x0, hs
         assert_eq!(one(|a| a.cset(X(9), Cond::Lo)), [0x9a9f27e9]); // cset x9, lo
         assert_eq!(one(|a| a.cset(X(2), Cond::Hi)), [0x9a9f97e2]); // cset x2, hi
@@ -1589,6 +1595,7 @@ mod tests {
             ("sub_imm", |a, r| a.sub_imm(r, A, 8)),
             ("sub_imm_lsl12", |a, r| a.sub_imm_lsl12(r, A, 1)),
             ("cset", |a, r| a.cset(r, Cond::Eq)),
+            ("csel", |a, r| a.csel(r, A, B, Cond::Ne)),
             ("orr_lsl", |a, r| a.orr_lsl(r, A, B, 8)),
             ("add_lsl", |a, r| a.add_lsl(r, A, B, 4)),
             ("and_w_mask", |a, r| a.and_w_mask(r, A, 0, 7)),

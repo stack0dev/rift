@@ -101,12 +101,11 @@ pub enum Immediate {
     /// of the product, and the checks of `FnGen::shifted_product` in `typed.rs` find the same
     /// overflows as the checks of a multiplication.
     Product { reg: Val, konst: Val, shift: u32 },
-    /// `reg / 2^shift` of an unsigned kind, with `shift` from 1 to 62, as a shift to the
-    /// right. The divisor is not zero, and an unsigned quotient cannot overflow, so no
-    /// check is left.
+    /// Division by a positive power of two. Signed division adds a
+    /// bias for negative inputs to round toward zero.
     Quotient { reg: Val, konst: Val, shift: u32 },
-    /// `reg % 2^bits` of an unsigned kind, with `bits` from 1 to 62: the low `bits` bits
-    /// of `reg`, with no check, as for `Quotient`.
+    /// The remainder has the sign of the input. Neither operation can
+    /// overflow or divide by zero for these divisors.
     Remainder { reg: Val, konst: Val, bits: u32 },
 }
 
@@ -142,7 +141,7 @@ fn mirrored(rel: Rel) -> Rel {
 pub fn immediate(ints: &[Option<i64>], op: &Op) -> Option<Immediate> {
     let int = |v: Val| ints[v.0 as usize];
     match *op {
-        Op::IntArith { kind, op, a, b, .. } => {
+        Op::IntArith { op, a, b, .. } => {
             // The constant is the second operand, or the first of a sum or a product,
             // whose operands can trade places.
             let (reg, konst, n) = match (int(a), int(b), op) {
@@ -166,13 +165,8 @@ pub fn immediate(ints: &[Option<i64>], op: &Op) -> Option<Immediate> {
                     })
                 }
                 Arith::Mul => power.map(|shift| Immediate::Product { reg, konst, shift }),
-                Arith::Div if !kind.signed() => {
-                    power.map(|shift| Immediate::Quotient { reg, konst, shift })
-                }
-                Arith::Rem if !kind.signed() => {
-                    power.map(|bits| Immediate::Remainder { reg, konst, bits })
-                }
-                Arith::Div | Arith::Rem => None,
+                Arith::Div => power.map(|shift| Immediate::Quotient { reg, konst, shift }),
+                Arith::Rem => power.map(|bits| Immediate::Remainder { reg, konst, bits }),
             }
         }
         Op::Compare {

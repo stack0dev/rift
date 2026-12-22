@@ -69,22 +69,20 @@ fn failure(error: String) -> Json {
 
 impl Program {
     fn load(sources: RunSources, args: &Args, threads: usize) -> Result<Self, Json> {
-        let ws = check_sources(sources.clone(), threads, args.has("audit-proofs")).map_err(
-            |errors| {
-                let diagnostics = errors
-                    .iter()
-                    .map(|e| rift::report::located(e, None))
-                    .collect();
-                Json::Object(vec![
-                    ("ok".into(), Json::Bool(false)),
-                    (
-                        "error".into(),
-                        Json::Str(format!("{} error(s) before running", errors.len())),
-                    ),
-                    ("diagnostics".into(), Json::Array(diagnostics)),
-                ])
-            },
-        )?;
+        let ws = check_sources(sources.clone(), threads, args).map_err(|errors| {
+            let diagnostics = errors
+                .iter()
+                .map(|e| rift::report::located(e, None))
+                .collect();
+            Json::Object(vec![
+                ("ok".into(), Json::Bool(false)),
+                (
+                    "error".into(),
+                    Json::Str(format!("{} error(s) before running", errors.len())),
+                ),
+                ("diagnostics".into(), Json::Array(diagnostics)),
+            ])
+        })?;
         let entry = vm::find_entry(&ws, args.value("entry")).map_err(failure)?;
         Ok(Self {
             sources,

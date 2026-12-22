@@ -294,6 +294,8 @@ pub struct TxResult {
     pub failed_examples: Vec<Located>,
     /// The failed laws whose results changed because of the transaction.
     pub failed_laws: Vec<Located>,
+    /// What the changed definitions can reach; `None` when the changes were not applied.
+    pub impact: Option<ImpactSummary>,
     /// Each symbol the transaction changed and its new revision; `None` if removed.
     pub revisions: Vec<(String, Option<u64>)>,
     /// Old versions the transaction created.
@@ -303,6 +305,17 @@ pub struct TxResult {
     /// The path and text of every file as the changes would leave it. Set only by
     /// `transact_preview`, and only for a dry run that reached the roll back.
     pub preview: Option<Vec<(String, String)>>,
+}
+
+/// `crate::impact::Impact` of the definitions a transaction changed, in counts and names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImpactSummary {
+    /// The definitions that depend on a changed one and did not change themselves.
+    pub affected: Vec<String>,
+    pub laws: usize,
+    /// The functions with examples.
+    pub functions_with_examples: usize,
+    pub entries: Vec<String>,
 }
 
 impl TxResult {
@@ -317,6 +330,7 @@ impl TxResult {
             fixed: 0,
             failed_examples: Vec::new(),
             failed_laws: Vec::new(),
+            impact: None,
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
@@ -2611,6 +2625,7 @@ impl Project {
             fixed,
             failed_examples,
             failed_laws,
+            impact: Some(self.impact_of(&applied)),
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
@@ -2852,6 +2867,32 @@ impl Project {
         result.committed = true;
         result.snapshot = snapshot;
         Ok(result)
+    }
+
+    /// What the definitions that `applied` changed can reach, in the project as it is
+    /// with the changes.
+    fn impact_of(&self, applied: &Applied) -> ImpactSummary {
+        let changed: Vec<SymbolId> = match applied {
+            Applied::Incremental { touched, .. } => (touched.names.iter())
+                .filter_map(|name| self.resolve(name))
+                .collect(),
+            Applied::Rebuilt(before) => (0..self.ws.defs.len() as SymbolId)
+                .filter(|&id| self.ws.defs[id as usize].is_some() && !self.ws.is_builtin_def(id))
+                .filter(|&id| {
+                    let name = self.ws.qualified_name(id);
+                    let old = (name.split_once('.')).and_then(|(m, n)| before.lookup(m, n));
+                    old.is_none_or(|old| before.def_text(old) != self.ws.def_text(id))
+                })
+                .collect(),
+        };
+        let impact = crate::impact::of(&self.ws, &changed);
+        let name = |id| self.ws.qualified_name(id);
+        ImpactSummary {
+            affected: impact.reached.iter().map(|r| name(r.id)).collect(),
+            laws: impact.laws.len(),
+            functions_with_examples: impact.examples.len(),
+            entries: impact.entries.iter().map(|&id| name(id)).collect(),
+        }
     }
 
     fn target_file(
@@ -3258,6 +3299,110 @@ impl Project {
                 found.join("; ")
             )
         })
+    }
+
+    /// Prepare one replacement per caller. The old definition, including any
+    /// recursive calls it makes, stays available until explicitly removed.
+    pub(crate) fn migration_edits(
+        &self,
+        symbol: &str,
+        append: Option<&str>,
+    ) -> Result<Vec<Op>, String> {
+        use crate::ast::ExprKind;
+        use crate::lexer::{Tok, lex};
+        let old = self.symbol_id(symbol)?;
+        if !self.is_old_version(old) {
+            return Err(format!("`{symbol}` has no replacement"));
+        }
+        let new = self.newer_name(old);
+        let (module, name) = new.split_once('.').ok_or("missing replacement module")?;
+        if Some(module) != symbol.split_once('.').map(|p| p.0) {
+            return Err("a migration needs both versions in the same module".into());
+        }
+        let mut callers = BTreeMap::<_, Vec<_>>::new();
+        for (holder, span) in self.ws.calls_to(old) {
+            if holder != old {
+                callers.entry(holder).or_default().push(span);
+            }
+        }
+        let mut changes = Vec::new();
+        for (holder, spans) in callers {
+            let caller = self.ws.qualified_name(holder);
+            if caller == new {
+                return Err(format!(
+                    "moving calls inside `{new}` would introduce recursion"
+                ));
+            }
+            let entry = self.ws.defs[holder as usize]
+                .as_ref()
+                .ok_or("missing caller")?;
+            let mut text = entry.text.clone();
+            let mut edits = Vec::new();
+            let (tokens, _) = lex(&text);
+            let mut calls = HashMap::new();
+            if let Some(arg) = append {
+                let Some(DefKind::Function(f) | DefKind::Law(f)) =
+                    entry.parsed.as_ref().map(|d| &d.kind)
+                else {
+                    return Err(format!("cannot migrate `{caller}`"));
+                };
+                for expr in &f.exprs {
+                    let ExprKind::Call { callee, args, .. } = &expr.kind else {
+                        continue;
+                    };
+                    let id = match &f.exprs[callee.0 as usize].kind {
+                        ExprKind::Name(id) | ExprKind::Field(_, id) => id,
+                        _ => continue,
+                    };
+                    let end = expr.span.end - 1;
+                    let at = tokens.partition_point(|t| t.span.start < end);
+                    if at > 0
+                        && tokens
+                            .get(at)
+                            .is_some_and(|t| t.tok == Tok::RParen && t.span.start == end)
+                    {
+                        let separator = if args.is_empty() || tokens[at - 1].tok == Tok::Comma {
+                            ""
+                        } else {
+                            ", "
+                        };
+                        calls.insert(
+                            id.span,
+                            (Span { start: end, end }, format!("{separator}{arg}")),
+                        );
+                    }
+                }
+            }
+            for span in spans {
+                // Qualify local calls too. A parameter or binding can have
+                // the same name as the new version.
+                let at = tokens.partition_point(|t| t.span.start < span.start);
+                let qualified = at > 0 && tokens[at - 1].tok == Tok::Dot;
+                edits.push((
+                    span,
+                    if qualified {
+                        name.to_owned()
+                    } else {
+                        new.clone()
+                    },
+                ));
+                if append.is_some() {
+                    edits.push(calls.remove(&span).ok_or_else(|| {
+                        format!("adding an argument needs a direct call in `{caller}`")
+                    })?);
+                }
+            }
+            edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+            for (span, with) in edits {
+                text.replace_range(span.start as usize..span.end as usize, &with);
+            }
+            changes.push(Op::Replace {
+                expected: self.revision(&caller).ok_or("missing caller revision")?,
+                symbol: caller,
+                text,
+            });
+        }
+        Ok(changes)
     }
 
     /// Every old version and the definitions that still use it.

@@ -30,10 +30,10 @@ export default function MachineLearning() {
   return (
     <div className="sheet">
       <div className="grain" aria-hidden="true" />
-      <SiteHeader repo={REPO} ml />
+      <SiteHeader repo={REPO} page="ml" />
       <main className="sheet-main ml-page">
         <BankShot>
-          <h1 className="wordmark"><RiftLogo />Rift ML</h1>
+          <h1 className="headline">Rift ML</h1>
           <p className="lede">Train small neural networks in Rift on a CPU or an Apple GPU.
             Compile the prediction code to WebAssembly and run it in a browser.</p>
           <div className="hero-links">
@@ -120,7 +120,7 @@ export default function MachineLearning() {
       </main>
       <footer className="site-foot">
         <RiftLogo />
-        <nav aria-label="Footer"><a href="/">rift</a><a href="/#demos">live demos</a><a href={REPO}>github</a></nav>
+        <nav aria-label="Footer"><a href="/">rift</a><a href="/packages">packages</a><a href={REPO}>github</a></nav>
         <span>rift ml · stack0</span>
       </footer>
     </div>

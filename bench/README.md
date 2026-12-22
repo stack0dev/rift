@@ -289,3 +289,13 @@ tooling effects (`ts-mcp - ts`, `rift-mcp - rift`), and the Diff-in-Diff interac
 The [scorecard](../docs/scorecard.md#cheap-model-success) reports a local model
 on the 36 paired tasks. Typed Python, Vercel Zero, and a controlled frontier
 model comparison remain open.
+
+## Search result migration and ranking
+
+Run the separate `build-search-merge` task with `--task build-search-merge`.
+It asks an agent to combine updates from several indexes. It checks deletion
+order, version conflicts, group quotas and score ties over 45 inputs.
+The largest has 100,000 updates. Both languages use the same expected IDs.
+Regenerate them with `python3 -B bench/tasks/build-search-merge/oracle/reference.py`.
+Keep this task separate from historical agent scores. The reference solutions
+are public. A solution run checks the harness and gives no model score.

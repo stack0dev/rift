@@ -1,0 +1,11 @@
+module signed_division
+
+function main() -> Unit
+effects { io }
+{
+  var total = 0
+  for n in list_range(-10000000, 10000123) {
+    total += (n / 8) % 64 + n % 8
+  }
+  print(text_of_int(total))
+}

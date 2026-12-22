@@ -10,7 +10,7 @@ const DEMOS = [
   { id: "cad", label: "3D modeling" },
   { id: "vision", label: "Computer vision" },
   { id: "ui", label: "Task board" },
-  { id: "config", label: "Config" },
+  { id: "config", label: "Config check" },
 ] as const;
 type DemoTab = typeof DEMOS[number]["id"];
 
@@ -23,16 +23,25 @@ const CAD_MODELS = [
 ] as const;
 
 const VISION_VIEWS = [
-  { id: 0, label: "Annotated" },
-  { id: 1, label: "Canny Edges" },
-  { id: 2, label: "Otsu Mask" },
-  { id: 3, label: "Input Scene" },
+  { id: 0, label: "Result" },
+  { id: 1, label: "Edges" },
+  { id: 2, label: "Shapes" },
+  { id: 3, label: "Original" },
 ] as const;
 
-const CAD_W = 200;
-const CAD_H = 150;
-const VISION_W = 220;
-const VISION_H = 165;
+// The part is drawn small while a control moves, then at full size when the controls rest.
+// 640x480 and 360x270 are the largest frames the two Wasm modules draw.
+const CAD_DRAFT_W = 200;
+const CAD_DRAFT_H = 150;
+const CAD_W = 640;
+const CAD_H = 480;
+const CAD_FULL_DELAY_MS = 250;
+const VISION_W = 360;
+const VISION_H = 270;
+// Fixed settings for the edge and line detectors.
+const EDGE_HIGH = 0.18;
+const EDGE_LOW = 0.081;
+const LINE_MIN_VOTES = 26;
 
 interface CadRenderReq {
   type: "cad-render";
@@ -144,8 +153,14 @@ function SliderRow({ id, label, valueText, min, max, step, value, onChange }: Sl
   );
 }
 
-export function WasmPlayground() {
-  const [tab, setTab] = useState<DemoTab>("cad");
+/** The demos behind a tab list. Pass `only` to show one demo without the tabs. */
+export function WasmPlayground({ only }: { only?: DemoTab }) {
+  const [tab, setTab] = useState<DemoTab>(only ?? "cad");
+  const panel = (id: DemoTab) => ({
+    id: "panel-" + id,
+    hidden: tab !== id,
+    ...(only ? {} : { role: "tabpanel", "aria-labelledby": id === "ui" ? "ui" : "tab-" + id }),
+  });
   const [activated, setActivated] = useState<boolean>(false);
 
   const [uiLoaded, setUiLoaded] = useState(false);
@@ -161,7 +176,6 @@ export function WasmPlayground() {
   const [flangeBore, setFlangeBore] = useState<number>(0.32);
   const [gyroSlots, setGyroSlots] = useState<number>(6);
   const [gyroBore, setGyroBore] = useState<number>(0.32);
-  const [cadMs, setCadMs] = useState<number | null>(null);
   const [cadStatus, setCadStatus] = useState<string>("Loading model...");
   const [cadError, setCadError] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
@@ -170,8 +184,6 @@ export function WasmPlayground() {
   // rift-vision state
   const [viewMode, setViewMode] = useState<number>(0);
   const [rotDeg, setRotDeg] = useState<number>(22);
-  const [cannyHigh, setCannyHigh] = useState<number>(0.18);
-  const [minVotes, setMinVotes] = useState<number>(26);
   const [visionMs, setVisionMs] = useState<number | null>(null);
   const [visionError, setVisionError] = useState<string | null>(null);
   const [visionStats, setVisionStats] = useState<{
@@ -187,6 +199,11 @@ export function WasmPlayground() {
   const visionCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const workerRef = useRef<Worker | null>(null);
+  // A second worker draws the full-size frame, so a slow frame does not hold back the small ones.
+  const fullWorkerRef = useRef<Worker | null>(null);
+  const fullBusyRef = useRef<boolean>(false);
+  const fullPendingRef = useRef<CadRenderReq | null>(null);
+  const fullPaintedGenRef = useRef<number>(0);
   const cadGenRef = useRef<number>(0);
   const visionGenRef = useRef<number>(0);
   const cadBusyRef = useRef<boolean>(false);
@@ -239,9 +256,10 @@ export function WasmPlayground() {
       if (msg.type === "cad-render" || msg.type === "cad-skipped" || msg.type === "cad-error") {
         cadBusyRef.current = false;
         if (msg.type === "cad-render" && msg.gen === cadGenRef.current) {
-          paintRgbToCanvas(cadCanvasRef.current, msg.rgb, msg.width, msg.height);
-          setCadMs(msg.ms);
-          setCadStatus(`${msg.width}×${msg.height} RGB · ${msg.ms} ms`);
+          if (fullPaintedGenRef.current !== msg.gen) {
+            paintRgbToCanvas(cadCanvasRef.current, msg.rgb, msg.width, msg.height);
+            setCadStatus(`${msg.width}×${msg.height} px in ${msg.ms} ms`);
+          }
           setCadError(null);
         } else if (msg.type === "cad-error" && msg.gen === cadGenRef.current) {
           setCadError(msg.error);
@@ -312,12 +330,44 @@ export function WasmPlayground() {
     return worker;
   };
 
+  const ensureFullWorker = (): Worker | null => {
+    if (typeof Worker === "undefined") return null;
+    if (fullWorkerRef.current) return fullWorkerRef.current;
+    const worker = new Worker("/wasm/playground-worker.js", { type: "module" });
+    worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      if (!mountedRef.current) return;
+      const msg = event.data;
+      if (msg.type !== "cad-render" && msg.type !== "cad-skipped" && msg.type !== "cad-error") return;
+      fullBusyRef.current = false;
+      if (msg.type === "cad-render" && msg.gen === cadGenRef.current) {
+        fullPaintedGenRef.current = msg.gen;
+        paintRgbToCanvas(cadCanvasRef.current, msg.rgb, msg.width, msg.height);
+        setCadStatus(`${msg.width}×${msg.height} px in ${msg.ms} ms`);
+      }
+      const next = fullPendingRef.current;
+      if (next) {
+        fullPendingRef.current = null;
+        fullBusyRef.current = true;
+        worker.postMessage(next);
+      }
+    };
+    // The small frame stays on the canvas if the full-size frame fails.
+    worker.onerror = () => {
+      if (fullWorkerRef.current === worker) fullWorkerRef.current = null;
+      worker.terminate();
+      fullBusyRef.current = false;
+      fullPendingRef.current = null;
+    };
+    fullWorkerRef.current = worker;
+    return worker;
+  };
+
   useEffect(() => {
     return () => {
-      if (workerRef.current) {
-        workerRef.current.terminate();
-        workerRef.current = null;
-      }
+      workerRef.current?.terminate();
+      workerRef.current = null;
+      fullWorkerRef.current?.terminate();
+      fullWorkerRef.current = null;
     };
   }, []);
 
@@ -326,6 +376,15 @@ export function WasmPlayground() {
     if (!activated || tab !== "cad") return;
     const gen = ++cadGenRef.current;
     let cancelled = false;
+    const view = {
+      type: "cad-render" as const,
+      gen,
+      modelId,
+      azimuth,
+      elevation,
+      bolts: activeBolts,
+      boreR: activeBore,
+    };
 
     const timer = window.setTimeout(() => {
       if (cancelled || gen !== cadGenRef.current) return;
@@ -334,17 +393,7 @@ export function WasmPlayground() {
         setCadError("Web Workers are unavailable in this browser.");
         return;
       }
-      const req: CadRenderReq = {
-        type: "cad-render",
-        gen,
-        modelId,
-        width: CAD_W,
-        height: CAD_H,
-        azimuth,
-        elevation,
-        bolts: activeBolts,
-        boreR: activeBore,
-      };
+      const req: CadRenderReq = { ...view, width: CAD_DRAFT_W, height: CAD_DRAFT_H };
       if (cadBusyRef.current) {
         cadPendingRef.current = req;
       } else {
@@ -353,9 +402,23 @@ export function WasmPlayground() {
       }
     }, 20);
 
+    const fullTimer = window.setTimeout(() => {
+      if (cancelled || gen !== cadGenRef.current) return;
+      const worker = ensureFullWorker();
+      if (!worker) return;
+      const req: CadRenderReq = { ...view, width: CAD_W, height: CAD_H };
+      if (fullBusyRef.current) {
+        fullPendingRef.current = req;
+      } else {
+        fullBusyRef.current = true;
+        worker.postMessage(req);
+      }
+    }, CAD_FULL_DELAY_MS);
+
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      window.clearTimeout(fullTimer);
     };
   }, [activated, tab, modelId, azimuth, elevation, activeBolts, activeBore]);
 
@@ -372,16 +435,15 @@ export function WasmPlayground() {
         setVisionError("Web Workers are unavailable in this browser.");
         return;
       }
-      const lowThresh = Math.max(0.02, Number((cannyHigh * 0.45).toFixed(3)));
       const req: VisionRenderReq = {
         type: "vision-render",
         gen,
         width: VISION_W,
         height: VISION_H,
         rotDeg,
-        lowThresh,
-        highThresh: cannyHigh,
-        minVotes,
+        lowThresh: EDGE_LOW,
+        highThresh: EDGE_HIGH,
+        minVotes: LINE_MIN_VOTES,
         viewMode,
       };
       if (visionBusyRef.current) {
@@ -396,7 +458,7 @@ export function WasmPlayground() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activated, tab, viewMode, rotDeg, cannyHigh, minVotes]);
+  }, [activated, tab, viewMode, rotDeg]);
 
   const handleExport = (fmt: "stl" | "glb") => {
     if (exporting) return;
@@ -449,278 +511,237 @@ export function WasmPlayground() {
 
   return (
     <div ref={rootRef}>
-      <ExampleTabs label="Live WebAssembly demos" tabs={DEMOS} active={tab} onSelect={setTab} />
-      <div id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden={tab !== "config"}>
+      {!only && <ExampleTabs label="Live WebAssembly demos" tabs={DEMOS} active={tab} onSelect={setTab} />}
+      <div {...panel("config")}>
         <ConfigDemo active={tab === "config"} />
       </div>
-      <div id="panel-ui" role="tabpanel" aria-labelledby="ui" hidden={tab !== "ui"}>
+      <div {...panel("ui")}>
         <p className="text-muted mb-5">
-          Add a task. The inspector shows how Rift UI updates the page. Run the stress test to track memory use.
+          Add a task or complete one. The right side shows each change that Rift sends to the page.
         </p>
         {uiLoaded && <RiftUiDemo />}
       </div>
 
-      <div
-        id="panel-cad"
-        role="tabpanel"
-        aria-labelledby="tab-cad"
-        hidden={tab !== "cad"}
-        className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.2fr_0.8fr]"
-      >
-        <div>
-          <div className="border-rule bg-code relative overflow-hidden rounded-xs border">
-            <canvas
-              ref={cadCanvasRef}
-              width={CAD_W}
-              height={CAD_H}
-              onPointerDown={onPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={endDrag}
-              onPointerCancel={endDrag}
-              onLostPointerCapture={endDrag}
-              className="block aspect-[4/3] w-full cursor-grab touch-none active:cursor-grabbing"
-              aria-label="3D view of the part. Drag to rotate it."
-            />
-            <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
-              {cadError ? "Error" : cadStatus}
-            </div>
-            <div className="border-rule bg-bg/90 text-faint pointer-events-none absolute bottom-2.5 left-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] backdrop-blur-xs">
-              Drag to orbit
-            </div>
-          </div>
-          {cadError && <p className="text-err mt-2 font-mono text-[12.5px]">{cadError}</p>}
-          <p className="text-faint mt-2.5 text-[13px]">
-            Drag to rotate the part. Change its dimensions, then export a mesh. Rift renders each frame in a web worker.
-          </p>
-        </div>
-
-        <div className="border-rule bg-code space-y-5 rounded-xs border p-4">
+      <div {...panel("cad")}>
+        <p className="text-muted mb-5">
+          Drag the part to turn it. Change the holes. Then download the mesh.
+        </p>
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.2fr_0.8fr]">
           <div>
-            <div className="text-faint mb-2 font-mono text-[11.5px] tracking-[0.05em] uppercase">Parametric Part</div>
-            <div className="flex flex-wrap gap-1.5">
-              {CAD_MODELS.map((m) => (
+            <div className="border-rule bg-code relative overflow-hidden rounded-xs border">
+              <canvas
+                ref={cadCanvasRef}
+                width={CAD_W}
+                height={CAD_H}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={endDrag}
+                onPointerCancel={endDrag}
+                onLostPointerCapture={endDrag}
+                className="block aspect-[4/3] w-full cursor-grab touch-none active:cursor-grabbing"
+                aria-label="3D view of the part. Drag to rotate it."
+              />
+              <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
+                {cadError ? "Error" : cadStatus}
+              </div>
+            </div>
+            {cadError && <p className="text-err mt-2 font-mono text-[12.5px]">{cadError}</p>}
+          </div>
+
+          <div className="border-rule bg-code space-y-5 rounded-xs border p-4">
+            <div>
+              <div className="text-faint mb-2 font-mono text-[11.5px] tracking-[0.05em] uppercase">Part</div>
+              <div className="flex flex-wrap gap-1.5">
+                {CAD_MODELS.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setModelId(m.id)}
+                    className={`cursor-pointer rounded-xs border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
+                      modelId === m.id
+                        ? "border-fg bg-fg text-bg"
+                        : "border-rule bg-bg text-muted hover:text-fg"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-3.5">
+              <SliderRow
+                id="cad-az"
+                label="Turn"
+                valueText={`${azimuth}°`}
+                min={0}
+                max={359}
+                step={1}
+                value={azimuth}
+                onChange={setAzimuth}
+              />
+              <SliderRow
+                id="cad-el"
+                label="Tilt"
+                valueText={`${elevation}°`}
+                min={10}
+                max={78}
+                step={1}
+                value={elevation}
+                onChange={setElevation}
+              />
+              {activeModel.parametric && modelId === 1 && (
+                <>
+                  <SliderRow
+                    id="cad-flange-bolts"
+                    label="Bolt holes"
+                    valueText={`${flangeBolts}`}
+                    min={3}
+                    max={12}
+                    step={1}
+                    value={flangeBolts}
+                    onChange={setFlangeBolts}
+                  />
+                  <SliderRow
+                    id="cad-flange-bore"
+                    label="Center hole size"
+                    valueText={flangeBore.toFixed(2)}
+                    min={0.2}
+                    max={0.44}
+                    step={0.02}
+                    value={flangeBore}
+                    onChange={setFlangeBore}
+                  />
+                </>
+              )}
+              {activeModel.parametric && modelId === 2 && (
+                <>
+                  <SliderRow
+                    id="cad-gyro-slots"
+                    label="Slots"
+                    valueText={`${gyroSlots}`}
+                    min={4}
+                    max={12}
+                    step={1}
+                    value={gyroSlots}
+                    onChange={setGyroSlots}
+                  />
+                  <SliderRow
+                    id="cad-gyro-bore"
+                    label="Side hole size"
+                    valueText={(gyroBore * 1.15).toFixed(2)}
+                    min={0.22}
+                    max={0.4}
+                    step={0.02}
+                    value={gyroBore}
+                    onChange={setGyroBore}
+                  />
+                </>
+              )}
+            </div>
+
+            <div className="border-rule border-t pt-3.5">
+              <div className="text-faint mb-2 font-mono text-[11.5px] tracking-[0.05em] uppercase">
+                Download
+              </div>
+              <div className="flex flex-wrap gap-2">
                 <button
-                  key={m.id}
                   type="button"
-                  onClick={() => setModelId(m.id)}
-                  className={`cursor-pointer rounded-xs border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
-                    modelId === m.id
-                      ? "border-fg bg-fg text-bg"
-                      : "border-rule bg-bg text-muted hover:text-fg"
-                  }`}
+                  disabled={exporting}
+                  onClick={() => handleExport("stl")}
+                  className="border-rule bg-bg hover:border-fg cursor-pointer rounded-xs border px-3 py-1.5 font-mono text-[12.5px] font-medium transition-colors disabled:opacity-50"
                 >
-                  {m.label}
+                  STL file
                 </button>
-              ))}
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => handleExport("glb")}
+                  className="border-rule bg-bg hover:border-fg cursor-pointer rounded-xs border px-3 py-1.5 font-mono text-[12.5px] font-medium transition-colors disabled:opacity-50"
+                >
+                  GLB file
+                </button>
+              </div>
+              {exportMsg && <p className="text-muted mt-2 font-mono text-[12px]">{exportMsg}</p>}
             </div>
-          </div>
-
-          <div className="space-y-3.5">
-            <SliderRow
-              id="cad-az"
-              label="Camera azimuth"
-              valueText={`${azimuth}°`}
-              min={0}
-              max={359}
-              step={1}
-              value={azimuth}
-              onChange={setAzimuth}
-            />
-            <SliderRow
-              id="cad-el"
-              label="Camera elevation"
-              valueText={`${elevation}°`}
-              min={10}
-              max={78}
-              step={1}
-              value={elevation}
-              onChange={setElevation}
-            />
-            {activeModel.parametric && modelId === 1 && (
-              <>
-                <SliderRow
-                  id="cad-flange-bolts"
-                  label="Bolt count"
-                  valueText={`${flangeBolts}`}
-                  min={3}
-                  max={12}
-                  step={1}
-                  value={flangeBolts}
-                  onChange={setFlangeBolts}
-                />
-                <SliderRow
-                  id="cad-flange-bore"
-                  label="Center bore radius"
-                  valueText={flangeBore.toFixed(2)}
-                  min={0.2}
-                  max={0.44}
-                  step={0.02}
-                  value={flangeBore}
-                  onChange={setFlangeBore}
-                />
-              </>
-            )}
-            {activeModel.parametric && modelId === 2 && (
-              <>
-                <SliderRow
-                  id="cad-gyro-slots"
-                  label="Vent slots"
-                  valueText={`${gyroSlots}`}
-                  min={4}
-                  max={12}
-                  step={1}
-                  value={gyroSlots}
-                  onChange={setGyroSlots}
-                />
-                <SliderRow
-                  id="cad-gyro-bore"
-                  label="Cross-bore radius"
-                  valueText={(gyroBore * 1.15).toFixed(2)}
-                  min={0.22}
-                  max={0.4}
-                  step={0.02}
-                  value={gyroBore}
-                  onChange={setGyroBore}
-                />
-              </>
-            )}
-          </div>
-
-          <div className="border-rule border-t pt-3.5">
-            <div className="text-faint mb-2 font-mono text-[11.5px] tracking-[0.05em] uppercase">
-              Export mesh
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={exporting}
-                onClick={() => handleExport("stl")}
-                className="border-rule bg-bg hover:border-fg cursor-pointer rounded-xs border px-3 py-1.5 font-mono text-[12.5px] font-medium transition-colors disabled:opacity-50"
-              >
-                Download .STL
-              </button>
-              <button
-                type="button"
-                disabled={exporting}
-                onClick={() => handleExport("glb")}
-                className="border-rule bg-bg hover:border-fg cursor-pointer rounded-xs border px-3 py-1.5 font-mono text-[12.5px] font-medium transition-colors disabled:opacity-50"
-              >
-                Download .GLB
-              </button>
-            </div>
-            {exportMsg && <p className="text-muted mt-2 font-mono text-[12px]">{exportMsg}</p>}
-            {cadMs !== null && !exportMsg && (
-              <p className="text-faint mt-2 font-mono text-[11.5px] break-all">
-                <code>rift build packages/rift-3d --entry wasm_demo.wasm_entry --wasm --js -o rift3d.wasm</code>
-              </p>
-            )}
           </div>
         </div>
       </div>
 
-      <div
-        id="panel-vision"
-        role="tabpanel"
-        aria-labelledby="tab-vision"
-        hidden={tab !== "vision"}
-        className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.2fr_0.8fr]"
-      >
-        <div>
-          <div className="border-rule bg-code relative overflow-hidden rounded-xs border">
-            <canvas
-              ref={visionCanvasRef}
-              width={VISION_W}
-              height={VISION_H}
-              className="block aspect-[4/3] w-full"
-              aria-label="Output of the computer vision pipeline"
-            />
-            <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
-              {visionError
-                ? "Error"
-                : visionMs !== null
-                  ? `${VISION_W}×${VISION_H} · ${visionMs} ms`
-                  : "Loading image..."}
-            </div>
-          </div>
-          {visionError && <p className="text-err mt-2 font-mono text-[12.5px]">{visionError}</p>}
-
-          <div className="bg-rule border-rule mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-xs border sm:grid-cols-4">
-            {[
-              ["True / Est. Angle", visionStats ? `${visionStats.trueAngle}° / ${visionStats.estAngle.toFixed(1)}°` : "—"],
-              ["Otsu Threshold", visionStats ? visionStats.otsu.toFixed(3) : "—"],
-              ["Hough Lines", visionStats ? String(visionStats.lines) : "—"],
-              ["Connected Blobs", visionStats ? String(visionStats.blobs) : "—"],
-            ].map(([k, v]) => (
-              <div key={k} className="bg-bg px-3 py-2">
-                <span className="text-faint block text-[11px]">{k}</span>
-                <b className="font-mono text-[13.5px] font-semibold tabular-nums">{v}</b>
-              </div>
-            ))}
-          </div>
-
-          <p className="text-faint mt-2.5 text-[13px]">
-            Rotate the image and inspect each stage. Rift finds edges, fits lines, and estimates the angle.
-          </p>
-        </div>
-
-        <div className="border-rule bg-code space-y-5 rounded-xs border p-4">
+      <div {...panel("vision")}>
+        <p className="text-muted mb-5">
+          Turn the building. Rift finds the walls in the image and measures the angle.
+        </p>
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.2fr_0.8fr]">
           <div>
-            <div className="text-faint mb-2 font-mono text-[11.5px] tracking-[0.05em] uppercase">Pipeline Stage</div>
-            <div className="flex flex-wrap gap-1.5">
-              {VISION_VIEWS.map((v) => (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => setViewMode(v.id)}
-                  className={`cursor-pointer rounded-xs border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
-                    viewMode === v.id
-                      ? "border-fg bg-fg text-bg"
-                      : "border-rule bg-bg text-muted hover:text-fg"
-                  }`}
-                >
-                  {v.label}
-                </button>
-              ))}
+            <div className="border-rule bg-code relative overflow-hidden rounded-xs border">
+              <canvas
+                ref={visionCanvasRef}
+                width={VISION_W}
+                height={VISION_H}
+                className="block aspect-[4/3] w-full"
+                aria-label="Output of the computer vision pipeline"
+              />
+              <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
+                {visionError
+                  ? "Error"
+                  : visionMs !== null
+                    ? `measured in ${visionMs} ms`
+                    : "Loading image..."}
+              </div>
             </div>
+            {visionError && <p className="text-err mt-2 font-mono text-[12.5px]">{visionError}</p>}
           </div>
 
-          <div className="space-y-3.5">
-            <SliderRow
-              id="vis-rot"
-              label="Building rotation"
-              valueText={`${rotDeg}°`}
-              min={0}
-              max={85}
-              step={1}
-              value={rotDeg}
-              onChange={setRotDeg}
-            />
-            <SliderRow
-              id="vis-canny"
-              label="Canny high threshold"
-              valueText={cannyHigh.toFixed(2)}
-              min={0.08}
-              max={0.45}
-              step={0.01}
-              value={cannyHigh}
-              onChange={setCannyHigh}
-            />
-            <SliderRow
-              id="vis-votes"
-              label="Hough min votes"
-              valueText={`${minVotes}`}
-              min={10}
-              max={55}
-              step={1}
-              value={minVotes}
-              onChange={setMinVotes}
-            />
-          </div>
+          <div className="border-rule bg-code space-y-5 rounded-xs border p-4">
+            <div>
+              <div className="text-faint mb-2 font-mono text-[11.5px] tracking-[0.05em] uppercase">View</div>
+              <div className="flex flex-wrap gap-1.5">
+                {VISION_VIEWS.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setViewMode(v.id)}
+                    className={`cursor-pointer rounded-xs border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
+                      viewMode === v.id
+                        ? "border-fg bg-fg text-bg"
+                        : "border-rule bg-bg text-muted hover:text-fg"
+                    }`}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-          <div className="border-rule border-t pt-3.5">
-            <p className="text-faint font-mono text-[11.5px] break-all">
-              Overlay: cyan = Hough lines, green = blob bounds, amber = centroids.{" "}
-              <code>rift build packages/rift-vision --entry wasm_demo.wasm_entry --wasm --js -o rift_vision.wasm</code>
+            <div className="space-y-3.5">
+              <SliderRow
+                id="vis-rot"
+                label="Building angle"
+                valueText={`${rotDeg}°`}
+                min={0}
+                max={85}
+                step={1}
+                value={rotDeg}
+                onChange={setRotDeg}
+              />
+            </div>
+
+            <dl className="border-rule grid grid-cols-2 gap-4 border-t pt-4">
+              <div>
+                <dt className="text-muted text-[12.5px]">Actual angle</dt>
+                <dd className="text-[22px] tabular-nums">{visionStats ? `${visionStats.trueAngle}°` : "—"}</dd>
+              </div>
+              <div>
+                <dt className="text-muted text-[12.5px]">Rift measured</dt>
+                <dd className="text-signal text-[22px] tabular-nums">
+                  {visionStats ? `${visionStats.estAngle.toFixed(1)}°` : "—"}
+                </dd>
+              </div>
+            </dl>
+
+            <p className="text-muted border-rule border-t pt-3.5 text-[12.5px] leading-[1.6]">
+              Blue lines follow the walls. Green boxes mark each shape. Yellow squares mark each center.
             </p>
           </div>
         </div>

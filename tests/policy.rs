@@ -474,13 +474,15 @@ fn a_program_that_rift_run_runs_cannot_change_the_policy_or_a_law() {
         let (status, text) = rift(&["policy", "init", dir.to_str().unwrap()]);
         assert_eq!(status, Some(0), "{text}");
         let policy = std::fs::read_to_string(dir.join(".rift/policy.json")).unwrap();
-        for args in [
-            "{}",
-            r#"{"sandbox":null}"#,
-            r#"{"sandbox":{"fs_root":"."}}"#,
+        let protected = "cannot change the project's";
+        for (args, refusal) in [
+            ("{}", protected),
+            (r#"{"sandbox":null}"#, protected),
+            // On Windows `fs_root` is a `\\?\` path, and the program's path is outside it.
+            (r#"{"sandbox":{"fs_root":"."}}"#, "sandbox denied"),
         ] {
             let reply = rift_run(&dir, args);
-            assert!(reply.contains("cannot change the project's"), "{reply}");
+            assert!(reply.contains(refusal), "{reply}");
         }
         assert_eq!(
             std::fs::read_to_string(dir.join(".rift/policy.json")).unwrap(),

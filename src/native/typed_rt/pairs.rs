@@ -7,8 +7,15 @@ const LIMIT: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Pairs {
-    table: Option<Box<[Option<Fields>; LIMIT * 2]>>,
+    table: Option<Box<Table>>,
     misses: usize,
+}
+
+struct Table {
+    entries: [Option<Fields>; LIMIT * 2],
+    // Repeated pairs of empty cases need only two tag comparisons. The
+    // table still owns the entry so a parent can find it in `known`.
+    empty: Option<(u16, u16, usize)>,
 }
 
 impl Pairs {
@@ -19,12 +26,26 @@ impl Pairs {
         if self.misses == LIMIT {
             return Fields::from([a, b]);
         }
+        if let (Value::Variant(x, None), Value::Variant(y, None)) = (&a, &b)
+            && let Some(table) = &self.table
+            && let Some((left, right, slot)) = table.empty
+            && (*x, *y) == (left, right)
+        {
+            return table.entries[slot]
+                .as_ref()
+                .expect("cached slot stays occupied")
+                .clone();
+        }
         let (Some(x), Some(y)) = (key(&a), key(&b)) else {
             return Fields::from([a, b]);
         };
-        let table = self
-            .table
-            .get_or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
+        let cache = self.table.get_or_insert_with(|| {
+            Box::new(Table {
+                entries: std::array::from_fn(|_| None),
+                empty: None,
+            })
+        });
+        let table = &mut cache.entries;
         let hash = (x.rotate_left(23) ^ y).wrapping_mul(0x9e3779b97f4a7c15);
         let mut i = (hash >> (64 - table.len().ilog2())) as usize;
         // At most half the slots are occupied. A hash match alone never
@@ -48,6 +69,9 @@ impl Pairs {
         let insert = known(&a) && known(&b);
         let fields = Fields::from([a, b]);
         if insert {
+            if let [Value::Variant(x, None), Value::Variant(y, None)] = &*fields {
+                cache.empty = Some((*x, *y, i));
+            }
             table[i] = Some(fields.clone());
         }
         fields
@@ -98,6 +122,20 @@ mod tests {
             assert!(!first.same_allocation(&next));
             assert_eq!(&*next, &[a, b]);
         }
+    }
+
+    #[test]
+    fn empty_cases_share_only_when_both_tags_match_in_order() {
+        let mut pairs = Pairs::default();
+        let case = |tag| Value::Variant(tag, None);
+        let a = pairs.make(case(1), case(2));
+        assert!(a.same_allocation(&pairs.make(case(1), case(2))));
+        for (x, y) in [(1, 3), (3, 2), (2, 1)] {
+            let b = pairs.make(case(x), case(y));
+            assert!(!a.same_allocation(&b));
+            assert_eq!(&*b, &[case(x), case(y)]);
+        }
+        assert!(a.same_allocation(&pairs.make(case(1), case(2))));
     }
 
     #[test]

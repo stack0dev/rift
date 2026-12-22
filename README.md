@@ -45,6 +45,10 @@ For repeated calls, keep one process open. Each line supplies a new input.
 printf '%s\n' '{"args":["Ada"]}' '{"args":["Lin"]}' | target/release/rift run --batch examples/greet
 ```
 
+For separate launches on Unix, use `rift run --cached-aot app.rift` with
+trusted code. The first launch needs a C compiler. Short scripts can run
+faster with the default JIT. See the [application measurements](docs/scorecard.md#application-benchmarks).
+
 ## Commands
 
 ```sh
@@ -89,9 +93,10 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 - **Batteries-included ergonomics**: local call-site generic inference (`list_length(xs)`),
   `f"..."` string interpolation, compound assignment (`+=`, `-=`, `*=`), and 15 built-in
   lazy `std_*` / `web_*` modules embedded directly in the compiler with zero install.
-- [**Refined integers**](docs/guide.md#refined-integers) check a range at construction.
-  [**Static handlers**](docs/guide.md#static-effect-handlers) replace direct calls to effect
-  operations at compile time. A test can supply a fixed clock without clock access.
+- [**Refined integers**](docs/guide.md#refined-integers) check an inclusive range on
+  `I64`, `I32`, `U32` or `U8`. A generic helper can check an index against a list length.
+  [**Static handlers**](docs/guide.md#static-effect-handlers) replace calls and function
+  values at compile time. A test can pass a fixed clock to a service without clock access.
 - **Deterministic record & replay**: every effect (`io`, `fs`, `net`, `clock`, `random`,
   `env`, `process`, `ffi`), task spawn, channel op, and `select` records to a trace that
   replays identically across thread counts with no live I/O.
@@ -136,8 +141,12 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
   and a Qwen2.5-0.5B-Instruct chatbot with optional Apple Accelerate AMX FFI.
 - **`packages/rift-3d-examples/studio`**: interactive pure-Rift live 3D CAD studio server
   serving live `.glb`/`.stl`/`.obj` meshes and multi-core raymarched studio `.png` sheets.
+- [**Rift search**](tools/rift-search/) indexes one document per line in parallel.
+  It ranks matches with BM25. Pipe queries into
+  `rift run --tasks 8 tools/rift-search -- documents.txt 10`.
 - [**rlog**](tools/rift-log/) filters JSON Lines and ranks groups by count.
-  The tool uses a refined integer for its output limit.
+  The tool uses a refined integer for its output limit. See the
+  [1 GiB comparison with jq and Python](docs/scorecard.md#counting-errors-in-1-gib-of-logs).
   Run `rift run tools/rift-log -- --count-by http.code < events.jsonl`.
 - **`tools/rift-coder`**: MLX SFT + live-verifier GRPO training, evaluation, OpenCode +
   `rift mcp --compact` harness, and adaptive CLI self-repair for local coding models.

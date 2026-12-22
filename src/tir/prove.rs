@@ -49,7 +49,7 @@
 //! machine code report a failed check at a flagged instruction as a defect of Rift
 //! (`crate::stops::audit`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::{Block, BlockId, Builtin, End, Func, Op, Proved, Target, Val};
 use crate::compile::{Arith, BitOp};
@@ -60,7 +60,8 @@ use crate::store::Workspace;
 /// The proved sites of one definition, as its typed form reads them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Proofs {
-    proved: HashSet<(Span, Kind, u16)>,
+    // The value records the extra dividend bound for unsigned remainders.
+    proved: HashMap<(Span, Kind, u16), bool>,
 }
 
 impl Proofs {
@@ -77,7 +78,7 @@ impl Proofs {
             proved: (sites.iter())
                 .filter(|s| s.verdict == Verdict::Proved && !s.in_task)
                 .filter(|s| s.span.start < s.span.end)
-                .map(|s| (s.span, s.kind, s.part))
+                .map(|s| ((s.span, s.kind, s.part), s.bounded_remainder))
                 .collect(),
         }
     }
@@ -102,7 +103,7 @@ impl Proofs {
         if FORCED.with(|f| f.get()) == Some(kind) {
             return true;
         }
-        self.proved.contains(&(span, kind, part))
+        self.proved.contains_key(&(span, kind, part))
     }
 }
 
@@ -196,11 +197,15 @@ fn mark_form(ws: &Workspace, func: &mut Func, proofs: &Proofs) {
                     Arith::Add | Arith::Sub | Arith::Mul => Proved {
                         overflow,
                         zero: false,
+                        bounded_remainder: false,
                     },
                     Arith::Div | Arith::Rem => Proved {
                         // An unsigned quotient always fits: the engine has no site for it.
                         overflow: kind.signed() && overflow,
                         zero: proofs.has(span, Kind::ZeroDivision, 0),
+                        bounded_remainder: *op == Arith::Rem
+                            && !kind.signed()
+                            && proofs.proved.get(&(span, Kind::ZeroDivision, 0)) == Some(&true),
                     },
                 };
             }

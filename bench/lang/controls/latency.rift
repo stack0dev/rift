@@ -1,0 +1,43 @@
+module latency
+
+/// The measurement host supplies monotonic nanoseconds for now_ms.
+function produce(c: Channel<I64>, n: I64) -> Unit
+effects { clock }
+{
+  for _ in list_range(0, n) {
+    send(c, now_ms())
+  }
+}
+
+function consume(c: Channel<I64>, n: I64) -> List<I64>
+effects { clock }
+{
+  var times: List<I64> = []
+  for _ in list_range(0, n) {
+    match receive(c) {
+      Some(start) => { times = list_push(times, now_ms() - start) }
+      None => return []
+    }
+  }
+  return times
+}
+
+function measure(capacity: I64, n: I64) -> List<I64>
+effects { clock }
+{
+  const c = channel<I64>(capacity)
+  var producers: List<Task<Unit>> = []
+  var consumers: List<Task<List<I64>>> = []
+  for _ in list_range(0, 4) {
+    producers = list_push(producers, spawn produce(c, n))
+    consumers = list_push(consumers, spawn consume(c, n))
+  }
+  var times: List<I64> = []
+  for reader in consumers {
+    times = list_concat(times, wait(reader))
+  }
+  for writer in producers {
+    wait(writer)
+  }
+  return times
+}

@@ -32,15 +32,12 @@ const steps = [
 
 export function RepairExample() {
   const [step, setStep] = useState(0);
-  const { icon: Icon, status, output } = steps[step];
+  const { icon: Icon, status, output, text } = steps[step];
   return (
     <div className="repair">
       <div className="repair-steps" role="group" aria-label="Example repair steps">
-        {steps.map(({ title, text }, i) => (
-          <button key={title} type="button" aria-pressed={step === i} onClick={() => setStep(i)}>
-            <span className="step-number">0{i + 1}</span>
-            <span><strong>{title}</strong><span>{text}</span></span>
-          </button>
+        {steps.map(({ title }, i) => (
+          <button key={title} type="button" aria-pressed={step === i} onClick={() => setStep(i)}>{title}</button>
         ))}
       </div>
       <div className="repair-editor" data-step={step}>
@@ -59,6 +56,7 @@ export function RepairExample() {
         </code></pre>
         <pre className="repair-output" aria-live="polite">{output}</pre>
       </div>
+      <p className="repair-text">{text}</p>
     </div>
   );
 }

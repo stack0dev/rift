@@ -1,5 +1,8 @@
 # Language benchmark
 
+The separate [Rift AOT and Metal comparison](metal/README.md) measures six
+integer loops at seven sizes on the same ARM64 Linux machine.
+
 ## Reproduce the scorecard
 
 Use an idle 64-bit Mac or Linux host. Install Python 3.10 or later, Rust, Cargo,
@@ -13,7 +16,7 @@ python3 -B bench/lang/run_suite.py --output target/benchmarks
 The script builds Rift in release mode. It records the date, processor, operating
 system, compiler revision, and tool versions in `results.json`. It runs the core
 programs, additional workloads, compiler tests, replay tests, and loopback HTTP
-tests. It measures script startup and repeated calls. It saves six CSV files.
+tests. It measures script startup and repeated calls. It also measures CLI and search applications. It saves seven CSV files.
 It checks the samples before it prints the core summary. It leaves the published
 results unchanged. The [agent trials](../README.md) need a separate model and
 time budget.
@@ -27,6 +30,235 @@ The runner checks each answer against its fixture. Run
 `python3 -B bench/lang/scorecard.py --check` to check the published tables.
 The check rejects missing or repeated runs and inconsistent answers.
 Omit `--check` to generate the tables from the recorded samples.
+
+### Worker scaling
+
+Save the earlier release binary as `target/rift-before`. Install Go 1.25.4
+or later and a nightly Rust toolchain with `std::sync::mpmc`. Only the
+benchmark uses this experimental Rust API. Run the following commands
+from the repository root on an idle host. Use a new output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/worker_scaling.py --baseline target/rift-before --output target/scaling.csv
+```
+
+The [runner](worker_scaling.py) tests 1, 2, 4, 8, 16 and 28 workers.
+It runs one warmup and nine measured rounds per case. Each round starts
+a new process for each build in random order. It checks every answer.
+Rift includes compilation in each process. Go and Rust compile once
+before timing. The runner uses the same compiler options at each limit.
+
+For a regression check, add `--fail-regression 10` to the runner command.
+This example fails if any median elapsed time increases by more than 10%
+and the middle 50% of the new and baseline samples do not overlap.
+Choose the limit for your host. The runner saves all rows before it reports
+regressions. This check needs at least five rounds.
+
+- The [calculation](scaling/compute.rift) divides 112 seeds evenly among
+  the workers. Each seed goes through 250,000 modular multiplications.
+  Python computes the expected sum with modular exponentiation. The
+  [Go program](scaling/compute.go) starts one goroutine per worker.
+  The [Rust program](scaling/compute.rs) starts one thread per worker.
+- The [channel test](controls/contention.rift) uses the four pairs from
+  [Channel contention](#channel-contention). The number of pairs stays
+  fixed as the worker limit changes. The [Go program](scaling/channels.go)
+  sets `GOMAXPROCS` to the Rift worker limit. The [Rust program](scaling/channels.rs)
+  uses one native thread for each sender and receiver. It runs only at
+  eight threads. The standard library's multi-consumer channel lets the
+  four receivers share one queue without an extra application lock.
+
+The [scorecard](../../docs/scorecard.md#worker-scaling) and homepage use
+[these samples](scaling/results.csv). The host was an Apple M3 Ultra with
+28 cores and macOS. It ran Go 1.25.4 and Rust 1.102.0-nightly (`5b7b37aef`).
+Rust 1.98.1 built both Rift binaries. The baseline has SHA-256
+`239b6096fb42393ee7f63cef3dcbe4440ec60ff9a4a8a48c77c5e1829d3477ee`.
+The new build has SHA-256
+`9d1f8024135b0dc7763d05f7aadfac5573cc6cc5a49d4bc987c207103222022b`.
+
+### Native core workloads
+
+Run both executables from [Worker scaling](#worker-scaling) on the same host.
+The [core tests](controls/worker_core.csv) check each answer against
+`expected.json`. Each test includes startup and compilation. The runner
+measures CPU time, elapsed time and peak resident memory.
+
+```sh
+python3 -B bench/lang/native_core.py --baseline target/rift-before --output target/worker_core.csv
+python3 -B bench/lang/runtime_controls.py --baseline target/rift-before --output target/worker_controls.csv
+python3 -B bench/lang/contention.py --runs 41 --baseline target/rift-before --output target/worker_contention.csv
+python3 -B bench/lang/contention.py --independent --runs 101 --baseline target/rift-before --output target/worker_rechecks.csv
+python3 -B bench/lang/contention.py --sustained --runs 21 --baseline target/rift-before --output target/worker_sustained.csv
+cargo test --release --test channel_latency -- --ignored --nocapture
+```
+
+The [runtime tests](controls/worker_controls.csv) use the same builds.
+They compare signed arithmetic, queues and transfers in 21 pairs of runs.
+The [contention tests](controls/worker_contention.csv) use 41 pairs.
+The [longer tests](controls/worker_rechecks.csv) use 101 pairs at each of the
+six worker limits, with and without a buffer.
+The [sustained tests](controls/worker_sustained.csv) use 21 pairs at four,
+eight and 28 workers. They repeat both channel layouts with ten times
+as many messages. Each run checks the sum of the received integers.
+
+The latency test supplies monotonic nanoseconds for the clock effect in
+[`latency.rift`](controls/latency.rift). Run it through the Rust test host.
+The normal clock reports milliseconds. Each output row starts with
+`latency,` and contains the [sample columns](controls/latency.csv) in order.
+The host takes both timestamps. This includes contention for the host.
+The test checks the number of messages and rejects negative intervals.
+The [throughput test](#worker-scaling) checks message checksums separately.
+
+### Shorter idle scans
+
+The [trial build](controls/reduced_scans.csv) used the new channel wait code.
+It divided 128 by the worker count to set the number of scans. The minimum
+was four and the maximum was 64. The trial used the same baseline and
+`--sustained` command as [Native core workloads](#native-core-workloads).
+The trial build had SHA-256
+`b67aa938ddef93e33be0f05767b96db59a26422a94f46a8a4a4e466dff68bd3e`.
+
+### Channel storage
+
+The earlier [scaling](scaling/channel_storage.csv), [core](controls/buffer_core.csv),
+[storage](controls/runtime_controls.csv), [contention](controls/buffer_contention.csv)
+and [independent](controls/buffer_rechecks.csv) samples used the same commands
+without the sustained tests. Both builds used a limit of 64 worker scans.
+The baseline had SHA-256
+`f961a86938e03d6180270095d58ec9a98e534f97fd5c11f8b7e2fe4aaa8baabc`.
+The second build is the baseline in [Worker scaling](#worker-scaling).
+The [combined comparison](controls/worker_combined.csv) uses the earlier
+baseline above with the current runner. Use the same `--independent` command
+with that earlier binary as `target/rift-before`.
+
+### Worker scans
+
+The earlier [scaling](scaling/short_spin.csv), [core](controls/native_core.csv)
+and [channel](controls/channel_rechecks.csv) tests used the shared channel
+backoff build as the baseline. Its SHA-256 was
+`724be3ec5b2754c16c2e2d58fe3e1d08a687832d8997635271f069eb7216d77a`.
+The second build limited each worker to 64 scans. It is the baseline in
+[Channel storage](#channel-storage). The [intermediate build](controls/before_short_spin.csv)
+allowed 1,024 scans. Use `--recheck` in place of `--independent` to run
+those three cases. The intermediate build had SHA-256
+`8b0365ef182a088ac6335399af1d3b195f53920776a6ce143d448f973df1e7fc`.
+
+### Shared channel backoff
+
+The [earlier scaling run](scaling/backoff.csv) and these channel tests
+compare the [buffered transfers](#buffered-channels-and-step-counting)
+build (`ebbb89af63dc2eccf984805d6bbfe5b503bd86b68de244ca0cf0adcd586f3f90`)
+with the baseline from [Worker scans](#worker-scans).
+
+```sh
+python3 -B bench/lang/contention.py --baseline target/rift-before --output target/backoff.csv
+python3 -B bench/lang/contention.py --shared-buffered --runs 41 --baseline target/rift-before --output target/backoff_shared.csv
+```
+
+The [scorecard](../../docs/scorecard.md#shared-channel-backoff) uses
+[21 pairs per workload](controls/backoff.csv) and [41 more pairs](controls/backoff_shared.csv)
+for the shared buffered tests on two and four workers. Each runner checks
+the result of each process. The numbers measure the whole program. They
+do not measure how long one caller waits for a message.
+
+### Buffered channels and step counting
+
+The [earlier scaling run](scaling/buffered.csv) and the transfer tests below
+use the following builds. The baseline supports direct transfers
+on unbuffered channels. Its SHA-256 is
+`b785a0c050a0a3eebfd7411000eaf0d570a97bde77f884f7a24295b0ac99130a`.
+The build with buffered transfers and step counts per worker has SHA-256
+`ebbb89af63dc2eccf984805d6bbfe5b503bd86b68de244ca0cf0adcd586f3f90`.
+
+The [earlier measurements](scaling/exchange.csv) compare the second build
+in [Channel contention](#channel-contention) with the direct transfer build.
+The SHA-256 of that earlier build is
+`20953ed6b710f4baf675d3f2dbd226fde0c427128ee290137ec5ede6dbff4fd1`.
+
+```sh
+python3 -B bench/lang/transfers.py --baseline target/rift-before --output target/refills.csv
+python3 -B bench/lang/contention.py --shared-buffered --runs 41 --baseline target/rift-before --output target/shared.csv
+```
+
+The [transfer tests](#channel-transfers-and-record-updates) include channels
+with one slot. The [scorecard](../../docs/scorecard.md#buffered-channels-and-step-counting)
+uses [21 pairs per test](controls/refills.csv). The second command repeats
+two [shared channel tests](controls/shared.csv) with 41 pairs per test.
+It uses the same workloads as the scaling run at two and four workers.
+
+### Channel contention
+
+Save the previous release binary as `target/rift-before`. Build the new
+release. Run the comparison on an idle host with a new output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/contention.py --baseline target/rift-before --output target/contention.csv
+```
+
+The [runner](contention.py) sets the worker limit to two or eight. In
+[contention.rift](controls/contention.rift), four producers divide the
+integers from zero to `n - 1` into four equal ranges. Each producer sends
+one range.
+Four consumers each receive one quarter of the messages. The runner checks
+the combined sum against `n * (n - 1) / 2` for all `n` messages. It also
+repeats five [transfer tests](transfers.py) with fewer tasks.
+
+The [scorecard](../../docs/scorecard.md#channel-contention) uses
+[21 pairs per test](controls/contention.csv). The baseline is the measured
+build in the next section. Its SHA-256 is
+`879f89c0013d76a4f2b1591fb998ac61b8d8e750a6394727c06ccbf0f7f5028a`.
+The measured build has SHA-256
+`20953ed6b710f4baf675d3f2dbd226fde0c427128ee290137ec5ede6dbff4fd1`.
+
+### Channel transfers and record updates
+
+Save the previous release binary as `target/rift-before`. Run these commands
+from the repository root with a new output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/transfers.py --baseline target/rift-before --output target/transfers.csv
+```
+
+The [runner](transfers.py) runs 21 pairs and checks the answer from each
+process. [transfer.rift](controls/transfer.rift) sends consecutive integers
+from zero. The producer closes the channel after the last send. The consumer
+adds the values until it sees the close, then waits for the producer.
+The runner uses `--tasks 1` and `--tasks 2`. The limit allows two workers
+to share the work. The scheduler can run both tasks on one worker.
+
+The [scorecard](../../docs/scorecard.md#channel-transfers-and-record-updates)
+reports CPU and elapsed time separately. It uses [these samples](controls/transfers.csv).
+The published baseline is the local release build after the temporary value
+and channel storage changes. Its SHA-256 is
+`b54e0cde8323ce3e10ee5d3046cb8e0ce6c811454f02dca9c843fae5fb640b21`.
+The measured build has SHA-256
+`879f89c0013d76a4f2b1591fb998ac61b8d8e750a6394727c06ccbf0f7f5028a`.
+
+### Temporary values and channels
+
+Save the earlier release binary as `target/rift-before`. Build the new release.
+Use a new output path. The default run compares 21 pairs of fresh processes.
+
+```sh
+cargo build --release
+python3 -B bench/lang/allocations.py --baseline target/rift-before --output target/allocations.csv
+```
+
+The [runner](allocations.py) generates 256 list readers. It also runs the
+temporary record, optional integer, idle channel, message and task tests.
+The tree, record and JSON programs come from the core suite.
+See the [results](../../docs/scorecard.md#temporary-values-and-channels).
+
+### Counting errors in 1 GiB of logs
+
+The [log benchmark](logs.py) runs separately from the core suite.
+It needs jq, Python 3 and an extra 1 GiB of temporary disk space.
+Follow the [build and run instructions](../../tools/rift-log/README.md#benchmark).
+To refresh the comparison, review all five rounds. Copy the complete CSV to
+`bench/lang/controls/logs.csv`. Check the tool versions and machine description
+in `scorecard.py`. Regenerate the scorecard and homepage together.
 
 ### JSON containers in the native runner
 
@@ -219,6 +451,29 @@ arrays of tables, inline tables and nested tables.
 Each sample includes startup, compilation, file input and JSON output.
 The runner warms up each build once and randomizes their order in
 each of 21 pairs.
+
+### Loading built-in functions at startup
+
+The [paired measurements](controls/run_prelude.csv) compare two local release
+builds. The first loaded the full prelude. The second selected the functions
+a standalone run can use. This includes functions referenced by standard
+modules, other built-ins and the compiler. Both builds checked the same
+source on each run. See [Compilation and short runs](#compilation-and-short-runs)
+for the seven inputs.
+
+Save the earlier binary as `target/rift-before`. Use an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/compiler.py --baseline target/rift-before --runs 61 --output target/run_prelude.csv
+```
+
+The measured executables had these SHA-256 hashes.
+
+| Build | SHA-256 |
+|---|---|
+| Full prelude | `a46aa8b8361af98abab4762527f54a5c977c6d62d9eb6c758bd7ae69154f8fd5` |
+| Selected functions | `5c8b66e63243f0afea4df90763aead8a9fac0b3760c0e9af4a05e0f9a674db02` |
 
 ### Compilation and short runs
 
@@ -820,13 +1075,48 @@ corrected program during execution, recording, and replay on different thread
 counts. The [network runner](../net/README.md) measures dynamic JSON responses
 and idle memory separately.
 
+## Application benchmarks
+
+Run the following commands on an idle Unix host.
+
+```sh
+cargo build --release --locked
+python3 -B bench/lang/applications.py --output target/apps.csv
+```
+
+Each application runs once before timing. The runner saves the first
+`--cached-aot` launch separately. It uses a different temporary home for
+each application. Each measured round starts a new process for every build
+in random order. The runner uses the same file and argument bytes for each
+implementation. It reads and checks output after timing.
+
+- The greeting reads one name. The packaged CLI uses the release workflow
+  setting `CARGO_PROFILE_RELEASE_STRIP=symbols`. The local CLI keeps symbols.
+- The station CLI uses the three programs in `workloads/stations.*`. Python
+  generates 100,000 readings and checks the complete sorted report.
+- The [search tool](../../tools/rift-search/README.md) reads the guide.
+  The runner replaces each character outside printable ASCII with one space.
+  One line is one document. Each process builds an index and answers 48
+  queries. The [Rust](apps/search.rs) and [Go](apps/search.go) implementations
+  target this ASCII input and a limit of ten hits. A Python scan checks all
+  hits, including ties, text and scores. The relative score tolerance is
+  1e-12. The CSV stores a digest of the verified reference answer so that
+  differences in JSON formatting do not affect comparisons.
+
+Elapsed time includes the complete launch. Peak memory comes from the OS.
+The cached launcher replaces its process image with the executable. The
+OS can report only the final image for this metric. The executable size
+column excludes cache storage. The cache column counts the native program.
+It excludes the checksum and filesystem overhead. The HTTP comparison uses
+a [separate client and server test](../net/README.md#dynamic-json-responses).
+
 ## Refresh the scorecard and homepage
 
 Review the hardware, tool versions, output checks, and sample spread first.
 Use one complete run for all files. From the repository root, run
 
 ```sh
-cp target/benchmarks/results.json target/benchmarks/results.csv target/benchmarks/extended.csv target/benchmarks/toolchain.csv bench/lang/
+cp target/benchmarks/results.json target/benchmarks/results.csv target/benchmarks/extended.csv target/benchmarks/toolchain.csv target/benchmarks/applications.csv bench/lang/
 cp target/benchmarks/http.csv bench/net/results.csv
 cp target/benchmarks/startup.csv target/benchmarks/batch.csv bench/lang/controls/
 python3 -B bench/lang/scorecard.py

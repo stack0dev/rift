@@ -24,6 +24,9 @@ const MAX_KEYS: usize = 256;
 pub fn parse(text: &str) -> Value {
     let large = text.len() >= 4096;
     let mut build = ValueBuild::new(large, text.len() > SMALL_BYTES);
+    if text.len() >= 65_536 {
+        build.decimals = Some(Decimals::default());
+    }
     build.read(text, &mut String::new(), &mut Repeated::new(large))
 }
 
@@ -72,6 +75,7 @@ impl ValueBuild {
     fn new(scalars: bool, keys: bool) -> Self {
         Self {
             items: Vec::new(),
+            decimals: None,
             scalars: scalars.then(|| {
                 Box::new(Scalars {
                     booleans: [None, None],
@@ -92,6 +96,46 @@ impl ValueBuild {
                 Value::variant(1, [Value::text(&format!("invalid JSON: {m}"))])
             }
         }
+    }
+}
+
+// Large arrays can repeat short decimal values. The complete spelling
+// is a key: JSON numbers contain no zero bytes, so padding is unambiguous.
+// Limit both retained payloads and probes on high cardinality input.
+#[derive(Default)]
+struct Decimals {
+    entries: Box<[(u64, Option<Fields>)]>,
+    misses: usize,
+}
+
+impl Decimals {
+    fn get(&mut self, text: &str) -> Option<Value> {
+        const SLOTS: usize = 2048;
+        if text.len() > 8 || self.misses >= SLOTS {
+            return None;
+        }
+        if self.entries.is_empty() {
+            self.entries = vec![(0, None); SLOTS].into_boxed_slice();
+        }
+        let mut bytes = [0; 8];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        let key = u64::from_le_bytes(bytes);
+        let index = key.wrapping_mul(0x9e3779b97f4a7c15) >> (64 - SLOTS.ilog2());
+        let (stored, value) = &mut self.entries[index as usize];
+        if *stored == key
+            && let Some(fields) = value
+        {
+            self.misses = 0;
+            return Some(Value::Variant(FLOAT, Some(fields.clone())));
+        }
+        self.misses += 1;
+        if value.is_some() {
+            return None;
+        }
+        let fields = Fields::from([Value::F64(crate::text::parse_f64_str(text)?)]);
+        *stored = key;
+        *value = Some(fields.clone());
+        Some(Value::Variant(FLOAT, Some(fields)))
     }
 }
 
@@ -133,6 +177,7 @@ impl Keys {
 /// once with its length known.
 struct ValueBuild {
     items: Vec<Value>,
+    decimals: Option<Decimals>,
     scalars: Option<Box<Scalars>>,
     keys: Option<Keys>,
 }
@@ -258,6 +303,12 @@ impl json::Build for ValueBuild {
     fn number(&mut self, text: &str, integer: bool) -> Value {
         if integer && let Ok(i) = text.parse::<i64>() {
             return Value::variant(INT, [Value::Int(i)]);
+        }
+        if !integer
+            && let Some(cache) = &mut self.decimals
+            && let Some(value) = cache.get(text)
+        {
+            return value;
         }
         // The reader checked the grammar, so this parses; very large numbers become
         // infinity.

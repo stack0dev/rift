@@ -30,7 +30,18 @@
 //! does not link the node, or the node is in its list when the change happens, and the
 //! change unlinks it (`Woken`). A send wakes the first waiting receiver, a receive the
 //! first waiting sender, and a close every waiter: exactly the waiters that can go on, as
-//! each send makes one value and each receive one place. A woken task tries its
+//! each send makes one value and each receive one place.
+//!
+//! On a live run with multiple workers, an ordinary waiter puts its
+//! operation in its node. An arriving peer can complete both operations under
+//! the lock. On a full buffer, the reader takes the oldest value and the
+//! waiting writer fills the free slot. On an empty channel, a waiting reader
+//! takes the message directly. The peer advances both counters and unlinks the
+//! waiter. The waiter then owns the result even if the channel closes before
+//! it resumes. A parked select arm, timed wait or ordered operation never
+//! offers an exchange. All other wakes leave the operation unchanged.
+//!
+//! A task that woke without an exchange tries its
 //! operation again; when another task took the value or the place first, it is that
 //! task that went on, and the woken one finds the channel as a waiter would and parks
 //! again. In a replay a waiter may wait for its turn too, so each accepted operation wakes
@@ -54,7 +65,7 @@
 
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::lock::{Guard, Lock};
@@ -184,6 +195,13 @@ pub enum Attempt {
 #[must_use = "the stack runs woken go back on the run queue"]
 pub struct Woken(pub *mut WaitNode);
 
+/// A live buffered operation can finish without waking any task.
+/// Otherwise the scheduler handles the result and all waiters as usual.
+pub(crate) enum Buffered {
+    Done(Option<Value>),
+    General(Attempt, Woken),
+}
+
 /// A list of waiters, first in first out.
 struct Waiters {
     head: *mut WaitNode,
@@ -219,6 +237,24 @@ impl Waiters {
             }
         }
         self.tail = node;
+    }
+
+    /// The first waiter can complete its operation here only if it opted
+    /// in before it linked its node. An arm or a timed wait must retry.
+    fn exchange(&mut self, op: &mut Op) -> Option<*mut WaitNode> {
+        let node = self.head;
+        if node.is_null() {
+            return None;
+        }
+        // SAFETY: the head is linked under this channel's lock. No task
+        // accesses its exchange slot until the node is unlinked and woken.
+        let peer = unsafe { (*node).exchange.as_mut() }?;
+        debug_assert!(matches!(
+            (&*op, &*peer),
+            (Op::Send(_), Op::Receive) | (Op::Receive, Op::Send(_))
+        ));
+        std::mem::swap(op, peer);
+        Some(self.pop())
     }
 
     /// Unlinks the first node, alone: its `next` is null.
@@ -312,9 +348,88 @@ pub(crate) fn join_woken(a: Woken, b: Woken) -> Woken {
     Woken(join(a.0, b.0))
 }
 
+// The first pending message lives in the channel. Choose a queue
+// only when a second message arrives, even for very large capacities.
+// Like lists, queues keep integers, floats and booleans in flat storage.
+enum Buffer {
+    Single(Option<Value>),
+    Integers(VecDeque<i64>),
+    Floats(VecDeque<f64>),
+    Bools(VecDeque<bool>),
+    Values(VecDeque<Value>),
+}
+
+impl Buffer {
+    fn len(&self) -> usize {
+        match self {
+            Self::Single(slot) => usize::from(slot.is_some()),
+            Self::Integers(q) => q.len(),
+            Self::Floats(q) => q.len(),
+            Self::Bools(q) => q.len(),
+            Self::Values(q) => q.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn push_back(&mut self, value: Value) {
+        match (self, value) {
+            (Self::Single(slot @ None), v) => *slot = Some(v),
+            (Self::Integers(q), Value::Int(n)) => q.push_back(n),
+            (Self::Floats(q), Value::F64(n)) => q.push_back(n),
+            (Self::Bools(q), Value::Bool(b)) => q.push_back(b),
+            (Self::Values(q), v) => q.push_back(v),
+            (buffer, v) => buffer.promote(v),
+        }
+    }
+
+    #[cold]
+    fn promote(&mut self, value: Value) {
+        *self = if let Self::Single(slot) = self {
+            match (slot.take().unwrap(), value) {
+                (Value::Int(a), Value::Int(b)) => Self::Integers([a, b].into()),
+                (Value::F64(a), Value::F64(b)) => Self::Floats([a, b].into()),
+                (Value::Bool(a), Value::Bool(b)) => Self::Bools([a, b].into()),
+                (a, b) => Self::Values([a, b].into()),
+            }
+        } else {
+            // The low-level API also accepts mixed values. Preserve FIFO
+            // order even if the ring has wrapped around.
+            let mut values = VecDeque::with_capacity(self.len() + 1);
+            while let Some(v) = self.pop_front() {
+                values.push_back(v);
+            }
+            values.push_back(value);
+            Self::Values(values)
+        };
+    }
+
+    fn pop_front(&mut self) -> Option<Value> {
+        match self {
+            Self::Single(slot) => slot.take(),
+            Self::Integers(q) => q.pop_front().map(Value::Int),
+            Self::Floats(q) => q.pop_front().map(Value::F64),
+            Self::Bools(q) => q.pop_front().map(Value::Bool),
+            Self::Values(q) => q.pop_front(),
+        }
+    }
+
+    /// The values not kept in flat storage. A flat number or `Bool` holds no reference.
+    fn boxed(&self) -> impl Iterator<Item = &Value> {
+        let (slot, queue) = match self {
+            Self::Single(slot) => (slot.as_ref(), None),
+            Self::Values(q) => (None, Some(q)),
+            Self::Integers(_) | Self::Floats(_) | Self::Bools(_) => (None, None),
+        };
+        slot.into_iter().chain(queue.into_iter().flatten())
+    }
+}
+
 /// What the lock guards.
 struct State {
-    values: VecDeque<Value>,
+    values: Buffer,
     closed: bool,
     /// Sends accepted, and the close.
     sends: u64,
@@ -362,6 +477,18 @@ impl State {
     }
 }
 
+// A full or empty channel can briefly have only one waiter while a group
+// of producers and consumers is still active. Forget that group after 32
+// consecutive parks without another waiter on the same side. This keeps a
+// channel with a single producer and consumer off the backoff path.
+const BACKLOG_PARKS: u8 = 32;
+
+// One pause on a lock miss lets the current worker make several transfers
+// before the lock moves to another core. In the shared channel tests this
+// used less CPU than repeated spins or several shorter sleeps. The OS can
+// resume the worker later than requested. Avoid millisecond sleeps on Windows.
+const BACKOFF: std::time::Duration = std::time::Duration::from_micros(64);
+
 /// A channel's allocation.
 pub struct ChannelData {
     id: ChannelId,
@@ -369,6 +496,9 @@ pub struct ChannelData {
     /// Held for a few dozen instructions by each operation: a lock that spins before it
     /// sleeps (`crate::lock`).
     state: Lock<State>,
+    /// How many solo parks until we forget a queue of readers or writers.
+    /// This is only a scheduling hint. The lock still guards all channel data.
+    backlog: AtomicU8,
     /// Set once when the first container value is sent on this channel and its weak handle
     /// is registered with `Run::cycles`.
     registered: AtomicBool,
@@ -392,12 +522,19 @@ impl WeakChannel {
 pub(crate) struct ChannelCycleGuard<'a>(Guard<'a, State>);
 
 impl ChannelCycleGuard<'_> {
-    pub(crate) fn values(&self) -> &VecDeque<Value> {
-        &self.0.values
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.values.is_empty()
+    }
+
+    /// The queued values that can hold a reference, in order.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Value> {
+        self.0.values.boxed()
     }
 
     pub(crate) fn drain_values(&mut self, out: &mut Vec<Value>) {
-        out.extend(self.0.values.drain(..));
+        while let Some(v) = self.0.values.pop_front() {
+            out.push(v);
+        }
     }
 }
 
@@ -448,9 +585,9 @@ impl Channel {
         Channel(ManuallyDrop::new(Arc::new(ChannelData {
             id,
             capacity,
+            backlog: AtomicU8::new(0),
             state: Lock::new(State {
-                // A small channel gets its room at once; a large one grows as it fills.
-                values: VecDeque::with_capacity(capacity.clamp(1, 64)),
+                values: Buffer::Single(None),
                 closed: false,
                 sends: 0,
                 receives: 0,
@@ -510,10 +647,102 @@ impl Channel {
     /// Tries `op` once, under the lock, at `turn`, and wakes the waiters it lets go on.
     /// `ordered` says the run replays (every operation has a turn), so that every waiter
     /// is woken to check its turn.
+    #[inline]
     pub fn attempt(&self, op: Op, turn: Turn, ordered: bool) -> (Attempt, Woken) {
+        self.attempt_with_backoff(op, turn, ordered, false)
+    }
+
+    #[cold]
+    fn contended(&self, kind: Kind, backoff: bool) {
+        // Give a worker that is draining the backlog a short turn before
+        // competing for the same cache line. Hold no lock during the wait.
+        if cfg!(unix)
+            && backoff
+            && kind != Kind::Close
+            && self.0.backlog.load(Ordering::Relaxed) != 0
+        {
+            std::thread::sleep(BACKOFF);
+        }
+    }
+
+    /// Finish a live buffered transfer here when it needs no wakeup.
+    /// All other operations follow the ordinary rules under the same
+    /// lock. The caller handles any wakeup after we release the lock.
+    #[inline]
+    pub(crate) fn buffered(&self, op: Op) -> Buffered {
         let capacity = self.0.capacity;
-        let mut s = self.lock();
+        debug_assert!(capacity > 0);
+        let mut s = self.0.state.lock_with(|| self.contended(op.kind(), true));
+        match op {
+            Op::Send(v) if !s.closed && s.receivers.is_empty() && s.values.len() < capacity => {
+                s.values.push_back(v);
+                s.sends += 1;
+                Buffered::Done(None)
+            }
+            // A close leaves the queued messages available to readers.
+            Op::Receive if s.senders.is_empty() && !s.values.is_empty() => {
+                s.receives += 1;
+                Buffered::Done(s.values.pop_front())
+            }
+            _ => {
+                let (attempt, wake) = Self::finish_attempt(&mut s, capacity, op, Turn::Any, false);
+                Buffered::General(attempt, wake)
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn attempt_with_backoff(
+        &self,
+        op: Op,
+        turn: Turn,
+        ordered: bool,
+        backoff: bool,
+    ) -> (Attempt, Woken) {
+        let mut s = self
+            .0
+            .state
+            .lock_with(|| self.contended(op.kind(), backoff));
+        Self::finish_attempt(&mut s, self.0.capacity, op, turn, ordered)
+    }
+
+    fn finish_attempt(
+        s: &mut State,
+        capacity: usize,
+        mut op: Op,
+        turn: Turn,
+        ordered: bool,
+    ) -> (Attempt, Woken) {
         let kind = op.kind();
+        // An empty channel can deliver directly to a waiting reader. For
+        // a full buffer, take the oldest value and use the space it frees
+        // for the first waiting writer. Both operations commit under this lock.
+        if !ordered && turn == Turn::Any && !s.closed {
+            let matched = match kind {
+                Kind::Send if !s.receivers.is_empty() && s.values.is_empty() => {
+                    s.receivers.exchange(&mut op)
+                }
+                Kind::Receive if !s.senders.is_empty() && s.values.len() == capacity => {
+                    s.senders.exchange(&mut op)
+                }
+                _ => None,
+            };
+            if let Some(node) = matched {
+                s.sends += 1;
+                s.receives += 1;
+                let (n, received) = match op {
+                    Op::Send(value) if capacity > 0 => {
+                        let oldest = s.values.pop_front();
+                        s.values.push_back(value);
+                        (s.receives, oldest)
+                    }
+                    Op::Send(value) => (s.receives, Some(value)),
+                    Op::Receive => (s.sends, None),
+                    Op::Close => unreachable!(),
+                };
+                return (Attempt::Done(Done { n, received }), Woken(node));
+            }
+        }
         if !s.can_go(kind, turn, capacity) {
             return (Attempt::Waits(op), Woken(std::ptr::null_mut()));
         }
@@ -582,6 +811,23 @@ impl Channel {
         let mut s = self.lock();
         if s.can_go(kind, turn, self.0.capacity) {
             return (false, Woken(std::ptr::null_mut()));
+        }
+        // Only parkers write this hint, under the channel lock. Readers
+        // outside the lock may see an old hint. It only affects scheduling.
+        let same_side = match kind {
+            Kind::Send | Kind::Close => !s.senders.is_empty(),
+            Kind::Receive => !s.receivers.is_empty(),
+        };
+        // Other workers read this byte on a lock miss. Avoid writing it
+        // again when successive waiters keep the same backlog.
+        let left = self.0.backlog.load(Ordering::Relaxed);
+        let next = if same_side {
+            BACKLOG_PARKS
+        } else {
+            left.saturating_sub(1)
+        };
+        if next != left {
+            self.0.backlog.store(next, Ordering::Relaxed);
         }
         // SAFETY: as the caller guarantees; the lock is held.
         let woken = unsafe {
@@ -724,7 +970,8 @@ impl Channel {
                 s.senders.is_empty() && s.receivers.is_empty(),
                 "a channel is freed while stack runs wait for it"
             );
-            for v in s.values {
+            let mut values = s.values;
+            while let Some(v) = values.pop_front() {
                 each(v);
             }
         }
@@ -812,6 +1059,94 @@ mod tests {
         for bad in ["", "#", "#0", "1", "1#", "1#01", "x#1", "1.#2"] {
             assert_eq!(ChannelId::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn idle_channels_have_no_queue_allocation_and_single_messages_stay_inline() {
+        for capacity in [0, 1, 64, usize::MAX] {
+            let c = Channel::new(id(1), capacity);
+            assert!(matches!(c.lock().values, Buffer::Single(None)));
+            if capacity != 0 {
+                assert!(matches!(
+                    c.buffered(Op::Send(Value::Int(42))),
+                    Buffered::Done(None)
+                ));
+                assert!(matches!(
+                    c.lock().values,
+                    Buffer::Single(Some(Value::Int(42)))
+                ));
+                assert!(matches!(
+                    c.buffered(Op::Receive),
+                    Buffered::Done(Some(Value::Int(42)))
+                ));
+                assert!(matches!(c.lock().values, Buffer::Single(None)));
+            }
+        }
+    }
+
+    #[test]
+    fn flat_queues_preserve_bits_and_promote_in_fifo_order_after_wraparound() {
+        let mut values = Buffer::Single(None);
+        for i in 0..8 {
+            values.push_back(Value::Int(i));
+        }
+        assert!(matches!(values, Buffer::Integers(_)));
+        for i in 0..5 {
+            assert_eq!(values.pop_front(), Some(Value::Int(i)));
+            values.push_back(Value::Int(i + 8));
+        }
+        values.push_back(Value::text("end"));
+        assert!(matches!(values, Buffer::Values(_)));
+        for i in 5..13 {
+            assert_eq!(values.pop_front(), Some(Value::Int(i)));
+        }
+        assert_eq!(values.pop_front(), Some(Value::text("end")));
+        assert!(values.is_empty());
+
+        let mut floats = Buffer::Single(None);
+        let bits = [
+            (-0.0_f64).to_bits(),
+            0x7ff8_0000_0000_00ab,
+            f64::INFINITY.to_bits(),
+        ];
+        for n in bits {
+            floats.push_back(Value::F64(f64::from_bits(n)));
+        }
+        assert!(matches!(floats, Buffer::Floats(_)));
+        for n in bits {
+            assert_eq!(floats.pop_front().unwrap().as_f64().to_bits(), n);
+        }
+
+        let mut flags = Buffer::Single(None);
+        flags.push_back(Value::Bool(false));
+        flags.push_back(Value::Bool(true));
+        assert!(matches!(flags, Buffer::Bools(_)));
+        assert_eq!(flags.pop_front(), Some(Value::Bool(false)));
+        assert_eq!(flags.pop_front(), Some(Value::Bool(true)));
+    }
+
+    #[test]
+    fn buffered_transfers_keep_the_operation_numbers_and_drain_after_close() {
+        let c = Channel::new(id(1), 2);
+        for i in [i64::MIN, i64::MAX] {
+            assert!(matches!(
+                c.buffered(Op::Send(Value::Int(i))),
+                Buffered::Done(None)
+            ));
+        }
+        assert!(matches!(c.buffered(Op::Send(Value::Int(3))),
+            Buffered::General(Attempt::Waits(Op::Send(Value::Int(3))), w) if w.0.is_null()));
+        assert_eq!(done(c.attempt(Op::Close, Turn::At(3), true).0).n, 3);
+        assert!(matches!(c.buffered(Op::Send(Value::Int(4))),
+            Buffered::General(Attempt::Failed(SEND_CLOSED, 4), w) if w.0.is_null()));
+        for expected in [i64::MIN, i64::MAX] {
+            assert!(
+                matches!(c.buffered(Op::Receive), Buffered::Done(Some(Value::Int(n))) if n == expected)
+            );
+        }
+        let drained = done(c.attempt(Op::Receive, Turn::At(3), true).0);
+        assert_eq!(drained.n, 3);
+        assert!(drained.received.is_none());
     }
 
     #[test]
@@ -998,6 +1333,173 @@ mod tests {
                 .sum::<i64>()
         });
         assert_eq!(total, (0..2 * n).sum::<i64>());
+    }
+
+    #[test]
+    fn live_rendezvous_moves_an_owned_value_once_in_either_direction() {
+        let c = Channel::new(id(1), 0);
+        let mut receiver = WaitNode::default();
+        receiver.exchange = Some(Op::Receive);
+        let r = &raw mut receiver;
+        // SAFETY: the node lives here. Only the channel uses it until the send unlinks it.
+        unsafe { assert!(c.park(r, Kind::Receive, Turn::Any).0) };
+        let (sent, woken) = c.attempt(Op::Send(Value::text("first")), Turn::Any, false);
+        assert_eq!(done(sent).n, 1);
+        assert_eq!(nodes(woken), [r.addr()]);
+        assert!(matches!(receiver.exchange.take(), Some(Op::Send(v)) if v == Value::text("first")));
+        assert!(matches!(
+            c.attempt(Op::Receive, Turn::Any, false).0,
+            Attempt::Waits(_)
+        ));
+
+        let mut sender = WaitNode::default();
+        sender.exchange = Some(Op::Send(Value::text("second")));
+        let p = &raw mut sender;
+        // SAFETY: the node lives here until the receive takes it from the channel.
+        unsafe { assert!(c.park(p, Kind::Send, Turn::Any).0) };
+        let (received, woken) = c.attempt(Op::Receive, Turn::Any, false);
+        let d = done(received);
+        assert_eq!(d.n, 2);
+        assert_eq!(d.received, Some(Value::text("second")));
+        assert_eq!(nodes(woken), [p.addr()]);
+        assert!(matches!(sender.exchange.take(), Some(Op::Receive)));
+        assert_eq!(done(c.attempt(Op::Close, Turn::Any, false).0).n, 3);
+        assert_eq!(
+            done(c.attempt(Op::Receive, Turn::Any, false).0).received,
+            None
+        );
+    }
+
+    #[test]
+    fn a_backlog_needs_two_waiters_on_the_same_side_and_expires_after_solo_parks() {
+        for kind in [Kind::Send, Kind::Receive] {
+            let c = Channel::new(id(1), 1);
+            if kind == Kind::Send {
+                done(c.attempt(Op::Send(Value::Int(1)), Turn::Any, false).0);
+            }
+            let mut a = WaitNode::default();
+            let mut b = WaitNode::default();
+            let first = &raw mut a;
+            let second = &raw mut b;
+            // SAFETY: both nodes live here and stay linked only until removal below.
+            unsafe {
+                assert!(c.park(first, kind, Turn::Any).0);
+                assert_eq!(c.0.backlog.load(Ordering::Relaxed), 0);
+                assert!(c.park(second, kind, Turn::Any).0);
+            }
+            assert_eq!(c.0.backlog.load(Ordering::Relaxed), BACKLOG_PARKS);
+            assert!(c.remove(first));
+            assert!(c.remove(second));
+            for left in (0..BACKLOG_PARKS).rev() {
+                // SAFETY: remove unlinks the local node before the next iteration.
+                unsafe { assert!(c.park(first, kind, Turn::Any).0) };
+                assert!(c.remove(first));
+                assert_eq!(c.0.backlog.load(Ordering::Relaxed), left);
+            }
+        }
+    }
+
+    #[test]
+    fn a_waiting_reader_keeps_its_message_when_a_buffer_fills_and_closes() {
+        let c = Channel::new(id(1), 1);
+        let mut reader = WaitNode::default();
+        reader.exchange = Some(Op::Receive);
+        let p = &raw mut reader;
+        // SAFETY: the node lives here until the first send unlinks it.
+        unsafe { assert!(c.park(p, Kind::Receive, Turn::Any).0) };
+        let (sent, wake) = c.attempt(Op::Send(Value::Int(1)), Turn::Any, false);
+        assert_eq!(done(sent).n, 1);
+        assert_eq!(nodes(wake), [p.addr()]);
+        assert_eq!(
+            done(c.attempt(Op::Send(Value::Int(2)), Turn::Any, false).0).n,
+            2
+        );
+        assert_eq!(done(c.attempt(Op::Close, Turn::Any, false).0).n, 3);
+        let next = done(c.attempt(Op::Receive, Turn::Any, false).0);
+        assert_eq!(next.n, 2);
+        assert_eq!(next.received, Some(Value::Int(2)));
+        assert!(matches!(
+            reader.exchange.take(),
+            Some(Op::Send(Value::Int(1)))
+        ));
+    }
+
+    #[test]
+    fn a_live_receive_refills_a_full_buffer_in_order_until_close() {
+        for capacity in [1, 3] {
+            let c = Channel::new(id(1), capacity);
+            for i in 0..capacity {
+                let (sent, wake) = c.attempt(Op::Send(Value::Int(i as i64)), Turn::Any, false);
+                assert_eq!(done(sent).n, i as u64 + 1);
+                assert!(nodes(wake).is_empty());
+            }
+            let mut first = WaitNode::default();
+            first.exchange = Some(Op::Send(Value::text("last")));
+            let mut second = WaitNode::default();
+            second.exchange = Some(Op::Send(Value::text("rejected")));
+            let a = &raw mut first;
+            let b = &raw mut second;
+            // SAFETY: both nodes live here. Only the channel uses them until
+            // the receive unlinks the first and the close unlinks the second.
+            unsafe {
+                assert!(c.park(a, Kind::Send, Turn::Any).0);
+                assert!(c.park(b, Kind::Send, Turn::Any).0);
+            }
+            let (read, wake) = c.attempt(Op::Receive, Turn::Any, false);
+            assert_eq!(done(read).received, Some(Value::Int(0)));
+            assert_eq!(nodes(wake), [a.addr()]);
+            assert!(matches!(first.exchange.take(), Some(Op::Receive)));
+            let (closed, wake) = c.attempt(Op::Close, Turn::Any, false);
+            assert_eq!(done(closed).n, capacity as u64 + 2);
+            assert_eq!(nodes(wake), [b.addr()]);
+            assert!(
+                matches!(second.exchange.take(), Some(Op::Send(v)) if v == Value::text("rejected"))
+            );
+            for i in 1..capacity {
+                let (read, _) = c.attempt(Op::Receive, Turn::Any, false);
+                assert_eq!(done(read).received, Some(Value::Int(i as i64)));
+            }
+            let last = done(c.attempt(Op::Receive, Turn::Any, false).0);
+            assert_eq!(last.received, Some(Value::text("last")));
+            assert_eq!(last.n, capacity as u64 + 1);
+            assert_eq!(
+                done(c.attempt(Op::Receive, Turn::Any, false).0).received,
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_rendezvous_respects_earlier_waiters_and_values_in_transit() {
+        let c = Channel::new(id(1), 0);
+        let mut first = WaitNode::of_arm();
+        let mut second = WaitNode::default();
+        second.exchange = Some(Op::Receive);
+        let arm = &raw mut first;
+        let reader = &raw mut second;
+        // SAFETY: both nodes live here and stay linked only until the sends below.
+        unsafe {
+            assert!(c.park_arm(arm, Kind::Receive).0);
+            assert!(c.park(reader, Kind::Receive, Turn::Any).0);
+        }
+        let (sent, wake) = c.attempt(Op::Send(Value::Int(1)), Turn::Any, false);
+        assert_eq!(done(sent).n, 1);
+        assert_eq!(nodes(wake), [arm.addr()]);
+        let (pending, wake) = c.attempt(Op::Send(Value::Int(2)), Turn::Any, false);
+        assert!(matches!(pending, Attempt::Waits(_)));
+        assert!(nodes(wake).is_empty());
+        let (received, wake) = c.attempt(Op::Receive, Turn::Any, false);
+        assert_eq!(done(received).received, Some(Value::Int(1)));
+        assert!(nodes(wake).is_empty());
+        let (sent, wake) = c.attempt(Op::Send(Value::Int(2)), Turn::Any, false);
+        assert_eq!(done(sent).n, 2);
+        assert_eq!(nodes(wake), [reader.addr()]);
+        let (_, wake) = c.attempt(Op::Close, Turn::Any, false);
+        assert!(nodes(wake).is_empty());
+        assert!(matches!(
+            second.exchange.take(),
+            Some(Op::Send(Value::Int(2)))
+        ));
     }
 
     #[test]

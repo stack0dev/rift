@@ -86,7 +86,7 @@ def regression_percent(samples, build="rift", previous="baseline"):
     return 100 * (current - baseline) / baseline
 
 
-def compare(program, commands, runs, rng, writer, reference, digest=False, timeout=120):
+def compare(program, commands, runs, rng, writer, reference, digest=False, timeout=120, *, elapsed=False):
     samples = {key: [] for key in commands}
     expected = reference.encode()
     for trial in range(runs + 1):
@@ -99,7 +99,7 @@ def compare(program, commands, runs, rng, writer, reference, digest=False, timeo
             if output != expected:
                 raise SystemExit(f"{program} mismatch, {key} gave {output!r}, expected {expected!r}")
             if trial:
-                samples[key].append(cpu)
+                samples[key].append(wall if elapsed else cpu)
                 writer.writerow((program, trial, key, f"{cpu:.6f}", f"{wall:.6f}", peak, output.decode()))
     values = "  ".join(f"{key} {statistics.median(times):.3f}" for key, times in samples.items())
     print(f"{program:10} {values}", flush=True)

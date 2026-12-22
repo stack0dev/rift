@@ -1,20 +1,22 @@
 import React from "react";
 import { AgentSuiteShowcase } from "@/components/agent-suite-showcase";
-import { FeatureShowcase } from "@/components/feature-showcase";
+import { FEATURE_SNIPPETS, FeatureShowcase } from "@/components/feature-showcase";
 import { Section } from "@/components/section";
-import { ShotResults } from "@/components/shot-results";
 import { InstallBar } from "@/components/install-bar";
-import { RiftLogo, SiteHeader } from "@/components/site-header";
+import { RepairExample } from "@/components/repair-example";
+import { SiteFooter, SiteHeader } from "@/components/site-header";
 import { RuntimeChart } from "@/components/runtime-chart";
+import { RiftCode } from "@/components/rift-code";
 import { Cmd, Terminal } from "@/components/terminal";
-import { WasmPlayground } from "@/components/wasm-playground";
-import { scriptCalls } from "@/lib/runtime-results";
+import { WorkerScaling } from "@/components/worker-scaling";
+import { findPackage, PACKAGES, TOOLS } from "@/lib/packages";
+import { applicationMs, logSeconds } from "@/lib/runtime-results";
 import type { Metadata } from "@pylonsync/react";
 
 const SITE = "https://rift.stack0.app";
 const TITLE = "Rift · A programming language for AI agents";
 const DESCRIPTION =
-  "Rift checks edits in milliseconds. Agents can apply compiler fixes, prove contracts, and replay failures from a trace.";
+  "Rift checks edits in milliseconds. Agents can apply compiler fixes, prove contracts, and replay failures from a trace. Compiled Rift runs close to Rust and has tasks and typed channels.";
 const OG_IMAGE_ALT = "Rift. A programming language for AI agents.";
 
 export const metadata: Metadata = {
@@ -55,42 +57,36 @@ const SCORECARD = `${REPO}/blob/main/docs/scorecard.md`;
 
 // Source: README, "Latency".
 const CHECKS = [
-  ["first check", "85", "ms", "100,268 definitions across 1.19 million lines"],
-  ["function body edit", "0.011", "ms", "in-memory check, 99th percentile"],
-  ["edit saved to disk", "10.6", "ms", "transaction in a 500-file project, 99th percentile"],
+  ["First check", "85", "ms", "100,268 definitions across 1.19 million lines"],
+  ["Function body edit", "0.011", "ms", "in-memory check, 99th percentile"],
+  ["Edit saved to disk", "10.6", "ms", "transaction in a 500-file project, 99th percentile"],
 ] as const;
 
-// Source: docs/scorecard.md, "Cheap-model success" & "Controlled 2x2 factorial studies".
-const AGENT_RUNS = [
-  ["rift + mcp (neutral)", 22, 24, true],
-  ["typescript (neutral)", 18, 24, false],
-  ["rift + mcp (3-lang 10)", 9, 10, true],
-  ["ts cli (3-lang 10)", 9, 10, false],
-  ["typed python (3-lang 10)", 9, 10, false],
-  ["rift cli (3-lang 10)", 8, 10, true],
+// Source: docs/scorecard.md, "Cheap-model success" and "Controlled 2×2 factorial studies".
+const AGENT_STUDIES = [
+  {
+    model: "inkling-2-mini", total: 24,
+    runs: [["Rift with MCP", 22], ["Strict TypeScript", 18]],
+  },
+  {
+    model: "muse-glimmer-1.5", total: 10,
+    runs: [["Rift with MCP", 9], ["Strict TypeScript", 9], ["Typed Python", 9], ["Rift CLI", 8]],
+  },
 ] as const;
+
+const SHOWCASES = ["rift-browser", "rift-engine", "rift-ui"].flatMap((slug) => {
+  const { name, shot } = findPackage(slug) ?? {};
+  return name && shot ? [{ id: slug, label: name, ...shot }] : [];
+});
 
 const TARGETS = [
   ["scripts", "rift run -e 'print(\"hello\")'", "Build the CLI from main to run statements without a project. Pass code inline, in a file, or through standard input."],
   ["repeated calls", "rift run --batch examples/greet", 'Send {"args":["Ada"]} on one line. Send another name on the next line. Rift reuses the compiled code until the source changes.'],
+  ["separate launches", "rift run --cached-aot app.rift", "On Unix, compile once with a C compiler. Reuse the executable on later launches. Use this only for trusted code. The first build costs extra."],
   ["local development", "rift run .", "Run functions on the native JIT. Switch to an interpreter to compare results."],
   ["native binary", "rift build . -o app", "Bundle the runtime in a standalone program. Use --aot-c to compile through C99."],
   ["webassembly", "rift build . --wasm --js -o app.wasm", "Make a Wasm module with JavaScript bindings and TypeScript declarations."],
   ["freestanding c11", "rift build packet.rift --freestanding --deny-open --emit-c packet.c -o packet.o", "Compile a system module for a target without a heap or a C library."],
-] as const;
-
-const PACKAGES = [
-  ["rift-agent", "Build a coding agent with tools and session history.", "packages/rift-agent"],
-  ["rift-web", "Serve HTTP and WebSockets. Connect to SQLite or PostgreSQL.", "packages/rift-web"],
-  ["rift-ui", "WASM, Retina PNG, and Metal UI with widget kit, visual diff, and 7-tool MCP.", "packages/rift-ui"],
-  ["rift-browser", "Headless CSS/WCAG auditor, QuickJS-NG + fetch() hydration, PNGs, and 10-tool MCP.", "packages/rift-browser"],
-  ["rift-engine", "Deterministic 2D/3D engine with JSON scenes, .obj, A*, WAV audio, and soft-lock prover.", "packages/rift-engine"],
-  ["@rift/react", "Call Rift modules from React with typed bindings.", "packages/rift-react"],
-  ["rift-3d", "Model parts and export meshes.", "packages/rift-3d"],
-  ["rift-ml", "Train small models with automatic differentiation.", "/ml"],
-  ["rift-vision", "Find edges and lines in images.", "packages/rift-vision"],
-  ["rift-std", "Work with paths, dates, and data formats.", "packages/rift-std"],
-  ["vs code and grok build", "Check and repair code in your editor.", "editors/vscode"],
 ] as const;
 
 const PLATFORMS = [
@@ -107,166 +103,159 @@ function Out({ href, children }: { href: string; children: React.ReactNode }) {
 export default function Home() {
   return (
     <div className="sheet">
-      <svg className="svg-defs" aria-hidden="true">
-        <filter id="rough">
-          <feTurbulence type="fractalNoise" baseFrequency="0.7" numOctaves="2" seed="3" result="noise" />
-          <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.2" xChannelSelector="R" yChannelSelector="G" />
-        </filter>
-      </svg>
       <div className="grain" aria-hidden="true" />
       <SiteHeader repo={REPO} />
 
       <main className="sheet-main">
-        <section className="hero" aria-labelledby="headline">
-          <h1 id="headline" className="wordmark">
-            <RiftLogo />
-            Rift
-            <span className="sr-only">: a programming language for AI agents</span>
-          </h1>
-          <p className="lede">
-            Rift is a programming language for AI agents. It checks a function edit
-            in <span className="mark">0.011 ms</span>, returns <span className="mark">compiler repairs</span> that
-            an agent can apply, <span className="mark">proves contracts</span> before the code runs,
-            and <span className="mark">replays a failure</span> from its trace.
-          </p>
-          <p className="lede-more">
-            Rift runs on a native JIT. It builds <b>native binaries</b>, <b>WebAssembly</b> modules,
-            and <b>freestanding C11</b>. Agents connect through <b>MCP</b>.
-          </p>
-          <div className="hero-links">
-            <a href="#demos">live demos<span className="arrow">↓</span></a>
-            <Out href={REPO + "/blob/main/docs/guide.md"}>agent guide</Out>
-            <Out href={REPO}>github</Out>
+        <section className="hero home-hero" aria-labelledby="headline">
+          <div className="hero-copy">
+            <h1 id="headline" className="headline">A programming language for AI agents</h1>
+            <p className="lede">
+              Rift returns compiler fixes that an agent can apply, proves contracts before
+              the code runs, and replays a failure from its trace.
+            </p>
+            <InstallBar />
+            <div className="hero-links">
+              <Out href={REPO + "/blob/main/docs/guide.md"}>agent guide</Out>
+              <a href="/packages">packages<span className="arrow">→</span></a>
+            </div>
           </div>
-          <InstallBar />
+          <div id="checks" className="hero-demo">
+            <RepairExample />
+          </div>
+        </section>
+
+        <section id="check-speed" className="check-speed prose-code" aria-labelledby="check-speed-title">
+          <h2 id="check-speed-title">Check speed</h2>
+          <dl className="check-times">
+            {CHECKS.map(([label, value, unit, detail]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd className="value">{value}<small>{unit}</small></dd>
+                <dd>{detail}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="foot">
+            <span>Run <code>rift bench --defs 100000</code> to compare.</span>
+            <Out href={REPO + "#latency"}>results on a 28-thread mac</Out>
+          </p>
         </section>
 
         <Section
-          id="checks"
-          title="Check speed"
-          caption="Rift checks a changed function body again. A signature change also checks the code that uses it."
+          id="language"
+          title="Language"
+          layout="stack"
+          caption="Check a worker count, replace an environment read in a test, or replay a run."
         >
-          <div className="checks rows">
-            <div className="rows-head" aria-hidden="true">
-              <span>event</span>
-              <span className="num">time</span>
-              <span>scope</span>
+          <FeatureShowcase />
+        </Section>
+
+        <Section
+          id="speed"
+          title="Speed and memory"
+          layout="stack"
+          caption={<>
+            Compiled Rift runs close to Rust on our benchmarks. Select a language or <a href="#tab-modes">compare both Rift modes</a>.
+            {" "}Rift AOT excludes build time. <code>rift run</code> includes compilation. Lower values are better.
+          </>}
+        >
+          <RuntimeChart scorecard={SCORECARD + "#run-speed-and-memory-use"} />
+          <div className="samples">
+            <table className="runtime-sample">
+              <caption>
+                <Out href={SCORECARD + "#counting-errors-in-1-gib-of-logs"}>1 GiB of JSON logs</Out>
+                <span>Count errors by HTTP status. Median elapsed time over five runs.</span>
+              </caption>
+              <tbody>
+                {[
+                  ["rlog (AOT)", logSeconds.rift],
+                  ["rift run", logSeconds.source],
+                  ["Python", logSeconds.python],
+                  ["jq", logSeconds.jq],
+                ].map(([tool, time]) => (
+                  <tr key={tool}><th scope="row">{tool}</th><td>{time} s</td></tr>
+                ))}
+              </tbody>
+            </table>
+            <table className="runtime-sample">
+              <caption>
+                <Out href={SCORECARD + "#application-benchmarks"}>100,000 temperature readings</Out>
+                <span>Median time to start, read the file and print statistics for 250 stations.</span>
+              </caption>
+              <tbody>
+                {([
+                  ["Rift AOT", applicationMs.stations.rift],
+                  ["Rust", applicationMs.stations.rust],
+                  ["Go", applicationMs.stations.go],
+                  ["rift run", applicationMs.stations.source],
+                ] as const).map(([build, ms]) => (
+                  <tr key={build}><th scope="row">{build}</th><td>{ms.toFixed(2)} ms</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="foot"><Out href={SCORECARD}>all results and test methods</Out></p>
+        </Section>
+
+        <Section
+          id="concurrency"
+          title="Concurrency"
+          layout="stack"
+          caption={<>Start a task with <code>spawn</code>. Tasks pass values through typed channels. A waiting task gives up its thread.</>}
+        >
+          <div className="code-split">
+            <RiftCode name="workers.rift" source={FEATURE_SNIPPETS.workers} className="my-0" />
+            <div>
+              <Terminal className="my-0">
+                <Cmd>rift run . --tasks 4</Cmd>
+                result: 49
+              </Terminal>
+              <WorkerScaling scorecard={SCORECARD} />
             </div>
-            {CHECKS.map(([label, value, unit, detail]) => (
-              <div className="row" key={label}>
-                <span>{label}</span>
-                <span className="value">{value}<small>{unit}</small></span>
-                <span className="dim">{detail}</span>
-              </div>
-            ))}
           </div>
           <p className="foot">
-            <span>run <code>rift bench --defs 100000</code> to compare.</span>
-            <Out href={REPO + "#latency"}>results on a 28-thread mac</Out>
+            <Out href={SCORECARD + "#channel-scheduling"}>channel transfers</Out>
+            <Out href={SCORECARD + "#message-latency"}>message latency</Out>
+            <Out href={SCORECARD + "#http-json-responses"}>HTTP load test</Out>
+            <Out href={SCORECARD + "#concurrency"}>memory with 10,000 idle connections</Out>
           </p>
         </Section>
 
         <Section
           id="agents"
           title="Agent tasks"
-          caption={<>Local open-model studies with zero Rift pretraining: <code>inkling-2-mini</code> on 24 neutral tasks, plus controlled 3-language runs (Rift vs. TypeScript vs. <code>mypy --strict</code> Python) with Meta&apos;s 30B <code>muse-glimmer-1.5</code> across 10 paired tasks (6 standard + 4 hard backend/concurrency).</>}
+          caption="We gave small local models the same tasks in each language. The models had no training on Rift. Each bar counts the tasks that passed."
         >
-          <div className="tasks rows">
-            {AGENT_RUNS.map(([setup, passed, total, isRift]) => (
-              <div className="row" key={setup} data-rift={isRift ? "true" : undefined}>
-                <span>{setup}</span>
-                <span
-                  className="task-bars"
-                  style={{ gridTemplateColumns: `repeat(${total}, 1fr)` }}
-                  aria-hidden="true"
-                >
-                  {Array.from({ length: total }, (_, i) => <span key={i} data-passed={i < passed} />)}
-                </span>
-                <span className="num">{passed} / {total}</span>
+          {AGENT_STUDIES.map(({ model, total, runs }) => (
+            <React.Fragment key={model}>
+              <h3 className="group-title">{total} tasks with {model}</h3>
+              <div className="tasks rows">
+                {runs.map(([setup, passed]) => (
+                  <div className="row" key={setup} data-rift={setup.startsWith("Rift")}>
+                    <span>{setup}</span>
+                    <span className="task-bars" aria-hidden="true">
+                      {Array.from({ length: total }, (_, i) => <span key={i} data-passed={i < passed} />)}
+                    </span>
+                    <span className="num">{passed} / {total}</span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </React.Fragment>
+          ))}
           <p className="foot">
-            <span>one counted run per task per arm. on the 4 hard backend tasks, <code>rift mcp --compact</code> lifted Rift +25 pp to tie TypeScript &amp; Typed Python (3/4) and cut output tokens per success 21%.</span>
-            <Out href={SCORECARD + "#cheap-model-success"}>full 3-language results</Out>
-            <Out href={SCORECARD + "#concurrency"}>97k req/s · 78 MB @ 10k conns</Out>
+            <span>One counted run per task and setup. The differences are not statistically significant.</span>
+            <Out href={SCORECARD + "#cheap-model-success"}>test methods and all results</Out>
           </p>
-        </Section>
-
-        <Section
-          id="runtime"
-          title="Speed and memory"
-          caption={<>
-            Select a language or <a href="#tab-modes">compare both Rift modes</a>.
-            {" "}Rift AOT excludes build time. <code>rift run</code> includes compilation.
-            {" "}Lower values are better. A result is close when the middle 50% of the samples overlap.
-            {" "}Compare Rift builds on <Out href={SCORECARD + "#json-containers-in-the-native-runner"}>JSON containers</Out>,
-            {" "}<Out href={SCORECARD + "#toml-scans-in-the-native-runner"}>TOML scans</Out>,
-            {" "}<Out href={SCORECARD + "#decimal-output-in-the-native-runner"}>decimal output</Out>,
-            {" "}and <Out href={SCORECARD + "#native-runner-comparisons"}>other workloads</Out>.
-          </>}
-        >
-          <RuntimeChart scorecard={SCORECARD + "#run-speed-and-memory-use"} />
-        </Section>
-
-        <Section
-          id="features"
-          title="Language"
-          caption="Step through a compiler repair. Check a worker count, replace an environment read in a test, or replay a run."
-        >
-          <FeatureShowcase />
-        </Section>
-
-        <Section
-          id="demos"
-          title="Live demos"
-          caption="Each demo runs in your browser as WebAssembly compiled from Rift."
-        >
-          <WasmPlayground />
         </Section>
 
         <Section
           id="suite"
           title="Agent tooling"
-          caption="Rendered directly by pure-Rift packages with zero headless Chrome, Unity, or native GUI wrappers."
+          layout="stack"
+          caption="Test a page, a game or an interface without opening a window. A Rift program drew each image."
         >
-          <AgentSuiteShowcase />
-        </Section>
-
-        <Section
-          id="ml"
-          title="Rift ML"
-          caption="Train a neural network on a CPU or an Apple GPU. Run the model in a browser with WebAssembly."
-        >
-          <p>Can a model learn how a ball bounces? We trained one on 2,048 shots.
-            Then we gave it 512 new targets. Each orange square marks a hit.</p>
-          <ShotResults />
-          <p className="foot">
-            <a href="/ml">Try the bank shot demo<span className="arrow">→</span></a>
-            <a href="/ml#start">Train your first model<span className="arrow">→</span></a>
-          </p>
-        </Section>
-
-        <Section
-          id="targets"
-          title="Run and build"
-          caption={<>
-            Run a script or check a project as you edit. Build a native app, a browser module, or code for a device.
-            {" "}Try <Out href={REPO + "/tree/main/tools/rift-log"}>rlog</Out> to count HTTP status codes in JSON logs.
-            {" "}Compare <Out href={SCORECARD + "#script-startup"}>script startup times</Out>.
-            {" "}For <Out href={SCORECARD + "#repeated-script-calls"}>{scriptCalls.requests} greetings</Out>,
-            {" "}one batch took {scriptCalls.batchMs} ms. Separate launches took {scriptCalls.separateMs} ms.
-          </>}
-        >
-          <div className="targets rows">
-            {TARGETS.map(([name, command, text]) => (
-              <div className="row" key={name}>
-                <span>{name}</span>
-                <p>{text}</p>
-                <code>{command}</code>
-              </div>
-            ))}
-          </div>
+          <AgentSuiteShowcase packages={SHOWCASES} />
         </Section>
 
         <Section
@@ -275,10 +264,20 @@ export default function Home() {
           caption={<><code>rift pkg</code> pins each version by content hash. Check signatures and permission changes before you upgrade.</>}
         >
           <div className="packages">
-            {PACKAGES.map(([name, summary, path]) => (
-              <a key={path} className="row-link" href={path.startsWith("/") ? path : REPO + "/tree/main/" + path}>
+            {PACKAGES.map(({ slug, name, summary }) => (
+              <a key={slug} className="row-link" href={"/packages/" + slug}>
                 <strong>{name}</strong>
-                <span className="arrow">{path.startsWith("/") ? "→" : "↗"}</span>
+                <span className="arrow">→</span>
+                <span>{summary}</span>
+              </a>
+            ))}
+          </div>
+          <h3 className="group-title">Tools</h3>
+          <div className="packages">
+            {TOOLS.map(([name, summary, path]) => (
+              <a key={path} className="row-link" href={REPO + "/tree/main/" + path}>
+                <strong>{name}</strong>
+                <span className="arrow">↗</span>
                 <span>{summary}</span>
               </a>
             ))}
@@ -288,7 +287,7 @@ export default function Home() {
         <Section
           id="install"
           title="Install"
-          caption="Create a project and run the checks. Then give your coding agent access to the same project."
+          caption="Create a project and run the checks. Then give your coding agent access to the same project. Rift builds native binaries, WebAssembly modules, and freestanding C11."
         >
           <div className="steps">
             <div>
@@ -312,6 +311,18 @@ export default function Home() {
             </div>
           </div>
           <details className="disclosure">
+            <summary>run and build commands</summary>
+            <div className="targets rows">
+              {TARGETS.map(([name, command, text]) => (
+                <div className="row" key={name}>
+                  <span>{name}</span>
+                  <p>{text}</p>
+                  <code>{command}</code>
+                </div>
+              ))}
+            </div>
+          </details>
+          <details className="disclosure">
             <summary>supported platforms</summary>
             <div className="platforms rows">
               <div className="rows-head">
@@ -333,16 +344,7 @@ export default function Home() {
         </Section>
       </main>
 
-      <footer className="site-foot">
-        <RiftLogo />
-        <nav aria-label="Footer">
-          <a href={REPO + "/blob/main/docs/guide.md"}>guide</a>
-          <a href={SCORECARD}>scorecard</a>
-          <a href={REPO + "/blob/main/docs/showcase.md"}>showcase</a>
-          <a href={REPO}>github</a>
-        </nav>
-        <span>rift v0.3.0 · stack0</span>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }

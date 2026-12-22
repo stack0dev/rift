@@ -1,0 +1,26 @@
+module flags_queue
+
+/// Keep a mixed sequence of Boolean values in a full buffer.
+function drain(n: I64) -> I64 {
+  const c = channel<Bool>(n)
+  for i in list_range(0, n) {
+    send(c, i % 3 == 0)
+  }
+  var count = 0
+  for i in list_range(0, n) {
+    match receive(c) {
+      Some(b) => {
+        if b != (i % 3 == 0) { return -1 }
+        if b { count += 1 }
+      }
+      None => return -1
+    }
+  }
+  return count
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(drain(1048576)))
+}

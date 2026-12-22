@@ -628,6 +628,10 @@ impl Drop for TaskCycleGuard<'_> {
 pub struct WaitNode {
     next: *mut WaitNode,
     arm: bool,
+    /// An ordinary live channel wait. The waiting task
+    /// installs its operation before linking. Its peer exchanges a send
+    /// and a receive under the channel lock before waking this node.
+    pub(crate) exchange: Option<crate::channel::Op>,
 }
 
 impl Default for WaitNode {
@@ -635,6 +639,7 @@ impl Default for WaitNode {
         WaitNode {
             next: std::ptr::null_mut(),
             arm: false,
+            exchange: None,
         }
     }
 }
@@ -645,6 +650,7 @@ impl WaitNode {
         WaitNode {
             next: std::ptr::null_mut(),
             arm: true,
+            exchange: None,
         }
     }
 

@@ -1,0 +1,4 @@
+fn run(n) req 0 <= n <= 100000000 ens 0 <= out < 5020 =
+  fold i in n, s=0 inv 0 <= s < 5020 { if s >= 5003 { s - 5003 } else { s + i % 17 } }
+
+fn main(n) = run(min(100000000,max(0,n)))

@@ -727,12 +727,15 @@ pub struct Proved {
     pub overflow: bool,
     /// The divisor of `/` or `%` is not zero.
     pub zero: bool,
+    /// An unsigned remainder with 0 < b and a <= b can select between a and zero.
+    pub bounded_remainder: bool,
 }
 
 impl Proved {
     pub const NONE: Proved = Proved {
         overflow: false,
         zero: false,
+        bounded_remainder: false,
     };
 
     pub fn any(self) -> bool {

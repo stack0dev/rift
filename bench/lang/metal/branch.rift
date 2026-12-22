@@ -1,0 +1,23 @@
+module branch
+
+function run(n: I64) -> I64 {
+  var s = 0
+  var i = 0
+  while i < n {
+    s = if s >= i { s - i } else { s + i }
+    i = i + 1
+  }
+  return s
+}
+
+function main() -> Unit
+effects { io, env }
+{
+  const args = program_args()
+  const n = match int_of_text(args[0]) {
+    Some(value) => value
+    None => 0
+  }
+  const count = if n < 0 { 0 } else { if n > 100000000 { 100000000 } else { n } }
+  print(text_of_int(run(count)))
+}

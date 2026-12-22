@@ -349,3 +349,80 @@ fn replaced_by_is_checked() {
     assert_eq!(codes(&f("old_one")), vec!["VER003"]);
     assert_eq!(codes(&f("print")), vec!["VER001"]);
 }
+
+fn plan(p: &mut Project, args: &str) -> Json {
+    rift::tools::call(p, "rift_migrations", &json::parse(args).unwrap(), "agent").unwrap()
+}
+
+#[test]
+fn preview_nested_and_qualified_calls_then_migrate_in_one_edit() {
+    let (dir, mut p) = setup();
+    assert!(
+        p.transact(vec![change(&p, "util.double", NEW_DOUBLE)], &opts())
+            .unwrap()
+            .committed
+    );
+    let snapshot = p.snapshot;
+    let before = fs::read_to_string(dir.join("util.rift")).unwrap();
+    let invalid = plan(&mut p, r#"{"plan":"util.double_v1","append":true}"#);
+    assert_eq!(invalid.get("edit"), Some(&Json::Null));
+    let result = plan(&mut p, r#"{"plan":"util.double_v1","append":1}"#);
+    assert_eq!(snapshot, p.snapshot);
+    assert_eq!(before, fs::read_to_string(dir.join("util.rift")).unwrap());
+    let edit = result.get("edit").unwrap();
+    assert_ne!(edit, &Json::Null, "{result}");
+    let applied = rift::tools::call(&mut p, "rift_edit", edit, "agent").unwrap();
+    assert_eq!(
+        applied.get("committed"),
+        Some(&Json::Bool(true)),
+        "{applied}"
+    );
+    assert!(p.migrations()[0].callers.is_empty());
+    assert_eq!(run(&mut p), "42 4 3\n");
+    assert_eq!(normalized(&p.ws), normalized(&disk(&dir)));
+    let stale = rift::tools::call(&mut p, "rift_edit", edit, "agent").unwrap();
+    assert_eq!(stale.get("committed"), Some(&Json::Bool(false)));
+}
+
+#[test]
+fn migrating_a_function_value_cannot_invent_an_argument() {
+    let dir = project_dir(&[(
+        "util.rift",
+        "module util\nfunction double(n: I64) -> I64 { return 2 * n }\nfunction apply() -> I64 { const f = double\n return f(3) }\n",
+    )]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    assert!(
+        p.transact(vec![change(&p, "util.double", NEW_DOUBLE)], &opts())
+            .unwrap()
+            .committed
+    );
+    let args = json::parse(r#"{"plan":"util.double_v1","append":2}"#).unwrap();
+    let error = rift::tools::call(&mut p, "rift_migrations", &args, "agent").unwrap_err();
+    assert!(error.contains("direct call"), "{error}");
+}
+
+#[test]
+fn arrow_bodies_keep_versions_and_local_shadows_during_migration() {
+    let dir = project_dir(&[(
+        "math.rift",
+        "module math\nfunction scale(n: I64) -> I64 => n * 2\nfunction use_scale(scale: I64) -> I64 => math.scale(scale,)\n",
+    )]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    let op = change(
+        &p,
+        "math.scale",
+        "function scale(n: I64, factor: I64) -> I64 => n * factor\n",
+    );
+    let tx = p.transact(vec![op], &opts()).unwrap();
+    assert!(tx.committed && tx.errors == 0, "{tx:?}");
+    let result = plan(&mut p, r#"{"plan":"math.scale_v1","append":2}"#);
+    let edit = result.get("edit").unwrap();
+    assert_ne!(edit, &Json::Null, "{result}");
+    let applied = rift::tools::call(&mut p, "rift_edit", edit, "agent").unwrap();
+    assert_eq!(
+        applied.get("committed"),
+        Some(&Json::Bool(true)),
+        "{applied}"
+    );
+    assert!(p.migrations()[0].callers.is_empty());
+}

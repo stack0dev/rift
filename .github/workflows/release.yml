@@ -49,6 +49,8 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package Unix archive
         if: matrix.ext == 'tar.gz'
