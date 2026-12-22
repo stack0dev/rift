@@ -43,13 +43,16 @@
 //!
 //! # Checks
 //!
-//! The first word of a free block is encoded with a secret of the process, and differs
-//! from the secret in the low 16 bits only. This finds, and stops the process for:
+//! These stop the process:
 //!
-//! - a block freed twice: when the first word of a block looks like that of a free one,
-//!   the lists of free blocks are searched for it (`stop_if_free`, `each_remote`);
-//! - a write to a freed block: a link that does not lead to the same page is not
-//!   followed, so the next allocations do not give out an address that was written there.
+//! - a block freed twice: the header of a page has a bit for each block in use
+//!   (`Page::in_use`), which only the owner of the heap reads and writes. A block freed
+//!   on another thread is checked when the owner takes it back. Nothing reads the bytes
+//!   of a block that is freed: the program need not have written them, and a read of
+//!   such bytes is undefined;
+//! - a write to a freed block: the first word of a free block is encoded with a secret
+//!   of the process, and a link that does not lead to the same page is not followed, so
+//!   the next allocations do not give out an address that was written there.
 //!
 //! These are weaker than those of the system's allocator on macOS, which also separates
 //! blocks by the kind of code that allocates them.
@@ -162,9 +165,8 @@ mod blocks {
     /// The distance in the first word of a block on a `remote` list. The distance between
     /// two blocks is a multiple of 16, so no block on a free list has it.
     const REMOTE: usize = 8;
-    /// The same, when the block looked free to the thread that freed it: the owner
-    /// searches the free list of the page for it.
-    const SUSPECT: usize = 24;
+    /// The words of `Page::in_use`, which has a bit for each 16 bytes of a page.
+    const BIT_WORDS: usize = PAGE / 16 / 64;
     /// How many empty pages (16 MB) keep their memory for the next use.
     const KEEP: usize = 256;
 
@@ -188,7 +190,13 @@ mod blocks {
         listed: Cell<bool>,
         next: Cell<*mut Page>,
         prev: Cell<*mut Page>,
+        /// A bit for each 16 bytes of the page: 1 where a block in use starts. All are 0
+        /// in a page with no block in use.
+        in_use: [Cell<u64>; BIT_WORDS],
     }
+
+    // The headers of a region fit in its first page.
+    const _: () = assert!(PAGES * size_of::<Page>() <= PAGE);
 
     impl Page {
         const fn empty() -> Page {
@@ -202,6 +210,43 @@ mod blocks {
                 listed: Cell::new(false),
                 next: Cell::new(null_mut()),
                 prev: Cell::new(null_mut()),
+                in_use: [const { Cell::new(0) }; BIT_WORDS],
+            }
+        }
+
+        /// The word of `in_use` with the bit of `block`, a block of this page, and the bit.
+        #[inline(always)]
+        fn bit_of(&self, block: *mut u8) -> (&Cell<u64>, u64) {
+            let unit = (block.addr() & (PAGE - 1)) / 16;
+            (&self.in_use[unit / 64], 1 << (unit % 64))
+        }
+
+        /// Counts `block` as given out.
+        #[inline(always)]
+        fn give_out(&self, block: *mut u8) {
+            let (word, bit) = self.bit_of(block);
+            word.set(word.get() | bit);
+            self.used.set(self.used.get() + 1);
+        }
+
+        /// Counts `block` as given back, and says how many blocks are still given out.
+        /// Stops the process when `block` is not in use.
+        #[inline(always)]
+        fn take_back(&self, block: *mut u8) -> usize {
+            self.check_in_use(block);
+            let (word, bit) = self.bit_of(block);
+            word.set(word.get() & !bit);
+            let used = self.used.get() - 1;
+            self.used.set(used);
+            used
+        }
+
+        /// Stops the process when `block`, which is being freed, is not in use.
+        #[inline(always)]
+        fn check_in_use(&self, block: *mut u8) {
+            let (word, bit) = self.bit_of(block);
+            if word.get() & bit == 0 {
+                stop(TWICE);
             }
         }
     }
@@ -310,15 +355,16 @@ mod blocks {
         unsafe { base.add(offset / PAGE) }
     }
 
-    /// Reads the first word of a block.
+    /// Reads the first word of a free block.
     ///
     /// # Safety
-    /// `block` is a block of this module.
+    /// `block` is a block of this module that was freed: `put` or `put_remote` wrote the
+    /// word.
     #[inline(always)]
     unsafe fn word(block: *mut u8) -> usize {
-        // SAFETY: a block has at least 16 bytes at a multiple of 16. `alloc` wrote the
-        // word; the read is volatile because the owner of the block may have written
-        // anything there since.
+        // SAFETY: a block has at least 16 bytes at a multiple of 16, and the word was
+        // written when the block was freed. The read is volatile because a program with an
+        // error may have written there since.
         unsafe { block.cast::<usize>().read_volatile() }
     }
 
@@ -384,9 +430,8 @@ mod blocks {
             // addresses, which differ in the bits inside a page only.
             let next = block.map_addr(|a| a ^ distance);
             page.free.set(if distance == 0 { null_mut() } else { next });
-            block.cast::<usize>().write(0);
         }
-        page.used.set(page.used.get() + 1);
+        page.give_out(block);
         block
     }
 
@@ -413,8 +458,7 @@ mod blocks {
                 let block = page.bump.get();
                 if block < page.end.get() {
                     page.bump.set(block.add(class * 16));
-                    page.used.set(page.used.get() + 1);
-                    block.cast::<usize>().write(0);
+                    page.give_out(block);
                     return block;
                 }
                 // The page is full. Blocks that other threads freed can be in it.
@@ -441,81 +485,22 @@ mod blocks {
             let block = ptr::with_exposed_provenance_mut::<u8>(block.addr());
             let page = page_of(block);
             let heap = (*page).heap.load(Ordering::Relaxed);
-            // `SECRET` was set before the heap was made that gave the block.
-            let secret = (*heap).secret;
-            let looks_free = word(block) ^ secret < PAGE;
             if heap != HEAP.get() {
-                put_remote(&*heap, block, looks_free);
+                put_remote(&*heap, block);
                 return;
-            }
-            if looks_free {
-                stop_if_free(&*heap, &*page, block);
             }
             put(&*heap, &*page, block);
         }
     }
 
-    /// Stops the process when `block`, which is being freed, is free already. Its first
-    /// word looks like that of a free block, which happens for a block in use too: the
-    /// bytes of a value that hold nothing, such as the fields of another case of an
-    /// `enum`, are copied from a stack where a link was once.
-    ///
-    /// # Safety
-    /// This thread owns `heap`, and `page` is the page of `block` and a page of `heap`.
-    #[cold]
-    #[inline(never)]
-    unsafe fn stop_if_free(heap: &Heap, page: &Page, block: *mut u8) {
-        // SAFETY: the blocks of the two lists are nobody's. Only the owner takes a block
-        // out of either, and another thread adds to the front of `remote` alone, so the
-        // rest of that list does not change while this reads it. A link is checked before
-        // it is followed on the free list.
-        unsafe {
-            if on_free_list(heap, page, block) {
-                stop(TWICE);
-            }
-            let mut b = heap.remote.0.load(Ordering::Acquire);
-            while !b.is_null() {
-                if b == block {
-                    stop(TWICE);
-                }
-                b = b
-                    .cast::<*mut u8>()
-                    .add(1)
-                    .read()
-                    .map_addr(|a| a ^ heap.secret);
-            }
-        }
-    }
-
-    /// Whether `block` is on the free list of `page`, by its address.
-    ///
-    /// # Safety
-    /// As for `stop_if_free`.
-    unsafe fn on_free_list(heap: &Heap, page: &Page, block: *mut u8) -> bool {
-        let mut b = page.free.get();
-        while !b.is_null() {
-            if b == block {
-                return true;
-            }
-            // SAFETY: `b` is a block of the free list, and the distance leads to another.
-            let distance = unsafe { word(b) } ^ heap.secret;
-            if distance.rotate_right(4) >= PAGE / 16 {
-                stop(WRITTEN);
-            }
-            if distance == 0 {
-                return false;
-            }
-            b = b.map_addr(|a| a ^ distance);
-        }
-        false
-    }
-
-    /// Puts `block` on the free list of `page`.
+    /// Puts `block` on the free list of `page`, or stops the process when it is not
+    /// in use.
     ///
     /// # Safety
     /// This thread owns `heap`; `block` is of `page`, a page of `heap`, and nobody's.
     #[inline(always)]
     unsafe fn put(heap: &Heap, page: &Page, block: *mut u8) {
+        let used = page.take_back(block);
         let next = page.free.get();
         let distance = if next.is_null() {
             0
@@ -525,8 +510,6 @@ mod blocks {
         // SAFETY: the block is nobody's, and has room for a word.
         unsafe { block.cast::<usize>().write(distance ^ heap.secret) };
         page.free.set(block);
-        let used = page.used.get() - 1;
-        page.used.set(used);
         if used == 0 || !page.listed.get() {
             // SAFETY: the contract of `put`.
             unsafe { put_slow(heap, page) };
@@ -599,18 +582,17 @@ mod blocks {
     }
 
     /// Puts `block` on the list of blocks that other threads freed, of the heap that
-    /// gave it. The first word says so, and whether the block looked free (`SUSPECT`),
-    /// which only the owner can find out; the second holds the next block.
+    /// gave it. The first word says so, and the second holds the next block. The owner
+    /// finds out whether the block was in use (`each_remote`).
     ///
     /// # Safety
     /// `block` is of `heap` and nobody's.
     #[inline(never)]
-    unsafe fn put_remote(heap: &Heap, block: *mut u8, looks_free: bool) {
+    unsafe fn put_remote(heap: &Heap, block: *mut u8) {
         // SAFETY: a block has room for two words, and is this thread's until the
         // exchange, whose `Release` the `Acquire` in `collect` pairs with.
         unsafe {
-            let mark = if looks_free { SUSPECT } else { REMOTE };
-            block.cast::<usize>().write(mark ^ heap.secret);
+            block.cast::<usize>().write(REMOTE ^ heap.secret);
             let link = block.cast::<*mut u8>().add(1);
             let mut first = heap.remote.0.load(Ordering::Relaxed);
             loop {
@@ -644,8 +626,8 @@ mod blocks {
     /// Takes the whole `remote` list of `heap` and passes each block of it to `f`, with
     /// its page. `f` puts the block on the free list of the page.
     ///
-    /// A block that was put on the list twice comes twice: the second time, `f` has
-    /// written its first word, which is not a mark any more.
+    /// A block that was put on the list twice comes twice: the second time, `f` has put it
+    /// on the free list, and it is not in use.
     ///
     /// # Safety
     /// This thread owns `heap`, or holds `LOCK` while the heap is idle.
@@ -657,12 +639,9 @@ mod blocks {
             unsafe {
                 let next = block.cast::<*mut u8>().add(1).read();
                 let page = &*page_of(block);
-                match word(block) ^ heap.secret {
-                    REMOTE => {}
-                    SUSPECT if !on_free_list(heap, page, block) => {}
-                    SUSPECT => stop(TWICE),
-                    distance if distance < PAGE => stop(TWICE),
-                    _ => stop(WRITTEN),
+                page.check_in_use(block);
+                if word(block) ^ heap.secret != REMOTE {
+                    stop(WRITTEN);
                 }
                 f(page, block);
                 block = next.map_addr(|a| a ^ heap.secret);
@@ -904,13 +883,35 @@ mod blocks {
                 s.idle = unsafe { (*heap).next_idle.get() };
                 heap
             };
-            // SAFETY: as above. When the call fails, the heap of this thread is not given
-            // back at its end, and stays unused.
-            unsafe { libc::pthread_setspecific(key, heap.cast_const().cast()) };
+            if !heap.is_null() && !give_back_at_end(key, heap) {
+                // The system has no memory for the value. Nothing would give the heap back
+                // when this thread ends, so the thread does not get it.
+                // SAFETY: the heap is nobody's, under `LOCK`.
+                unsafe { (*heap).next_idle.set(s.idle) };
+                s.idle = heap;
+                return null_mut();
+            }
             heap
         });
         HEAP.set(heap);
         heap
+    }
+
+    /// Makes `heap` the value of `key` for this thread, so that `thread_ended` gets it when
+    /// the thread ends. False when the system refuses.
+    fn give_back_at_end(key: libc::pthread_key_t, heap: *mut Heap) -> bool {
+        #[cfg(test)]
+        if REFUSED.get() {
+            return false;
+        }
+        // SAFETY: the key was made before and is never deleted.
+        unsafe { libc::pthread_setspecific(key, heap.cast_const().cast()) == 0 }
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Whether `give_back_at_end` fails on this thread.
+        pub static REFUSED: Cell<bool> = const { Cell::new(false) };
     }
 
     /// The destructor of the key: the heap of a thread that ends becomes idle. An
@@ -939,8 +940,8 @@ mod blocks {
             if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), 8) } != 0 {
                 stop("rift: cannot read random bytes\n");
             }
-            // A word of 0, as `alloc` writes, is never a link: it would need a secret
-            // under `PAGE`.
+            // A free block over which 0 was written is found: 0 would be a link only with
+            // a secret under `PAGE`.
             secret = usize::from_ne_bytes(bytes) | 1 << 63;
             SECRET.store(secret, Ordering::Relaxed);
         }
@@ -961,7 +962,9 @@ mod blocks {
     }
 }
 
-#[cfg(all(test, unix, target_pointer_width = "64"))]
+// Without the pages (`small`), these would test the system's allocator, and free its
+// memory twice.
+#[cfg(all(test, unix, target_pointer_width = "64", not(rift_tsan)))]
 mod tests {
     use super::*;
     use std::collections::HashSet;
@@ -1168,6 +1171,45 @@ mod tests {
                 check_and_free(p, 48, 4);
             }
         }
+    }
+
+    /// Under Miri, a read of the bytes that nothing wrote would stop the test.
+    #[test]
+    fn a_block_whose_bytes_were_never_written_is_freed_here_and_on_another_thread() {
+        use std::mem::MaybeUninit;
+        for elsewhere in [false, true] {
+            for size in [8, 48] {
+                let p = make(size, 1);
+                // SAFETY: the block has at least 8 bytes at a multiple of 16.
+                unsafe {
+                    p.cast::<MaybeUninit<usize>>().write(MaybeUninit::uninit());
+                }
+                let sent = Sent(p, size, 1);
+                let free = move || {
+                    let sent = sent;
+                    // SAFETY: `make` gave the block, and it is freed once.
+                    unsafe { Pool.dealloc(sent.0, layout(sent.1)) };
+                };
+                if elsewhere {
+                    std::thread::spawn(free).join().unwrap();
+                } else {
+                    free();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_thread_whose_heap_could_not_be_given_back_at_its_end_gets_no_block() {
+        std::thread::spawn(|| {
+            blocks::REFUSED.set(true);
+            // SAFETY: the size is not 0.
+            assert!(unsafe { Pool.alloc(layout(48)) }.is_null());
+            blocks::REFUSED.set(false);
+            check_and_free(make(48, 5), 48, 5);
+        })
+        .join()
+        .unwrap();
     }
 
     /// Runs the ignored test `name` of this module in a process of its own, and gives

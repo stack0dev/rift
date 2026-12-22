@@ -350,6 +350,12 @@ the run already shares them. The other programs changed by 2.4% or less, none to
 more. The peak memory of eight programs changed by 0.3 MB or less, and `records`
 takes 1.3 MB less. Measured 2026-12-22, instructions only.
 
+The allocator now keeps a bit for each block in use in the header of its page,
+and reads no byte of a block that is freed. Against the numbers above: `json`
+1.4% more instructions, `csv_rows` 1.3%, `events` 1.2%, the tree with distinct
+leaves 3.4%, the list 2.3%, and the other programs 0.6% or less. Measured
+2026-12-22.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the
