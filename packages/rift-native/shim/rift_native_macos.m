@@ -20,7 +20,7 @@ static NSString *plain(id string) {
     return [string isKindOfClass:NSAttributedString.class] ? [string string] : string;
 }
 static void before_wait(void) {}
-static bool can_draw(void) { return true; }
+static bool can_draw(void) { return g_window.occlusionState & NSWindowOcclusionStateVisible; }
 static bool resizes(void) { return g_view.inLiveResize; }
 
 static void run_event_loop(void) {

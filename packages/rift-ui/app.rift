@@ -15,6 +15,25 @@ type UiEvent = union {
   Paste(Text, Text)
   /// An event of a surface, or of a grip on a surface.
   Surface(Text, SurfaceEvent)
+  /// The job with this id sent a text.
+  Progress(Text, Text)
+  /// The job with this id ended with this result.
+  Done(Text, Result<Text, Text>)
+}
+
+/// The event of a job for hosts that give an event as texts: `progress`, `done` with the result,
+/// or `failed` with the error.
+function job_event(kind: Text, id: Text, text: Text) -> Option<UiEvent>
+example job_event("progress", "load", "1 of 3") == Some(UiEvent.Progress("load", "1 of 3"))
+example job_event("failed", "load", "no network") == Some(UiEvent.Done("load", Err("no network")))
+example job_event("click", "load", "") == None
+{
+  match kind {
+    "progress" => return Some(UiEvent.Progress(id, text))
+    "done" => return Some(UiEvent.Done(id, Ok(text)))
+    "failed" => return Some(UiEvent.Done(id, Err(text)))
+    _ => return None
+  }
 }
 
 /// Where the pointer is on a surface, from the top left corner of the surface.
@@ -48,6 +67,12 @@ type Command = union {
   Navigate(Text)
   /// Puts a text on the clipboard.
   Copy(Text)
+  /// Starts the job with this id and gives it the request. The host runs it beside the app, which
+  /// gets a `Progress` event for each text that the job sends, and then one `Done`. A job with
+  /// the same id that still runs is stopped first.
+  Start(Text, Text)
+  /// Stops the job with this id. The app gets no more events from it.
+  Stop(Text)
   Batch(List<Command>)
 }
 

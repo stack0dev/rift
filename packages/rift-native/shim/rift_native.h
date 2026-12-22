@@ -1,5 +1,5 @@
 // The platform interface of rift-native. Each platform implements these functions.
-// Call every function on the main thread of the process.
+// Call every function but rn_wake on the main thread of the process.
 //
 // Lengths are in points from the top left corner. Colours are sRGB, 0 to 1, with straight
 // alpha. A function that returns false stores the reason, which rn_error returns.
@@ -68,6 +68,10 @@ void rn_close(void);
 // With animate false, a frame is due only after an event. A timeout_ms of 0 waits without
 // a limit. Returns NULL on an error. On macOS, do not call this inside an @autoreleasepool.
 const char *rn_frame(bool animate, double timeout_ms);
+
+// Makes a frame due with the event ["wake"], also while the window is hidden. Any thread can
+// call it. Calls that come before that frame give one event.
+void rn_wake(void);
 
 // Sends typed text to an input method first. `text` is the text of the field, `start` and `end`
 // its selection in code points, and the rectangle the caret. Call it after each change of these.

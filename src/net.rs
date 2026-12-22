@@ -39,7 +39,7 @@ use std::fmt;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use crate::poller::{INVALID_SOCK, RawSock, is_valid_sock};
 use crate::tasks::{Run, RunPtr, TaskId};
@@ -204,6 +204,8 @@ pub struct SocketData {
     /// Optional TLS session wrapping `fd` (`None` for plain TCP / listeners / UDP / replay).
     /// Locked only for a single non-blocking `SSL_*` call, never while parked.
     tls: Mutex<Option<crate::tls::TlsSession>>,
+    /// The descriptor to wait for before a read, when a TLS session has one of its own.
+    read_fd: OnceLock<RawSock>,
     state: Mutex<State>,
     /// A direction became free, or the socket was closed: for a thread that waits its
     /// turn without a stack run (`Socket::wait_turn`).
@@ -534,6 +536,7 @@ impl Socket {
             kind,
             fd,
             tls: Mutex::new(None),
+            read_fd: OnceLock::new(),
             state: Mutex::new(State {
                 closed: false,
                 released: false,
@@ -550,6 +553,9 @@ impl Socket {
 
     /// Attaches a TLS session to this connection before it is exposed to the program.
     pub fn attach_tls(&self, session: crate::tls::TlsSession) {
+        if let Some(fd) = session.read_fd() {
+            let _ = self.0.read_fd.set(fd);
+        }
         *lock(&self.0.tls) = Some(session);
     }
 
@@ -580,6 +586,14 @@ impl Socket {
     /// The descriptor; valid while an operation of this thread holds a direction.
     pub fn fd(&self) -> RawSock {
         self.0.fd
+    }
+
+    /// The descriptor that tells when direction `dir` may go on; valid as `fd` is.
+    pub fn wait_fd(&self, dir: Dir) -> RawSock {
+        match dir {
+            Dir::Read => *self.0.read_fd.get().unwrap_or(&self.0.fd),
+            Dir::Write => self.0.fd,
+        }
     }
 
     /// The address of the allocation, for tests of counts.
@@ -750,7 +764,7 @@ impl Socket {
             let weak: Weak<dyn crate::poller::Watched> = Arc::downgrade(&self.0) as _;
             s.token = crate::poller::register(weak);
         }
-        crate::poller::watch(self.0.fd, s.token, dir)?;
+        crate::poller::watch(self.wait_fd(dir), s.token, dir)?;
         s.sides[dir as usize].watched = true;
         Ok(())
     }
@@ -915,7 +929,7 @@ impl Socket {
                 let side = &s.sides[d as usize];
                 side.ready.is_some() || !side.selects.is_empty()
             })
-            .map(|d| (d, self.0.fd))
+            .map(|d| (d, self.wait_fd(d)))
             .collect()
     }
 
@@ -999,7 +1013,18 @@ impl Socket {
             if s.token != 0 {
                 crate::poller::forget(s.token);
             }
+            self.0.end_tls();
             close_fd(self.0.fd);
+        }
+    }
+}
+
+impl SocketData {
+    /// Ends the TLS session, if there is one, before the descriptor is closed: the other
+    /// side is told that the stream is whole.
+    fn end_tls(&self) {
+        if let Some(mut session) = lock(&self.tls).take() {
+            session.shutdown_best_effort();
         }
     }
 }
@@ -1057,6 +1082,7 @@ impl Drop for SocketData {
             if s.token != 0 {
                 crate::poller::forget(s.token);
             }
+            self.end_tls();
             close_fd(self.fd);
         }
     }

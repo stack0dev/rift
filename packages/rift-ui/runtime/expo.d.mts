@@ -62,6 +62,12 @@ export interface RiftExpoOptions {
   onNavigate?: (url: string) => void;
   onCopy?: (text: string) => void;
   onEmit?: (name: string, payload: string) => void;
+  /** Runs the jobs that the app starts (`run` of jobs.mjs). */
+  jobs?: (
+    id: string,
+    request: string,
+    job: { progress: (text: string) => void; signal: AbortSignal }
+  ) => string | Promise<string>;
 }
 
 export interface RiftUiStore<S = unknown> {

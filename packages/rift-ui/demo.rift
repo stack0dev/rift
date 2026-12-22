@@ -174,7 +174,7 @@ function update(state: State, ev: app.UiEvent) -> app.Step<State> {
       }
       return app.pure_step<State>(state)
     }
-    app.UiEvent.Paste(_, _) | app.UiEvent.Surface(_, _) => return app.pure_step<State>(state)
+    app.UiEvent.Paste(_, _) | app.UiEvent.Surface(_, _) | app.UiEvent.Progress(_, _) | app.UiEvent.Done(_, _) => return app.pure_step<State>(state)
     app.UiEvent.Submit(id) => {
       if id == "task:form" {
         return add_draft_task(state)
@@ -361,7 +361,7 @@ function event_from_parts(kind: Text, target_id: Text, payload: Text) -> app.UiE
   if kind == "submit" {
     return app.UiEvent.Submit(target_id)
   }
-  return app.UiEvent.Click(target_id)
+  return option_unwrap_or(app.job_event(kind, target_id, payload), app.UiEvent.Click(target_id))
 }
 
 /// Applies one UI event to `state_json` and returns JSON `{ state, patches, cmd, html, a11y, audit_count }`.

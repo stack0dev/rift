@@ -35,6 +35,8 @@ type HeadlessSession<S> = record {
   clipboard: Text
   /// How many times something was put on the clipboard.
   copies: I64
+  /// The last `Start` or `Stop` for each job that the host did not take yet.
+  jobs: Map<Text, app.Command>
   clock_ms: I64
   springs: Map<Text, spring.SpringState>
   /// The size of each surface that the app was told.
@@ -73,6 +75,7 @@ function start<S>(
     caret_shown: true,
     clipboard: "",
     copies: 0,
+    jobs: map_empty(),
     clock_ms: 0,
     springs: map_empty(),
     surfaces: map_empty(),
@@ -390,6 +393,8 @@ function apply_cmd<S>(hs: HeadlessSession<S>, cmd: app.Command) -> HeadlessSessi
       return cur
     }
     app.Command.Copy(text) => return copy(hs, text)
+    app.Command.Start(id, _) => return HeadlessSession<S> { ..hs, jobs: map_set(hs.jobs, id, cmd) }
+    app.Command.Stop(id) => return HeadlessSession<S> { ..hs, jobs: map_set(hs.jobs, id, cmd) }
     _ => return hs
   }
 }
@@ -404,6 +409,63 @@ function dispatch<S>(
   const next_app = app.dispatch(hs.app_session, ev, update, view)
   const next_hs = with_layout(HeadlessSession<S> { ..hs, app_session: next_app, laid: None })
   return apply_cmd(next_hs, next_app.last_cmd)
+}
+
+/// Whether the app stopped or started again the job that sent this event, so that it must not
+/// get the event.
+function is_stale<S>(hs: HeadlessSession<S>, ev: app.UiEvent) -> Bool {
+  return match ev {
+    app.UiEvent.Progress(id, _) => map_has(hs.jobs, id)
+    app.UiEvent.Done(id, _) => map_has(hs.jobs, id)
+    _ => false
+  }
+}
+
+/// Gives the events of jobs to the app, for a host that took all of `jobs`. A session without a
+/// history shows only the last state, so events that come faster than frames cost one view and one
+/// layout.
+function dispatch_all<S>(
+  hs: HeadlessSession<S>,
+  events: List<app.UiEvent>,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  var next = hs
+  if hs.app_session.records {
+    for ev in events { if !is_stale(next, ev) { next = dispatch(next, ev, update, view) } }
+    return next
+  }
+  var last = app.pure_step(hs.app_session.state)
+  for ev in events {
+    if !is_stale(next, ev) {
+      last = update(last.state, ev)
+      next = apply_cmd(next, last.cmd)
+    }
+  }
+  const session = app.Session<S> { ..hs.app_session, state: last.state, tree: view(last.state), last_cmd: last.cmd }
+  return with_layout(HeadlessSession<S> { ..next, app_session: session, laid: None })
+}
+
+/// Gives the app the event of a job in place of a host that runs it (`app.job_event`).
+function answer_job<S>(
+  hs: HeadlessSession<S>,
+  kind: Text,
+  id: Text,
+  text: Text,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> Result<HeadlessSession<S>, Text> {
+  match map_get(hs.jobs, id) {
+    Some(app.Command.Start(_, _)) => {}
+    _ => return Err(f"the app did not start a job `{id}`")
+  }
+  match app.job_event(kind, id, text) {
+    Some(ev) => {
+      const waits = if kind == "progress" { hs } else { HeadlessSession<S> { ..hs, jobs: map_remove(hs.jobs, id) } }
+      return Ok(dispatch(waits, ev, update, view))
+    }
+    None => return Err(f"a job has no event `{kind}`")
+  }
 }
 
 /// Clicks an interactive control by its `action_id`.
@@ -618,6 +680,8 @@ function snapshot_json<S>(hs: HeadlessSession<S>) -> Json {
       None => {}
     }
   }
+  var jobs: List<Json> = []
+  for command in map_values(hs.jobs) { jobs = list_push(jobs, ssr.command_to_json(command)) }
   return std_json.object([
     std_json.field("clock_ms", Json.Int(hs.clock_ms)),
     std_json.field("dark", Json.Bool(hs.dark)),
@@ -628,6 +692,7 @@ function snapshot_json<S>(hs: HeadlessSession<S>) -> Json {
     std_json.field("tree_issues", issues_to_json(tree_issues)),
     std_json.field("layout_issues", issues_to_json(lay_issues)),
     std_json.field("springs", std_json.object(sp_fields)),
+    std_json.field("jobs", Json.Array(jobs)),
   ])
 }
 
@@ -649,7 +714,7 @@ type CommandReply<S> = record {
 }
 
 /// Handles a single JSON agent command (`snapshot`, `click`, `click_xy`, `type`, `insert`, `key`, `scroll`,
-/// `advance_ms`, `resize`, `theme`, `screenshot`, `display_list`, `quit`).
+/// `job`, `advance_ms`, `resize`, `theme`, `screenshot`, `display_list`, `quit`).
 function handle_command<S>(
   given: HeadlessSession<S>,
   raw_line: Text,
@@ -718,6 +783,15 @@ effects { fs }
       None => scroll_by(hs0, dy)
     }
     return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
+  if op == "job" {
+    const kind = option_unwrap_or(std_json.get_text(parsed, "event"), "")
+    const id = option_unwrap_or(std_json.get_text(parsed, "id"), "")
+    const text = option_unwrap_or(std_json.get_text(parsed, "text"), "")
+    return match answer_job(hs0, kind, id, text, update, view) {
+      Ok(hs1) => CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+      Err(e) => CommandReply<S> { session: hs0, reply: std_json.object([std_json.field("error", Json.Text(e))]), done: false }
+    }
   }
   if op == "advance_ms" {
     const dt = option_unwrap_or(std_json.get_int(parsed, "dt"), 16)
@@ -924,4 +998,46 @@ example verify_surface()
   if hs.app_session.state.last != "rows 97" || hs.focus_action != "rows" { return false }
   // Text that the user types goes to the surface that has the focus.
   return insert_text(hs, "a", update, view).app_session.state.last == "rows a"
+}
+
+/// Starts, answers, and stops the jobs of an app whose state is the texts it got.
+function verify_jobs() -> Bool
+example verify_jobs()
+{
+  const update = fn(got: List<Text>, ev: app.UiEvent) -> app.Step<List<Text>> {
+    match ev {
+      app.UiEvent.Click("load") => return app.step_with(got, app.Command.Start("list", "page 1"))
+      app.UiEvent.Click("stop") => return app.step_with(got, app.Command.Stop("list"))
+      app.UiEvent.Progress("list", text) => return app.pure_step(list_push(got, text))
+      app.UiEvent.Done("list", Ok(text)) => return app.pure_step(list_push(got, "ok " + text))
+      app.UiEvent.Done("list", Err(error)) => return app.pure_step(list_push(got, "error " + error))
+      _ => return app.pure_step(got)
+    }
+  }
+  const view = fn(got: List<Text>) -> node.Node { return node.paragraph("got", style.Tone.Neutral, text_join(got, ", ")) }
+  const no_font: Option<ttf.Font> = None
+  const none: List<Text> = []
+  const idle = start(none, view, layout.card_viewport(300, 100), false, no_font)
+  const started = click_id(idle, "load", update, view)
+  if map_get(started.jobs, "list") != Some(app.Command.Start("list", "page 1")) { return false }
+  if map_get(click_id(started, "stop", update, view).jobs, "list") != Some(app.Command.Stop("list")) { return false }
+  const refused = match answer_job(idle, "done", "list", "x", update, view) {
+    Ok(_) => false
+    Err(_) => true
+  }
+  const answered = fn(hs: HeadlessSession<List<Text>>, kind: Text, text: Text) -> HeadlessSession<List<Text>> {
+    match answer_job(hs, kind, "list", text, update, view) {
+      Ok(next) => return next
+      Err(_) => return hs
+    }
+  }
+  const all = answered(answered(started, "progress", "a"), "failed", "b")
+  if !refused || all.app_session.state != ["a", "error b"] || map_size(all.jobs) != 0 { return false }
+  // Without a history, all events give one view.
+  const window = HeadlessSession<List<Text>> { ..idle, app_session: app.Session<List<Text>> { ..idle.app_session, records: false } }
+  const events = [app.UiEvent.Progress("list", "a"), app.UiEvent.Done("list", Ok("b")), app.UiEvent.Click("load"), app.UiEvent.Done("list", Ok("old"))]
+  const once = dispatch_all(window, events, update, view)
+  const each = dispatch_all(idle, events, update, view)
+  return once.app_session.state == ["a", "ok b"] && once.app_session.tree == each.app_session.tree && once.jobs == each.jobs &&
+  map_size(once.jobs) == 1 && list_length(each.app_session.history) == 3
 }

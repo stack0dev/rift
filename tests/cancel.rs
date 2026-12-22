@@ -1261,6 +1261,49 @@ effects {{ io, clock }}
     );
     let (out, _) = record_and_replay_all(&select_src, Native::Typed, 8);
     assert_eq!(out, "before-select\nnone\n");
+
+    // A wait in a call of the network, which leaves no line of its own in the trace.
+    for (listen, call) in [
+        ("net_listen", "net_accept(s)"),
+        ("udp_bind", "udp_recv(s, 64)"),
+    ] {
+        let src = format!(
+            r#"module t
+
+function waiter(ready: Channel<I64>) -> I64
+effects {{ net }}
+{{
+  match {listen}("127.0.0.1:0") {{
+    Ok(s) => {{
+      send<I64>(ready, 1)
+      const _ = {call}
+      return 1
+    }}
+    Err(_) => {{ return 0 }}
+  }}
+}}
+
+function main() -> Unit
+effects {{ io, net, clock }}
+{{
+  const ready = channel<I64>(1)
+  const t = spawn waiter(ready)
+  const _ = receive<I64>(ready)
+  sleep_ms(10)
+  match cancel<I64>(t) {{
+    Some(v) => {{ print("some:" + text_of_int(v)) }}
+    None => {{ print("none") }}
+  }}
+}}
+"#
+        );
+        for mode in MODES {
+            let (out, trace) = record_and_replay_all(&src, mode, 8);
+            assert_eq!(out, "none\n", "{call}");
+            let name = call.split('(').next().unwrap();
+            assert!(!trace.entries.iter().any(|e| e.effect == name), "{trace:?}");
+        }
+    }
 }
 
 #[test]

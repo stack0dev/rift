@@ -23,6 +23,52 @@ Runs a `rift-ui` app in a macOS window, or on iOS, and draws it on the GPU with 
 On iOS the app is inside of the parts that the system covers. `packages/rift-native/build_ios.sh`
 makes the app.
 
+## Jobs
+
+A job is work that runs beside the window, such as a download, while the user goes on with the app.
+`update` starts one with the command `app.Command.Start(id, request)` and gets its events:
+
+```rift
+function update(state: State, event: app.UiEvent) -> app.Step<State> {
+  match event {
+    app.UiEvent.Click("load") => return app.step_with(state, app.Command.Start("page", state.url))
+    app.UiEvent.Click("stop") => return app.step_with(state, app.Command.Stop("page"))
+    app.UiEvent.Progress("page", text) => return app.pure_step(State { ..state, status: text })
+    app.UiEvent.Done("page", Ok(text)) => return app.pure_step(State { ..state, page: text })
+    app.UiEvent.Done("page", Err(error)) => return app.pure_step(State { ..state, status: error })
+    _ => return app.pure_step(state)
+  }
+}
+
+function start(_id: Text, request: Text, progress: Channel<Text>) -> Task<Result<Text, Text>>
+effects { net }
+{
+  return spawn load(request, progress)
+}
+```
+
+`desktop.run_app_with_jobs(desktop, first, start)` opens the window. `load` is a function of the
+app that sends texts on `progress` and returns the result.
+
+- A job with the id of one that runs takes its place. The app gets no events from a job after it
+  stopped the job or started another with its id.
+- When the window closes, the jobs are cancelled and the app waits until they ended. A C function
+  that a job calls runs to its end first.
+- A run-time error in a job ends the app with that error within a second.
+- Jobs go on while the window is hidden. iOS stops the whole app soon after the user leaves it.
+- With `--tasks 1` a job runs only when the window has nothing to do.
+- A job loads pages over HTTPS with `web_client.get` or `web_client.request`: add
+  `packages/rift-web/web_client.rift` to the files of the app. macOS and iOS need no other library
+  for it. `tests/tls/app_https.rift` is an example.
+
+In a web page `runApp` takes `jobs`, a JavaScript function that does the work of a job:
+`(id, request, { progress, signal }) => fetch(request, { signal }).then((r) => r.text())`.
+`page.opening` runs a command when the page opens.
+
+In a headless session `answer_job` gives the events of a job, so a test needs no network.
+
+## Text
+
 Text inputs have a caret, a selection, undo, the clipboard, and input methods. A
 `node.surface` shows a part of large content: the app keeps the scroll offset and gives only the
 elements that show. `packages/rift-sheet` is a spreadsheet made with one.
@@ -44,6 +90,8 @@ Run these from the root of the repository:
 
 ```sh
 RIFT=target/release/rift sh packages/rift-ui-native/test.sh  # opens no window
+RIFT=target/release/rift sh packages/rift-ui-native/test_window.sh  # runs jobs and HTTPS beside a window
+RIFT=target/release/rift sh packages/rift-ui-native/test_ios.sh  # the same in an iOS simulator
 
 export DYLD_LIBRARY_PATH="$PWD/target/rift-native"
 packages="packages/rift-ui packages/rift-native packages/rift-ui-native"

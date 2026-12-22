@@ -47,6 +47,10 @@ zero-dependency WebAssembly deployment:
   that show, each at a point (`node.place`). Headless sessions and macOS windows have surfaces.
   `runtime/dom.mjs` and `runtime/expo.mjs` draw them but do not scroll them. In the browser,
   `packages/rift-ui-native/web/page.mjs` draws them with WebGPU and scrolls them.
+- **Jobs (`app.Command.Start` and `Stop`)**: `update` starts work that runs beside the app and gets
+  `Progress` and `Done` events. Windows run a job as a Rift task (`packages/rift-ui-native`), and
+  the JavaScript hosts call `options.jobs` (`runtime/jobs.mjs`). In a headless session the test or
+  the agent answers a job: `answer_job`, the op `job`, or the MCP tool `ui_job`.
 - **Automatic state-space crawler (`explore.rift`)**: `explore_app` automatically
   discovers every enabled action/input/toggle from rendered trees and BFS-explores
   reachable states, verifying `audit_tree`, VDOM patch soundness, and multi-viewport
@@ -61,7 +65,7 @@ zero-dependency WebAssembly deployment:
   Diff-Highlight contact sheets (`compose_diff_sheet`).
 - **Native JSON-RPC 2.0 MCP server (`mcp.rift`)**: Run
   `rift run packages/rift-ui --entry mcp.run_demo_mcp` to expose `ui_inspect`,
-  `ui_click`, `ui_type`, `ui_key`, `ui_explore`, `ui_render`, and `ui_diff` to
+  `ui_click`, `ui_type`, `ui_key`, `ui_job`, `ui_explore`, `ui_render`, and `ui_diff` to
   coding agents over stdio.
 - **macOS window**: `packages/rift-ui-native` draws the same `DisplayList` on the GPU and runs
   an app in a window.

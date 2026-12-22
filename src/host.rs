@@ -66,18 +66,18 @@ pub trait Host: Send {
     /// that message.
     fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String>;
 
-    /// Performs a C FFI call for `task`, recording it under `effect_name` if recording.
-    /// Defaults to `effect(task, effect_name, args)`, so `ReplayHost`, `Observer`, and
-    /// test hosts automatically match, replay, or refuse it without touching native code.
-    fn ffi_call(
+    /// Begins a C FFI call of `task`: its result, or `None` when the run makes the call.
+    /// The run makes it on the task's thread without the host's lock, because a C function
+    /// can wait as long as it wants, and gives the result to `end`. Defaults to
+    /// `effect(task, effect_name, args)`, so `ReplayHost`, `Observer`, and test hosts
+    /// match, replay, or refuse the call without touching native code.
+    fn begin_ffi(
         &mut self,
         task: &TaskId,
         effect_name: &str,
-        spec: &crate::ffi::CallSpec,
         args: &[Value],
-    ) -> Result<Value, String> {
-        let _ = spec;
-        self.effect(task, effect_name, args)
+    ) -> Option<Result<Value, String>> {
+        Some(self.effect(task, effect_name, args))
     }
 
     /// Begins effect `name` of `task`: its result, or, for a slow effect that waits for
@@ -2925,23 +2925,19 @@ impl<W: Write + Send> Host for LiveHost<W> {
         self.record(task, name, args, result);
     }
 
-    fn ffi_call(
+    fn begin_ffi(
         &mut self,
         task: &TaskId,
         effect_name: &str,
-        spec: &crate::ffi::CallSpec,
         args: &[Value],
-    ) -> Result<Value, String> {
-        let result = if let Some(sb) = &self.sandbox {
-            match sb.check_ffi_allowed(effect_name) {
-                Ok(()) => crate::ffi::call(spec, args),
-                Err(e) => Err(e),
-            }
-        } else {
-            crate::ffi::call(spec, args)
-        };
-        self.record(task, effect_name, args, &result);
-        result
+    ) -> Option<Result<Value, String>> {
+        let refused = Err(self
+            .sandbox
+            .as_ref()?
+            .check_ffi_allowed(effect_name)
+            .err()?);
+        self.record(task, effect_name, args, &refused);
+        Some(refused)
     }
 
     fn sandbox(&self) -> Option<Arc<crate::sandbox::Sandbox>> {

@@ -11,6 +11,9 @@ effects { ffi }
 extern "C" "librift_native" function rn_frame(animate: Bool, timeout_ms: F64) -> Option<Text>
 effects { ffi }
 
+extern "C" "librift_native" function rn_wake() -> Unit
+effects { ffi }
+
 extern "C" "librift_native" function rn_submit(quads: Bytes, length: I64, r: F64, g: F64, b: F64) -> Bool
 effects { ffi }
 
@@ -120,6 +123,8 @@ type Event = union {
   Select(Span)
   /// The user left the app. On iOS the system can stop the app after the next `next`.
   Background
+  /// A task called `wake`.
+  Wake
   /// The id of a menu item that the user picked.
   Menu(Text)
 }
@@ -216,6 +221,15 @@ effects { ffi }
     Some(raw) => return tick_of_text(raw)
     None => return failed<Tick>()
   }
+}
+
+/// Makes a frame due with the event `Wake`, also while the window is hidden. Any task can call it,
+/// and the task that calls `next` must then look for what changed. Every other function of this
+/// module needs the main thread of the process.
+function wake() -> Unit
+effects { ffi }
+{
+  rn_wake()
 }
 
 /// Shows a frame that `paint.draw` made.
@@ -465,6 +479,7 @@ function event(raw: Json) -> Result<Event, Text> {
         Json.Text("resize") => return Ok(Event.Resize)
         Json.Text("leave") => return Ok(Event.Leave)
         Json.Text("background") => return Ok(Event.Background)
+        Json.Text("wake") => return Ok(Event.Wake)
         Json.Text("down") => return Ok(Event.Down(pointer(p)?))
         Json.Text("up") => return Ok(Event.Up(pointer(p)?))
         Json.Text("key_down") => return Ok(Event.KeyDown(key(p)?))

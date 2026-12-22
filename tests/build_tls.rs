@@ -282,6 +282,136 @@ function main() -> Result<Unit, Text> effects { net, fs, clock, env, io } {
 }
 "#;
 
+/// The clients of this program use Apple's TLS, and its servers OpenSSL.
+#[cfg(target_os = "macos")]
+const APPLE: &str = include_str!("tls/apple.rift");
+#[cfg(target_os = "macos")]
+const APPLE_PRINTS: &str = "waits\nrefusals\ntransfers\nends\ncloses\n";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apple_tls_in_a_built_program() {
+    let dir = TestDir::new("aot-tls-apple");
+    certificates(&dir);
+    std::thread::scope(|s| {
+        for (name, sanitizer) in [
+            ("a", "-fsanitize=address,undefined"),
+            ("t", "-fsanitize=thread"),
+        ] {
+            let sub = dir.join(name);
+            fs::create_dir(&sub).unwrap();
+            copy_certificates(&dir, &sub);
+            s.spawn(move || {
+                let app = build(&sub, APPLE, sanitizer);
+                let mut cmd = Command::new(app);
+                cmd.current_dir(&sub).env("RIFT_TLS", "apple");
+                assert_eq!(run(&mut cmd), APPLE_PRINTS, "{sanitizer}");
+            });
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn copy_certificates(from: &Path, to: &Path) {
+    for file in ["ca.crt", "other.crt", "server.crt", "server.key"] {
+        fs::copy(from.join(file), to.join(file)).unwrap();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apple_tls_in_every_mode_and_in_a_replay_without_a_network() {
+    let dir = TestDir::new("tls-apple");
+    certificates(&dir);
+    fs::write(dir.join("app.rift"), APPLE).unwrap();
+    let rift = |mode: &str, args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rift"));
+        cmd.current_dir(&*dir)
+            .env("RIFT_TLS", "apple")
+            .env("RIFT_NATIVE", mode)
+            .arg("run")
+            .args(args)
+            .arg("app.rift");
+        run(&mut cmd)
+    };
+    std::thread::scope(|s| {
+        for mode in ["typed", "tir", "off"] {
+            for tasks in ["1", "8"] {
+                s.spawn(move || {
+                    let printed = rift(mode, &["--tasks", tasks]);
+                    assert_eq!(printed, APPLE_PRINTS, "{mode} {tasks}");
+                });
+            }
+        }
+    });
+    assert_eq!(
+        rift("typed", &["--tasks", "8", "--record", "trace"]),
+        APPLE_PRINTS
+    );
+    // A replay reads the answers of the network and of the files from the trace.
+    for file in ["ca.crt", "server.crt", "server.key"] {
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+    for mode in ["typed", "tir", "off"] {
+        assert_eq!(rift(mode, &["--replay", "trace"]), APPLE_PRINTS, "{mode}");
+    }
+}
+
+/// A program that finds no OpenSSL makes its connections with Apple's TLS, and says that a
+/// server needs OpenSSL.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_without_openssl_has_clients_and_no_servers() {
+    let dir = TestDir::new("tls-no-openssl");
+    certificates(&dir);
+    let sub = dir.join("built");
+    fs::create_dir(&sub).unwrap();
+    copy_certificates(&dir, &sub);
+    let source = r#"module app
+
+function connect(address: Text) -> Result<Conn, Text> effects { net } {
+  return net_connect(address)
+}
+
+function main() -> Result<Unit, Text> effects { net, fs, io } {
+  const l = net_listen("127.0.0.1:0")?
+  const plain = spawn connect(net_listener_address(l))
+  match tls_accept(l, "server.crt", "server.key") {
+    Ok(_) => return Err("a server without OpenSSL")
+    Err(e) => print(e)
+  }
+  const _plain = wait<Result<Conn, Text>>(plain)?
+  match tls_connect_with_ca(net_listener_address(l), "localhost", "missing.crt") {
+    Ok(_) => return Err("connected without the CA file")
+    Err(e) => print(text_slice(e, 0, 19))
+  }
+  net_close_listener(l)
+  return Ok(())
+}
+"#;
+    let app = build(&sub, source, "-fsanitize=address,undefined");
+    let mut rift = Command::new(env!("CARGO_BIN_EXE_rift"));
+    rift.args(["run", "app.rift"]);
+    // The loader finds no library by a name when it looks only in an empty folder; the
+    // sandbox hides the ones of Homebrew.
+    let hide =
+        "(version 1)(allow default)(deny file-read* (regex #\"/lib(ssl|crypto)[.0-9]*dylib$\"))";
+    for program in [Command::new(app), rift] {
+        let mut hidden = Command::new("sandbox-exec");
+        hidden
+            .args(["-p", hide])
+            .arg(program.get_program())
+            .args(program.get_args())
+            .current_dir(&sub)
+            .env_remove("RIFT_TLS")
+            .env_remove("RIFT_LIBSSL");
+        assert_eq!(
+            run(&mut hidden),
+            "TLS requires OpenSSL (libssl); install OpenSSL or set RIFT_LIBSSL\ncannot load CA file\n"
+        );
+    }
+}
+
 struct Server(Child);
 impl Drop for Server {
     fn drop(&mut self) {

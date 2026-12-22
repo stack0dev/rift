@@ -1,6 +1,8 @@
 // Zero-dependency DOM reconciler for `rift-ui` Wasm apps (`rift build --wasm --js`).
 // Works in any browser DOM or lightweight test DOM (`document` passed via options).
 
+import { createJobs } from "./jobs.mjs";
+
 export function createDomNode(doc, vnode) {
   if (!vnode || vnode.t === "empty") {
     return doc.createComment("rift-empty");
@@ -146,8 +148,8 @@ export function findFocusTarget(node, targetId) {
   return null;
 }
 
-function runCommand(rootNode, cmd) {
-  if (!cmd || cmd.op === "noop") return;
+function runCommand(rootNode, cmd, jobs) {
+  if (!cmd || cmd.op === "noop" || jobs.runCommand(cmd)) return;
   if (cmd.op === "focus" && cmd.target) {
     const targetEl = findFocusTarget(rootNode, cmd.target);
     if (targetEl && typeof targetEl.focus === "function") {
@@ -161,7 +163,7 @@ function runCommand(rootNode, cmd) {
   }
   if (cmd.op === "batch" && Array.isArray(cmd.commands)) {
     for (const sub of cmd.commands) {
-      runCommand(rootNode, sub);
+      runCommand(rootNode, sub, jobs);
     }
   }
 }
@@ -281,7 +283,8 @@ export function tabForKey(rootNode, el, key) {
 
 /**
  * Mounts a `--wasm --js` `rift-ui` app into `container`, reconciling DOM patches
- * incrementally on every event without re-instantiating the Wasm module.
+ * incrementally on every event without re-instantiating the Wasm module. `options.jobs` runs the
+ * jobs that the app starts (`run` of jobs.mjs).
  */
 export function mountRiftUi(sdk, container, options = {}) {
   const doc = options.document || globalThis.document;
@@ -289,6 +292,7 @@ export function mountRiftUi(sdk, container, options = {}) {
   let stateJson = JSON.stringify(initRes.state);
   let rootNode = createDomNode(doc, initRes.tree);
   const syncDialogs = dialogSync((action) => dispatch("click", action, ""));
+  const jobs = createJobs(options.jobs, dispatch);
 
   container.appendChild(rootNode);
   syncDialogs(rootNode);
@@ -298,7 +302,7 @@ export function mountRiftUi(sdk, container, options = {}) {
     stateJson = JSON.stringify(res.state);
     rootNode = applyDomPatches(doc, rootNode, res.patches || []);
     syncDialogs(rootNode);
-    runCommand(rootNode, res.cmd);
+    runCommand(rootNode, res.cmd, jobs);
     return res;
   }
 
@@ -352,6 +356,7 @@ export function mountRiftUi(sdk, container, options = {}) {
     getState: () => JSON.parse(stateJson),
     getRoot: () => rootNode,
     unmount() {
+      jobs.stopAll();
       if (container.removeEventListener) {
         container.removeEventListener("click", onClick);
         container.removeEventListener("input", onInput);

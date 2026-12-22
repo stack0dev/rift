@@ -2518,6 +2518,15 @@ effects { net, fs, clock }
   `tls_protocol(conn)` and `tls_group(conn)` (returning `""` on plain TCP or closed sockets).
   TLS loads the system OpenSSL (`libssl`, preferring OpenSSL 4 / 3.x) dynamically on first use
   (`RIFT_LIBSSL` overrides the library path) and supports full deterministic record/replay.
+  On macOS without OpenSSL, and always on iOS, client connections use the TLS of the system
+  (macOS 12.3 or iOS 15.4 and later). On macOS `RIFT_TLS=apple` chooses it when OpenSSL is
+  installed too, and `RIFT_TLS=openssl` allows only OpenSSL. The system TLS has these limits:
+  - `tls_accept` and `tls_accept_within` need OpenSSL, so iOS has no TLS servers.
+  - The certificate of the server must allow server use (`serverAuth`), also with a CA file.
+  - `SSL_CERT_FILE` names a CA file as with OpenSSL. `SSL_CERT_DIR` is not read.
+  - `net_close_write` sends no TLS end marker, so the other side reads a connection that was cut.
+  - When the other side ends the connection with a TLS error, data that it sent just before can
+    be lost. The program gets the error.
 - **Unix domain sockets**: on Unix platforms (macOS and Linux), `unix_listen` binds a
   non-blocking `AF_UNIX` stream `Listener` at `path`, and `unix_connect` / `unix_connect_within`
   connect to `path` and return a regular `Conn`. All existing `net_accept`, `net_accept_within`,
@@ -3455,6 +3464,14 @@ effects { ffi }
 - Every call goes through the run's `Host` under effect name `ffi:<lib>:<symbol>`, so
   `--record` and `--replay` reproduce C FFI calls deterministically without loading or
   calling the C library during replay.
+- A C function keeps its thread until it returns, and the other tasks run and make effects
+  on the other threads meanwhile. With `--tasks 1` they wait for it. Two tasks can be in C
+  at the same time, so call a library that is not safe for threads from one task. `cancel`
+  waits for a C function to return.
+- `main` starts on the main thread of the process. Some libraries, such as those for windows,
+  need that thread. A task that waits (`receive`, `wait`, `cancel`, a slow effect) can go on
+  with another thread, so a `main` that calls such a library polls with `select` and
+  `otherwise` instead.
 - For stateful C libraries that use opaque pointers, out-pointers (`T**`), or raw buffers
   (such as SQLite, zlib, TLS, or ggml), the prelude provides `ffi`-effected C memory
   helpers (passing opaque C pointers as `U64`, where `0` is `NULL`):

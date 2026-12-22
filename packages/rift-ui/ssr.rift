@@ -240,6 +240,15 @@ function command_to_json(cmd: app.Command) -> Json {
       m = map_set<Text, Json>(m, "op", Json.Text("copy"))
       m = map_set<Text, Json>(m, "text", Json.Text(text))
     }
+    app.Command.Start(id, request) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("start"))
+      m = map_set<Text, Json>(m, "id", Json.Text(id))
+      m = map_set<Text, Json>(m, "request", Json.Text(request))
+    }
+    app.Command.Stop(id) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("stop"))
+      m = map_set<Text, Json>(m, "id", Json.Text(id))
+    }
     app.Command.Batch(cmds) => {
       var arr: List<Json> = []
       for c in cmds {

@@ -14,6 +14,7 @@
 #import <TargetConditionals.h>
 #import <os/lock.h>
 #import <pthread.h>
+#import <stdatomic.h>
 #import <sys/mman.h>
 #import "rift_native.h"
 
@@ -692,6 +693,22 @@ static const char *end_wait(NSTimer *timer) {
             @"events" : events,
         }, &text);
     }
+}
+
+// Whether a wake is on its way to the event loop.
+static atomic_bool g_woken;
+
+void rn_wake(void) {
+    if (atomic_exchange(&g_woken, true)) return;
+    CFRunLoopRef loop = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
+        atomic_store(&g_woken, false);
+        if (!g_layer) return;
+        add_event(@[ @"wake" ]);
+        // The display link does not run while the window is hidden.
+        if (!can_draw()) give_back(@"frame");
+    });
+    CFRunLoopWakeUp(loop);
 }
 
 const char *rn_frame(bool animate, double timeout_ms) {

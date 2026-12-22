@@ -5,6 +5,7 @@ import demo
 import edit
 import gpu
 import headless
+import jobs
 import layout
 import node
 import ttf
@@ -462,13 +463,30 @@ effects { ffi, fs }
 function run_app<S>(desktop: Desktop<S>, initial: S) -> Result<Unit, Text>
 effects { ffi, fs }
 {
+  return run_app_with_jobs(desktop, app.pure_step(initial), jobs.start_none)
+}
+
+/// As `run_app`, for an app that starts jobs with `app.Command.Start`. `first` can start one before
+/// the user does something. `start` gets the id and the request of a job, and spawns a task for it.
+/// The task sends `Progress` texts on the channel and returns the result, and can wait as long as
+/// it needs: the window stays usable. `app.Command.Stop` and the end of the window cancel the task.
+function run_app_with_jobs<S>(
+  desktop: Desktop<S>,
+  first: app.Step<S>,
+  start: fn(Text, Text, Channel<Text>) -> Task<Result<Text, Text>>
+) -> Result<Unit, Text>
+effects { ffi, fs, ..start }
+{
   const font = system_font()?
   window.open(desktop.title, f64_of_int(desktop.width), f64_of_int(desktop.height), desktop.full_size_content)?
   const viewport = layout.card_viewport(desktop.width, desktop.height)
-  const first = headless.start(initial, desktop.view, viewport, desktop.theme == Theme.Dark, Some(font))
-  const session = app.Session<S> { ..first.app_session, records: false }
-  const result = run_open_window(headless.HeadlessSession<S> { ..first, app_session: session }, font, desktop)
+  const opened = headless.start(first.state, desktop.view, viewport, desktop.theme == Theme.Dark, Some(font))
+  const session = app.Session<S> { ..opened.app_session, records: false }
+  const ready = headless.apply_cmd(headless.HeadlessSession<S> { ..opened, app_session: session }, first.cmd)
+  var running = jobs.no_jobs()
+  const result = run_open_window(ready, font, desktop, inout running, start)
   window.close()
+  jobs.finish(running)
   return result
 }
 
@@ -507,12 +525,37 @@ function revision_of<S>(file: Option<File<S>>, state: S) -> I64 {
   }
 }
 
-function run_open_window<S>(start: headless.HeadlessSession<S>, font: ttf.Font, desktop: Desktop<S>) -> Result<Unit, Text>
-effects { ffi }
+/// Starts and stops the jobs that the app asked for.
+function run_commands<S>(
+  hs: headless.HeadlessSession<S>,
+  inout running: jobs.Jobs,
+  start: fn(Text, Text, Channel<Text>) -> Task<Result<Text, Text>>
+) -> headless.HeadlessSession<S>
+effects { ffi, ..start }
+{
+  if map_size(hs.jobs) == 0 { return hs }
+  for command in map_values(hs.jobs) {
+    match command {
+      app.Command.Start(id, request) => running = jobs.start_job(running, id, request, start)
+      app.Command.Stop(id) => running = jobs.stop_job(running, id)
+      _ => {}
+    }
+  }
+  return headless.HeadlessSession<S> { ..hs, jobs: map_empty() }
+}
+
+function run_open_window<S>(
+  first: headless.HeadlessSession<S>,
+  font: ttf.Font,
+  desktop: Desktop<S>,
+  inout running: jobs.Jobs,
+  start: fn(Text, Text, Channel<Text>) -> Task<Result<Text, Text>>
+) -> Result<Unit, Text>
+effects { ffi, ..start }
 {
   const update = desktop.update
   const view = desktop.view
-  var hs = start
+  var hs = first
   var atlas = gpu.new_atlas()?
   var input = no_input()
   var cursor = input.cursor
@@ -529,7 +572,9 @@ effects { ffi }
       None => false
     }
     const unsaved = revision_of(desktop.file, hs.app_session.state) != saved
-    const tick = window.next(changed, if blinks { blink_ms() } else if unsaved { save_ms() } else { 0.0 })?
+    const has_jobs = map_size(running.running) > 0
+    const limit = if blinks { blink_ms() } else if unsaved { save_ms() } else if has_jobs { jobs.check_ms() } else { 0.0 }
+    const tick = window.next(changed, limit)?
     if tick.reason == window.Reason.Closed { break }
     if tick.reason == window.Reason.Timeout && unsaved { saved = save(desktop.file, hs.app_session.state, saved)? }
     if tick.reason == window.Reason.Timeout && blinks {
@@ -580,12 +625,20 @@ effects { ffi }
         if desktop.full_size_content { window.drag()? }
       }
     }
+    // A job that the app stopped now gives no more events.
+    hs = run_commands(hs, inout running, start)
+    var news: List<app.UiEvent> = []
+    running = jobs.take(jobs.check(running), inout news)
+    if list_length(news) > 0 {
+      hs = headless.dispatch_all(hs, news, update, view)
+      changed = true
+    }
     if input.cursor != cursor {
       cursor = input.cursor
       window.set_cursor(cursor)?
     }
     if changed {
-      hs = headless.settle(hs, update, view)
+      hs = run_commands(headless.settle(hs, update, view), inout running, start)
       const now = to_tell(hs)
       tell(told, now, left, top)?
       told = now

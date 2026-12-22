@@ -102,8 +102,9 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
   replays identically across thread counts with no live I/O.
 - **Structured concurrency & post-quantum TLS**: multi-threaded `spawn`/`wait`, typed
   channels, `select`, TCP (`net_*`), UDP (`udp_*`), Unix domain sockets (`unix_*`), and
-  TLS 1.2/1.3 (`tls_*` via dynamic OpenSSL 4/3.x) with automatic hybrid post-quantum key
-  exchange (`X25519MLKEM768`) and `tls_protocol` / `tls_group` inspection.
+  TLS 1.2/1.3 (`tls_*` via dynamic OpenSSL 4/3.x, or the system TLS on macOS and iOS) with
+  automatic hybrid post-quantum key exchange (`X25519MLKEM768`) and `tls_protocol` /
+  `tls_group` inspection.
 - **Standalone AOT & WebAssembly**: full-runtime bundles, specialized TIR → C99 (`--aot-c`),
   pure-Rust WebAssembly 1.0 + WASI preview1 + RC-driven power-of-2 free-list allocator +
   zero-dependency ESM/TypeScript bindings (`--wasm --js`), and zero-libc / zero-heap

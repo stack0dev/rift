@@ -443,3 +443,156 @@ effects { io, ffi }
         );
     }
 }
+
+/// A C function that waits for as long as another task needs. Before `Host::begin_ffi`, the
+/// host's lock was held during the call, so the other task could not print or call C.
+#[cfg(unix)]
+#[test]
+fn other_tasks_make_effects_and_call_c_while_a_c_function_waits() {
+    let dir = common::TestDir::new("ffi_waits");
+    let c_path = dir.join("waits.c");
+    let lib_path = dir.join("libwaits.so");
+    std::fs::write(
+        &c_path,
+        r#"
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <unistd.h>
+
+static atomic_bool opened;
+
+void open_gate(void) { atomic_store(&opened, true); }
+
+// Whether the gate opened within 20 seconds. Closes it again.
+bool pass_gate(void) {
+    for (int i = 0; i < 20000; i++) {
+        if (atomic_exchange(&opened, false)) return true;
+        usleep(1000);
+    }
+    return false;
+}
+
+// Waits for a line of the standard input.
+bool wait_for_line(void) {
+    char c = 0;
+    while (read(0, &c, 1) == 1)
+        if (c == '\n') return true;
+    return false;
+}
+"#,
+    )
+    .unwrap();
+    let status = Command::new("cc")
+        .args(["-shared", "-fPIC"])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&lib_path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "cc -shared failed");
+    let lib = lib_path.to_str().unwrap();
+    let src = format!(
+        r#"module app
+
+extern "C" "{lib}" function open_gate() -> Unit
+effects {{ ffi }}
+
+extern "C" "{lib}" function pass_gate() -> Bool
+effects {{ ffi }}
+
+extern "C" "{lib}" function wait_for_line() -> Bool
+effects {{ ffi }}
+
+function helper(text: Text) -> Unit
+effects {{ io, ffi }}
+{{
+  print(text)
+  open_gate()
+}}
+
+function main() -> Unit
+effects {{ io, ffi }}
+{{
+  const task = spawn helper("from the task")
+  print(if pass_gate() {{ "passed" }} else {{ "stuck" }})
+  wait<Unit>(task)
+}}
+
+function lines() -> Unit
+effects {{ io, ffi }}
+{{
+  const task = spawn helper("ready")
+  print(if wait_for_line() {{ "read" }} else {{ "no line" }})
+  wait<Unit>(task)
+}}
+"#
+    );
+    let (ws, _) = Workspace::build(vec![("app.rift".into(), src.clone())], 1);
+    let entry = rift::vm::find_entry(&ws, Some("app.main")).unwrap();
+    let limits = |native, tasks| Limits {
+        max_steps: Some(1_000_000),
+        native,
+        tasks,
+    };
+    for native in [Native::Off, Native::Tir, Native::Typed] {
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, true);
+        let r = common::bounded("a run that waits in C", || {
+            rift::vm::run(&ws, entry, Vec::new(), &mut host, limits(native, 2))
+        });
+        assert!(r.is_ok(), "{native:?}: {:?}", r.err());
+        let entries = host.recorded.take().unwrap();
+        drop(host);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "from the task\npassed\n",
+            "{native:?}"
+        );
+        // The call has its line in the trace when it ends, so a replay on any number of threads
+        // gives the same output.
+        for tasks in [1, 8] {
+            let trace = Trace {
+                entry: "app.main".into(),
+                program: "hash".into(),
+                entries: entries.clone(),
+                returned: Some(rift::host::Returned::Ok),
+                waiting: false,
+                stopped: None,
+            };
+            let mut again = Vec::new();
+            let mut host = ReplayHost::new(&mut again, trace);
+            let r = rift::vm::run(&ws, entry, Vec::new(), &mut host, limits(native, tasks));
+            assert!(r.is_ok(), "replay {native:?} {tasks}: {:?}", r.err());
+            drop(host);
+            assert_eq!(
+                String::from_utf8(again).unwrap(),
+                "from the task\npassed\n",
+                "replay {native:?} {tasks}"
+            );
+        }
+    }
+
+    // What the task prints reaches a pipe while the C function still waits.
+    let app = dir.join("app.rift");
+    std::fs::write(&app, src).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run", "--tasks", "4", "--entry", "app.lines"])
+        .arg(&app)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    common::bounded("the line of the task", || {
+        std::io::BufRead::read_line(&mut stdout, &mut line).unwrap()
+    });
+    assert_eq!(line, "ready\n");
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"go\n").unwrap();
+    line.clear();
+    common::bounded("the end of the run", || {
+        std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
+        assert!(child.wait().unwrap().success());
+    });
+    assert_eq!(line, "read\n");
+}

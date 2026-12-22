@@ -1,9 +1,10 @@
-//! Dynamic OpenSSL TLS 1.2/1.3 support loaded lazily via `libc::dlopen`.
+//! TLS 1.2 and 1.3, by a library that is loaded at the first use: OpenSSL, or on macOS
+//! without OpenSSL, for clients, Apple's Network framework (`apple`).
 //!
 //! Keeps Rift's single-dependency (`libc`) rule and avoids any build-time link dependency
 //! on OpenSSL. A program that never calls `tls_*` never loads `libssl`.
 //!
-//! Each `TlsSession` owns one `SSL*` and one `SSL_CTX*` bound to a non-blocking socket fd
+//! An `OpenSslSession` owns one `SSL*` and one `SSL_CTX*` bound to a non-blocking socket fd
 //! via `SSL_set_fd` (which sets `BIO_NOCLOSE`, so `SocketData` retains sole ownership of
 //! closing the file descriptor). Every operation returns `TlsIo` without blocking; the
 //! caller suspends on `Dir::Read` or `Dir::Write` in `crate::poller` and retries.
@@ -12,7 +13,11 @@ use std::ffi::{CStr, CString, c_char, c_int, c_long, c_ulong, c_void};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 
+use crate::poller::RawSock;
 use crate::value::Bytes;
+
+#[cfg(target_os = "macos")]
+mod apple;
 
 const SSL_VERIFY_PEER: c_int = 1;
 const SSL_FILETYPE_PEM: c_int = 1;
@@ -79,7 +84,6 @@ struct OpenSsl {
     ssl_write: unsafe extern "C" fn(*mut c_void, *const c_void, c_int) -> c_int,
     ssl_shutdown: unsafe extern "C" fn(*mut c_void) -> c_int,
     ssl_get_error: unsafe extern "C" fn(*const c_void, c_int) -> c_int,
-    ssl_pending: unsafe extern "C" fn(*const c_void) -> c_int,
     ssl_get_version: unsafe extern "C" fn(*const c_void) -> *const c_char,
     ssl_group_to_name: Option<unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char>,
     obj_nid2sn: Option<unsafe extern "C" fn(c_int) -> *const c_char>,
@@ -195,6 +199,8 @@ fn load_openssl() -> Result<OpenSsl, String> {
         crypto_candidates.push(env_crypto);
     }
 
+    // Without the names `libssl.dylib` and `libcrypto.dylib` alone: they find libraries of
+    // macOS that end a program that loads them.
     #[cfg(target_os = "macos")]
     {
         ssl_candidates.extend(
@@ -212,7 +218,6 @@ fn load_openssl() -> Result<OpenSsl, String> {
                 "/usr/local/lib/libssl.dylib",
                 "libssl.4.dylib",
                 "libssl.3.dylib",
-                "libssl.dylib",
             ]
             .into_iter()
             .map(String::from),
@@ -232,7 +237,6 @@ fn load_openssl() -> Result<OpenSsl, String> {
                 "/usr/local/lib/libcrypto.dylib",
                 "libcrypto.4.dylib",
                 "libcrypto.3.dylib",
-                "libcrypto.dylib",
             ]
             .into_iter()
             .map(String::from),
@@ -322,7 +326,6 @@ fn load_openssl() -> Result<OpenSsl, String> {
             ssl_write: sym(ssl_h, None, "SSL_write")?,
             ssl_shutdown: sym(ssl_h, None, "SSL_shutdown")?,
             ssl_get_error: sym(ssl_h, None, "SSL_get_error")?,
-            ssl_pending: sym(ssl_h, None, "SSL_pending")?,
             ssl_get_version: sym(ssl_h, None, "SSL_get_version")?,
             ssl_group_to_name: sym(ssl_h, None, "SSL_group_to_name").ok(),
             obj_nid2sn: sym(ssl_h, crypto_h, "OBJ_nid2sn").ok(),
@@ -400,20 +403,23 @@ fn configure_ctx(api: &OpenSsl, ctx: *mut c_void) {
 }
 
 /// An active OpenSSL session attached to a non-blocking socket descriptor.
-pub struct TlsSession {
+struct OpenSslSession {
     api: &'static OpenSsl,
     ctx: *mut c_void,
     ssl: *mut c_void,
+    /// The handshake ended well, no end was sent, and nothing failed since: OpenSSL may
+    /// still send the end of the stream.
+    notify: bool,
 }
 
-// SAFETY: `TlsSession` is exclusively accessed while holding the enclosing `Mutex`,
+// SAFETY: `OpenSslSession` is exclusively accessed while holding the enclosing `Mutex`,
 // and OpenSSL `SSL`/`SSL_CTX` objects may migrate across threads when not used concurrently.
-unsafe impl Send for TlsSession {}
+unsafe impl Send for OpenSslSession {}
 
-impl Drop for TlsSession {
+impl Drop for OpenSslSession {
     fn drop(&mut self) {
         // SAFETY: `ssl` and `ctx` were allocated by `SSL_new` and `SSL_CTX_new`,
-        // are uniquely owned by this `TlsSession`, and `SSL_free` must precede `SSL_CTX_free`.
+        // are uniquely owned by this `OpenSslSession`, and `SSL_free` must precede `SSL_CTX_free`.
         // `SSL_set_fd` uses `BIO_NOCLOSE`, so the underlying fd is not closed here.
         unsafe {
             if !self.ssl.is_null() {
@@ -426,14 +432,14 @@ impl Drop for TlsSession {
     }
 }
 
-impl TlsSession {
+impl OpenSslSession {
     /// Creates a client TLS session bound to non-blocking `fd`, verifying the peer
     /// certificate against system roots (or `ca_file` when provided) and `server_name`.
     pub fn client(
-        fd: crate::poller::RawSock,
+        fd: RawSock,
         server_name: &str,
         ca_file: Option<&str>,
-    ) -> Result<TlsSession, String> {
+    ) -> Result<OpenSslSession, String> {
         let api = api()?;
         clear_errors(api);
         // SAFETY: `TLS_client_method` returns a static method descriptor for `SSL_CTX_new`.
@@ -441,10 +447,11 @@ impl TlsSession {
         if ctx.is_null() {
             return Err(openssl_error(api, "failed to create TLS client context"));
         }
-        let mut session = TlsSession {
+        let mut session = OpenSslSession {
             api,
             ctx,
             ssl: std::ptr::null_mut(),
+            notify: false,
         };
         configure_ctx(api, ctx);
         // SAFETY: `ctx` is a valid non-null `SSL_CTX*`.
@@ -541,11 +548,7 @@ impl TlsSession {
 
     /// Creates a server TLS session bound to non-blocking `fd`, loading PEM certificate
     /// chain `cert_file` and PEM private key `key_file`.
-    pub fn server(
-        fd: crate::poller::RawSock,
-        cert_file: &str,
-        key_file: &str,
-    ) -> Result<TlsSession, String> {
+    pub fn server(fd: RawSock, cert_file: &str, key_file: &str) -> Result<OpenSslSession, String> {
         let api = api()?;
         clear_errors(api);
         // SAFETY: `TLS_server_method` returns a static method descriptor for `SSL_CTX_new`.
@@ -553,10 +556,11 @@ impl TlsSession {
         if ctx.is_null() {
             return Err(openssl_error(api, "failed to create TLS server context"));
         }
-        let mut session = TlsSession {
+        let mut session = OpenSslSession {
             api,
             ctx,
             ssl: std::ptr::null_mut(),
+            notify: false,
         };
         configure_ctx(api, ctx);
         let c_cert = CString::new(cert_file)
@@ -604,6 +608,7 @@ impl TlsSession {
         // SAFETY: `self.ssl` is a valid client `SSL*` with an attached non-blocking fd.
         let ret = unsafe { (self.api.ssl_connect)(self.ssl) };
         if ret == 1 {
+            self.notify = true;
             return TlsIo::Done(());
         }
         self.classify_error(ret, "TLS client handshake failed")
@@ -615,15 +620,10 @@ impl TlsSession {
         // SAFETY: `self.ssl` is a valid server `SSL*` with an attached non-blocking fd.
         let ret = unsafe { (self.api.ssl_accept)(self.ssl) };
         if ret == 1 {
+            self.notify = true;
             return TlsIo::Done(());
         }
         self.classify_error(ret, "TLS server handshake failed")
-    }
-
-    /// Whether decrypted application bytes are already buffered inside OpenSSL.
-    pub fn has_pending(&self) -> bool {
-        // SAFETY: `self.ssl` is valid.
-        unsafe { (self.api.ssl_pending)(self.ssl) > 0 }
     }
 
     /// Negotiated TLS protocol version (e.g. `"TLSv1.3"`, `"TLSv1.2"`), or `""` if unknown.
@@ -671,35 +671,25 @@ impl TlsSession {
             .into_owned()
     }
 
-    /// Reads up to `want` decrypted bytes (at most `i32::MAX`) without blocking.
-    /// Returns empty `Bytes` on clean TLS close (`SSL_ERROR_ZERO_RETURN` or EOF).
-    #[inline(never)]
-    pub fn read(&mut self, max: usize) -> TlsIo<Bytes> {
-        thread_local! {
-            static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Reads decrypted bytes into `to` (at most `i32::MAX`) without blocking: none on a
+    /// clean TLS close (`SSL_ERROR_ZERO_RETURN` or EOF).
+    pub fn read(&mut self, to: &mut [u8]) -> TlsIo<usize> {
+        clear_errors(self.api);
+        // SAFETY: `self.ssl` is valid and `to` has room for its length.
+        let ret =
+            unsafe { (self.api.ssl_read)(self.ssl, to.as_mut_ptr().cast(), to.len() as c_int) };
+        if ret > 0 {
+            return TlsIo::Done(ret as usize);
         }
-        let want = max.min(crate::net::MOST_READ);
-        BUFFER.with_borrow_mut(|buf| {
-            if buf.len() < want {
-                buf.resize(crate::net::MOST_READ, 0);
-            }
-            clear_errors(self.api);
-            // SAFETY: `self.ssl` is valid and `buf` has room for `want` bytes.
-            let ret =
-                unsafe { (self.api.ssl_read)(self.ssl, buf.as_mut_ptr().cast(), want as c_int) };
-            if ret > 0 {
-                return TlsIo::Done(Bytes::from_slice(&buf[..ret as usize]));
-            }
-            // SAFETY: `self.ssl` is valid and `ret <= 0` came directly from `SSL_read`.
-            let err = unsafe { (self.api.ssl_get_error)(self.ssl, ret) };
-            match err {
-                SSL_ERROR_ZERO_RETURN => TlsIo::Done(Bytes::new()),
-                SSL_ERROR_WANT_READ => TlsIo::WantRead,
-                SSL_ERROR_WANT_WRITE => TlsIo::WantWrite,
-                SSL_ERROR_SYSCALL if ret == 0 => TlsIo::Done(Bytes::new()),
-                _ => self.format_err(err, "TLS read failed"),
-            }
-        })
+        // SAFETY: `self.ssl` is valid and `ret <= 0` came directly from `SSL_read`.
+        let err = unsafe { (self.api.ssl_get_error)(self.ssl, ret) };
+        match err {
+            SSL_ERROR_ZERO_RETURN => TlsIo::Done(0),
+            SSL_ERROR_WANT_READ => TlsIo::WantRead,
+            SSL_ERROR_WANT_WRITE => TlsIo::WantWrite,
+            SSL_ERROR_SYSCALL if ret == 0 => TlsIo::Done(0),
+            _ => self.format_err(err, "TLS read failed"),
+        }
     }
 
     /// Writes a chunk of `data` without blocking, returning the number of bytes written.
@@ -719,6 +709,9 @@ impl TlsSession {
 
     /// Best-effort non-blocking TLS close_notify alert before half-closing or closing.
     pub fn shutdown_best_effort(&mut self) {
+        if !std::mem::take(&mut self.notify) {
+            return;
+        }
         clear_errors(self.api);
         // SAFETY: `self.ssl` is valid.
         unsafe {
@@ -726,7 +719,7 @@ impl TlsSession {
         }
     }
 
-    fn classify_error<T>(&self, ret: c_int, fallback: &str) -> TlsIo<T> {
+    fn classify_error<T>(&mut self, ret: c_int, fallback: &str) -> TlsIo<T> {
         // SAFETY: `self.ssl` is valid and `ret <= 0` came from the immediately preceding SSL call.
         let err = unsafe { (self.api.ssl_get_error)(self.ssl, ret) };
         match err {
@@ -736,7 +729,8 @@ impl TlsSession {
         }
     }
 
-    fn format_err<T>(&self, err: c_int, fallback: &str) -> TlsIo<T> {
+    fn format_err<T>(&mut self, err: c_int, fallback: &str) -> TlsIo<T> {
+        self.notify = false;
         // Include specific certificate verification failure when present.
         // SAFETY: `self.ssl` is valid.
         let verify = unsafe { (self.api.ssl_get_verify_result)(self.ssl) };
@@ -761,5 +755,156 @@ impl TlsSession {
             }
         }
         TlsIo::Failed(openssl_error(self.api, fallback))
+    }
+}
+
+/// A TLS session on a non-blocking TCP socket, which its `SocketData` owns.
+pub struct TlsSession(Library);
+
+enum Library {
+    OpenSsl(OpenSslSession),
+    #[cfg(target_os = "macos")]
+    Apple(apple::AppleSession),
+}
+
+/// Whether a client uses Apple's framework: where OpenSSL is not installed, or when
+/// `RIFT_TLS` is `apple`. OpenSSL is preferred since it can send the end of a stream and go
+/// on reading. A server needs it, since the framework takes a key from a keychain only.
+#[cfg(target_os = "macos")]
+fn uses_apple() -> bool {
+    match std::env::var("RIFT_TLS").as_deref() {
+        Ok("apple") => true,
+        Ok("openssl") => false,
+        _ => api().is_err(),
+    }
+}
+
+impl TlsSession {
+    /// A client on `fd` that checks the peer's certificate for `server_name`, against the
+    /// system's roots or those of the PEM file `ca_file`.
+    pub fn client(
+        fd: RawSock,
+        server_name: &str,
+        ca_file: Option<&str>,
+    ) -> Result<TlsSession, String> {
+        if server_name.is_empty() {
+            return Err("TLS server name cannot be empty".into());
+        }
+        #[cfg(target_os = "macos")]
+        if uses_apple() {
+            let session = apple::AppleSession::client(fd, server_name, ca_file)?;
+            return Ok(TlsSession(Library::Apple(session)));
+        }
+        OpenSslSession::client(fd, server_name, ca_file).map(|s| TlsSession(Library::OpenSsl(s)))
+    }
+
+    /// A server on `fd` with the PEM certificate chain and private key of the files.
+    pub fn server(fd: RawSock, cert_file: &str, key_file: &str) -> Result<TlsSession, String> {
+        OpenSslSession::server(fd, cert_file, key_file).map(|s| TlsSession(Library::OpenSsl(s)))
+    }
+
+    /// The descriptor to wait for before a read, when it is not that of the socket.
+    pub fn read_fd(&self) -> Option<RawSock> {
+        match &self.0 {
+            Library::OpenSsl(_) => None,
+            #[cfg(target_os = "macos")]
+            Library::Apple(s) => Some(s.read_fd()),
+        }
+    }
+
+    /// Drives one step of the client's handshake.
+    pub fn handshake_client(&mut self) -> TlsIo<()> {
+        match &mut self.0 {
+            Library::OpenSsl(s) => s.handshake_client(),
+            #[cfg(target_os = "macos")]
+            Library::Apple(s) => s.handshake(),
+        }
+    }
+
+    /// Drives one step of the server's handshake.
+    pub fn handshake_server(&mut self) -> TlsIo<()> {
+        match &mut self.0 {
+            Library::OpenSsl(s) => s.handshake_server(),
+            #[cfg(target_os = "macos")]
+            Library::Apple(_) => unreachable!("a server uses OpenSSL"),
+        }
+    }
+
+    /// Negotiated TLS protocol version (e.g. `"TLSv1.3"`), or `""` if unknown.
+    pub fn protocol(&self) -> String {
+        match &self.0 {
+            Library::OpenSsl(s) => s.protocol(),
+            #[cfg(target_os = "macos")]
+            Library::Apple(s) => s.protocol(),
+        }
+    }
+
+    /// Negotiated key-exchange group (e.g. `"X25519MLKEM768"`), or `""` if unavailable.
+    pub fn group(&self) -> String {
+        match &self.0 {
+            Library::OpenSsl(s) => s.group(),
+            #[cfg(target_os = "macos")]
+            Library::Apple(s) => s.group(),
+        }
+    }
+
+    /// Reads up to `max` decrypted bytes without blocking: none when the other side ended
+    /// the stream.
+    #[inline(never)]
+    pub fn read(&mut self, max: usize) -> TlsIo<Bytes> {
+        thread_local! {
+            static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let want = max.min(crate::net::MOST_READ);
+        BUFFER.with_borrow_mut(|buf| {
+            if buf.len() < want {
+                buf.resize(crate::net::MOST_READ, 0);
+            }
+            let read = match &mut self.0 {
+                Library::OpenSsl(s) => s.read(&mut buf[..want]),
+                #[cfg(target_os = "macos")]
+                Library::Apple(s) => s.read(&mut buf[..want]),
+            };
+            match read {
+                TlsIo::Done(0) => TlsIo::Done(Bytes::new()),
+                TlsIo::Done(n) => TlsIo::Done(Bytes::from_slice(&buf[..n])),
+                TlsIo::WantRead => TlsIo::WantRead,
+                TlsIo::WantWrite => TlsIo::WantWrite,
+                TlsIo::Failed(e) => TlsIo::Failed(e),
+            }
+        })
+    }
+
+    /// Writes `data` from `at` on, which counts what was taken, until all of it is in the
+    /// TCP socket.
+    pub fn write_all(&mut self, data: &[u8], at: &mut usize) -> TlsIo<()> {
+        while *at < data.len() {
+            let written = match &mut self.0 {
+                Library::OpenSsl(s) => s.write(&data[*at..]),
+                #[cfg(target_os = "macos")]
+                Library::Apple(s) => s.write(&data[*at..]),
+            };
+            match written {
+                TlsIo::Done(n) => *at += n,
+                TlsIo::WantRead => return TlsIo::WantRead,
+                TlsIo::WantWrite => return TlsIo::WantWrite,
+                TlsIo::Failed(e) => return TlsIo::Failed(e),
+            }
+        }
+        match &mut self.0 {
+            Library::OpenSsl(_) => TlsIo::Done(()),
+            #[cfg(target_os = "macos")]
+            Library::Apple(s) => s.flush(),
+        }
+    }
+
+    /// Sends the end of the stream, if the library can do so before a close: Apple's sends
+    /// it only when the session is dropped.
+    pub fn shutdown_best_effort(&mut self) {
+        match &mut self.0 {
+            Library::OpenSsl(s) => s.shutdown_best_effort(),
+            #[cfg(target_os = "macos")]
+            Library::Apple(_) => {}
+        }
     }
 }

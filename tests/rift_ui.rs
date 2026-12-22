@@ -938,3 +938,26 @@ fn rift_ui_m2_mcp_server_and_visual_diff_png() {
     );
     assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 }
+
+#[test]
+fn the_javascript_hosts_run_the_jobs_of_an_app() {
+    if !Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let out = common::bounded("node check_jobs.mjs", || {
+        Command::new("node")
+            .arg(Path::new(PACKAGE).join("runtime/check_jobs.mjs"))
+            .output()
+            .unwrap()
+    });
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("jobs-ok"),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
