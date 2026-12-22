@@ -1461,3 +1461,222 @@ fn loops_over_borrowed_lists_and_over_bytes_agree_at_every_step_limit() {
     text(&ws, "crowded", &[2]);
     outside("crowded", &[3]);
 }
+
+/// Loops over lists of records, texts, and lists with more numbers live than a call
+/// keeps registers for. The runtime calls of a borrowed element, a take, a put after a
+/// take, and an update of number fields must keep every one of those numbers, integer
+/// and `F64`, and the loop must read the elements where the call left them. `pairs`
+/// updates two records of one list in each pass, as `nbody` does. In `retaken` another
+/// name takes the list inside the loop, so the take of the next pass copies it. In
+/// `sometimes` the update that copies the held list is under an `if`, after a read that
+/// keeps the address of the elements in a register. In
+/// `shared` each record is at two indexes, so each update copies its record. `swap`
+/// updates the text of a record, which frees the old one, and `reads` borrows records,
+/// texts, and lists and sums over them.
+const LIVE_NUMBERS: &str = "type B = record {
+  x: F64
+  v: F64
+  n: I64
+}
+
+function bodies(n: I64) -> List<B> {
+  var out: List<B> = []
+  for i in list_range(0, n) {
+    out = list_push<B>(out, B { x: f64_of_int(i * i), v: 0.5, n: i })
+  }
+  return out
+}
+
+function show(bs: List<B>) -> Text {
+  var out = \"[\"
+  for b in bs {
+    out = out + text_of_f64(b.x) + \":\" + text_of_f64(b.v) + \":\" + text_of_int(b.n) + \" \"
+  }
+  return out + \"]\"
+}
+
+function pairs(size: I64, n: I64, a: I64, b: I64, c: I64) -> Text {
+  var bs = bodies(size)
+  const held = bs
+  var t = a
+  var u = b
+  var w = 0.25
+  var z = 1.5
+  var i = 0
+  while i < n {
+    var j = i + 1
+    while j < n {
+      const p = bs[i]
+      const q = bs[j]
+      const d = p.x - q.x
+      const m = p.n + q.n * c
+      const w0 = w
+      const z0 = z
+      bs = list_update<B>(bs, i, fn(r: B) -> B {
+      return B { ..r, v: r.v - d * w0, n: r.n + a }
+    })
+      bs = list_update<B>(bs, j, fn(r: B) -> B {
+      return B { ..r, v: r.v + d * z0, n: r.n + b }
+    })
+      t = t + m * a
+      u = u + m * b
+      w = w + 0.5
+      z = z + d
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return text_of_int(t + u + a + b + c) + text_of_f64(w + z) + show(bs) + show(held)
+}
+
+function retaken(size: I64, n: I64, a: I64, b: I64, c: I64) -> Text {
+  var bs = bodies(size)
+  var snap = bs
+  var t = a
+  var w = 0.25
+  var i = 0
+  while i < n {
+    if i % 2 == 0 {
+      snap = bs
+    }
+    t = t + bs[i].n * b + c
+    w = w + bs[i].x
+    const w0 = w
+    const t0 = t
+    bs = list_update<B>(bs, i, fn(r: B) -> B {
+      return B { ..r, v: r.v + w0, n: r.n + t0 }
+    })
+    i = i + 1
+  }
+  return text_of_int(t + a + b + c) + text_of_f64(w) + show(bs) + show(snap)
+}
+
+function sometimes(size: I64, n: I64, from: I64, a: I64) -> Text {
+  var bs = bodies(size)
+  const held = bs
+  var t = a
+  var w = 0.25
+  var i = 0
+  while i < n {
+    t = t + bs[i].n * a
+    if i >= from {
+      const t0 = t
+      bs = list_update<B>(bs, 0, fn(r: B) -> B {
+        return B { ..r, n: r.n + t0 }
+      })
+    }
+    t = t + bs[0].n
+    w = w + bs[i].x
+    i = i + 1
+  }
+  return text_of_int(t) + text_of_f64(w) + show(bs) + show(held)
+}
+
+function shared(n: I64, a: I64, b: I64, c: I64) -> Text {
+  const one = B { x: 2.0, v: 0.5, n: 7 }
+  var bs = [one, one, one, one]
+  var t = a
+  var w = 0.25
+  var i = 0
+  while i < n {
+    const w0 = w
+    const t0 = t
+    bs = list_update<B>(bs, i, fn(r: B) -> B {
+      return B { ..r, v: r.v + w0, n: r.n + t0 }
+    })
+    t = t + a * b + c
+    w = w + 0.5
+    i = i + 1
+  }
+  return text_of_int(t + a + b + c) + text_of_f64(w) + show(bs) + show([one])
+}
+
+function swap(n: I64, a: I64, b: I64, c: I64) -> Text {
+  var xs = [p(1), p(2), p(3)]
+  const held = xs
+  var t = a
+  var i = 0
+  while i < n {
+    const t0 = t
+    xs = list_update<P>(xs, i, fn(r: P) -> P {
+      return P { ..r, name: r.name + text_of_int(t0) }
+    })
+    t = t + a * b + c + xs[i].n
+    i = i + 1
+  }
+  return text_of_int(t + a + b + c) + ps(xs) + ps(held)
+}
+
+function reads(n: I64, a: I64, b: I64, c: I64) -> Text {
+  const xs = [p(1), p(2), p(3)]
+  const ws = [\"a\", \"bb\", \"\"]
+  const rows = [[1, 2], [3], [4, 5, 6]]
+  var t = a
+  var u = b
+  var w = 0.25
+  var i = 0
+  while i < n {
+    t = t + xs[i].n * a + text_length(ws[i]) * b
+    u = u + rows[i][0] * c + list_length<I64>(rows[i])
+    w = w + f64_of_int(t)
+    i = i + 1
+  }
+  return text_of_int(t) + \" \" + text_of_int(u + a + b + c) + \" \" + text_of_f64(w)
+}
+
+function touch<T>(xs0: List<T>, n: I64, a: I64, f: fn(T) -> T) -> List<T> {
+  var xs = xs0
+  var t = a
+  var i = 0
+  while i < n {
+    xs = list_update<T>(xs, i, f)
+    t = t + a
+    i = i + t / t
+  }
+  return xs
+}
+
+function generic(n: I64) -> Text {
+  const xs = [1, 2, 3]
+  const more = touch<I64>(xs, n, 5, fn(x: I64) -> I64 {
+    return x * 10
+  })
+  const twice = touch<Text>([\"a\", \"b\", \"c\"], n, 5, fn(s: Text) -> Text {
+    return s + s
+  })
+  return ints(xs) + ints(more) + texts(twice)
+}
+";
+
+#[test]
+fn loops_over_records_keep_every_live_number_through_their_runtime_calls_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{LIVE_NUMBERS}"));
+    let outside = |name: &str, args: &[i64]| {
+        let message = stops(&ws, name, args);
+        assert!(message.contains("is outside the list"), "{name}: {message}");
+    };
+    for n in [0, 1, 4] {
+        text(&ws, "pairs", &[4, n, 3, 5, 7]);
+        text(&ws, "retaken", &[4, n, 3, 5, 7]);
+        for from in 0..=n {
+            text(&ws, "sometimes", &[4, n, from, 3]);
+        }
+        text(&ws, "shared", &[n, 3, 5, 7]);
+    }
+    outside("pairs", &[3, 4, 3, 5, 7]);
+    outside("pairs", &[0, 2, 3, 5, 7]);
+    outside("retaken", &[3, 4, 3, 5, 7]);
+    outside("sometimes", &[3, 4, 1, 3]);
+    outside("shared", &[5, 3, 5, 7]);
+    // t = 3, then 3 + 15 + 7 + 1 = 26, then 26 + 22 + 2 = 50, and 75 with the last.
+    assert_eq!(
+        text(&ws, "swap", &[3, 3, 5, 7]),
+        "90[1:13 2:226 3:350 ][1:1 2:2 3:3 ]"
+    );
+    outside("swap", &[4, 3, 5, 7]);
+    // t = 3 + 3 + 5, then + 6 + 10, then + 9; u = 5 + 7 + 2, then + 21 + 1, then + 28 + 3.
+    assert_eq!(text(&ws, "reads", &[3, 3, 5, 7]), "36 82 74.25");
+    outside("reads", &[4, 3, 5, 7]);
+    assert_eq!(text(&ws, "generic", &[3]), "[1 2 3 ][10 20 30 ][aa bb cc]");
+    outside("generic", &[4]);
+}

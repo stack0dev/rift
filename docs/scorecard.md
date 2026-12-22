@@ -335,6 +335,13 @@ instructions of a whole `rift run`, against `f4a841b`: `rle` 45% fewer, `lru`
 `records` 3%. The other programs changed by about 1% or less, `matmul` by 1.1%
 more. Measured 2026-12-22 on a busy machine, so no times were taken.
 
+Records in lists: reading a record in place, taking it out of its list, putting
+it back, and updating its number fields no longer count as calls when registers
+are given out, and a loop reads the records through the address it keeps in a
+register. Instructions of `nbody`, against `d7afd6c`: 6.0% fewer (322 to 303
+million). Its pair loop has 102 words. The other programs changed by 0.4% or less.
+Measured 2026-12-22, instructions only.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the

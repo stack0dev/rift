@@ -802,13 +802,29 @@ fn header_loads(pass: &[u32], load: impl Fn(&mut super::arm64::Asm)) -> usize {
 
 /// The tests of a list in the pass `pass` of a loop: how many times it loads the kind
 /// byte, the length, and a count (a list's, or that of a record's fields, which is at
-/// the same offset), and how many times it starts to give up a reference (`ldxr`).
+/// the same offset) to compare it with 1, and how many times it starts to give up a
+/// reference (`ldxr`). The load of an element's tag word through the address of the
+/// elements that a loop keeps is the same word as the load of a count, so the compare
+/// after it tells the two apart.
 fn list_tests(pass: &[u32]) -> (usize, usize, usize, usize) {
     use super::num::{T0, T1};
     use crate::value::layout;
     let kind = header_loads(pass, |a| a.ldrb(T1, T0, layout::LIST_KIND as u32));
     let length = header_loads(pass, |a| a.ldr_x(T1, T0, (layout::LIST_LEN / 8) as u32));
-    let count = header_loads(pass, |a| a.ldr_x(T1, T0, (layout::LIST_COUNT / 8) as u32));
+    let compare = {
+        let mut a = super::arm64::Asm::new();
+        a.cmp_imm(T1, 1);
+        a.finish().expect("one word")[0]
+    };
+    let count = pass
+        .windows(2)
+        .filter(|w| w[1] == compare)
+        .map(|w| {
+            header_loads(&w[..1], |a| {
+                a.ldr_x(T1, T0, (layout::LIST_COUNT / 8) as u32)
+            })
+        })
+        .sum();
     let gives_up = pass
         .iter()
         .filter(|&&w| w & 0xFFFF_FC00 == 0xC85F_7C00)

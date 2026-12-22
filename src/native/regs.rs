@@ -38,16 +38,17 @@
 //! (plan 103, `keep_lists`), by the rule of the constants, for each list that
 //! `facts::Wish` names.
 //!
-//! The runtime call of a list instruction that reads or writes a number keeps every
-//! register (`keeps_registers`), so the instruction is no call here, and a function
-//! that reads and writes lists of numbers keeps its values in caller-saved registers.
+//! The runtime call of an instruction whose inline code nearly always applies, such as
+//! the read of a number in a list, keeps every register (`keeps_registers`), so the
+//! instruction is no call here, and a function that reads and writes lists and records
+//! in place keeps its values in caller-saved registers.
 
 use std::collections::HashMap;
 
 use super::arm64::{Asm, D, SP, X};
 use super::consts::Uses;
-use super::facts::{self, Facts, Wish};
-use crate::tir::{Const, End, Func, Kind, Liveness, Op, Target, Val, liveness};
+use super::facts::{self, Facts, Known, Wish};
+use crate::tir::{Const, End, Func, Kind, Liveness, Op, Part, Target, Val, liveness};
 
 /// Where a value lives: a general register, a floating-point register, a frame slot,
 /// counted in 8-byte words from `sp`, the owned slot of an owned value, counted in owned
@@ -582,17 +583,34 @@ fn calls(op: &Op) -> bool {
     )
 }
 
-/// Whether the runtime call of the list instruction `op` of `func` is made through
-/// `typed::kept_call`, which keeps every register, so that the instruction is not a call
-/// for the registers: a `ListGet`, a `BytesPush`, and a `ListSet` or a `ListPush` of a
-/// number or a `Bool`. The inline code of each does its work but for an index outside the
-/// list, a shared list, a list that is full or empty, and a list of numbers stored as
-/// values, so the call, which costs about 30 instructions more this way, is rare, and
-/// the values live across the instruction need no callee-saved register.
-pub fn keeps_registers(func: &Func, op: &Op) -> bool {
+/// Whether the runtime call of `op`, an instruction of `func` with the facts `known`, is
+/// made through `typed::kept_call`, which keeps every register, so that the instruction
+/// is not a call for the registers:
+///
+/// - a `ListGet`, a `BytesPush`, and a `ListSet` or a `ListPush` of a number or a `Bool`;
+/// - a `Borrow` of an element and a `ListTakeAt`;
+/// - a `ListPutAt` where the element is known to be `Unit`: any other drops the element
+///   that was there, which can free it;
+/// - an `UpdateRecord` of number fields only, for the same reason.
+///
+/// The inline code of each does its work but for an index outside the list, a shared
+/// list or record, a list that is full or empty, and a list of another kind, so the call,
+/// which costs about 30 instructions more this way, is rare, and the values live across
+/// the instruction need no callee-saved register. `Index` is not one of them: a generic
+/// function, such as `list_map`, reads each element of a list of numbers in its call.
+pub fn keeps_registers(func: &Func, op: &Op, known: Option<&Known>) -> bool {
+    let number = |v: &Val| func.kind(*v) != Kind::Value;
     match op {
-        Op::ListGet { .. } | Op::BytesPush { .. } => true,
-        Op::ListSet { value, .. } | Op::ListPush { value, .. } => func.kind(*value) != Kind::Value,
+        Op::ListGet { .. }
+        | Op::BytesPush { .. }
+        | Op::ListTakeAt { .. }
+        | Op::Borrow {
+            part: Part::Element(_),
+            ..
+        } => true,
+        Op::ListSet { value, .. } | Op::ListPush { value, .. } => number(value),
+        Op::ListPutAt { .. } => known.is_some_and(|k| k.taken),
+        Op::UpdateRecord { values, .. } => values.iter().all(number),
         _ => false,
     }
 }
@@ -696,7 +714,7 @@ pub fn assign(func: &Func) -> Assignment {
                 by_inst[d.0 as usize] = true;
                 defined_at[d.0 as usize] = (bi, k);
             }
-            if calls(&inst.op) && !keeps_registers(func, &inst.op) {
+            if calls(&inst.op) && !keeps_registers(func, &inst.op, facts.known(bi, k)) {
                 call_positions.push(p);
             }
         }

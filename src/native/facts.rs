@@ -1051,16 +1051,21 @@ fn wishes(
                     if bi == l.header {
                         continue;
                     }
-                    let flat = matches!(
-                        inst.op,
+                    // A set or a push of an owned value goes through the header.
+                    base |= match inst.op {
                         Op::ListGet { .. }
-                            | Op::ListSet { .. }
-                            | Op::ListPush { .. }
-                            | Op::BytesGet { .. }
-                            | Op::BytesRead { .. }
-                            | Op::BytesPush { .. }
-                    ) && o.kind != Some(layout::KIND_VALUES);
-                    base |= flat;
+                        | Op::Index { .. }
+                        | Op::Borrow { .. }
+                        | Op::ListTakeAt { .. }
+                        | Op::ListPutAt { .. }
+                        | Op::BytesGet { .. }
+                        | Op::BytesRead { .. }
+                        | Op::BytesPush { .. } => true,
+                        Op::ListSet { .. } | Op::ListPush { .. } => {
+                            o.kind != Some(layout::KIND_VALUES)
+                        }
+                        _ => false,
+                    };
                     len |= o.index.is_some() || matches!(o.access, Access::Len | Access::Span);
                 }
             }
