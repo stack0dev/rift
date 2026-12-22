@@ -9,14 +9,36 @@ export function RiftLogo({ className }: { className?: string }) {
   );
 }
 
-export function SiteHeader({ repo, ml = false }: { repo: string; ml?: boolean }) {
+export function SiteHeader({ repo, page = "home" }: { repo: string; page?: "home" | "ml" | "packages" }) {
   return (
-    <nav className="topbar" aria-label="Main">
-      {ml ? <a href="/">← rift</a> : <a href="#demos">demos</a>}
-      {ml ? <a href="#start">quickstart</a> : <a href="/ml">rift ml</a>}
-      <a href={ml ? "/#install" : "#install"}>install</a>
-      <a href={repo + "/blob/main/docs/guide.md"}>guide<span className="arrow">↗</span></a>
-      <a href={repo}>github<span className="arrow">↗</span></a>
-    </nav>
+    <header className="topbar">
+      <a className="brand" href="/" aria-label="Rift home"><RiftLogo />Rift</a>
+      <nav aria-label="Main">
+        {page === "ml" && <a href="#start">quickstart</a>}
+        {page !== "packages" && <a href="/packages">packages</a>}
+        {page !== "ml" && <a href="/ml">rift ml</a>}
+        <a href={page === "home" ? "#install" : "/#install"}>install</a>
+        <a href={repo + "/blob/main/docs/guide.md"}>guide<span className="arrow">↗</span></a>
+        <a href={repo}>github<span className="arrow">↗</span></a>
+      </nav>
+    </header>
+  );
+}
+
+const REPO = "https://github.com/stack0dev/rift";
+
+export function SiteFooter() {
+  return (
+    <footer className="site-foot">
+      <RiftLogo />
+      <nav aria-label="Footer">
+        <a href="/packages">packages</a>
+        <a href={REPO + "/blob/main/docs/guide.md"}>guide</a>
+        <a href={REPO + "/blob/main/docs/scorecard.md"}>scorecard</a>
+        <a href={REPO + "/blob/main/docs/showcase.md"}>showcase</a>
+        <a href={REPO}>github</a>
+      </nav>
+      <span>rift v0.3.0 · stack0</span>
+    </footer>
   );
 }

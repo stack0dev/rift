@@ -33,8 +33,9 @@ function Measurement({ range, metric, dim }: { range: Range; metric: Metric; dim
   return <span className={dim ? "num dim" : "num"} title={`Middle 50%: ${q1} – ${q3}`}>{median}</span>;
 }
 
-function Workloads({ data, label, rival, mode, metric, tuned }: {
+function Workloads({ data, label, rival, mode, metric, tuned, folded, children }: {
   data: Results; label: string; rival: Rival; mode: keyof typeof MODES; metric: Metric; tuned: boolean;
+  folded?: boolean; children?: React.ReactNode;
 }) {
   const rows = Object.entries(data).filter(([, row]) => row[rival.id]).map(([name, row]) => {
     const alternate = tuned && row[rival.id + "Tuned"];
@@ -46,12 +47,14 @@ function Workloads({ data, label, rival, mode, metric, tuned }: {
   if (!rows.length) return null;
   const lowerCount = rows.filter((r) => r.lower).length;
   const closeCount = rows.filter((r) => r.close).length;
-  return (
+  const summary = (
     <>
-      <div className="chart-summary" aria-live="polite">
-        <span>{label}</span>
-        <span>{lowerCount} lower · {closeCount} close · {rows.length - lowerCount - closeCount} higher</span>
-      </div>
+      <span>{label}</span>
+      <span>{lowerCount} lower · {closeCount} close · {rows.length - lowerCount - closeCount} higher</span>
+    </>
+  );
+  const table = (
+    <>
       <div className="rows-head">
         <span>program</span>
         <span className="legend">lower is better</span>
@@ -81,6 +84,18 @@ function Workloads({ data, label, rival, mode, metric, tuned }: {
           </div>
         );
       })}
+      {children}
+    </>
+  );
+  return folded ? (
+    <details className="chart-more">
+      <summary className="chart-summary">{summary}</summary>
+      {table}
+    </details>
+  ) : (
+    <>
+      <div className="chart-summary" aria-live="polite">{summary}</div>
+      {table}
     </>
   );
 }
@@ -152,13 +167,14 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
             The trees test repeats identical branches. <code>rift run</code> visits every node and shares storage for matching branches.
           </p>
         )}
-        <Workloads data={tab.id === "modes" ? additional : extra} label="additional" {...selection} />
-        {extra.stations?.[rival.id] && extra.stationsWide?.[rival.id] && (
-          <p className="chart-note">
-            The 100k and 1m row tests group temperatures by station name.
-            {includesRun && " The native runner reads each file into memory. It parses temperatures directly from the input and copies a name only when it adds a station."}
-          </p>
-        )}
+        <Workloads data={tab.id === "modes" ? additional : extra} label="additional programs" folded {...selection}>
+          {extra.stations?.[rival.id] && extra.stationsWide?.[rival.id] && (
+            <p className="chart-note">
+              The 100k and 1m row tests group temperatures by station name.
+              {includesRun && " The native runner reads each file into memory. It parses temperatures directly from the input and copies a name only when it adds a station."}
+            </p>
+          )}
+        </Workloads>
       </div>
       <p className="foot">
         <span>median of {runtime.runs} runs · {runtime.date}</span>

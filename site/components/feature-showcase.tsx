@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import { ExampleTabs } from "@/components/example-tabs";
-import { RepairExample } from "@/components/repair-example";
 import { RiftCode } from "@/components/rift-code";
 import { Cmd, Terminal, Tone } from "@/components/terminal";
 
@@ -55,18 +54,16 @@ example share(65) == None
   }
 }
 
-function config(key: Text) -> Option<Text> {
-  if key == "WORKERS" { return Some("4") }
-  return None
-}
+function worker_count() -> Option<I64>
+effects { env }
+{ return int_of_text(env_get("WORKERS")?) }
+
+function four() -> Option<I64> { return Some(4) }
 
 function test_share() -> Option<I64>
-handle env_get = config
+handle worker_count = four
 example test_share() == Some(256)
-{
-  const raw = env_get("WORKERS")?
-  return share(int_of_text(raw)?)
-}`,
+{ return share(worker_count()?) }`,
 
   bounds: `module bounds
 proved
@@ -184,10 +181,10 @@ example parse_header(b"short") == None
 }`,
 } as const;
 
-type FeatureId = "ranges" | "contracts" | "checks" | "proofs" | "concurrency" | "replay" | "system";
+type FeatureId = "ranges" | "contracts" | "proofs" | "replay" | "system";
 
-type FeatureTab = { id: "checks"; label: string } | {
-  id: Exclude<FeatureId, "checks">;
+type FeatureTab = {
+  id: FeatureId;
   label: string;
   file: string;
   source: string;
@@ -197,7 +194,6 @@ type FeatureTab = { id: "checks"; label: string } | {
 };
 
 const FEATURES: FeatureTab[] = [
-  { id: "checks", label: "Compiler repairs" },
   {
     id: "contracts",
     label: "Contracts",
@@ -248,7 +244,7 @@ const FEATURES: FeatureTab[] = [
     ),
     note: (
       <span>
-        The <code>handle</code> clause replaces <code>env_get</code> in this test.
+        The test replaces <code>worker_count</code> with <code>four</code>.
         Four workers get 256 jobs each. The test reads no environment variables.
       </span>
     ),
@@ -280,25 +276,6 @@ const FEATURES: FeatureTab[] = [
       </>
     ),
     note: <>Use <code>rift check --deny-open .</code> in CI to reject any check that Rift cannot prove.</>,
-  },
-  {
-    id: "concurrency",
-    label: "Concurrency",
-    file: "workers.rift",
-    source: FEATURE_SNIPPETS.workers,
-    summary: <>Start a worker with <code>spawn</code>. Send the result through a typed channel while the caller waits.</>,
-    output: (
-      <>
-        <Cmd>rift check .</Cmd>
-        <Tone tone="ok">0 error(s), 0 lint(s)</Tone>
-        {"\n"}
-        <Tone tone="dim">stops: 3 sites, 2 proved, 1 open, 0 fail</Tone>
-        {"\n\n"}
-        <Cmd>rift run . --tasks 4</Cmd>
-        result: 49
-      </>
-    ),
-    note: <>A waiting task gives up its thread. Other tasks can use it until the result arrives.</>,
   },
   {
     id: "replay",
@@ -363,21 +340,21 @@ const FEATURES: FeatureTab[] = [
 ];
 
 export function FeatureShowcase() {
-  const [activeId, setActiveId] = useState<FeatureId>("checks");
+  const [activeId, setActiveId] = useState<FeatureId>("contracts");
   const active = FEATURES.find((f) => f.id === activeId) ?? FEATURES[0];
 
   return (
     <div>
       <ExampleTabs label="Language examples" tabs={FEATURES} active={activeId} onSelect={setActiveId} />
       <div role="tabpanel" id={`panel-${active.id}`} aria-labelledby={`tab-${active.id}`}>
-        {active.id === "checks" ? <RepairExample /> : (
-          <div className="example-stack">
-            <p className="lead">{active.summary}</p>
-            <RiftCode name={active.file} source={active.source} className="my-0" />
+        <p className="lead">{active.summary}</p>
+        <div className="code-split">
+          <RiftCode name={active.file} source={active.source} className="my-0" />
+          <div>
             <Terminal className="my-0">{active.output}</Terminal>
-            <p className="foot">{active.note}</p>
+            <p className="note">{active.note}</p>
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
