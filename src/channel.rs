@@ -416,14 +416,14 @@ impl Buffer {
         }
     }
 
-    /// The messages stored as `Value`s, in order. Flat storage gives none.
-    fn values(&self) -> impl Iterator<Item = &Value> {
-        let (single, queue) = match self {
+    /// The values not kept in flat storage. A flat number or `Bool` holds no reference.
+    fn boxed(&self) -> impl Iterator<Item = &Value> {
+        let (slot, queue) = match self {
             Self::Single(slot) => (slot.as_ref(), None),
             Self::Values(q) => (None, Some(q)),
             Self::Integers(_) | Self::Floats(_) | Self::Bools(_) => (None, None),
         };
-        single.into_iter().chain(queue.into_iter().flatten())
+        slot.into_iter().chain(queue.into_iter().flatten())
     }
 }
 
@@ -522,18 +522,19 @@ impl WeakChannel {
 pub(crate) struct ChannelCycleGuard<'a>(Guard<'a, State>);
 
 impl ChannelCycleGuard<'_> {
-    /// The queued values that can hold a handle. A queue of integers, floats or
-    /// booleans gives none.
-    pub(crate) fn values(&self) -> impl Iterator<Item = &Value> {
-        self.0.values.values()
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.0.values.is_empty()
     }
 
+    /// The queued values that can hold a reference, in order.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Value> {
+        self.0.values.boxed()
+    }
+
     pub(crate) fn drain_values(&mut self, out: &mut Vec<Value>) {
-        out.extend(std::iter::from_fn(|| self.0.values.pop_front()));
+        while let Some(v) = self.0.values.pop_front() {
+            out.push(v);
+        }
     }
 }
 

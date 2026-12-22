@@ -2891,14 +2891,15 @@ unsafe extern "C" fn rt_make_variant(
         with_context(raw, |cx| {
             let fields = match count {
                 0 => None,
-                1 => Some(
-                    if let Some(mut fields) = cx.rust.scratch().records.take(1) {
+                1 => {
+                    let spare = (cx.rust.scratch.0.as_deref_mut()).and_then(|s| s.records.take(1));
+                    Some(if let Some(mut fields) = spare {
                         fields.get_mut().expect("a spare has one owner")[0] = values.take();
                         fields
                     } else {
                         values.take_fields(1)
-                    },
-                ),
+                    })
+                }
                 2 => Some(
                     cx.rust
                         .scratch()

@@ -452,12 +452,11 @@ fn compare(what: [&str; 2], make: fn(bool) -> String, cyclic_bound: bool, lines:
                 let bound = if cyclic_bound { CYCLE_BOUND } else { SLACK };
                 assert_bounded(&name, &m, bound);
                 if tasks == 1 {
-                    // Each call not started is kept until it runs, in a cycle or not
-                    // (weak channel headers from earlier batches may be pruned during
-                    // the next batch, lowering the net delta below `5 * BATCH`).
+                    // Each call not started is kept until it runs, in a cycle or not. The
+                    // channel holds its slot, and the task, its job and its arguments
+                    // each allocate once. Channel headers of earlier batches may be freed
+                    // during the next batch, so the growth can be below `4 * BATCH`.
                     for full in &m.full {
-                        // The channel contains its slot. The task, job and arguments each
-                        // allocate once.
                         assert!(
                             (0..=4 * BATCH).contains(&full.allocations),
                             "{name}: {full:?}"

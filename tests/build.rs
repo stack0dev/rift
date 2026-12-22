@@ -4240,6 +4240,47 @@ fn rlog_filters_and_groups_streams_in_the_vm_and_compiled_binary() {
 }
 
 #[test]
+fn loops_over_ranges_agree_across_targets_and_make_no_list() {
+    let source = r#"module ranges
+type Account = record { balance: I64, history: List<I64> }
+function longest(limit: I64) -> I64 {
+  var seen = 0
+  for i in list_range(limit, 9223372036854775807) {
+    if i > limit + 2 { break }
+    seen = i
+  }
+  return seen
+}
+function main() -> Unit effects { io } {
+  var account = Account { balance: 1, history: [] }
+  for i in list_range(2, 14) {
+    account = Account { ..account, balance: (account.balance + i) % 13, history: list_push(account.history, i * i) }
+  }
+  print(text_of_int(account.balance) + " " + text_of_int(list_fold(account.history, 0, fn(a: I64, b: I64) -> I64 { return a + b })))
+  var below = 5
+  for i in list_range(-4, 3) {
+    below = (below + i) % 7
+  }
+  print(text_of_int(below))
+  for _ in list_range(3, -3) { print("never") }
+  print(text_of_int(longest(-9)) + " " + text_of_int(longest(9223372036854775800)))
+}
+"#;
+    let c = compare_aot_with_bytecode("ranges", source);
+    let calls = c.matches("rift_list_range(").count();
+    assert_eq!(calls, 1, "only the definition of the runtime function: {c}");
+    // The loop that pushes once in each pass still reserves the room for its 12 items,
+    // and still reduces a balance below 13 with one subtraction.
+    assert!(c.contains("int64_t _n = 12;"), "{c}");
+    let subtracts = |l: &str| l.starts_with("  v") && l.contains(" >= v") && l.contains(" ? v");
+    assert!(c.lines().any(subtracts), "{c}");
+    let dir = common::TestDir::new("build-wasm-ranges");
+    let src = dir.join("ranges.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(&src, "0 818\n-2\n-7 9223372036854775802\n");
+}
+
+#[test]
 fn static_handlers_pass_replacements_to_other_functions_on_all_targets() {
     let source = r#"module handlers
 function live() -> I64 effects { clock } { return now_ms() }
@@ -4315,45 +4356,4 @@ fn static_linking_is_explicit_and_never_retries_a_failed_link() {
         assert_eq!(args.lines().filter(|&a| a == "call").count(), 1);
         assert_eq!(args.lines().any(|a| a == "-static"), static_link);
     }
-}
-
-#[test]
-fn loops_over_ranges_agree_across_targets_and_make_no_list() {
-    let source = r#"module ranges
-type Account = record { balance: I64, history: List<I64> }
-function longest(limit: I64) -> I64 {
-  var seen = 0
-  for i in list_range(limit, 9223372036854775807) {
-    if i > limit + 2 { break }
-    seen = i
-  }
-  return seen
-}
-function main() -> Unit effects { io } {
-  var account = Account { balance: 1, history: [] }
-  for i in list_range(2, 14) {
-    account = Account { ..account, balance: (account.balance + i) % 13, history: list_push(account.history, i * i) }
-  }
-  print(text_of_int(account.balance) + " " + text_of_int(list_fold(account.history, 0, fn(a: I64, b: I64) -> I64 { return a + b })))
-  var below = 5
-  for i in list_range(-4, 3) {
-    below = (below + i) % 7
-  }
-  print(text_of_int(below))
-  for _ in list_range(3, -3) { print("never") }
-  print(text_of_int(longest(-9)) + " " + text_of_int(longest(9223372036854775800)))
-}
-"#;
-    let c = compare_aot_with_bytecode("ranges", source);
-    let calls = c.matches("rift_list_range(").count();
-    assert_eq!(calls, 1, "only the definition of the runtime function: {c}");
-    // The loop that pushes once in each pass still reserves the room for its 12 items,
-    // and still reduces a balance below 13 with one subtraction.
-    assert!(c.contains("int64_t _n = 12;"), "{c}");
-    let subtracts = |l: &str| l.starts_with("  v") && l.contains(" >= v") && l.contains(" ? v");
-    assert!(c.lines().any(subtracts), "{c}");
-    let dir = common::TestDir::new("build-wasm-ranges");
-    let src = dir.join("ranges.rift");
-    std::fs::write(&src, source).unwrap();
-    check_wasm_output(&src, "0 818\n-2\n-7 9223372036854775802\n");
 }

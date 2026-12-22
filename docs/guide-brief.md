@@ -142,8 +142,8 @@ Pure-Rift batteries embedded in the compiler and loaded lazily on `import` (loca
 - `web_ws`: WebSockets (`WsMessage`, `WsConn`, `is_upgrade`, `accept`, `send_text`, `send_binary`, `recv`, `close`).
 
 ## Common Gotchas
-- Write the type arguments when the arguments and the expected type do not give them: `const m = map_empty<Text, I64>()`.
-- Use `return x` inside a function block. A named function or function value can also be one expression: `function double(n: I64) -> I64 => n * 2`.
+- Write type arguments when nothing else fixes them, as in `const m = map_empty<Text, I64>()`.
+- Use `return x` inside a function block. A named function or function value can also use a single expression, as in `function double(n: I64) -> I64 => n * 2` or `fn(n: I64) -> I64 => n * 2`.
 - Do not use `let`; bindings are `const` (immutable) and `var` (mutable).
 - Records have no methods (`p.x` accesses fields; functions are standalone `fn(p)`).
 - `Option<T>` and `Result<T, E>` have NO `.value` or `.unwrap()` — always extract with `match x { Some(v) => ... None => ... }` / `match r { Ok(v) => ... Err(e) => ... }` or `?`.

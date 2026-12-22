@@ -5387,10 +5387,18 @@ impl Here<'_, '_> {
         }
     }
 
-    /// Registers `c` with the cycle collector the first time a value that can hold a
-    /// handle is sent on it. Every path that tries a send calls this first.
-    #[inline(always)]
-    fn register_sent(&self, c: &Channel, op: &Op) {
+    /// Tries `op` on `c` at `turn`, and wakes the waiters it lets go on. Records the
+    /// operation when the run records.
+    fn attempt(&mut self, c: &Channel, op: Op, turn: Turn) -> Tried {
+        self.track(c, &op);
+        self.try_channel(c, op, turn, false)
+    }
+
+    /// Gives the channel to the cycle collector before the first value that can hold a
+    /// reference is sent on it. Every path to a send calls this first: `channel`, whose
+    /// buffered transfer does not go through `try_channel`, and `attempt`.
+    #[inline]
+    fn track(&self, c: &Channel, op: &Op) {
         if let Op::Send(v) = op
             && crate::value::is_container(v)
             && c.mark_registered()
@@ -5399,16 +5407,9 @@ impl Here<'_, '_> {
         }
     }
 
-    /// Tries `op` on `c` at `turn`, and wakes the waiters it lets go on. Records the
-    /// operation when the run records.
-    fn attempt(&mut self, c: &Channel, op: Op, turn: Turn) -> Tried {
-        self.try_channel(c, op, turn, false)
-    }
-
     /// Only the first attempt of an ordinary live transfer may back off.
     /// Timed receives, select arms and retries after a wake use `attempt`.
     fn try_channel(&mut self, c: &Channel, op: Op, turn: Turn, backoff: bool) -> Tried {
-        self.register_sent(c, &op);
         let kind = op.kind();
         let (a, woken) =
             c.attempt_with_backoff(op, turn, self.run.orders && turn != Turn::Any, backoff);
@@ -8101,8 +8102,8 @@ impl Effects for Here<'_, '_> {
         if self.is_cancelled() {
             return Tried::Failed(TASK_CANCELLED.into());
         }
+        self.track(c, &op);
         if !self.run.orders && c.capacity() != 0 {
-            self.register_sent(c, &op);
             let kind = op.kind();
             return match c.buffered(op) {
                 channel::Buffered::Done(got) => Tried::Done(got),

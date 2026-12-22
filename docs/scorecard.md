@@ -27,7 +27,7 @@ gives its own date.
 | Program size | Python, Node, Go | Rift source uses about twice the bytes of Python. |
 | Applications | Rust, Go | Compare [CLI and search time, memory and executable size](#application-benchmarks) and [HTTP performance](#http-json-responses). |
 | Expressiveness | TypeScript, Rust, Go | Behind |
-| Concurrency | Go, Rust | Compare [calculations and channels across worker limits](#worker-scaling), [JSON throughput, latency and memory with 10,000 idle connections](#http-json-responses) and [waiting tasks](#concurrency). |
+| Concurrency | Go, Rust | Compare [calculations and channels across worker limits](#worker-scaling), [JSON throughput and latency](#http-json-responses) and [waiting tasks](#concurrency). `rift run` held 10,000 kept-alive connections in `78.4 MB` and Go in `101.1 MB` after one request each. |
 | Mutable data | All | Not built |
 | Libraries and packages | All | Behind. Content-addressed signed packages (`rift pkg`, Ed25519 verification, authority diffs) and first-party packages (`rift-std`, `rift-web` with batteries & serverless WASM adapter, `rift-ui`, `rift-react`, `rift-agent`, `rift-3d`, `rift-vision`) exist, but the ecosystem is early |
 | Systems programming | Rust, C | `profile system` shipped (`repr(C)`, `linear` resources, exclusive `inout`, zero-libc `--freestanding` C11 AOT backend, `Bytes` and bit ops); not yet benchmarked head-to-head against Rust/C systems code |

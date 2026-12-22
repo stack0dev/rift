@@ -232,6 +232,8 @@ function go() -> I64 {{
             );
             let (ws, _) = Workspace::build(vec![("t.rift".into(), src.clone())], 1);
             let f = ws.typed(ws.lookup("t", "go").unwrap()).unwrap();
+            // Lowering already made the loop a counter, so there is no list to remove.
+            assert!(super::super::ranges::lower(f).is_none());
             let reduced = reduce(f);
             let has_rem = reduced
                 .as_ref()
