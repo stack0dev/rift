@@ -650,13 +650,7 @@ pub fn compile_c_freestanding(c_source: &str, out_obj: &Path) -> Result<(), Stri
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let tmp_c = std::env::temp_dir().join(format!(
-        "rift_freestanding_{}_{stamp}.c",
-        std::process::id()
-    ));
+    let tmp_c = crate::aot_c::temp_c_path("rift-freestanding");
     std::fs::write(&tmp_c, c_source)
         .map_err(|e| format!("cannot write {}: {e}", tmp_c.display()))?;
     let cc = crate::aot_c::pick_c_compiler();

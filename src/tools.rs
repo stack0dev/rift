@@ -11,24 +11,26 @@ use crate::host::{Host, LiveHost, ReplayHost, Returned, Trace, read_trace, write
 use crate::json::{self, Json};
 use crate::observe;
 use crate::par::default_threads;
-use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
+use crate::project::{ImpactSummary, Op, Project, TxOptions, TxResult, safe_join};
 use crate::report;
+use crate::sandbox::Sandbox;
 use crate::store::{FileKind, Located, Location, Workspace};
 use crate::vm::{self, Limits};
 
 /// Tool names, descriptions, and input schemas, as MCP lists them.
 const DEFINITIONS: &str = r#"[
-{"name":"rift_guide","description":"Return the brief Rift language quick reference. Pass `section` (e.g. `channels`, `laws`, `prelude`, `diagnostics`, `record and replay`) to read one full section from the complete reference.","inputSchema":{"type":"object","properties":{"section":{"type":"string","description":"Optional section name from the full guide (case-insensitive match, e.g. `channels`, `laws`, `match`, `prelude`). Omit for the brief quick reference."}},"additionalProperties":false}},
+{"name":"rift_guide","description":"Return the brief Rift language quick reference. Pass `section` (e.g. `channels`, `laws`, `prelude`, `diagnostics`, `record and replay`, or any built-in module such as `web_http`, `web_webhook`, `std_time`) to read one full section or built-in module API.","inputSchema":{"type":"object","properties":{"section":{"type":"string","description":"Optional guide section name (case-insensitive, e.g. `channels`, `laws`, `prelude`) or built-in module name (`web_http`, `web_webhook`, `std_time`, `std_json`). Omit for the brief quick reference."}},"additionalProperties":false}},
 {"name":"rift_status","description":"Return the project root, the snapshot number, and the counts of files, definitions, and errors.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_diagnostics","description":"Return the current errors. Each error has an id for rift_fix and repairs that you can apply.","inputSchema":{"type":"object","properties":{"file":{"type":"string","description":"Only errors in this file."},"symbol":{"type":"string","description":"Only errors in this definition, as module.name."},"limit":{"type":"integer","description":"The most errors to return. The default is 50."}},"additionalProperties":false}},
-{"name":"rift_read","description":"Return the text and revision of definitions or of a whole file. Pass the revision to rift_edit.","inputSchema":{"type":"object","properties":{"symbols":{"type":"array","items":{"type":"string"},"description":"Definitions as module.name."},"file":{"type":"string","description":"A file path relative to the project root."}},"additionalProperties":false}},
+{"name":"rift_read","description":"Return the text and revision of definitions, one file, or multiple files in one call. Pass the revision to rift_edit.","inputSchema":{"type":"object","properties":{"symbols":{"type":"array","items":{"type":"string"},"description":"Definitions as module.name."},"file":{"type":"string","description":"A file path relative to the project root."},"files":{"type":"array","items":{"type":"string"},"description":"Multiple file paths relative to the project root to read in one call."}},"additionalProperties":false}},
 {"name":"rift_context","description":"Return a definition, the signatures of everything it uses, and the names of the definitions that use it.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_search","description":"Find definitions by name, kind, parameter type, return type, or effect.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Part of the name, or a name with a typing error."},"kind":{"type":"string","enum":["function","type","law"]},"returns":{"type":"string","description":"The return type as written, for example Option<I64>."},"takes":{"type":"string","description":"A parameter type as written."},"effect":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]},"limit":{"type":"integer","description":"The most results to return. The default is 20."}},"additionalProperties":false}},
 {"name":"rift_references","description":"Return every place that names a definition.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
+{"name":"rift_impact","description":"Return what a change to a definition can reach, directly or through other definitions: the definitions that depend on it, the laws and examples that check them, and the entry points that reach it, each with its path. Use it before you change shared code.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."},"limit":{"type":"integer","description":"The most items in each list. The counts are always complete. The default is 50."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text (one or more definitions for replace and add). For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"reject_failed_laws":{"type":"boolean","description":"Commit only if no law in the project fails."},"reject_unproved_laws":{"type":"boolean","description":"Commit only if every law in the project is statically proved."},"reject_open_stops":{"type":"boolean","description":"Commit only if every stop site in the project is proved."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
-{"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
+{"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics, or pass `all: true` to apply every unambiguous repair across the project (optionally scoped to `file`).","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics (omit when `all: true`)."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"all":{"type":"boolean","description":"Apply all unambiguous (single-repair) fixes across user files in one call."},"file":{"type":"string","description":"With `all: true`: only fix diagnostics in this file."},"dry_run":{"type":"boolean"}},"additionalProperties":false}},
 {"name":"rift_migrations","description":"List old versions and callers. With plan, preview an atomic rift_edit for the callers of one old version. Optionally append a literal argument to every direct call. This tool never commits.","inputSchema":{"type":"object","properties":{"plan":{"type":"string","description":"Old version as module.name_v1."},"append":{"type":["integer","boolean","string"],"description":"Literal value for a new final parameter."}},"additionalProperties":false}},
-{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."},"sandbox":{"type":"object","description":"Optional runtime capability sandbox (deny_effects, fs_root, net_allow, net_deny_private, deny_listen, env_allow).","properties":{"deny_effects":{"type":"array","items":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]}},"fs_root":{"type":"string"},"net_allow":{"type":"array","items":{"type":"string"}},"net_deny_private":{"type":"boolean"},"deny_listen":{"type":"boolean"},"env_allow":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}},"additionalProperties":false}},
+{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"args":{"type":"array","items":{"type":"string"},"description":"Command-line arguments passed to program_args(). The default is an empty list."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."},"sandbox":{"type":"object","description":"More limits for this run (deny_effects, fs_root, net_allow, net_deny_private, deny_listen, env_allow). Every run is refused changes to .rift, .rift files, rift.json and rift.lock, and process and ffi unless the owner sets allow_run_process or allow_run_ffi in .rift/policy.json. With a limit on files, network or environment, process and ffi need allow_effects too.","properties":{"allow_effects":{"type":"array","items":{"type":"string","enum":["process","ffi"]}},"deny_effects":{"type":"array","items":{"type":"string","enum":["io","net","fs","clock","random","env","process","ffi"]}},"fs_root":{"type":"string"},"net_allow":{"type":"array","items":{"type":"string"}},"net_deny_private":{"type":"boolean"},"deny_listen":{"type":"boolean"},"env_allow":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}},"additionalProperties":false}},
 {"name":"rift_stops","description":"Return each place where a run-time error can start (an overflow, a division by zero, an index outside a list, a false requires, and the rest) and whether it is proved that the error cannot happen. A site is proved, open, or fails. An open site has the condition that would prove it, as Rift source.","inputSchema":{"type":"object","properties":{"fn":{"type":"string","description":"Only the sites of this function, as name or module.name."},"kind":{"type":"string","enum":["overflow","zero_division","shift","index","range","separator","requires","ensures","argument"]},"open":{"type":"boolean","description":"Only the sites that are not proved."},"prelude":{"type":"boolean","description":"The sites of the prelude's own code too."},"limit":{"type":"integer","description":"The most sites to return. The default is 200."}},"additionalProperties":false}},
 {"name":"rift_trace_events","description":"Replay a trace file and return what each task did, one event per item: effects, channel operations with their values, spawns, waits, the end of each task, and the error that ended the run. Each event has seq, task, fn, kind, and at. The filters narrow the events. An event must match every filter given.","inputSchema":{"type":"object","properties":{"replay":{"type":"string","description":"The trace file, relative to the project root."},"entry":{"type":"string","description":"The function the trace was recorded for, as module.name. The default is the only main."},"tasks":{"type":"integer","description":"Replay on up to this many threads. The default is 1. The events are the same on any number."},"task":{"type":"array","items":{"type":"string"},"description":"Only the events of these tasks. The entry's id is the empty text."},"fn":{"type":"string","description":"Only the tasks spawned with this function, as module.name or name."},"channel":{"type":"string","description":"Only the operations on this channel, such as #2."},"effect":{"type":"string","description":"Only the calls of this effect, such as print."},"from":{"type":"integer","description":"Only the events from this seq."},"to":{"type":"integer","description":"Only the events up to this seq."},"grep":{"type":"string","description":"Only the events whose JSON text holds this text."},"around":{"type":"integer","description":"Only the events near the event with this seq, of the tasks that took part in it."},"context":{"type":"integer","description":"How many events before and after around. The default is 5."},"message":{"type":"string","description":"Only the send and the receive of one message, as CHANNEL:N, such as #2:5."},"summary":{"type":"boolean","description":"Return counts per task and per channel instead of events."},"limit":{"type":"integer","description":"The most events to return. The default is 100 and the most is 10000."},"value_bytes":{"type":"integer","description":"Cut each value to this many bytes. The default is 200."},"timeout_ms":{"type":"integer","description":"Stop the replay after this many milliseconds. The default is 60000 and the most is 600000."}},"required":["replay"],"additionalProperties":false}},
 {"name":"rift_verify","description":"Run a complete project verification gate in one call: static checks, examples, laws, stop proofs, .rift/policy.json gates, unambiguous repair counts, optional formatting check, optional package authority audit, and optional recorded-trace behavior replay. Returns one ok verdict and next_actions.","inputSchema":{"type":"object","properties":{"strict":{"type":"boolean","description":"Enforce all proof gates (no failed laws, no unproved laws, no open stop sites) even if .rift/policy.json leaves them off."},"check_fmt":{"type":"boolean","description":"Also check whether every .rift file matches `rift fmt` without modifying files."},"audit_deps":{"type":"boolean","description":"Also verify rift.json/rift.lock integrity and dependency authorities (read-only). Defaults to true when rift.json or rift.lock exists."},"behavior":{"type":"boolean","description":"Also replay recorded runs in .rift/traces and fail on behavioral regressions."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"limit":{"type":"integer","description":"The most diagnostics to include. The default is 50."}},"additionalProperties":false}}
@@ -38,6 +40,89 @@ pub fn definitions() -> Json {
     static PARSED: OnceLock<Json> = OnceLock::new();
     PARSED
         .get_or_init(|| json::parse(DEFINITIONS).expect("the tool definitions are valid JSON"))
+        .clone()
+}
+
+fn compact_tool_description(name: &str, fallback: &str) -> String {
+    match name {
+        "rift_guide" => "Read one Rift guide section or built-in module API (pass section like json, bytes, channels, laws, prelude, web_http, std_time; omit only if you need the full brief guide).".into(),
+        "rift_status" => "Project root, snapshot, and file/definition/error/law/stop counts.".into(),
+        "rift_diagnostics" => "Current errors with ids and repairs (optional file, symbol, limit).".into(),
+        "rift_read" => "Read text and revision of symbols (module.name), one file, or `files` array in one call. Pass revision to rift_edit.".into(),
+        "rift_context" => "Read one symbol (module.name), signatures it uses, and its callers.".into(),
+        "rift_search" => "Find workspace, prelude, and built-in std/web module definitions by query, kind, returns, takes, or effect.".into(),
+        "rift_references" => "Find every place that names a symbol (module.name).".into(),
+        "rift_impact" => "Everything a change to a symbol (module.name) can reach, directly or not: definitions, laws, examples, entry points.".into(),
+        "rift_edit" => "Atomic multi-file transaction (replace|add|remove|rename|write_file|change_signature); existing files/symbols require expected_revision from rift_read. Supports dry_run and behavior.".into(),
+        "rift_fix" => "Apply one repair by diagnostic id, or pass `all: true` (optional `file`) to apply all unambiguous repairs in one call.".into(),
+        "rift_migrations" => "List old function versions and definitions still calling them; plan previews a rift_edit for callers of one old version (optional append).".into(),
+        "rift_run" => "Run zero-arg main (or entry); returns output or stop error. Supports args, stdin, record, replay, sandbox.".into(),
+        "rift_stops" => "List static stop proof sites (proved, open, fails); filter by fn, kind, or open.".into(),
+        "rift_trace_events" => "Replay a trace file and filter events (task, fn, channel, effect, from/to, grep, around, message, summary).".into(),
+        "rift_verify" => "Full verification gate (checks, examples, laws, stops, policy; optional strict, check_fmt, audit_deps, behavior).".into(),
+        _ => fallback.split(". ").next().unwrap_or(fallback).into(),
+    }
+}
+
+fn strip_schema_descriptions(value: &Json) -> Json {
+    match value {
+        Json::Object(fields) => Json::Object(
+            fields
+                .iter()
+                .filter(|(k, _)| k != "description")
+                .map(|(k, v)| (k.clone(), strip_schema_descriptions(v)))
+                .collect(),
+        ),
+        Json::Array(items) => Json::Array(items.iter().map(strip_schema_descriptions).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Compact MCP tool definitions derived directly from `DEFINITIONS` (zero schema drift):
+/// keeps every tool name, property, type, enum, and `required` list while cutting verbose
+/// per-field prose (>50% smaller per turn for local/small-context models).
+pub fn compact_definitions() -> Json {
+    static COMPACT: OnceLock<Json> = OnceLock::new();
+    COMPACT
+        .get_or_init(|| {
+            let Json::Array(list) = definitions() else {
+                unreachable!("tool definitions must be a JSON array");
+            };
+            Json::Array(
+                list.into_iter()
+                    .map(|tool| {
+                        let Json::Object(fields) = tool else {
+                            return tool;
+                        };
+                        let name = fields
+                            .iter()
+                            .find_map(|(k, v)| {
+                                (k == "name").then_some(v).and_then(|v| match v {
+                                    Json::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                })
+                            })
+                            .unwrap_or("");
+                        let mut out = Vec::with_capacity(fields.len());
+                        for (k, v) in &fields {
+                            let new_v = match k.as_str() {
+                                "description" => {
+                                    let fb = match v {
+                                        Json::Str(s) => s.as_str(),
+                                        _ => "",
+                                    };
+                                    Json::Str(compact_tool_description(name, fb))
+                                }
+                                "inputSchema" => strip_schema_descriptions(v),
+                                _ => v.clone(),
+                            };
+                            out.push((k.clone(), new_v));
+                        }
+                        Json::Object(out)
+                    })
+                    .collect(),
+            )
+        })
         .clone()
 }
 
@@ -118,6 +203,7 @@ pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Js
         "rift_context" => context(p, args),
         "rift_search" => search(p, args),
         "rift_references" => references(p, args),
+        "rift_impact" => impact(p, args),
         "rift_edit" => edit(p, args, client),
         "rift_fix" => fix(p, args, client),
         "rift_migrations" => migration_request(p, args, client),
@@ -136,23 +222,7 @@ fn guide(args: &Json) -> Result<Json, String> {
     else {
         return Ok(s(crate::GUIDE_BRIEF));
     };
-    let needle = section.to_ascii_lowercase();
-    let mut headings = Vec::new();
-    let mut matched = Vec::new();
-    for chunk in crate::GUIDE.split("\n## ").skip(1) {
-        let heading = chunk.lines().next().unwrap_or("").trim();
-        headings.push(heading);
-        if heading.to_ascii_lowercase().contains(&needle) {
-            matched.push(format!("## {chunk}"));
-        }
-    }
-    if matched.is_empty() {
-        return Err(format!(
-            "no guide section matches `{section}`; available sections: {}",
-            headings.join(", ")
-        ));
-    }
-    Ok(s(matched.join("\n\n")))
+    crate::guide_section(section).map(s)
 }
 
 fn status(p: &Project) -> Json {
@@ -216,12 +286,10 @@ fn packages_json(p: &Project) -> Json {
 /// Active `.rift/policy.json` commit gates, or an error string if the file is invalid.
 fn policy_json(p: &Project) -> Json {
     match p.policy() {
-        Ok(pol) => obj(vec![
-            ("lock_laws", Json::Bool(pol.lock_laws)),
-            ("block_failed_laws", Json::Bool(pol.block_failed_laws)),
-            ("block_unproved_laws", Json::Bool(pol.block_unproved_laws)),
-            ("block_open_stops", Json::Bool(pol.block_open_stops)),
-        ]),
+        Ok(pol) => obj(pol
+            .settings()
+            .map(|(name, on)| (name, Json::Bool(on)))
+            .into()),
         Err(e) => obj(vec![("error", s(e))]),
     }
 }
@@ -425,8 +493,47 @@ fn def_json(p: &Project, symbol: &str, id: SymbolId) -> Json {
     obj(f)
 }
 
+fn read_file_json(p: &Project, path: &str) -> Result<Json, String> {
+    let fid =
+        p.ws.file_id(path)
+            .ok_or_else(|| format!("there is no file `{path}`"))?;
+    let defs = p.ws.files[fid as usize]
+        .chunks
+        .iter()
+        .filter(|&&c| p.ws.headers[c as usize].is_some())
+        .map(|&c| {
+            let sym = p.ws.qualified_name(c);
+            let line =
+                p.ws.locate_span(c, crate::span::Span::default())
+                    .map_or(0, |l| l.line);
+            obj(vec![
+                ("symbol", s(sym.clone())),
+                ("line", n(line)),
+                ("revision", opt_num(p.revision(&sym))),
+            ])
+        })
+        .collect();
+    Ok(obj(vec![
+        ("path", s(path)),
+        ("revision", opt_num(p.file_revision(path))),
+        ("definitions", Json::Array(defs)),
+        ("text", s(p.ws.file_text(fid))),
+    ]))
+}
+
 fn read(p: &Project, args: &Json) -> Result<Json, String> {
     let file = arg_str(args, "file")?;
+    let files: Vec<&str> = match args.get("files") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|i| match i {
+                Json::Str(v) => Ok(v.as_str()),
+                _ => Err("`files` must be a list of strings".to_string()),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("`files` must be a list of strings".into()),
+    };
     let symbols: Vec<&str> = match args.get("symbols") {
         None | Some(Json::Null) => Vec::new(),
         Some(Json::Array(items)) => items
@@ -438,8 +545,8 @@ fn read(p: &Project, args: &Json) -> Result<Json, String> {
             .collect::<Result<_, _>>()?,
         Some(_) => return Err("`symbols` must be a list of strings".into()),
     };
-    if file.is_none() && symbols.is_empty() {
-        return Err("pass `symbols` or `file`".into());
+    if file.is_none() && files.is_empty() && symbols.is_empty() {
+        return Err("pass `symbols`, `file`, or `files`".into());
     }
     let mut out = Vec::new();
     if !symbols.is_empty() {
@@ -456,34 +563,17 @@ fn read(p: &Project, args: &Json) -> Result<Json, String> {
         out.push(("definitions", Json::Array(defs)));
     }
     if let Some(path) = file {
-        let fid =
-            p.ws.file_id(path)
-                .ok_or(format!("there is no file `{path}`"))?;
-        let defs = p.ws.files[fid as usize]
-            .chunks
+        out.push(("file", read_file_json(p, path)?));
+    }
+    if !files.is_empty() {
+        let items = files
             .iter()
-            .filter(|&&c| p.ws.headers[c as usize].is_some())
-            .map(|&c| {
-                let sym = p.ws.qualified_name(c);
-                let line =
-                    p.ws.locate_span(c, crate::span::Span::default())
-                        .map_or(0, |l| l.line);
-                obj(vec![
-                    ("symbol", s(sym.clone())),
-                    ("line", n(line)),
-                    ("revision", opt_num(p.revision(&sym))),
-                ])
+            .map(|path| match read_file_json(p, path) {
+                Ok(v) => v,
+                Err(e) => obj(vec![("path", s(*path)), ("error", s(e))]),
             })
             .collect();
-        out.push((
-            "file",
-            obj(vec![
-                ("path", s(path)),
-                ("revision", opt_num(p.file_revision(path))),
-                ("definitions", Json::Array(defs)),
-                ("text", s(p.ws.file_text(fid))),
-            ]),
-        ));
+        out.push(("files", Json::Array(items)));
     }
     Ok(obj(out))
 }
@@ -597,6 +687,80 @@ fn normalize_type(t: &str) -> String {
     t.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+struct StdSymbol {
+    module: &'static str,
+    name: String,
+    qualified: String,
+    kind: &'static str,
+    signature: String,
+}
+
+fn std_symbol_index() -> &'static [StdSymbol] {
+    static INDEX: OnceLock<Vec<StdSymbol>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut out = Vec::new();
+        for &(module, src) in crate::STD_MODULES {
+            let lines: Vec<&str> = src.lines().collect();
+            let mut i = 0;
+            while i < lines.len() {
+                let line = lines[i];
+                let col0 = !line.starts_with(' ') && !line.starts_with('\t');
+                let trimmed = line.trim();
+                if col0 && let Some(rest) = trimmed.strip_prefix("type ") {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() {
+                        out.push(StdSymbol {
+                            module,
+                            qualified: format!("{module}.{name}"),
+                            name,
+                            kind: "type",
+                            signature: trimmed.trim_end_matches('{').trim_end().to_string(),
+                        });
+                    }
+                } else if col0 && let Some(rest) = trimmed.strip_prefix("function ") {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() {
+                        let mut sig = match trimmed.find(" {") {
+                            Some(pos) => trimmed[..pos].trim_end().to_string(),
+                            None => trimmed.to_string(),
+                        };
+                        let mut j = i + 1;
+                        while j < lines.len() {
+                            let next = lines[j].trim();
+                            if next == "{" || next.is_empty() {
+                                break;
+                            }
+                            if next.starts_with("effects ") {
+                                sig.push(' ');
+                                sig.push_str(next.trim_end_matches('{').trim_end());
+                            }
+                            if next.ends_with('{') {
+                                break;
+                            }
+                            j += 1;
+                        }
+                        out.push(StdSymbol {
+                            module,
+                            qualified: format!("{module}.{name}"),
+                            name,
+                            kind: "function",
+                            signature: sig,
+                        });
+                    }
+                }
+                i += 1;
+            }
+        }
+        out
+    })
+}
+
 fn search(p: &Project, args: &Json) -> Result<Json, String> {
     let query = arg_str(args, "query")?.map(str::to_lowercase);
     let kind = arg_str(args, "kind")?;
@@ -610,10 +774,12 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
     };
     let limit = arg_u64(args, "limit")?.unwrap_or(20) as usize;
     let mut hits: Vec<(usize, String, SymbolId)> = Vec::new();
+    let mut loaded_modules: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for id in 0..p.ws.headers.len() as SymbolId {
         let Some(h) = &p.ws.headers[id as usize] else {
             continue;
         };
+        loaded_modules.insert(&*p.ws.modules.names[h.module as usize]);
         if p.ws.is_builtin_def(id)
             && query.is_none()
             && returns.is_none()
@@ -651,13 +817,17 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
             }
         }
         // Rank: exact name, then name contains the query, then a close spelling.
+        let qualified = p.ws.qualified_name(id);
         let rank = match &query {
             None => 0,
             Some(q) => {
                 let name = h.name.to_lowercase();
-                if name == *q {
+                let qual_low = qualified.to_lowercase();
+                if name == *q || qual_low == *q {
                     0
-                } else if name.contains(q.as_str()) {
+                } else if name.contains(q.as_str())
+                    || (q.contains('.') && qual_low.contains(q.as_str()))
+                {
                     1
                 } else if crate::check::edit_distance(&name, q) <= 2 {
                     2
@@ -666,14 +836,46 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
                 }
             }
         };
-        hits.push((rank, p.ws.qualified_name(id), id));
+        hits.push((rank, qualified, id));
     }
     // Definitions with one name (all but the first have `NAM002`) are listed in program
     // order.
     p.ws.sort_in_program_order(&mut hits, |hit| hit.2);
     hits.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    let total = hits.len();
-    let results = hits
+
+    // Also search unloaded built-in standard modules when a query is given so agents can
+    // discover `std_*` / `web_*` APIs before writing `import <module>`.
+    let mut std_hits: Vec<(usize, &StdSymbol)> = Vec::new();
+    if let Some(q) = &query
+        && returns.is_none()
+        && takes.is_none()
+        && effect.is_none()
+    {
+        for sym in std_symbol_index() {
+            if loaded_modules.contains(sym.module) {
+                continue;
+            }
+            if kind.is_some_and(|k| k != sym.kind) {
+                continue;
+            }
+            let name_low = sym.name.to_ascii_lowercase();
+            let qual_low = sym.qualified.to_ascii_lowercase();
+            let rank = if name_low == *q || qual_low == *q {
+                0
+            } else if name_low.contains(q.as_str()) || qual_low.contains(q.as_str()) {
+                1
+            } else if crate::check::edit_distance(&name_low, q) <= 2 {
+                2
+            } else {
+                continue;
+            };
+            std_hits.push((rank, sym));
+        }
+        std_hits.sort_by(|a, b| (a.0, &a.1.qualified).cmp(&(b.0, &b.1.qualified)));
+    }
+
+    let total = hits.len() + std_hits.len();
+    let mut results: Vec<Json> = hits
         .into_iter()
         .take(limit)
         .map(|(_, sym, id)| {
@@ -684,6 +886,16 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
             ])
         })
         .collect();
+    if results.len() < limit {
+        for (_, sym) in std_hits.into_iter().take(limit - results.len()) {
+            results.push(obj(vec![
+                ("symbol", s(&sym.qualified)),
+                ("revision", Json::Null),
+                ("signature", s(&sym.signature)),
+                ("import", s(format!("import {}", sym.module))),
+            ]));
+        }
+    }
     Ok(obj(vec![
         ("total", n(total)),
         ("results", Json::Array(results)),
@@ -714,6 +926,93 @@ fn references(p: &Project, args: &Json) -> Result<Json, String> {
     ]))
 }
 
+/// The most names in a path of `rift_impact`. A longer one keeps both of its ends.
+const MOST_IN_A_PATH: usize = 12;
+
+fn impact(p: &Project, args: &Json) -> Result<Json, String> {
+    let symbol = need_str(args, "symbol")?;
+    let id = p
+        .resolve(symbol)
+        .ok_or(format!("there is no definition `{symbol}`"))?;
+    let limit = arg_u64(args, "limit")?.unwrap_or(50) as usize;
+    let found = crate::impact::of(&p.ws, &[id]);
+    let name = |id: SymbolId| s(p.ws.qualified_name(id));
+    let with_path = |id: SymbolId| {
+        let mut path: Vec<Json> = found.path(id).into_iter().map(name).collect();
+        let omitted = path.len().saturating_sub(MOST_IN_A_PATH);
+        if omitted > 0 {
+            let half = MOST_IN_A_PATH / 2;
+            path.splice(half..half + omitted, [s("...")]);
+        }
+        let mut fields = vec![("symbol", name(id)), ("path", Json::Array(path))];
+        if omitted > 0 {
+            fields.push(("path_omitted", n(omitted)));
+        }
+        fields
+    };
+    let affected = found.reached.iter().take(limit).map(|r| {
+        let kind = (p.ws.headers[r.id as usize].as_ref()).map_or("?", |h| kind_name(h.shape));
+        obj(vec![
+            ("symbol", name(r.id)),
+            ("kind", s(kind)),
+            ("depth", n(r.depth)),
+            ("via", name(r.via)),
+        ])
+    });
+    let laws = found.laws.iter().take(limit).map(|&id| obj(with_path(id)));
+    let examples = found.examples.iter().take(limit).map(|&(id, count)| {
+        let mut fields = with_path(id);
+        fields.push(("examples", n(count)));
+        obj(fields)
+    });
+    let entries = found.entries.iter().take(limit);
+    let mut fields = vec![
+        ("symbol", s(symbol)),
+        ("affected_count", n(found.reached.len())),
+        ("affected", Json::Array(affected.collect())),
+        ("law_count", n(found.laws.len())),
+        ("laws", Json::Array(laws.collect())),
+        ("example_function_count", n(found.examples.len())),
+        ("example_functions", Json::Array(examples.collect())),
+        ("entry_count", n(found.entries.len())),
+        (
+            "entries",
+            Json::Array(entries.map(|&id| obj(with_path(id))).collect()),
+        ),
+    ];
+    // What a definition that does not parse depends on is not known.
+    let unread = (p.ws.defs.iter().flatten())
+        .filter(|def| def.parsed.is_none())
+        .count();
+    if unread > 0 {
+        fields.push(("definitions_that_do_not_parse", n(unread)));
+    }
+    Ok(obj(fields))
+}
+
+/// The most names in each list of the `impact` of a `rift_edit` result.
+const MOST_IN_A_SUMMARY: usize = 10;
+
+fn impact_summary_json(i: &ImpactSummary) -> Json {
+    let names = |all: &[String]| {
+        Json::Array(
+            all.iter()
+                .take(MOST_IN_A_SUMMARY)
+                .cloned()
+                .map(Json::Str)
+                .collect(),
+        )
+    };
+    obj(vec![
+        ("affected_count", n(i.affected.len())),
+        ("affected", names(&i.affected)),
+        ("law_count", n(i.laws)),
+        ("example_function_count", n(i.functions_with_examples)),
+        ("entry_count", n(i.entries.len())),
+        ("entries", names(&i.entries)),
+    ])
+}
+
 fn parse_op(j: &Json) -> Result<Op, String> {
     let op = need_str(j, "op")?;
     let expected =
@@ -730,10 +1029,18 @@ fn parse_op(j: &Json) -> Result<Op, String> {
             after: arg_str(j, "after")?.map(str::to_string),
             text: need_str(j, "text")?.to_string(),
         },
-        "remove" => Op::Remove {
-            symbol: need_str(j, "symbol")?.to_string(),
-            expected: expected()?,
-        },
+        "remove" => {
+            if j.get("symbol").is_none() && j.get("file").is_some() {
+                return Err(
+                    "`remove` removes a definition by `symbol` (module.name), not a whole file"
+                        .into(),
+                );
+            }
+            Op::Remove {
+                symbol: need_str(j, "symbol")?.to_string(),
+                expected: expected()?,
+            }
+        }
         "rename" => Op::Rename {
             symbol: need_str(j, "symbol")?.to_string(),
             new_name: need_str(j, "new_name")?.to_string(),
@@ -822,6 +1129,10 @@ fn tx_json(r: &TxResult) -> Json {
                     .collect(),
             ),
         ),
+        (
+            "impact",
+            r.impact.as_ref().map_or(Json::Null, impact_summary_json),
+        ),
         ("revisions", Json::Array(revisions)),
         (
             "warnings",
@@ -851,7 +1162,7 @@ fn tx_json(r: &TxResult) -> Json {
 fn edit(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
     if !wants_behavior(args)? {
         let (changes, opts) = edit_input(args, client)?;
-        return Ok(tx_json(&p.transact(changes, &opts)?));
+        return Ok(tx_json(&p.transact_synced(changes, &opts)?));
     }
     let preview = behavior_preview(p, args, client)?;
     let report = preview
@@ -907,7 +1218,7 @@ pub fn behavior_preview(
         return Err("`behavior` needs `dry_run: true`".into());
     }
     let include_stale = arg_bool(args, "include_stale")?;
-    let result = p.transact_preview(changes, &opts)?;
+    let result = p.transact_preview_synced(changes, &opts)?;
     let Json::Object(dry_run) = tx_json(&result) else {
         unreachable!("tx_json returns an object");
     };
@@ -923,6 +1234,7 @@ pub fn behavior_preview(
         preview.request = Some(RunRequest {
             files,
             entry: None,
+            args: Vec::new(),
             max_steps: BEHAVIOR_STEPS,
             record: false,
             replay: None,
@@ -1087,7 +1399,162 @@ fn cut_text(text: String) -> String {
 }
 
 fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
-    let id = need_str(args, "diagnostic")?;
+    let apply_all = arg_bool(args, "all")?;
+    let dry_run = arg_bool(args, "dry_run")?;
+    let file_filter = arg_str(args, "file")?;
+    if apply_all {
+        if arg_str(args, "diagnostic")?.is_some() {
+            return Err("pass either `diagnostic` or `all: true`, not both".into());
+        }
+        let mut applied: Vec<Json> = Vec::new();
+        let mut skipped: Vec<Json> = Vec::new();
+        let mut warnings: Vec<Json> = Vec::new();
+        let mut truncated = false;
+        if dry_run {
+            for d in p.diagnostics() {
+                if d.file_kind == FileKind::User
+                    && d.repairs.len() == 1
+                    && file_filter.is_none_or(|f| d.at.file == f)
+                {
+                    applied.push(obj(vec![
+                        ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
+                        ("code", s(d.code)),
+                        ("title", s(&d.repairs[0].title)),
+                    ]));
+                }
+            }
+        } else {
+            type RepairKey = (String, u32, u32, Option<String>, &'static str, String);
+            let mut seen: std::collections::HashSet<RepairKey> = std::collections::HashSet::new();
+            let mut steps = 0usize;
+            let mut last_applied_key: Option<RepairKey> = None;
+            loop {
+                let next = p.diagnostics().into_iter().find(|d| {
+                    d.file_kind == FileKind::User
+                        && d.repairs.len() == 1
+                        && file_filter.is_none_or(|f| d.at.file == f)
+                        && !seen.contains(&(
+                            d.at.file.clone(),
+                            d.at.line,
+                            d.at.col,
+                            d.symbol.clone(),
+                            d.code,
+                            d.repairs[0].title.clone(),
+                        ))
+                });
+                let Some(d) = next else {
+                    break;
+                };
+                if steps >= 1024 {
+                    truncated = true;
+                    break;
+                }
+                steps += 1;
+                let title = d.repairs[0].title.clone();
+                let key = (
+                    d.at.file.clone(),
+                    d.at.line,
+                    d.at.col,
+                    d.symbol.clone(),
+                    d.code,
+                    title.clone(),
+                );
+                if last_applied_key.as_ref() == Some(&key) {
+                    seen.insert(key);
+                    skipped.push(obj(vec![
+                        ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
+                        ("code", s(d.code)),
+                        ("reason", s("repair repeated without resolving diagnostic")),
+                    ]));
+                    continue;
+                }
+                let ops = match p.repair_ops(&d.repairs[0].edits) {
+                    Ok(ops) => ops,
+                    Err(reason) => {
+                        seen.insert(key);
+                        skipped.push(obj(vec![
+                            ("file", s(d.at.file)),
+                            ("line", n(d.at.line)),
+                            ("column", n(d.at.col)),
+                            ("code", s(d.code)),
+                            ("reason", s(reason)),
+                        ]));
+                        continue;
+                    }
+                };
+                let opts = TxOptions {
+                    author: client.to_string(),
+                    ..TxOptions::default()
+                };
+                let tx = match p.transact_synced(ops, &opts) {
+                    Ok(tx) => tx,
+                    Err(err) => {
+                        skipped.push(obj(vec![
+                            ("file", s(d.at.file)),
+                            ("line", n(d.at.line)),
+                            ("column", n(d.at.col)),
+                            ("code", s(d.code)),
+                            ("reason", s(err)),
+                        ]));
+                        break;
+                    }
+                };
+                if tx.committed {
+                    last_applied_key = Some(key);
+                    for w in tx.warnings {
+                        warnings.push(s(w));
+                    }
+                    applied.push(obj(vec![
+                        ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
+                        ("code", s(d.code)),
+                        ("title", s(title)),
+                    ]));
+                } else {
+                    seen.insert(key);
+                    skipped.push(obj(vec![
+                        ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
+                        ("code", s(d.code)),
+                        (
+                            "reason",
+                            s(tx.reason.unwrap_or_else(|| "transaction rejected".into())),
+                        ),
+                    ]));
+                }
+            }
+        }
+        let all_diags = p.diagnostics();
+        let mut fields = vec![
+            ("snapshot", n(p.snapshot)),
+            ("dry_run", Json::Bool(dry_run)),
+            ("applied", Json::Array(applied)),
+            ("skipped", Json::Array(skipped)),
+            (
+                "errors",
+                n(all_diags.iter().filter(|d| is_error(d.code)).count()),
+            ),
+            (
+                "lints",
+                n(all_diags.iter().filter(|d| is_lint(d.code)).count()),
+            ),
+        ];
+        if !warnings.is_empty() {
+            fields.push(("warnings", Json::Array(warnings)));
+        }
+        if truncated {
+            fields.push(("truncated", Json::Bool(true)));
+        }
+        return Ok(obj(fields));
+    }
+
+    let id = arg_str(args, "diagnostic")?.ok_or("pass `diagnostic` or `all: true`")?;
     let index = arg_u64(args, "repair")?.unwrap_or(0) as usize;
     let (snap, i) = id
         .split_once('-')
@@ -1107,11 +1574,11 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
         .ok_or(format!("`{id}` has no repair {index}"))?;
     let ops = p.repair_ops(&repair.edits)?;
     let opts = TxOptions {
-        dry_run: arg_bool(args, "dry_run")?,
+        dry_run,
         author: client.to_string(),
         ..TxOptions::default()
     };
-    Ok(tx_json(&p.transact(ops, &opts)?))
+    Ok(tx_json(&p.transact_synced(ops, &opts)?))
 }
 
 /// Everything a run needs, taken from the project under its lock: the checked
@@ -1119,6 +1586,8 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
 pub struct RunRequest {
     pub files: Vec<(String, String)>,
     pub entry: Option<String>,
+    /// Command-line arguments passed to `program_args()`.
+    pub args: Vec<String>,
     pub max_steps: u64,
     pub record: bool,
     /// The trace to replay: its path as the caller gave it, and its text.
@@ -1161,6 +1630,10 @@ impl RunRequest {
         obj(vec![
             ("files", Json::Array(files)),
             ("entry", self.entry.clone().map_or(Json::Null, s)),
+            (
+                "args",
+                Json::Array(self.args.iter().cloned().map(Json::Str).collect()),
+            ),
             ("max_steps", n(self.max_steps)),
             ("record", Json::Bool(self.record)),
             ("replay", replay),
@@ -1205,9 +1678,21 @@ impl RunRequest {
             None | Some(Json::Null) => None,
             Some(v) => Some(crate::sandbox::Sandbox::from_json(v, None)?),
         };
+        let args = match j.get("args") {
+            None | Some(Json::Null) => Vec::new(),
+            Some(Json::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    Json::Str(v) => Ok(v.clone()),
+                    _ => Err("`args` must be a list of strings".to_string()),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err("`args` must be a list of strings".into()),
+        };
         Ok(RunRequest {
             files,
             entry: arg_str(j, "entry")?.map(str::to_string),
+            args,
             max_steps: arg_u64(j, "max_steps")?.ok_or("`max_steps` is required")?,
             record: arg_bool(j, "record")?,
             replay,
@@ -1282,6 +1767,17 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
     }
     let entry = arg_str(args, "entry")?;
     vm::find_entry(&p.ws, entry)?;
+    let prog_args: Vec<String> = match args.get("args") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Json::Str(v) => Ok(v.clone()),
+                _ => Err("`args` must be a list of strings".to_string()),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err("`args` must be a list of strings".into()),
+    };
     let max_steps = arg_u64(args, "max_steps")?
         .unwrap_or(DEFAULT_STEPS)
         .min(MAX_STEPS);
@@ -1302,13 +1798,11 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
         Some(n) => n.min(MAX_TASKS) as usize,
         None => default_threads(),
     };
-    let sandbox = match args.get("sandbox") {
-        None | Some(Json::Null) => None,
-        Some(v) => Some(crate::sandbox::Sandbox::from_json(v, Some(&p.root))?),
-    };
+    let (sandbox, timeout_ms) = run_sandbox(p, args.get("sandbox"), timeout_ms)?;
     Ok(RunRequest {
         files: p.all_source_texts(),
         entry: entry.map(str::to_string),
+        args: prog_args,
         max_steps,
         record,
         replay,
@@ -1317,8 +1811,47 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
         tasks,
         replays: Vec::new(),
         behavior: false,
-        sandbox,
+        sandbox: Some(sandbox),
     })
+}
+
+/// The sandbox of a `rift_run`, and its time limit. A program gets no more than the
+/// project's owner allows: it cannot change the policy, the source files, or the package
+/// files, and starts a process or calls C only when `.rift/policy.json` allows that, since
+/// neither would be held to the first rule.
+fn run_sandbox(
+    p: &Project,
+    asked: Option<&Json>,
+    timeout_ms: u64,
+) -> Result<(Sandbox, u64), String> {
+    let policy = p.policy()?;
+    let mut sandbox = match asked {
+        None | Some(Json::Null) => Sandbox::default(),
+        Some(v) => Sandbox::from_json(v, Some(&p.root))?,
+    };
+    // One limit, which ends the whole process: a child under a limit of the sandbox's own
+    // would lead a group that the end of this one does not reach.
+    let timeout_ms = sandbox
+        .timeout_ms
+        .take()
+        .map_or(timeout_ms, |ms| ms.min(timeout_ms));
+    let own_limit = sandbox.limit_on_runtime().is_some();
+    for (name, allowed) in [
+        ("process", policy.allow_run_process),
+        ("ffi", policy.allow_run_ffi),
+    ] {
+        if !allowed && sandbox.allows(name) {
+            return Err(format!(
+                "`sandbox.allow_effects` names `{name}`, which `.rift/policy.json` does not allow; only the project's owner can set `allow_run_{name}` there"
+            ));
+        }
+        // A limit that this call asked for still needs its own `allow_effects`.
+        if allowed && !own_limit {
+            sandbox.allow_effect_name(name)?;
+        }
+    }
+    sandbox.set_protect_project(&p.root)?;
+    Ok((sandbox, timeout_ms))
 }
 
 /// The most events `rift_trace_events` returns by default, and at most.
@@ -1431,6 +1964,7 @@ pub fn trace_request(p: &mut Project, args: &Json) -> Result<TraceRequest, Strin
     let run = RunRequest {
         files: p.all_source_texts(),
         entry: entry.map(str::to_string),
+        args: Vec::new(),
         max_steps: MAX_STEPS,
         record: false,
         replay,
@@ -1538,7 +2072,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         entry,
         CapturedRun {
             limits,
-            args: Vec::new(),
+            args: req.args.clone(),
             stdin: req.stdin.clone().unwrap_or_default(),
             sandbox: req.sandbox.as_ref(),
             record: req.record,
@@ -2028,7 +2562,13 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
             &undecided_laws,
         ),
     };
-    let _ = &mut policy_violations;
+    if policy_val.lock_laws {
+        match p.law_lock() {
+            Ok(Some(lock)) => policy_violations.extend(lock.violation(&p.ws)),
+            Ok(None) => policy_violations.push(crate::law_lock::NO_RECORD.into()),
+            Err(e) => policy_violations.push(e),
+        }
+    }
 
     let mut unformatted: Vec<String> = Vec::new();
     if check_fmt {
@@ -2277,6 +2817,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
             preview.request = Some(RunRequest {
                 files: p.all_source_texts(),
                 entry: None,
+                args: Vec::new(),
                 max_steps: BEHAVIOR_STEPS,
                 record: false,
                 replay: None,

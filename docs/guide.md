@@ -29,7 +29,8 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift check --deny-open` reports each site that is not proved as `STP001` (see
   "Proved sites").
 - `rift check --policy` loads `.rift/policy.json` from the nearest enclosing `.rift`
-  project root (failing closed if malformed) and enforces `block_failed_laws`,
+  project root (failing closed if it is missing or malformed) and enforces `lock_laws`
+  (against `.rift/laws.json`), `block_failed_laws`,
   `block_unproved_laws` (including laws left undecided by errors), and
   `block_open_stops` for CI. Like `rift verify`, paths passed to `rift check --policy`
   must belong to a single project root.
@@ -98,13 +99,14 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
-- `rift run --timeout-ms N` applies a cooperative wall-clock deadline of N milliseconds (stopping the VM, cancelling in-flight waits/sleeps, and terminating active child process trees; applies to both live runs and `--replay`). Pair with an OS process/cgroup boundary for hard kernel-level reclamation.
+- `rift run --timeout-ms N` applies a cooperative wall-clock deadline of N milliseconds (stopping the VM, cancelling in-flight waits/sleeps, and killing the processes the program started, also those in a process group or session of their own; applies to both live runs and `--replay`). A built-in that runs when the time ends, such as a concatenation of very long texts, finishes first. A process that left both its parent and its process group (a daemon that forks twice) is not found. Pair with an OS process/cgroup boundary for hard kernel-level reclamation.
 - `rift run --fs-root DIR` confines `fs`, TLS PEM, Unix socket, and `process_run_in` path arguments inside `DIR` (blocking `..` and symlink escapes assuming a stable workspace namespace; pair with an OS mount namespace or container if concurrent external actors can mutate directory entries).
 - `rift run --net-allow RULE` restricts outbound `net`/`tls`/`udp` connections to matching rules (`host`, `*.domain`, IP, or CIDR with optional `:port`; repeatable or comma-separated).
-- `rift run --net-deny-private` blocks outbound connections/sends to private, loopback, link-local, cloud metadata (`169.254.169.254`), and IPv4-mapped IPv6 private IPs after DNS resolution.
+- `rift run --net-deny-private` blocks outbound connections/sends to private, loopback, link-local, cloud metadata (`169.254.169.254`), and IPv4-mapped IPv6 private IPs after DNS resolution. It also blocks `unix_connect`.
 - `rift run --deny-listen` blocks `net_listen`, `udp_bind`, and `unix_listen`.
 - `rift run --env-allow VAR` hides every environment variable except those named from `env_get` (repeatable or comma-separated).
 - `rift run --deny-effect EFFECT` denies an effect category at run time (`io`, `net`, `fs`, `clock`, `random`, `env`, `process`, or `ffi`; repeatable or comma-separated).
+- `rift run --allow-effect EFFECT` allows `process` or `ffi` together with a limit on files, the network, or the environment. A child process and a C function are not held to `--fs-root`, `--net-allow`, `--net-deny-private`, `--deny-listen`, `--env-allow`, or `--deny-effect fs`, `net` or `env`, so a run with one of these refuses `process` and `ffi` unless you allow them.
 - `rift run --sandbox-json FILE` loads runtime sandbox settings from a JSON file (CLI flags layer on top).
 - `rift run --tasks N` runs tasks on up to N threads, the main thread included. The
   default is the number of cores. With 1, the tasks run in one order that the program
@@ -180,25 +182,34 @@ Print it with `rift guide`. It always matches the installed compiler.
   `rift pkg remove <name> [dir] [--gc]` removes a dependency and any orphaned transitive deps
   (pruning `.rift/store/` with `--gc`); `rift pkg gc [dir] [--global]` prunes unreferenced local
   entries or corrupt global cache entries.
-  Zero code runs at install time (`core.hooksPath=/dev/null`, symlinks/traversal rejected); every
+  Zero code runs at install time (`core.hooksPath=/dev/null`, symlinks/traversal rejected). A URL or
+  revision that starts with `-` is refused. Git can use only `https`, `http`, `ssh`, `git` and `file`. A
+  package from a remote source cannot depend on a local path or a `file://` URL. Every
   package's authority (effects and `extern "C"` bindings) is derived directly from its signatures,
   and `rift pkg upgrade` (or `update`, supporting `--dry-run` and `--json`) refuses authority
   escalation unless `--allow-new-authority` is passed. The project daemon (`rift mcp`)
   automatically loads locked packages read-only, reloads when `rift.lock` changes, refuses
   `rift_edit` changes to locked packages, and reports them under `packages` in `rift_status`.
-- `rift policy <init|show> [DIR]` creates or inspects `.rift/policy.json` commit gates.
+- `rift policy <init|lock|show> [DIR]` creates or inspects `.rift/policy.json` commit gates.
   `rift policy init [DIR]` writes a starter policy (`lock_laws` + `block_failed_laws` by
   default, or `--strict` for all four gates, or explicit `--lock-laws` /
   `--block-failed-laws` / `--block-unproved-laws` / `--block-open-stops`; pass `--force`
-  to overwrite). `rift policy show [DIR] [--json]` prints the active gates.
-- `rift guide` prints this guide. Pass `--brief` for a compact quick-reference (~2.5k tokens).
+  to overwrite). `--allow-run-process` and `--allow-run-ffi` set what `rift_run` may do
+  (see "Commit gates"). With `lock_laws`, `init` also records the laws in
+  `.rift/laws.json`. `rift policy lock [DIR]` records them again after the owner changes a
+  law or accepts a new one. `rift policy show [DIR] [--json]` prints the active gates.
+- `rift guide` prints this guide. Pass `--brief` for a brief quick-reference (~5k tokens),
+  `--mini` for an ultra-compact cheat sheet (~1.2k tokens, ideal for local/small-context models),
+  or `--section NAME` to print matching section(s) from the full guide (case-insensitive) or the
+  API signatures of any built-in standard module (`web_http`, `web_webhook`, `std_time`, etc.).
 
 ## Agent tools
 
 `rift mcp [--compact] [DIR]` serves these MCP tools for the project in DIR. All sessions on one
-project share one daemon, so they see the same state. Pass `--compact` to send the ~2.5k-token
-brief quick reference instead of the full guide in MCP `initialize` instructions (ideal for local
-models; agents can still query full sections on demand via `rift_guide`).
+project share one daemon, so they see the same state. Pass `--compact` to send the ~1.2k-token
+mini cheat sheet in MCP `initialize` instructions and compact tool schemas in `tools/list` (>50%
+smaller per turn, ideal for local/small-context models; agents can still query full sections on
+demand via `rift_guide`).
 
 The daemon socket is in `$XDG_RUNTIME_DIR/rift-<uid>` when that variable names a
 directory, and otherwise in `rift-<uid>` in the temporary directory. That directory must
@@ -209,14 +220,15 @@ project, so sessions with different `TMPDIR` values share one daemon.
 
 | Tool | Use |
 |---|---|
-| `rift_guide` | Read the brief language guide, or pass `section` for one full section. |
+| `rift_guide` | Read the brief language guide, or pass `section` for one full section or built-in module API (`web_http`, `std_time`, etc.). |
 | `rift_status` | Get the snapshot number and the error count. |
 | `rift_diagnostics` | Get errors with ids and repairs. |
-| `rift_fix` | Apply a repair by error id. |
-| `rift_read` | Get definitions or a file, with revisions. |
+| `rift_fix` | Apply one repair by error id, or pass `all: true` (optional `file`) to apply all unambiguous repairs. |
+| `rift_read` | Get definitions, one file, or multiple `files` in one call, with revisions. |
 | `rift_context` | Get a definition, the signatures it uses, and its users. |
-| `rift_search` | Find definitions by name, type, or effect. |
+| `rift_search` | Find workspace, prelude, and built-in standard module definitions by name, type, or effect. |
 | `rift_references` | Get every place that names a definition. |
+| `rift_impact` | Get everything that depends on a definition, directly or through other definitions: functions, types, laws, examples, and entry points. |
 | `rift_edit` | Apply changes as one transaction. |
 | `rift_run` | Run a function and get its output or run-time error. |
 | `rift_trace_events` | Replay a trace and get what each task did, with filters. |
@@ -231,6 +243,19 @@ How to edit:
    Use `dry_run: true` to see the errors a change causes first.
 3. If the result has `conflicts`, another session changed the code. Each conflict has
    the current text. Read it, adapt your change, and send it again.
+
+Before you change code that other code uses, call `rift_impact`. It returns the definitions
+that depend on `symbol` (`affected`, each with its `depth`), and the `laws`, the
+`example_functions`, and the `entries` that a change to it can reach, each with a `path`
+from it to `symbol`. A function that is only passed as a value counts, and so does a type
+that a body uses without its name. A definition that can be reached can still behave as
+before. Each list has at most `limit` items (50 by default), and the counts are complete.
+`definitions_that_do_not_parse`, when present, is how many definitions Rift cannot follow.
+
+The result of `rift_edit`, also with `dry_run: true`, has `impact`: the same counts for all
+changed definitions together, and the first 10 names of `affected` and `entries`. It
+describes the program after the change, so it does not follow a removed definition. It is
+`null` when there are conflicts.
 
 To see how a change affects the program, record runs with `rift_run` and `record: true`, then
 send the change with `dry_run: true` and `behavior: true`. `behavior` needs `dry_run`. Rift
@@ -313,8 +338,10 @@ for `main.rift`.
 ### Commit gates and locked laws (`.rift/policy.json`)
 
 A project can place a `.rift/policy.json` file on disk to turn laws and proved sites into
-hard commit gates for `rift_edit` (because `.rift/` cannot be edited through `rift_edit`,
-agents cannot weaken or disable the policy):
+hard commit gates for `rift_edit`. Neither `rift_edit` nor a program that `rift_run` runs
+can change `.rift/`. The policy holds for an agent that has only these tools. An agent
+with a shell or another way to write files can change it, so run `rift check --policy` in
+CI and review changes to `.rift/policy.json` and `.rift/laws.json`:
 
 ```json
 {
@@ -327,7 +354,11 @@ agents cannot weaken or disable the policy):
 
 - `lock_laws`: rolls back any transaction that modifies, renames, or removes an existing
   `law` definition (including through `write_file` or a sibling `rename`). Adding a new
-  law and editing non-law definitions stay allowed.
+  law and editing non-law definitions stay allowed. `.rift/laws.json` records the laws, and
+  `rift_edit`, `rift check --policy`, and `rift verify` also refuse a law that differs from
+  the record, such as one changed on disk. `rift policy lock` writes the record.
+  Only the text of the law is locked: an edit of a function that the law calls, also in
+  its `requires`, can make the law say less. Write the condition in the law itself.
 - `block_failed_laws`: rolls back any transaction while any law fails (`LAW001`, `LAW002`,
   `LAW006`). Also available per transaction as `reject_failed_laws: true` on `rift_edit`.
 - `block_unproved_laws`: rolls back any transaction while any law is not statically
@@ -335,10 +366,13 @@ agents cannot weaken or disable the policy):
 - `block_open_stops`: rolls back any transaction while any stop site in the project is
   `open` or `fails` (or while errors prevent deciding stops). Also available per
   transaction as `reject_open_stops: true`.
+- `allow_run_process` and `allow_run_ffi`: let a program that `rift_run` runs start
+  processes or call C. Both are off without a policy. A program with either can change
+  every file of the project, the policy included.
 
 `rift_status` reports the active `policy` and locked `packages` (name, hash, file count,
 effects, and `extern "C"` bindings from `rift.lock`). An invalid `.rift/policy.json` fails
-closed.
+closed, and so does a missing one while `.rift/laws.json` exists.
 
 Rift formats every text it commits, so you do not need to format code. The format:
 
@@ -352,16 +386,24 @@ the daemon holds `.rift/lock`. A daemon that starts while another process holds 
 lock waits up to 30 seconds for it, so a session can start a new daemon while the old
 one stops. `rift daemon` exits with status 3 when another daemon serves the project.
 
-`rift_run` runs the program in its own process. It reports a nonzero
+`rift_run` runs the program in its own process. The program cannot write, create, or
+remove the project's `.rift` directory, `.rift` files, `rift.json`, or `rift.lock`; use
+`rift_edit`. It cannot start processes or call C unless `.rift/policy.json` sets
+`allow_run_process` or `allow_run_ffi`. `sandbox` adds more limits to one run. With a
+limit on files, the network, or the environment, name `process` and `ffi` in
+`sandbox.allow_effects` too. The program can still write other files, in the project and
+outside it, unless `sandbox.fs_root` names the one directory it may use or
+`sandbox.deny_effects` names `fs`. `rift_run` reports a nonzero
 `exit_status` even if the program made no `Err`. The working directory is the
 project root, so a relative path in `file_read` or `process_run_in` starts
 there. `timeout_ms` (default 60000, at most 600000) stops the program and every
-process it started; the result then has `timed_out: true` and the output up to
+process it started, except one that left both its parent and its process group; the result then has `timed_out: true` and the output up to
 that point. `output` holds at most 64 KiB of what the program printed, and
 `stderr` holds what it wrote with `eprint`. `record: true` writes a trace and
 returns its path as `trace_file`; pass that path as `replay` to run it again.
 `stdin` is the text the program reads with `read_line`; without it the program sees
-the end of input at once. `tasks` is the most threads the program's tasks run on, as
+the end of input at once. `args` is a list of strings passed to `program_args()`; the
+default is an empty list. `tasks` is the most threads the program's tasks run on, as
 `rift run --tasks`; the default is the number of cores, and a replay uses 1.
 Other sessions can read and edit while a program runs; the program runs the
 code as it was when the call arrived.
@@ -1167,12 +1209,13 @@ function timed_out() -> Text
 - Channels cannot be compared, ordered, or used as map keys, and a law cannot take one.
 - The channel functions need no effect, as `wait` needs none. Each `send`, `receive`, and
   `close` counts one step, and so does `channel`.
-- A channel that no value refers to is freed with the values in it. Values are counted,
-  so values that refer to each other in a cycle are not freed: a value sent on a channel
-  that holds that same channel (`type Msg = record { back: Channel<Msg> }`), and a task
-  whose result holds the task. Their memory stays allocated until the process ends: for
-  each one, the channel or the task and the values in it. A `Listener` or a `Conn` in
-  such a cycle is closed when the run ends, however it ends. Nothing else is affected.
+- A channel that no value refers to is freed with the values in it. Values are reference
+  counted, and unreachable cycles through channels or tasks — such as a value sent on a
+  channel that holds that same channel (`type Msg = record { back: Channel<Msg> }`), or a
+  task whose result holds a child task or channel referring back to it — are reclaimed
+  automatically by a handle-scoped cycle collector both while a long-running service runs
+  and when the run ends. A `Listener` or a `Conn` in a cycle is closed when its cycle is
+  collected or when the run ends, however it ends.
   A channel that holds a task whose call has not started and takes that channel as an
   argument is freed: the call starts while the run goes on, and a run that stops first
   (the step limit, an ended host) frees the calls that did not start.
@@ -1991,7 +2034,8 @@ Type arguments are inferred from the arguments or context when unambiguous
   `==` works on.
 - `list_insert` puts the item at `index`, from 0 up to the length. `list_remove`
   removes the element at `index`.
-- `list_range(0, 3)` is `[0, 1, 2]`. Write `for i in list_range(0, n)` to count.
+- `list_range(0, 3)` is `[0, 1, 2]`. Write `for i in list_range(0, n)` to count. A `for`
+  over the call itself makes no list, so a long count uses no more memory than a short one.
 - `list_sort_by_keys` sorts items by a key for each item; items with equal keys keep
   their order. Build the keys with `list_map`:
   `list_sort_by_keys<Person, I64>(people, list_map<Person, I64>(people, age_of))`.
@@ -2746,7 +2790,7 @@ a function.
 
 No site stands for these errors, and none of them is proved not to happen: more than
 100,000 nested calls, the step limit, a `send` to a closed channel, a second `close`,
-every task waiting, a `list_range` that needs more memory than there is.
+every task waiting, a list from `list_range` that needs more memory than there is.
 
 What the checker knows at a site:
 

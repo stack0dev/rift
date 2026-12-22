@@ -507,6 +507,127 @@ fn a_claude_run_that_was_given_an_mcp_server_does_not_count_and_stops_the_harnes
     assert!(word(&lines[0], "note").contains("mcp_servers"));
 }
 
+#[test]
+fn claude_run_supports_controlled_rift_and_ts_mcp_arms_and_rejects_stray_servers() {
+    if !have("timeout") {
+        return;
+    }
+    let outside = OutsideDir::new("claude-4way-mcp");
+    let config = outside.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+
+    // 1. Controlled `--rift-mcp true` arm passes when Claude reports `rift` connected.
+    let fake_rift = fake_claude(&outside.0, r#"[{"name":"rift","status":"connected"}]"#);
+    let out_rift = outside.join("rift-mcp.jsonl");
+    let run = harness(
+        &outside.join("tmp-rift"),
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--task",
+            "fix-room-free-slots",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--langs",
+            "rift",
+            "--rift-mcp",
+            "true",
+            "--rift-mcp-compact",
+            "true",
+            "--mini-guide",
+            "true",
+            "--agent",
+            "claude",
+            "--claude",
+            fake_rift.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "--transcripts",
+            outside.join("transcripts-rift").to_str().unwrap(),
+            "--out",
+            out_rift.to_str().unwrap(),
+        ],
+    );
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let lines = results(&out_rift);
+    assert_eq!(lines.len(), 1);
+    assert!(flag(&lines[0], "counted"));
+    assert!(flag(&lines[0], "env_ok"));
+    assert!(whole(&lines[0], "guide_bytes") < 6_000);
+
+    // 2. Controlled `--ts-mcp true` arm passes when Claude reports `ts` connected,
+    //    and rejects a wrong/stray server name.
+    let fake_ts_dir = outside.join("fake-ts");
+    std::fs::create_dir_all(&fake_ts_dir).unwrap();
+    let fake_ts = fake_claude(&fake_ts_dir, r#"[{"name":"ts","status":"connected"}]"#);
+    let out_ts = outside.join("ts-mcp.jsonl");
+    let run_ts = harness(
+        &outside.join("tmp-ts"),
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--task",
+            "fix-room-free-slots",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--langs",
+            "ts",
+            "--ts-mcp",
+            "true",
+            "--agent",
+            "claude",
+            "--claude",
+            fake_ts.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "--transcripts",
+            outside.join("transcripts-ts").to_str().unwrap(),
+            "--out",
+            out_ts.to_str().unwrap(),
+        ],
+    );
+    assert!(run_ts.status.success(), "{}", text(&run_ts.stderr));
+    let ts_lines = results(&out_ts);
+    assert_eq!(ts_lines.len(), 1);
+    assert!(flag(&ts_lines[0], "counted"));
+    assert!(flag(&ts_lines[0], "env_ok"));
+
+    let fake_wrong_dir = outside.join("fake-wrong");
+    std::fs::create_dir_all(&fake_wrong_dir).unwrap();
+    let fake_wrong = fake_claude(&fake_wrong_dir, r#"[{"name":"docs","status":"connected"}]"#);
+    let out_wrong = outside.join("wrong-mcp.jsonl");
+    let run_wrong = harness(
+        &outside.join("tmp-wrong"),
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--task",
+            "fix-room-free-slots",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--langs",
+            "ts",
+            "--ts-mcp",
+            "true",
+            "--agent",
+            "claude",
+            "--claude",
+            fake_wrong.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "--transcripts",
+            outside.join("transcripts-wrong").to_str().unwrap(),
+            "--out",
+            out_wrong.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run_wrong.status.code(), Some(1));
+    let wrong_lines = results(&out_wrong);
+    assert_eq!(wrong_lines.len(), 1);
+    assert!(!flag(&wrong_lines[0], "counted"));
+    assert!(!flag(&wrong_lines[0], "env_ok"));
+}
+
 /// A results file with known rates: per task, how many of 5 runs pass in Rift and
 /// in TypeScript. Rift passes 25 of 40 and TypeScript 18 of 40; Rift is higher on 5
 /// tasks, TypeScript on 1, and 2 are equal. A Rift run takes 100 s and a TypeScript
@@ -1697,4 +1818,256 @@ fn analysis_rejects_results_with_mixed_configurations() {
         "stderr:\n{}",
         text(&out.stderr)
     );
+}
+
+#[test]
+fn factorial_4way_analyzer_self_test() {
+    if !have("python3") {
+        return;
+    }
+    let fact = Command::new("python3")
+        .args(["bench/analysis/factorial_4way.py", "--self-test"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(
+        fact.status.success(),
+        "factorial_4way self-test failed: {}",
+        text(&fact.stderr)
+    );
+}
+
+#[test]
+fn openai_agent_supports_ts_mcp_and_factorial_4way_analyzer() {
+    if !have("python3") || !have("tsc") || !have("node") {
+        return;
+    }
+    let tmp = OutsideDir::new("bench_ts_mcp");
+    let transcripts = tmp.join("transcripts");
+    let ts_solution = std::fs::read_to_string(
+        root().join("bench/tasks/fix-room-free-slots/solution/ts/availability.ts"),
+    )
+    .unwrap();
+    let write_args = rift::json::Json::Object(vec![
+        (
+            "path".into(),
+            rift::json::Json::Str("availability.ts".into()),
+        ),
+        ("content".into(), rift::json::Json::Str(ts_solution)),
+    ])
+    .to_string();
+    let write_args_str = rift::json::Json::Str(write_args).to_string();
+    let replies = vec![
+        format!(
+            r#"{{"id":"t1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"ts_status","arguments":"{{}}"}}}},{{"id":"c2","type":"function","function":{{"name":"ts_symbols","arguments":"{{}}"}}}},{{"id":"c3","type":"function","function":{{"name":"write_file","arguments":{write_args_str}}}}}]}}}}],"usage":{{"prompt_tokens":110,"completion_tokens":40}}}}"#
+        ),
+        r#"{"id":"t2","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c4","type":"function","function":{"name":"ts_diagnostics","arguments":"{}"}}]}}],"usage":{"prompt_tokens":90,"completion_tokens":15}}"#.to_string(),
+        r#"{"id":"t3","choices":[{"message":{"role":"assistant","content":"Done via ts-mcp."}}],"usage":{"prompt_tokens":70,"completion_tokens":10}}"#.to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(replies);
+    let out_file = tmp.join("ts-mcp.jsonl");
+    let out = harness(
+        &tmp.0,
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--task",
+            "fix-room-free-slots",
+            "--langs",
+            "ts",
+            "--agent",
+            "openai",
+            "--model",
+            "mock-ts-mcp",
+            "--api-base",
+            &format!("http://{addr}/v1"),
+            "--ts-mcp",
+            "true",
+            "--out",
+            out_file.to_str().unwrap(),
+            "--transcripts",
+            transcripts.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = server.join().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[1].contains("symbol_count"), "{}", reqs[1]);
+    assert!(reqs[2].contains("\\\"error_count\\\": 0"), "{}", reqs[2]);
+
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(flag(&rows[0], "pass"));
+    assert!(flag(&rows[0], "counted"));
+    assert!(
+        field(&rows[0], "given").to_string().contains("\"ts_edit\""),
+        "{}",
+        rows[0]
+    );
+
+    let fact = Command::new("python3")
+        .args(["bench/analysis/factorial_4way.py", "--self-test"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(
+        fact.status.success(),
+        "factorial_4way self-test failed: {}",
+        text(&fact.stderr)
+    );
+}
+
+#[test]
+fn openai_agent_ollama_api_preserves_thinking_and_cached_token_accounting() {
+    if !common::bounded("check python3", || have("python3")) {
+        return;
+    }
+    let tmp = OutsideDir::new("bench_ollama_thinking");
+    let transcripts = tmp.join("transcripts");
+    let rift_solution = std::fs::read_to_string(
+        root().join("bench/tasks/fix-room-free-slots/solution/rift/availability.rift"),
+    )
+    .unwrap();
+    let write_args = rift::json::Json::Object(vec![
+        (
+            "path".into(),
+            rift::json::Json::Str("availability.rift".into()),
+        ),
+        ("content".into(), rift::json::Json::Str(rift_solution)),
+    ])
+    .to_string();
+    let replies = vec![
+        format!(
+            r#"{{"created_at":"t1","done":true,"done_reason":"stop","prompt_eval_count":1000,"prompt_eval_cached_count":200,"eval_count":50,"message":{{"role":"assistant","content":"","thinking":"Let me write the fix now.","tool_calls":[{{"function":{{"name":"write_file","arguments":{write_args}}}}}]}}}}"#
+        ),
+        r#"{"created_at":"t2","done":true,"done_reason":"stop","prompt_eval_count":1200,"prompt_eval_cached_count":1050,"eval_count":25,"message":{"role":"assistant","content":"Done.","thinking":"All set."}}"#
+            .to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(replies);
+    let out_file = tmp.join("ollama.jsonl");
+    let out = common::bounded("ollama harness run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "rift",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-ollama",
+                "--api-base",
+                &format!("http://{addr}/api"),
+                "--think",
+                "medium",
+                "--mini-guide",
+                "true",
+                "--out",
+                out_file.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = common::bounded("join mock ollama server", || server.join().unwrap());
+    assert_eq!(reqs.len(), 2);
+    assert!(
+        reqs[1].contains("\"thinking\": \"Let me write the fix now.\"")
+            || reqs[1].contains("\"thinking\":\"Let me write the fix now.\""),
+        "second Ollama request must replay assistant thinking to keep KV cache intact:\n{}",
+        reqs[1]
+    );
+
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(flag(&rows[0], "pass"));
+    // Turn 1: 1000 total - 200 cached = 800 uncached.
+    // Turn 2: 1200 total - 1050 cached = 150 uncached.
+    assert_eq!(whole(&rows[0], "tokens_in"), 950);
+    assert_eq!(whole(&rows[0], "tokens_cache_read"), 1250);
+    assert_eq!(whole(&rows[0], "tokens_out"), 75);
+}
+
+#[test]
+fn openai_agent_supports_strict_typed_python_arm() {
+    if !common::bounded("check python3 and mypy", || have("python3") && have("mypy")) {
+        return;
+    }
+    let tmp = OutsideDir::new("bench_typed_python");
+    let transcripts = tmp.join("transcripts");
+    let py_solution =
+        std::fs::read_to_string(root().join("bench/tasks/fix-card-hands/solution/py/hands.py"))
+            .unwrap();
+    let write_args = rift::json::Json::Object(vec![
+        ("path".into(), rift::json::Json::Str("hands.py".into())),
+        ("content".into(), rift::json::Json::Str(py_solution)),
+    ])
+    .to_string();
+    let write_args_str = rift::json::Json::Str(write_args).to_string();
+    let replies = vec![
+        format!(
+            r#"{{"id":"p1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"write_file","arguments":{write_args_str}}}}},{{"id":"c2","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"mypy --strict .\"}}"}}}},{{"id":"c3","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"python3 main.py\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":100,"completion_tokens":30}}}}"#
+        ),
+        r#"{"id":"p2","choices":[{"message":{"role":"assistant","content":"Done in strict typed Python."}}],"usage":{"prompt_tokens":120,"completion_tokens":10}}"#
+            .to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(replies);
+    let out_file = tmp.join("py.jsonl");
+    let out = common::bounded("typed python harness run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-card-hands",
+                "--langs",
+                "py",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-py",
+                "--api-base",
+                &format!("http://{addr}/v1"),
+                "--out",
+                out_file.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = common::bounded("join mock py server", || server.join().unwrap());
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[1].contains("[exit 0]"), "{}", reqs[1]);
+
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(flag(&rows[0], "pass"));
+    assert!(flag(&rows[0], "counted"));
 }

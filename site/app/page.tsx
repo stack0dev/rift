@@ -1,4 +1,5 @@
 import React from "react";
+import { AgentSuiteShowcase } from "@/components/agent-suite-showcase";
 import { FEATURE_SNIPPETS, FeatureShowcase } from "@/components/feature-showcase";
 import { Section } from "@/components/section";
 import { InstallBar } from "@/components/install-bar";
@@ -8,7 +9,7 @@ import { RuntimeChart } from "@/components/runtime-chart";
 import { RiftCode } from "@/components/rift-code";
 import { Cmd, Terminal } from "@/components/terminal";
 import { WorkerScaling } from "@/components/worker-scaling";
-import { PACKAGES, TOOLS } from "@/lib/packages";
+import { findPackage, PACKAGES, TOOLS } from "@/lib/packages";
 import { applicationMs, logSeconds } from "@/lib/runtime-results";
 import type { Metadata } from "@pylonsync/react";
 
@@ -61,8 +62,22 @@ const CHECKS = [
   ["Edit saved to disk", "10.6", "ms", "transaction in a 500-file project, 99th percentile"],
 ] as const;
 
-// Source: docs/scorecard.md, "Cheap model success".
-const AGENT_RUNS = [["rift with mcp", 22], ["strict typescript", 18]] as const;
+// Source: docs/scorecard.md, "Cheap-model success" and "Controlled 2×2 factorial studies".
+const AGENT_STUDIES = [
+  {
+    model: "inkling-2-mini", total: 24,
+    runs: [["Rift with MCP", 22], ["Strict TypeScript", 18]],
+  },
+  {
+    model: "muse-glimmer-1.5", total: 10,
+    runs: [["Rift with MCP", 9], ["Strict TypeScript", 9], ["Typed Python", 9], ["Rift CLI", 8]],
+  },
+] as const;
+
+const SHOWCASES = ["rift-browser", "rift-engine", "rift-ui"].flatMap((slug) => {
+  const { name, shot } = findPackage(slug) ?? {};
+  return name && shot ? [{ id: slug, label: name, ...shot }] : [];
+});
 
 const TARGETS = [
   ["scripts", "rift run -e 'print(\"hello\")'", "Build the CLI from main to run statements without a project. Pass code inline, in a file, or through standard input."],
@@ -203,30 +218,44 @@ export default function Home() {
             <Out href={SCORECARD + "#channel-scheduling"}>channel transfers</Out>
             <Out href={SCORECARD + "#message-latency"}>message latency</Out>
             <Out href={SCORECARD + "#http-json-responses"}>HTTP load test</Out>
+            <Out href={SCORECARD + "#concurrency"}>memory with 10,000 idle connections</Out>
           </p>
         </Section>
 
         <Section
           id="agents"
           title="Agent tasks"
-          caption={<>We ran <code>inkling-2-mini</code> on 24 language-neutral tasks with a 480-second limit per attempt. Both setups had the same base tools. Rift also had its guide and MCP tools.</>}
+          caption="We gave small local models the same tasks in each language. The models had no training on Rift. Each bar counts the tasks that passed."
         >
-          <div className="tasks rows">
-            {AGENT_RUNS.map(([setup, passed]) => (
-              <div className="row" key={setup}>
-                <span>{setup}</span>
-                <span className="task-bars" aria-hidden="true">
-                  {Array.from({ length: 24 }, (_, i) => <span key={i} data-passed={i < passed} />)}
-                </span>
-                <span className="num">{passed} / 24</span>
+          {AGENT_STUDIES.map(({ model, total, runs }) => (
+            <React.Fragment key={model}>
+              <h3 className="group-title">{total} tasks with {model}</h3>
+              <div className="tasks rows">
+                {runs.map(([setup, passed]) => (
+                  <div className="row" key={setup} data-rift={setup.startsWith("Rift")}>
+                    <span>{setup}</span>
+                    <span className="task-bars" aria-hidden="true">
+                      {Array.from({ length: total }, (_, i) => <span key={i} data-passed={i < passed} />)}
+                    </span>
+                    <span className="num">{passed} / {total}</span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </React.Fragment>
+          ))}
           <p className="foot">
-            <span>one counted run per task and language. the difference is not statistically significant.</span>
-            <Out href={SCORECARD + "#cheap-model-success"}>test method</Out>
-            <Out href={SCORECARD + "#local-tooling-pilot"}>90-second pilot</Out>
+            <span>One counted run per task and setup. The differences are not statistically significant.</span>
+            <Out href={SCORECARD + "#cheap-model-success"}>test methods and all results</Out>
           </p>
+        </Section>
+
+        <Section
+          id="suite"
+          title="Agent tooling"
+          layout="stack"
+          caption="Test a page, a game or an interface without opening a window. A Rift program drew each image."
+        >
+          <AgentSuiteShowcase packages={SHOWCASES} />
         </Section>
 
         <Section

@@ -984,6 +984,25 @@ fn replace_repair(span: Span, with: &str) -> Repair {
     )
 }
 
+/// Names that other languages give to functions of the prelude. `suggest` finds none of
+/// them, or another function (`read_line` for `read_file`). Only a name that can mean one
+/// function is here.
+pub const NAMES_ELSEWHERE: [(&str, &str); 7] = [
+    ("range", "list_range"),
+    ("parse_int", "int_of_text"),
+    ("parse_float", "f64_of_text"),
+    ("read_file", "file_read"),
+    ("write_file", "file_write"),
+    ("getenv", "env_get"),
+    ("sqrt", "f64_sqrt"),
+];
+
+fn prelude_name_for(name: &str) -> Option<&'static str> {
+    (NAMES_ELSEWHERE.iter())
+        .find(|(elsewhere, _)| *elsewhere == name)
+        .map(|(_, ours)| *ours)
+}
+
 const BUILTIN_TYPES: [&str; 19] = [
     "Unit",
     "Bool",
@@ -3481,10 +3500,10 @@ impl<'a> BodyCk<'a> {
         extra.extend(["Some", "None", "Ok", "Err"]);
         let mut d = Diag::error("NAM001", format!("unknown name `{}`", n.text), n.span);
         // A law cannot be used here, so its name is not a suggestion.
-        if let Some(s) = self
-            .r
-            .suggest_visible(&n.text, &extra, |h| h.shape != Shape::Law)
-        {
+        let known = prelude_name_for(&n.text).map(str::to_string);
+        let suggestion =
+            known.or_else(|| (self.r).suggest_visible(&n.text, &extra, |h| h.shape != Shape::Law));
+        if let Some(s) = suggestion {
             d = d.repair(replace_repair(n.span, &s));
         }
         let modules = self.env.modules;

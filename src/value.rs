@@ -2,14 +2,14 @@
 //!
 //! Memory is reference counted (copy-on-write: a list, bytes, map, or record changes in
 //! place only when nothing else refers to it). Plain data values are acyclic; cycles can
-//! only arise through handles (`Channel`, `Task`) and are not collected today — sockets in
-//! a cycle are still closed when a run ends (`Run::close_sockets`). Mutable heap objects
-//! will need a tracing collector; see `docs/plan.md`.
+//! only arise through handles (`Channel`, `Task`) and are reclaimed automatically by the
+//! handle-scoped cycle collector (`crate::cycle::Cycles`) both mid-run and at run end.
+//! Sockets in a cycle are also closed when a run ends (`Run::close_sockets`).
 
 use std::cell::UnsafeCell;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use crate::handle::{Handle, Held};
@@ -100,6 +100,11 @@ impl Fields {
     /// The reference count. Another thread can change it right after the load.
     pub fn count(&self) -> usize {
         self.0.count()
+    }
+
+    /// The reference count loaded with `Acquire` ordering, for cycle collection.
+    pub(crate) fn count_acquire(&self) -> usize {
+        self.0.count_acquire()
     }
 }
 
@@ -315,6 +320,14 @@ impl Map {
         Arc::make_mut(&mut self.0)
     }
 
+    pub(crate) fn as_ptr(&self) -> *const u8 {
+        Arc::as_ptr(&self.0).cast()
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
     /// Removes `key`. A missing key leaves the map as it is, without a copy.
     pub fn remove(&mut self, key: &Key) {
         self.remove_value(&key.0);
@@ -360,7 +373,8 @@ impl Drop for Map {
 
 /// Every handle counts as a container, so that the test reads only the tag: a task and a
 /// channel hold values, and `free` gives up a socket, which holds none, at once.
-fn is_container(v: &Value) -> bool {
+#[inline]
+pub(crate) fn is_container(v: &Value) -> bool {
     matches!(
         v,
         Value::Record(_)
@@ -406,6 +420,14 @@ impl std::fmt::Debug for Func {
 impl Func {
     pub fn new(callee: Callee, captures: Vec<Value>) -> Func {
         Func(ManuallyDrop::new(Arc::new(FuncData { callee, captures })))
+    }
+
+    pub(crate) fn as_ptr(&self) -> *const u8 {
+        Arc::as_ptr(&self.0).cast()
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        Arc::strong_count(&self.0)
     }
 
     /// Gives up this reference. When it was the last, moves each capture out into
@@ -475,8 +497,8 @@ impl Outcome {
 ///   the next (a node is 8-byte aligned, so its address has neither `JOB` nor `CLOSED`);
 /// - `CLOSED`: the task finished, and `finish` took every waiter.
 pub struct TaskData {
-    /// `SETTING` and `SET`, as bits.
-    state: AtomicU8,
+    /// `SETTING`, `SET`, `COLLECTING`, and active `OutcomeGuard` reader count.
+    state: AtomicU32,
     outcome: UnsafeCell<MaybeUninit<Outcome>>,
     /// The job, the list of waiters, or `CLOSED` (see above), as a pointer, so that the
     /// job's and the nodes' addresses keep their provenance. One atomic operation takes
@@ -501,13 +523,95 @@ fn closed() -> *mut u8 {
 }
 
 /// A thread writes `TaskData::outcome`.
-const SETTING: u8 = 2;
-/// `TaskData::outcome` holds the outcome, which no thread writes again.
-const SET: u8 = 4;
+const SETTING: u32 = 1 << 0;
+/// `TaskData::outcome` holds the outcome, which no thread writes again (until a proven-dead
+/// cyclic task is cleared by `crate::cycle::Cycles`).
+const SET: u32 = 1 << 1;
+/// `crate::cycle::Cycles` temporarily froze reads of `outcome` while checking reachability.
+const COLLECTING: u32 = 1 << 2;
+/// Reader count increment per live `OutcomeGuard`.
+const READER_INC: u32 = 1 << 3;
 /// The bit of `TaskData::slot` that marks the address of a job.
 const JOB: usize = 1;
 /// `TaskData::slot` of a task that finished: no waiter may join the list.
 const CLOSED: usize = 2;
+
+/// A borrow of a finished task's `Outcome`. While held, `READER_INC` is non-zero so the
+/// cycle collector skips this task and cannot freeze or reclaim `outcome`.
+pub struct OutcomeGuard<'a>(&'a TaskData);
+
+impl Deref for OutcomeGuard<'_> {
+    type Target = Outcome;
+
+    #[inline]
+    fn deref(&self) -> &Outcome {
+        // SAFETY: `OutcomeGuard` is only constructed after observing `SET` with `Acquire`
+        // while `COLLECTING == 0`, and our `READER_INC` prevents any collector from
+        // acquiring `TaskCycleGuard` or taking `outcome`.
+        unsafe { (*self.0.outcome.get()).assume_init_ref() }
+    }
+}
+
+impl std::fmt::Debug for OutcomeGuard<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl Drop for OutcomeGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.state.fetch_sub(READER_INC, Ordering::Release);
+    }
+}
+
+/// Exclusive cycle-collector guard over a finished `TaskData` (`COLLECTING` set, zero
+/// readers). Prevents external threads from reading `outcome` during reachability checks.
+pub(crate) struct TaskCycleGuard<'a> {
+    data: &'a TaskData,
+    taken: bool,
+}
+
+impl TaskCycleGuard<'_> {
+    pub(crate) fn outcome(&self) -> &Outcome {
+        debug_assert!(!self.taken);
+        // SAFETY: `try_lock_for_cycle` observed `SETTING | SET` with `Acquire` and set
+        // `COLLECTING` with zero active readers, so `outcome` is initialized and immutable
+        // until `take_dead_outcome` consumes it.
+        unsafe { (*self.data.outcome.get()).assume_init_ref() }
+    }
+
+    /// Moves the outcome out of a proven-dead cyclic `Task`, clearing `state` to 0 so
+    /// `Drop` will not double-drop it.
+    ///
+    /// # Safety
+    ///
+    /// No other thread holds a strong or weak reference to this `TaskData`, so no thread
+    /// can access `outcome` or spin on `COLLECTING`.
+    pub(crate) unsafe fn take_dead_outcome(&mut self) -> Option<Outcome> {
+        if self.taken {
+            return None;
+        }
+        self.taken = true;
+        let prev = self.data.state.swap(0, Ordering::AcqRel);
+        if prev & SET != 0 {
+            // SAFETY: `SET` was set and held exclusively by this guard with zero readers
+            // and zero external references; clearing `state` to 0 ensures `TaskData::take_all`
+            // will not read or drop `outcome` again.
+            Some(unsafe { (*self.data.outcome.get()).assume_init_read() })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for TaskCycleGuard<'_> {
+    fn drop(&mut self) {
+        if !self.taken {
+            self.data.state.fetch_and(!COLLECTING, Ordering::Release);
+        }
+    }
+}
 
 /// A node of the list of the stack runs that wait for a task: the first field of a stack
 /// run (`tasks::StackRun`). A stack run waits for one task at a time, so a wait allocates
@@ -611,12 +715,12 @@ impl TaskData {
         k: u32,
         live: usize,
     ) -> TaskData {
-        let state = outcome.is_some() as u8 * (SETTING | SET);
+        let state = outcome.is_some() as u32 * (SETTING | SET);
         let slot = job.map_or(std::ptr::null_mut(), |j| {
             (Box::into_raw(Box::new(j)) as *mut u8).map_addr(|a| a | JOB)
         });
         TaskData {
-            state: AtomicU8::new(state),
+            state: AtomicU32::new(state),
             outcome: UnsafeCell::new(outcome.map_or(MaybeUninit::uninit(), MaybeUninit::new)),
             slot: AtomicPtr::new(slot),
             parent,
@@ -627,11 +731,42 @@ impl TaskData {
     }
 
     #[inline]
-    fn outcome(&self) -> Option<&Outcome> {
-        let set = self.state.load(Ordering::Acquire) & SET != 0;
-        // SAFETY: once `SET` is seen with acquire order, the outcome is written and is not
-        // written again while the data lives (`Sync` above).
-        set.then(|| unsafe { (*self.outcome.get()).assume_init_ref() })
+    fn is_finished(&self) -> bool {
+        self.state.load(Ordering::Acquire) & SET != 0
+    }
+
+    #[inline]
+    fn outcome(&self) -> Option<OutcomeGuard<'_>> {
+        if self.state.load(Ordering::Acquire) & SET == 0 {
+            return None;
+        }
+        loop {
+            let prev = self.state.fetch_add(READER_INC, Ordering::Acquire);
+            if prev & SET == 0 {
+                self.state.fetch_sub(READER_INC, Ordering::Release);
+                return None;
+            }
+            if prev & COLLECTING == 0 {
+                return Some(OutcomeGuard(self));
+            }
+            self.state.fetch_sub(READER_INC, Ordering::Release);
+            std::thread::yield_now();
+        }
+    }
+
+    fn try_lock_for_cycle(&self) -> Option<TaskCycleGuard<'_>> {
+        self.state
+            .compare_exchange(
+                SETTING | SET,
+                SETTING | SET | COLLECTING,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .ok()
+            .map(|_| TaskCycleGuard {
+                data: self,
+                taken: false,
+            })
     }
 
     /// Takes the job: of two threads that take at once, one gets it.
@@ -869,6 +1004,14 @@ impl WeakTask {
     pub fn upgrade(&self) -> Option<Task> {
         self.0.upgrade().map(|arc| Task(ManuallyDrop::new(arc)))
     }
+
+    pub fn strong_count(&self) -> usize {
+        self.0.strong_count()
+    }
+
+    pub fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr().cast()
+    }
 }
 
 impl Task {
@@ -885,7 +1028,7 @@ impl Task {
     #[inline]
     fn finished(outcome: Outcome) -> Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
-            state: AtomicU8::new(SETTING | SET),
+            state: AtomicU32::new(SETTING | SET),
             outcome: UnsafeCell::new(MaybeUninit::new(outcome)),
             slot: AtomicPtr::new(closed()),
             parent: None,
@@ -898,7 +1041,7 @@ impl Task {
     /// A task that was already cancelled before starting.
     pub fn cancelled() -> Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
-            state: AtomicU8::new(SETTING | SET),
+            state: AtomicU32::new(SETTING | SET),
             outcome: UnsafeCell::new(MaybeUninit::new(Outcome::Cancelled)),
             slot: AtomicPtr::new(closed()),
             parent: None,
@@ -1033,8 +1176,14 @@ impl Task {
         Some(crate::tasks::TaskTree::of(self.clone()).id())
     }
 
+    /// Whether the task has finished and recorded its outcome (single load, no reader RMW).
+    #[inline]
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
     /// How the task's call ended, or `None` while it runs or has not started.
-    pub fn outcome(&self) -> Option<&Outcome> {
+    pub fn outcome(&self) -> Option<OutcomeGuard<'_>> {
         self.0.outcome()
     }
 
@@ -1096,6 +1245,25 @@ impl Task {
     /// How many handles the task has, for the tests that count references.
     pub fn count(&self) -> usize {
         Arc::strong_count(&self.0)
+    }
+
+    pub fn downgrade(&self) -> WeakTask {
+        WeakTask(Arc::downgrade(&self.0))
+    }
+
+    pub fn weak_count(&self) -> usize {
+        Arc::weak_count(&self.0)
+    }
+
+    /// Whether the task's waiter list is closed (finished and all waiters taken).
+    pub(crate) fn is_slot_closed(&self) -> bool {
+        self.0.slot.load(Ordering::Acquire).addr() == CLOSED
+    }
+
+    /// Tries to freeze reads of a finished task's outcome for cycle collection without
+    /// blocking. Returns `None` if the task is not finished or a reader is active.
+    pub(crate) fn try_lock_for_cycle(&self) -> Option<TaskCycleGuard<'_>> {
+        self.0.try_lock_for_cycle()
     }
 
     /// Gives up this reference. When it was the last, moves the result of a task that
@@ -2090,7 +2258,7 @@ mod tests {
         };
         let task = Task::failed(trap.clone());
         let held = task.clone();
-        match held.outcome() {
+        match held.outcome().as_deref() {
             Some(Outcome::Failed(t)) => assert_eq!(**t, trap),
             other => panic!("the task holds {other:?}"),
         }
@@ -2434,7 +2602,7 @@ mod tests {
             });
             assert_eq!(got, 1);
             assert!(
-                matches!(task.outcome(), Some(Outcome::Done(v)) if *v == Value::text("argument"))
+                matches!(task.outcome().as_deref(), Some(Outcome::Done(v)) if *v == Value::text("argument"))
             );
             assert!(task.take_job().is_none());
         }
@@ -2449,7 +2617,7 @@ mod tests {
         drop(shared);
         let done = Task::done(Value::text("result"));
         assert!(done.take_job().is_none());
-        assert!(matches!(done.outcome(), Some(Outcome::Done(_))));
+        assert!(matches!(done.outcome().as_deref(), Some(Outcome::Done(_))));
         drop(done);
     }
 

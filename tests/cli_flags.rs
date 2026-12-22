@@ -129,6 +129,104 @@ fn rift_skill_prints_and_installs_version_matched_skill() {
         "brief guide too large: {}",
         brief_text.len()
     );
+
+    let mini = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["guide", "--mini"])
+        .output()
+        .unwrap();
+    assert_eq!(mini.status.code(), Some(0));
+    let mini_text = String::from_utf8(mini.stdout).unwrap();
+    assert!(mini_text.starts_with("# Rift Mini Agent Guide"));
+    assert!(
+        mini_text.len() < 5_500,
+        "mini guide too large: {}",
+        mini_text.len()
+    );
+
+    for topic in [
+        "prelude",
+        "built-in standard modules",
+        "channels",
+        "laws",
+        "diagnostics",
+        "record and replay",
+        "c ffi",
+    ] {
+        let section = Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["guide", "--section", topic])
+            .output()
+            .unwrap();
+        assert_eq!(
+            section.status.code(),
+            Some(0),
+            "guide --section `{topic}` failed: {}",
+            String::from_utf8_lossy(&section.stderr)
+        );
+        let section_text = String::from_utf8(section.stdout).unwrap();
+        assert!(section_text.starts_with("## "), "topic `{topic}`");
+    }
+    let section = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["guide", "--section", "laws"])
+        .output()
+        .unwrap();
+    let section_text = String::from_utf8(section.stdout).unwrap();
+    assert!(section_text.starts_with("## Laws"));
+    assert!(section_text.len() < rift::GUIDE.len() / 5);
+
+    for (std_mod, expected_sym) in [
+        ("web_http", "function serve_on("),
+        ("web_webhook", "function parse_signature_header("),
+        ("std_time", "function ms_of_days("),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["guide", "--section", std_mod])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "guide --section `{std_mod}` failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains(&format!("import {std_mod}")),
+            "missing import hint for {std_mod}:\n{text}"
+        );
+        assert!(
+            text.contains(expected_sym),
+            "missing `{expected_sym}` in {std_mod} API:\n{text}"
+        );
+        // API summary omits function bodies so it stays compact.
+        assert!(
+            text.len() < rift::std_module(std_mod).unwrap().len(),
+            "{std_mod} API summary should be smaller than full source"
+        );
+    }
+
+    for (sub, expected_heading) in [
+        ("net", "### Network"),
+        ("json", "### JSON"),
+        ("bytes", "### Bytes"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["guide", "--section", sub])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "guide --section `{sub}` failed");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.starts_with(expected_heading),
+            "expected `{expected_heading}` for `{sub}`, got:\n{}",
+            &text[..text.len().min(120)]
+        );
+    }
+
+    let conflict = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["guide", "--brief", "--mini"])
+        .output()
+        .unwrap();
+    assert_ne!(conflict.status.code(), Some(0));
 }
 
 #[test]

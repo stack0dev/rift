@@ -1,0 +1,164 @@
+module native_host
+
+import app
+import demo
+import headless
+import layout
+import node
+import preview
+import spring
+import std_json
+import ttf
+
+extern "C" "target/rift-ui/librift_ui_host.dylib" function rift_ui_host_version() -> I64
+effects { ffi }
+
+extern "C" "target/rift-ui/librift_ui_host.dylib" function rift_ui_host_has_metal() -> Bool
+effects { ffi }
+
+extern "C" "target/rift-ui/librift_ui_host.dylib" function rift_ui_host_create(
+  title: Text,
+  width: I64,
+  height: I64
+) -> I64
+effects { ffi }
+
+extern "C" "target/rift-ui/librift_ui_host.dylib" function rift_ui_host_present_rgb(
+  handle: I64,
+  rgb: Bytes,
+  width: I64,
+  height: I64
+) -> Bool
+effects { ffi }
+
+extern "C" "target/rift-ui/librift_ui_host.dylib" function rift_ui_host_poll_event(
+  handle: I64
+) -> Option<Text>
+effects { ffi }
+
+extern "C" "target/rift-ui/librift_ui_host.dylib" function rift_ui_host_destroy(
+  handle: I64
+) -> Unit
+effects { ffi }
+
+/// Verifies the compiled macOS Metal/AppKit host library loads cleanly and detects Metal GPU support.
+function probe_host() -> Result<Text, Text>
+effects { ffi }
+{
+  const ver = rift_ui_host_version()
+  const metal = rift_ui_host_has_metal()
+  return Ok(f"rift_ui_host v{ver} (metal={metal})")
+}
+
+/// Runs any `rift-ui` app in a live Retina macOS Metal/AppKit desktop window using the exact same
+/// `layout` -> `display.DisplayList` -> `preview` pipeline as headless PNG verification.
+function run_window<S>(
+  title: Text,
+  initial: S,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node,
+  width: I64,
+  height: I64,
+  dark: Bool
+) -> Result<Unit, Text>
+effects { ffi, fs, clock }
+{
+  const handle = rift_ui_host_create(title, width, height)
+  if handle == 0 {
+    return Err("failed to create macOS Metal/AppKit window")
+  }
+  const font_opt = ttf.load_system_sans()
+  var hs = headless.start(initial, view, layout.card_viewport(width, height), dark, font_opt)
+  var glyph_cache: Map<Text, ttf.RasterGlyph> = map_empty()
+  var dirty = true
+  var running = true
+  var typed_buf = ""
+
+  while running {
+    if dirty {
+      const dl = headless.current_display_list(hs, false)
+      const canvas = preview.rasterize_with_cache(dl, hs.font, inout glyph_cache, 2)
+      const _ = rift_ui_host_present_rgb(handle, canvas.rgb, canvas.width, canvas.height)
+      dirty = false
+    }
+
+    var saw_event = false
+    while true {
+      match rift_ui_host_poll_event(handle) {
+        None => break
+        Some(raw_ev) => {
+          saw_event = true
+          match std_json.parse(raw_ev) {
+            Ok(ev) => {
+              const kind = option_unwrap_or(std_json.get_text(ev, "kind"), "")
+              if kind == "close" {
+                running = false
+                break
+              }
+              if kind == "click" {
+                const x = option_unwrap_or(std_json.get_int(ev, "x"), 0)
+                const y = option_unwrap_or(std_json.get_int(ev, "y"), 0)
+                hs = headless.click_xy(hs, x, y, update, view)
+                dirty = true
+              } else if kind == "scroll" {
+                const dy = option_unwrap_or(std_json.get_int(ev, "dy"), 0)
+                hs = headless.scroll_by(hs, dy)
+                dirty = true
+              } else if kind == "resize" {
+                const nw = int_max(200, option_unwrap_or(std_json.get_int(ev, "width"), width))
+                const nh = int_max(200, option_unwrap_or(std_json.get_int(ev, "height"), height))
+                hs = headless.HeadlessSession<S> { ..hs, viewport: layout.card_viewport(nw, nh) }
+                dirty = true
+              } else if kind == "key" {
+                const key = option_unwrap_or(std_json.get_text(ev, "key"), "")
+                if key == "Backspace" {
+                  const n = text_length(typed_buf)
+                  if n > 0 {
+                    typed_buf = text_slice(typed_buf, 0, n - 1)
+                    hs = headless.type_text(hs, "", typed_buf, update, view)
+                    dirty = true
+                  }
+                } else {
+                  if key == "Enter" {
+                    typed_buf = ""
+                  }
+                  hs = headless.press_key(hs, key, update, view)
+                  dirty = true
+                }
+              } else if kind == "text" {
+                const ch = option_unwrap_or(std_json.get_text(ev, "text"), "")
+                typed_buf = typed_buf + ch
+                hs = headless.type_text(hs, "", typed_buf, update, view)
+                dirty = true
+              }
+            }
+            Err(_) => {}
+          }
+        }
+      }
+    }
+    if !saw_event {
+      hs = headless.advance_ms(hs, 16, spring.snappy())
+      sleep_ms(16)
+    }
+  }
+
+  rift_ui_host_destroy(handle)
+  return Ok(())
+}
+
+/// Smoke-test entrypoint verifying `librift_ui_host.dylib` loads via Rift FFI and detects Metal.
+function check_metal_host() -> Result<Unit, Text>
+effects { io, ffi }
+{
+  const info = probe_host()?
+  print(info)
+  return Ok(())
+}
+
+/// Launches the `demo` Tasks app in a real native macOS Metal desktop window.
+function run_demo_window() -> Result<Unit, Text>
+effects { ffi, fs, clock }
+{
+  return run_window("Rift UI — Native Metal Host", demo.init_state(), demo.update, demo.view, 540, 380, true)
+}

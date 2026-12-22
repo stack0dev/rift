@@ -3,6 +3,16 @@
 
 export type PackageDemo = "cad" | "vision" | "ui" | "config";
 
+/** An image that the package drew, with the command that draws it. */
+export type PackageShot = {
+  src: string;
+  width: number;
+  height: number;
+  alt: string;
+  text: string;
+  command: string;
+};
+
 export type Package = {
   slug: string;
   name: string;
@@ -20,6 +30,7 @@ export type Package = {
   commands?: readonly (readonly [comment: string, command: string])[];
   example?: { file: string; source: string; note?: string };
   demo?: PackageDemo;
+  shot?: PackageShot;
   /** A page on this site with more detail. */
   more?: { href: string; label: string };
 };
@@ -102,6 +113,12 @@ web_pg.pool_close(pool)`,
       ["diff", "Compare two views and return the smallest list of changes."],
       ["ssr", "Render a view as escaped HTML or as an accessibility tree."],
       ["app", "Replay a list of events from the first state and inspect each step."],
+      ["widgets", "Tables, bar charts, figures and text fields with a cursor."],
+      ["ttf, preview", "Read TrueType fonts and draw a view as a PNG at two times the resolution."],
+      ["visual_diff", "Compare two images. Report the changed pixels and mark them in a third image."],
+      ["explore", "Try each action in the app and check every state it reaches."],
+      ["mcp", "Let an agent inspect, click, type, render and compare a view over MCP."],
+      ["native_host", "Show the app in a macOS window with Metal."],
       ["runtime/dom.mjs", "Apply the changes to the browser DOM. The file has no dependencies."],
       ["runtime/expo.mjs", "Render the same app with React Native components."],
     ],
@@ -110,6 +127,73 @@ web_pg.pool_close(pool)`,
       ["Build the demo as WebAssembly with JavaScript bindings", "rift build --wasm --js packages/rift-ui --entry demo.wasm_entry -o dist/ui_demo.wasm"],
     ],
     demo: "ui",
+    shot: {
+      src: "/showcases/ui-diff.png", width: 1484, height: 714,
+      alt: "Three panels show a task list before an edit, after the edit, and the changed pixels in red inside a blue box.",
+      text: "Compare a view before and after an edit. This edit deleted one task and changed 24,337 pixels, or 8.53% of the image.",
+      command: "rift run packages/rift-ui --entry mcp.run_demo_mcp",
+    },
+  },
+  {
+    slug: "rift-browser",
+    name: "rift-browser",
+    summary: "Read, control and audit a web page without Chromium.",
+    intro:
+      "A headless browser for agents. It lays out a page at desktop and mobile sizes, finds layout and contrast problems, and saves a PNG. Build the optional QuickJS-NG library to run the scripts of a page.",
+    path: "packages/rift-browser",
+    parts: [
+      ["html, dom, selector", "Parse HTML, including malformed markup. Find elements with CSS selectors."],
+      ["css, layout", "Apply style sheets and media queries. Place boxes with Flexbox, Grid and positions."],
+      ["snapshot", "Give each control a short reference that an agent can click or fill."],
+      ["audit_layout", "Find overflow, overlapping controls, clipped text, small tap targets and low contrast."],
+      ["render", "Draw the page as a PNG. Mark each problem with a box."],
+      ["session", "Keep cookies and history. Follow links and submit forms."],
+      ["js", "Run page scripts with QuickJS-NG, with limits on time and memory."],
+      ["mcp", "Open, read, click, fill, query, audit and capture a page over MCP."],
+    ],
+    commands: [
+      ["Check the package and its examples", "rift check packages/rift-browser"],
+      ["Read a page", "rift run packages/rift-browser -- snapshot https://rift.stack0.app"],
+      ["Build the optional script library", "sh packages/rift-browser/native/build_qjs.sh"],
+      ["Save desktop and mobile images with each problem marked", "rift run packages/rift-browser -- screenshot packages/rift-browser/examples/demo_spa.html audit.png --js --responsive"],
+      ["Serve the browser over MCP", "rift run packages/rift-browser -- mcp"],
+    ],
+    shot: {
+      src: "/showcases/browser-audit.png", width: 1250, height: 688,
+      alt: "A dashboard page at desktop and mobile sizes. Red and amber boxes mark overflow, overlap, small tap targets, low contrast and clipped text.",
+      text: "Audit one page at two sizes. The boxes mark overflow, overlapping buttons, small tap targets, low contrast and clipped text.",
+      command: "rift run packages/rift-browser -- screenshot packages/rift-browser/examples/demo_spa.html audit.png --js --responsive",
+    },
+  },
+  {
+    slug: "rift-engine",
+    name: "rift-engine",
+    summary: "Build 2D and 3D games and test each level without a window.",
+    intro:
+      "A game engine with a fixed time step. The same input gives the same frames each time. An agent can play a level without a window, check it for errors, and save images of the run.",
+    path: "packages/rift-engine",
+    parts: [
+      ["world", "Store entities as plain data. Move them with collisions, jumps, hazards and items."],
+      ["scene", "Read and write scenes as JSON. Load .obj meshes."],
+      ["render3d, sprite2d", "Draw 3D scenes and 2D tile maps as PNG images."],
+      ["ai", "Cast rays and find paths with A*."],
+      ["playtest", "Play a level from a list of inputs and check each frame."],
+      ["verify", "Test that a level can be finished and that each item can be reached."],
+      ["audio", "Make sound effects as WAV files."],
+      ["native_host", "Play the game in a macOS window with Metal."],
+    ],
+    commands: [
+      ["Check the package and play its demo level", "rift check packages/rift-engine"],
+      ["Test the levels, then save an image and a sound", "rift run packages/rift-engine --entry verify.demo_m2_main -- showcase.png victory.wav"],
+      ["Build the macOS window library", "sh packages/rift-engine/native/build.sh"],
+      ["Play the demo in a macOS window", "rift run packages/rift-engine --entry native_host.run_live_game"],
+    ],
+    shot: {
+      src: "/showcases/engine-showcase.png", width: 1178, height: 750,
+      alt: "Four panels show a 3D platform level, the same level with collision boxes, a 2D dungeon with a marked path, and the dungeon without the path.",
+      text: "Test a level before anyone plays it. The top panels show a 3D level and its collision boxes. The bottom panels show a path through a 2D dungeon.",
+      command: "rift run packages/rift-engine --entry verify.demo_m2_main -- showcase.png victory.wav",
+    },
   },
   {
     slug: "rift-tui",

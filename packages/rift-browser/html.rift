@@ -1,0 +1,492 @@
+module html
+
+import dom
+
+/// Decodes common HTML5 named and numeric character references (`&amp;`, `&#39;`, `&#x1F600;`).
+function decode_entities(s: Text) -> Text
+example decode_entities("a &amp; b &lt; c &gt; &quot;d&quot; &#39;e&#39;") == "a & b < c > \"d\" 'e'"
+example decode_entities("&#65;&#x42;&nbsp;&mdash;") == "AB" + text_of_codes([160]) + "—"
+example decode_entities("plain text") == "plain text"
+{
+  if !text_contains(s, "&") {
+    return s
+  }
+  const raw = bytes_of_text(s)
+  const n = bytes_length(raw)
+  var out = bytes_empty()
+  var i = 0
+  while i < n {
+    if raw[i] == b'&' {
+      var semi = -1
+      var k = i + 1
+      const limit = int_min(n, i + 16)
+      while k < limit {
+        const b = raw[k]
+        if b == b';' {
+          semi = k
+          break
+        }
+        if b == b'&' || b == b' ' || b == b'<' || b == b'>' {
+          break
+        }
+        k += 1
+      }
+      if semi > i + 1 {
+        const entity = text_of_bytes_lossy(bytes_slice(raw, i + 1, semi))
+        match lookup_entity(entity) {
+          Some(decoded) => {
+            out = bytes_concat(out, bytes_of_text(decoded))
+            i = semi + 1
+            continue
+          }
+          None => {}
+        }
+      }
+    }
+    out = bytes_push(out, raw[i])
+    i += 1
+  }
+  return text_of_bytes_lossy(out)
+}
+
+function lookup_entity(name: Text) -> Option<Text> {
+  if text_starts_with(name, "#x") || text_starts_with(name, "#X") {
+    const hex = text_slice(name, 2, text_length(name))
+    const cp = parse_hex_int(hex)?
+    return codepoint_to_text(cp)
+  }
+  if text_starts_with(name, "#") {
+    const dec = text_slice(name, 1, text_length(name))
+    const cp = int_of_text(dec)?
+    return codepoint_to_text(cp)
+  }
+  if name == "amp" || name == "AMP" { return Some("&") }
+  if name == "lt" || name == "LT" { return Some("<") }
+  if name == "gt" || name == "GT" { return Some(">") }
+  if name == "quot" || name == "QUOT" { return Some("\"") }
+  if name == "apos" { return Some("'") }
+  if name == "nbsp" { return Some(text_of_codes([160])) }
+  if name == "mdash" { return Some("—") }
+  if name == "ndash" { return Some("–") }
+  if name == "hellip" { return Some("…") }
+  if name == "copy" { return Some("©") }
+  if name == "reg" { return Some("®") }
+  if name == "trade" { return Some("™") }
+  if name == "times" { return Some("×") }
+  if name == "divide" { return Some("÷") }
+  if name == "rarr" { return Some("→") }
+  if name == "larr" { return Some("←") }
+  if name == "uarr" { return Some("↑") }
+  if name == "darr" { return Some("↓") }
+  if name == "bull" { return Some("•") }
+  if name == "middot" { return Some("·") }
+  if name == "lsquo" { return Some("‘") }
+  if name == "rsquo" { return Some("’") }
+  if name == "ldquo" { return Some("“") }
+  if name == "rdquo" { return Some("”") }
+  if name == "euro" { return Some("€") }
+  if name == "pound" { return Some("£") }
+  return None
+}
+
+function parse_hex_int(s: Text) -> Option<I64> {
+  const raw = bytes_of_text(s)
+  const n = bytes_length(raw)
+  if n == 0 || n > 8 {
+    return None
+  }
+  var acc = 0
+  var i = 0
+  while i < n {
+    const c = int_of_u8(raw[i])
+    var digit = -1
+    if c >= 48 && c <= 57 {
+      digit = c - 48
+    } else if c >= 65 && c <= 70 {
+      digit = c - 55
+    } else if c >= 97 && c <= 102 {
+      digit = c - 87
+    } else {
+      return None
+    }
+    acc = acc * 16 + digit
+    i += 1
+  }
+  return Some(acc)
+}
+
+function codepoint_to_text(cp: I64) -> Option<Text> {
+  if cp <= 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+    return None
+  }
+  return Some(text_of_codes([cp]))
+}
+
+function is_ws(c: I64) -> Bool {
+  return c == 32 || c == 9 || c == 10 || c == 13 || c == 12
+}
+
+function is_ascii_alpha(c: I64) -> Bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+function is_tag_char(c: I64) -> Bool {
+  return is_ascii_alpha(c) || (c >= 48 && c <= 57) || c == 45 || c == 58 || c == 95
+}
+
+function is_raw_text_tag(tag: Text) -> Bool {
+  return tag == "script" || tag == "style" || tag == "textarea" || tag == "title" || tag == "noscript"
+}
+
+function is_void_tag(tag: Text) -> Bool {
+  return tag == "area" || tag == "base" || tag == "br" || tag == "col" ||
+  tag == "embed" || tag == "hr" || tag == "img" || tag == "input" ||
+  tag == "link" || tag == "meta" || tag == "param" || tag == "source" ||
+  tag == "track" || tag == "wbr"
+}
+
+function closes_p_tag(tag: Text) -> Bool {
+  return tag == "address" || tag == "article" || tag == "aside" || tag == "blockquote" ||
+  tag == "details" || tag == "div" || tag == "dl" || tag == "fieldset" ||
+  tag == "figcaption" || tag == "figure" || tag == "footer" || tag == "form" ||
+  tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6" ||
+  tag == "header" || tag == "hr" || tag == "main" || tag == "menu" || tag == "nav" ||
+  tag == "ol" || tag == "p" || tag == "pre" || tag == "section" || tag == "table" || tag == "ul"
+}
+
+function should_auto_close(open_tag: Text, next_tag: Text) -> Bool {
+  if open_tag == "p" && closes_p_tag(next_tag) { return true }
+  if open_tag == "li" && next_tag == "li" { return true }
+  if (open_tag == "dt" || open_tag == "dd") && (next_tag == "dt" || next_tag == "dd") { return true }
+  if open_tag == "option" && (next_tag == "option" || next_tag == "optgroup") { return true }
+  if open_tag == "optgroup" && next_tag == "optgroup" { return true }
+  if open_tag == "tr" && (next_tag == "tr" || next_tag == "tbody" || next_tag == "tfoot" || next_tag == "thead") { return true }
+  if (open_tag == "td" || open_tag == "th") && (next_tag == "td" || next_tag == "th" || next_tag == "tr") { return true }
+  if open_tag == "head" && next_tag == "body" { return true }
+  return false
+}
+
+/// Checks if `raw[pos..]` matches ASCII string `pat` case-insensitively.
+function matches_ascii_ci(raw: Bytes, pos: I64, pat: Bytes) -> Bool {
+  const n = bytes_length(raw)
+  const m = bytes_length(pat)
+  if pos < 0 || pos + m > n {
+    return false
+  }
+  var k = 0
+  while k < m {
+    var a = int_of_u8(raw[pos + k])
+    var b = int_of_u8(pat[k])
+    if a >= 65 && a <= 90 { a += 32 }
+    if b >= 65 && b <= 90 { b += 32 }
+    if a != b {
+      return false
+    }
+    k += 1
+  }
+  return true
+}
+
+/// Finds the end of a raw-text element (`</tag ...>`), returning the byte index of `<`.
+function find_raw_close(raw: Bytes, start: I64, tag: Text) -> I64 {
+  const n = bytes_length(raw)
+  const needle = bytes_of_text("</" + tag)
+  const m = bytes_length(needle)
+  var i = start
+  while i + m <= n {
+    if raw[i] == b'<' && matches_ascii_ci(raw, i, needle) {
+      const after = i + m
+      if after >= n {
+        return i
+      }
+      const c = int_of_u8(raw[after])
+      if c == 62 || c == 47 || is_ws(c) {
+        return i
+      }
+    }
+    i += 1
+  }
+  return n
+}
+
+type ParsedTag = record {
+  tag: Text
+  attrs: List<dom.Attr>
+  self_closing: Bool
+  next_pos: I64
+}
+
+/// Parses an opening tag starting right after `<` at `start`.
+function parse_open_tag(raw: Bytes, start: I64) -> ParsedTag {
+  const n = bytes_length(raw)
+  var i = start
+  while i < n && is_tag_char(int_of_u8(raw[i])) {
+    i += 1
+  }
+  const tag = text_lower_ascii(text_of_bytes_lossy(bytes_slice(raw, start, i)))
+  var attrs: List<dom.Attr> = []
+  var self_closing = false
+
+  while i < n {
+    while i < n && is_ws(int_of_u8(raw[i])) {
+      i += 1
+    }
+    if i >= n {
+      break
+    }
+    const b = raw[i]
+    if b == b'>' {
+      i += 1
+      break
+    }
+    if b == b'/' {
+      if i + 1 < n && raw[i + 1] == b'>' {
+        self_closing = true
+        i += 2
+        break
+      }
+      i += 1
+      continue
+    }
+    // Parse attribute name
+    const name_start = i
+    while i < n {
+      const c = int_of_u8(raw[i])
+      if is_ws(c) || c == 61 || c == 62 || c == 47 {
+        break
+      }
+      i += 1
+    }
+    if i == name_start {
+      i += 1
+      continue
+    }
+    const attr_name = text_lower_ascii(text_of_bytes_lossy(bytes_slice(raw, name_start, i)))
+    while i < n && is_ws(int_of_u8(raw[i])) {
+      i += 1
+    }
+    var attr_val = ""
+    if i < n && raw[i] == b'=' {
+      i += 1
+      while i < n && is_ws(int_of_u8(raw[i])) {
+        i += 1
+      }
+      if i < n && (raw[i] == b'"' || raw[i] == b'\'') {
+        const quote = raw[i]
+        i += 1
+        const val_start = i
+        while i < n && raw[i] != quote {
+          i += 1
+        }
+        attr_val = decode_entities(text_of_bytes_lossy(bytes_slice(raw, val_start, i)))
+        if i < n && raw[i] == quote {
+          i += 1
+        }
+      } else {
+        const val_start = i
+        while i < n {
+          const c = int_of_u8(raw[i])
+          if is_ws(c) || c == 62 {
+            break
+          }
+          i += 1
+        }
+        attr_val = decode_entities(text_of_bytes_lossy(bytes_slice(raw, val_start, i)))
+      }
+    }
+    // Deduplicate: first attribute wins per HTML5 spec
+    var seen = false
+    for existing in attrs {
+      if existing.name == attr_name {
+        seen = true
+        break
+      }
+    }
+    if !seen {
+      attrs = list_push(attrs, dom.Attr { name: attr_name, value: attr_val })
+    }
+  }
+  return ParsedTag { tag: tag, attrs: attrs, self_closing: self_closing, next_pos: i }
+}
+
+/// Parses HTML source into an arena `dom.Document` (fault-tolerant HTML5 tokenizer + tree builder).
+function parse(src: Text) -> dom.Document {
+  return parse_with_url(src, "")
+}
+
+/// Parses HTML source with an associated base URL.
+function parse_with_url(src: Text, url: Text) -> dom.Document {
+  var doc = dom.new_document(url)
+  const raw = bytes_of_text(src)
+  const n = bytes_length(raw)
+  // Stack of open node ids; index 0 is always `doc.root`.
+  var open_stack: List<I64> = [doc.root]
+  var i = 0
+
+  while i < n {
+    if raw[i] == b'<' {
+      // Comment: <!-- ... -->
+      if i + 3 < n && raw[i + 1] == b'!' && raw[i + 2] == b'-' && raw[i + 3] == b'-' {
+        const content_start = i + 4
+        var end_idx = n
+        match bytes_find(raw, b"-->", content_start) {
+          Some(pos) => {
+            end_idx = pos
+            i = pos + 3
+          }
+          None => {
+            i = n
+          }
+        }
+        const ctext = text_of_bytes_lossy(bytes_slice(raw, content_start, end_idx))
+        const added = dom.add_comment(doc, ctext)
+        const parent_id = open_stack[list_length(open_stack) - 1]
+        doc = dom.append_child(added.doc, parent_id, added.id)
+        continue
+      }
+
+      // Declaration / DOCTYPE / CDATA / bogus `<!...>` or `<?...>`
+      if i + 1 < n && (raw[i + 1] == b'!' || raw[i + 1] == b'?') {
+        match bytes_find_byte(raw, b'>', i + 2) {
+          Some(gt) => { i = gt + 1 }
+          None => { i = n }
+        }
+        continue
+      }
+
+      // Closing tag: </tag>
+      if i + 1 < n && raw[i + 1] == b'/' {
+        const name_start = i + 2
+        var k = name_start
+        while k < n && is_tag_char(int_of_u8(raw[k])) {
+          k += 1
+        }
+        const close_tag = text_lower_ascii(text_of_bytes_lossy(bytes_slice(raw, name_start, k)))
+        match bytes_find_byte(raw, b'>', k) {
+          Some(gt) => { i = gt + 1 }
+          None => { i = n }
+        }
+        if close_tag != "" {
+          // Find nearest matching ancestor on open_stack (never pop root at index 0)
+          var match_idx = -1
+          var s = list_length(open_stack) - 1
+          while s >= 1 {
+            const nid = open_stack[s]
+            match dom.get_node(doc, nid) {
+              Some(nd) => {
+                if nd.tag == close_tag {
+                  match_idx = s
+                  break
+                }
+              }
+              None => {}
+            }
+            s -= 1
+          }
+          if match_idx >= 1 {
+            open_stack = list_slice(open_stack, 0, match_idx)
+          }
+        }
+        continue
+      }
+
+      // Opening tag: <tag ...>
+      if i + 1 < n && is_ascii_alpha(int_of_u8(raw[i + 1])) {
+        const parsed = parse_open_tag(raw, i + 1)
+        i = parsed.next_pos
+
+        // Auto-close implicit open elements (e.g. <p> before <div>, <li> before <li>)
+        while list_length(open_stack) > 1 {
+          const top_id = open_stack[list_length(open_stack) - 1]
+          var close_top = false
+          match dom.get_node(doc, top_id) {
+            Some(top_node) => {
+              close_top = should_auto_close(top_node.tag, parsed.tag)
+            }
+            None => {}
+          }
+          if close_top {
+            open_stack = list_slice(open_stack, 0, list_length(open_stack) - 1)
+          } else {
+            break
+          }
+        }
+
+        const parent_id = open_stack[list_length(open_stack) - 1]
+        const added = dom.append_element(doc, parent_id, parsed.tag, parsed.attrs)
+        doc = added.doc
+
+        if is_raw_text_tag(parsed.tag) && !parsed.self_closing {
+          const raw_end = find_raw_close(raw, i, parsed.tag)
+          if raw_end > i {
+            const raw_body = text_of_bytes_lossy(bytes_slice(raw, i, raw_end))
+            const decoded_body = if parsed.tag == "title" || parsed.tag == "textarea" {
+              decode_entities(raw_body)
+            } else {
+              raw_body
+            }
+            const t_added = dom.append_text(doc, added.id, decoded_body)
+            doc = t_added.doc
+          }
+          if raw_end < n {
+            match bytes_find_byte(raw, b'>', raw_end) {
+              Some(gt) => { i = gt + 1 }
+              None => { i = n }
+            }
+          } else {
+            i = n
+          }
+        } else if !is_void_tag(parsed.tag) && !parsed.self_closing {
+          open_stack = list_push(open_stack, added.id)
+        }
+        continue
+      }
+
+      // Stray `<` not starting a tag: treat as literal text
+      const parent_id = open_stack[list_length(open_stack) - 1]
+      const added_lt = dom.append_text(doc, parent_id, "<")
+      doc = added_lt.doc
+      i += 1
+      continue
+    }
+
+    // Text run until next `<`
+    const text_start = i
+    match bytes_find_byte(raw, b'<', i) {
+      Some(lt) => { i = lt }
+      None => { i = n }
+    }
+    if i > text_start {
+      const chunk = decode_entities(text_of_bytes_lossy(bytes_slice(raw, text_start, i)))
+      const parent_id = open_stack[list_length(open_stack) - 1]
+      const added_txt = dom.append_text(doc, parent_id, chunk)
+      doc = added_txt.doc
+    }
+  }
+  return doc
+}
+
+function verify_html_parser() -> Bool
+example verify_html_parser()
+{
+  const src = "<!doctype html><html><head><title>Rift &amp; Co</title><script>if (a < b && c > d) { x = '</not>'; }</script></head><body><main id=\"app\"><p>First<p>Second<ul><li>One<li>Two</ul><input type=text name='q' disabled><img src=\"/a.png\" alt=\"Logo\"><button class=\"btn primary\">Go &rarr;</button></main></body></html>"
+  const doc = parse_with_url(src, "https://rift.stack0.app/")
+  if dom.title(doc) != "Rift & Co" {
+    return false
+  }
+  const app_id = match dom.get_element_by_id(doc, "app") {
+    Some(id) => id
+    None => { return false }
+  }
+  const kids = dom.child_elements(doc, app_id)
+  // Expect p, p, ul, input, img, button = 6 direct element children
+  if list_length(kids) != 6 {
+    return false
+  }
+  const btn_id = kids[5]
+  return dom.inner_text(doc, btn_id) == "Go →" &&
+  dom.has_class(doc, btn_id, "primary") &&
+  dom.has_attr(doc, kids[3], "disabled") &&
+  dom.get_attr(doc, kids[3], "name") == Some("q") &&
+  dom.get_attr(doc, kids[4], "alt") == Some("Logo")
+}

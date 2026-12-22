@@ -14,7 +14,7 @@ gives its own date.
 | Respect | Languages to beat | Status |
 |---|---|---|
 | Agent success | TypeScript, Python | Not measured on frontier models (see Cheap-model success for local open-model baseline) |
-| Cheap-model success | TypeScript, Python | [One local model](#cheap-model-success) passed 22/24 neutral tasks in Rift and 18/24 in strict TypeScript. One trial per task. The difference was inconclusive. Python remains unmeasured. |
+| Cheap-model success | TypeScript, Python | [Local open-model studies](#cheap-model-success): `inkling-2-mini` passed 22/24 neutral tasks in Rift MCP vs 18/24 in strict TypeScript; on `muse-glimmer-1.5` (30B), Rift CLI hit 12/12 neutral parity (`4.7 KB` mini guide), tied `ts-mcp` at 8/10 on hard tasks with `rift mcp --compact` (+20 pp over Rift CLI), and hit 6/6 (100%) parity against both strict TypeScript (6/6) and strict Typed Python (`mypy --strict`, 6/6) on `bench/python6.txt`. |
 | Check latency | TypeScript, Go, Python with a type checker | See [fresh CLI processes](#compiler-and-static-analysis) and [incremental checks](#check-latency). No cross-language comparison. |
 | Script startup | Node, Python | [One greeting](#script-startup) took 5.05 ms with inline Rift, 36.64 ms with Node, and 13.96 ms with Python. Median elapsed time for a fresh process. |
 | Repeated script calls | Separate Rift processes | [20 greetings](#repeated-script-calls) from a file took 6.75 ms in one batch and 95.86 ms with separate launches. |
@@ -27,7 +27,7 @@ gives its own date.
 | Program size | Python, Node, Go | Rift source uses about twice the bytes of Python. |
 | Applications | Rust, Go | Compare [CLI and search time, memory and executable size](#application-benchmarks) and [HTTP performance](#http-json-responses). |
 | Expressiveness | TypeScript, Rust, Go | Behind |
-| Concurrency | Go, Rust | Compare [calculations and channels across worker limits](#worker-scaling), [JSON throughput and latency](#http-json-responses) and [waiting tasks](#concurrency). |
+| Concurrency | Go, Rust | Compare [calculations and channels across worker limits](#worker-scaling), [JSON throughput, latency and memory with 10,000 idle connections](#http-json-responses) and [waiting tasks](#concurrency). |
 | Mutable data | All | Not built |
 | Libraries and packages | All | Behind. Content-addressed signed packages (`rift pkg`, Ed25519 verification, authority diffs) and first-party packages (`rift-std`, `rift-web` with batteries & serverless WASM adapter, `rift-ui`, `rift-react`, `rift-agent`, `rift-3d`, `rift-vision`) exist, but the ecosystem is early |
 | Systems programming | Rust, C | `profile system` shipped (`repr(C)`, `linear` resources, exclusive `inout`, zero-libc `--freestanding` C11 AOT backend, `Bytes` and bit ops); not yet benchmarked head-to-head against Rust/C systems code |
@@ -128,6 +128,108 @@ tests during the pilot. One of the three tasks favors Rift. These
 [18 attempts](../bench/pilot.csv) cannot establish a language or tooling advantage.
 They use a shorter time limit than the 480-second study above.
 
+### Controlled 2×2 factorial studies (`muse-glimmer-1.5`)
+
+Measured on 2026-12-20 on an Apple M3 Ultra running Meta's 30B local open model
+`muse-glimmer-1.5:latest` on Ollama (`/api`, `--think medium`, `$0.00` API cost)
+across all four controlled arms of `bench/agent_matrix.py`: `ts` (CLI), `ts-mcp`
+(`ts_mcp.py`), `rift` (CLI + 4.7 KB `docs/guide-mini.md`), and `rift-mcp`
+(`rift mcp --compact` + 4.7 KB `docs/guide-mini.md`).
+
+**Neutral-12 (48 trials, all 12 language-neutral tasks in `bench/measured.txt`,
+`timeout = 360 s`, `max-turns = 25`, run before PR #67 fixed Ollama multi-turn
+`thinking` KV-cache invalidation):**
+
+| Arm | Passed | Rate (95% Wilson CI) | Median time | Output tok / success | Correct / agent-hour |
+|---|---:|---:|---:|---:|---:|
+| `ts` | 12 / 12 | 100.0% (75.8%–100.0%) | 92.6 s | 3,981 | 29.4 |
+| `ts-mcp` | 12 / 12 | 100.0% (75.8%–100.0%) | 133.3 s | 4,164 | 22.0 |
+| `rift` | 12 / 12 | 100.0% (75.8%–100.0%) | 156.3 s | 4,549 | 22.0 |
+| `rift-mcp` | 11 / 12 | 91.7% (64.6%–98.5%) | 240.9 s | 5,047 | 14.0 |
+
+- Zero-shot Rift CLI parity: with only the 4.7 KB mini guide and zero Rift
+  pretraining, `muse-glimmer-1.5` passed **12 / 12 (100.0%)** on the neutral
+  suite (plus **6 / 6** on the 3-task smoke suite: **18 / 18** overall in Rift
+  CLI, matching TypeScript's **18 / 18**). The sole `rift-mcp` miss was a
+  360-second timeout caused by Ollama KV-cache misses on MCP turns before PR #67.
+
+**Hard-10 (40 trials, 10 harder / Rift-differentiator tasks: `prove-contract`,
+`replay-ledger`, `trace-channel-race`, `build-crash-safe-store`,
+`build-http-service`, `change-cross-module-refactor-large`, `fix-dep-planner-dag`,
+`integrate-paginated-api`, `migrate-quantity`, `test-scheduler-faults`;
+`timeout = 420 s`, `max-turns = 30`, run after PR #67 fixed Ollama KV-cache
+invalidation):**
+
+| Arm | Passed | Rate (95% Wilson CI) | Median time | Output tok / success | Correct / agent-hour |
+|---|---:|---:|---:|---:|---:|
+| `ts` | 9 / 10 | 90.0% (59.6%–98.2%) | 87.9 s | 7,649 | 33.2 |
+| `ts-mcp` | 8 / 10 | 80.0% (49.0%–94.3%) | 80.1 s | 7,867 | 29.3 |
+| `rift` | 6 / 10 | 60.0% (31.3%–83.2%) | 126.2 s | 14,574 | 13.2 |
+| `rift-mcp` | 8 / 10 | 80.0% (49.0%–94.3%) | 220.6 s | 10,986 | 12.2 |
+
+- **Language × Tooling decomposition:** fixing Ollama KV-cache invalidation
+  eliminated the MCP latency penalty on TypeScript (`ts-mcp` vs `ts` mean time
+  delta `+0.9 s`). On hard tasks, structured Rift MCP lifted pass rate by
+  **+20.0 pp** over Rift CLI (`6 / 10 → 8 / 10`, winning `build-crash-safe-store`
+  and `test-scheduler-faults`) while cutting output tokens per success by
+  **24.6%** (`14,574 → 10,986`) and tying `ts-mcp` at **8 / 10 (80.0%)** — a
+  **+30.0 pp** Language × Tooling interaction (95% bootstrap CI `+0.0` to
+  `+70.0 pp`, `n = 10` quads, `p = 0.5000` McNemar on `rift-mcp - rift`).
+  `change-cross-module-refactor-large` (32 files) failed across all four arms;
+  `build-http-service` passed in TypeScript and timed out/exhausted turns in Rift.
+- **Follow-up after PR #69 (built-in std-module API lookup in `rift guide --section`
+  and unloaded std-module discovery in `rift_search`):** re-running all 10 hard
+  tasks on `rift` and `rift-mcp` (`20` trials, `0` timeouts) flipped
+  `build-http-service` from `0 / 2` to **`2 / 2`** (`235.0 s` in `rift-mcp`,
+  `283.5 s` in `rift`), lifted `rift` CLI from `6 / 10` to **`7 / 10`** (`12,210`
+  out tok/success, `-16.2%`, `15.4` tasks/hr), and cut `rift-mcp` median wall
+  time by **36.0%** (`220.6 s → 141.1 s`, `7 / 10` passed).
+
+**Rift vs. TypeScript vs. Strict Typed Python (`bench/python6.txt`, 24 trials,
+`muse-glimmer-1.5:latest`, `--think medium`, `--guide-mode mini --compact-mcp`,
+`timeout = 360 s`, `max-turns = 25`, measured 2026-12-20 after PR #70):**
+
+| Arm | Passed | Rate (95% Wilson CI) | Median time | Output tok / success | Correct / agent-hour |
+|---|---:|---:|---:|---:|---:|
+| `py` (`mypy --strict`) | 6 / 6 | 100.0% (61.0%–100.0%) | 61.5 s | 3,198 | 57.8 |
+| `ts` (`tsc`) | 6 / 6 | 100.0% (61.0%–100.0%) | 70.8 s | 4,053 | 51.5 |
+| `rift` (CLI + mini guide) | 6 / 6 | 100.0% (61.0%–100.0%) | 93.6 s | 4,946 | 36.6 |
+| `rift-mcp` (`--compact`) | 6 / 6 | 100.0% (61.0%–100.0%) | 118.8 s | 5,002 | 26.1 |
+
+- All four arms passed **6 / 6 (100.0%)** across `fix-card-hands`,
+  `fix-league-table`, `change-cost-breakdown`, `change-vote-ranking`,
+  `trace-disk-quota`, and `fix-dep-planner-dag`. Typed Python (`mypy --strict`)
+  was fastest and most token-concise (`61.5 s`, `3,198` out tok); `rift` CLI
+  achieved 100% zero-shot parity and edged both `py` and `ts` on
+  `fix-card-hands` (`59.4 s` vs `80.7 s` / `63.9 s`) and `ts` on
+  `fix-league-table` (`43.6 s` vs `45.0 s`).
+
+**Hard 3-Language Showdown (`bench/hard_py4.txt`, 16 trials:
+`build-crash-safe-store`, `build-http-service`, `trace-channel-race`,
+`replay-ledger`; `muse-glimmer-1.5:latest`, `--think medium`,
+`--guide-mode mini --compact-mcp`, `timeout = 420 s`, `max-turns = 30`,
+measured 2026-12-20 after PR #73 & PR #74):**
+
+| Arm | Passed | Rate (95% Wilson CI) | Median time | Output tok / success | Correct / agent-hour |
+|---|---:|---:|---:|---:|---:|
+| `ts` (`tsc`) | 3 / 4 | 75.0% (30.1%–95.4%) | 68.0 s | 6,680 | 34.0 |
+| `py` (`mypy --strict`) | 3 / 4 | 75.0% (30.1%–95.4%) | 77.7 s | 6,192 | 34.6 |
+| `rift-mcp` (`--compact`) | 3 / 4 | 75.0% (30.1%–95.4%) | 142.1 s | 11,116 | 15.6 |
+| `rift` (CLI + mini guide) | 2 / 4 | 50.0% (15.0%–85.0%) | 118.9 s | 14,142 | 12.6 |
+
+- On the four hard backend/concurrency/durability tasks, **`rift-mcp` tied both
+  TypeScript and Strict Typed Python at 3 / 4 (75.0%)** — lifting pass rate
+  **+25.0 pp** over `rift` CLI (`2 / 4`, flipping `build-http-service` to pass),
+  cutting output tokens per success by **21.4%** (`14,142 → 11,116`), and
+  beating `rift` CLI on `replay-ledger` wall time (`80.1 s` vs `96.4 s`).
+  `build-crash-safe-store` failed across all four arms on the 30B local model.
+- Across all **10 paired 3-language tasks** (`bench/python6.txt` +
+  `bench/hard_py4.txt`, 40 trials, `$0.00` local inference), **`rift-mcp`
+  matched TypeScript and Strict Typed Python at 9 / 10 (90.0%)** (`rift` CLI
+  `8 / 10`, `+10 pp` pure tooling lift) despite zero Rift pretraining.
+- Caveat: `n = 1` trial per task per arm; frontier-model 2×2 runs (via
+  `bench/agent_matrix.py --agent claude`) remain pending.
+
 ## Check latency
 
 Measured with `rift bench --defs 100000`: a generated program with 100,003
@@ -135,16 +237,22 @@ definitions in 500 modules.
 
 | Measurement | Target | Result |
 |---|---|---|
-| Cold check, all threads | under 1 s | 177 ms |
-| Body edit, p99 | under 10 ms | 0.017 ms |
-| Signature edit, p99 | | 0.035 ms |
-| Union variant added or removed, p99 | | 0.070 ms |
-| Edit with a typo, 100,000 names in one module, p99 | under 10 ms | 7.8 ms |
-| `rift_edit` transaction on disk, 500 files, p99 | under 10 ms | 14.3 ms (p50 9.1 ms) |
-| `rift_edit` transaction, 100,000 functions in one 5.3 MB file | under 10 ms | p50 28.5 ms, p99 55.5 ms |
+| Cold check, all threads (100,305 defs, 500 modules) | under 1 s | 95.8 ms |
+| Body edit, p99 | under 10 ms | 0.020 ms (p50 0.009 ms) |
+| Signature edit, p99 | | 0.031 ms (p50 0.022 ms) |
+| Union variant added or removed, p99 | | 0.139 ms (p50 0.042 ms) |
+| Edit with a typo, 100,000 names in one module, p99 | under 10 ms | 8.65 ms (p50 6.51 ms) |
+| `rift_diagnostics` alone, 500 files, 0 errors | under 10 ms | p50 0.77 ms, p99 1.39 ms (PR #71; was 5.55 / 6.21 ms) |
+| Outside save → `rift_diagnostics` (500 files: add / remove / body) | under 10 ms | p99 8.01 / 8.24 / 14.09 ms (p50 6.77 / 6.91 / 9.14 ms) |
+| `rift_edit` transaction on disk, 500 files, p99 | under 10 ms | 14.01 ms (p50 9.08 ms; includes macOS `F_FULLFSYNC` ~5 ms) |
+| `rift_edit` transaction, 100,000 functions in one 5.3 MB file | under 10 ms | p50 32.42 ms, p99 41.25 ms (PR #71; was 56.76 / 73.38 ms) |
 
-Each figure is the worse of two runs. The 500-file transaction p99 varied
-between 11 and 14 ms across sessions on the same machine.
+Measured on 2026-12-20 at `74f571d` (after PR #71 cached per-file `import_lints`
+and workspace `test_counts`, skipped no-op checkpoints on external saves,
+eliminated double `sync()` in MCP edits, and single-pass assembled/hashed
+modified files while keeping `F_FULLFSYNC` WAL durability and plan 114's
+`verified_stamp` check intact). The 500-file transaction p99 is bounded by
+macOS NVMe `F_FULLFSYNC` (~5 ms per WAL barrier).
 
 Two cases outside the benchmark used to grow with the square of their size
 and were fixed in `e418755`: a module of 80,000 functions that call prelude
@@ -2426,8 +2534,8 @@ Behind. From "Not in v0" in `docs/guide.md` and the audit:
   are literals; and the prelude has split, trim, find, case, number, and
   percent functions on `Bytes`. The three example directories went from
   3,047 to 2,518 lines. `select` exists since plan 095. A time limit on
-  a read and a half close exist since plan 094. Values that refer to each
-  other in a cycle through a handle are not freed (no cycle collector).
+  a read and a half close exist since plan 094. A collector frees values
+  that refer to each other in a cycle through a channel or a task.
 - No methods, traits, or interfaces.
 - Types have no versions; functions do.
 
@@ -2462,10 +2570,14 @@ closes every socket. A recording holds every byte read and written and
 replays with no socket opened, byte-equal on 1 and 8 threads. Measured on
 loopback, 64 kept-alive connections, 8 threads: 102,115 requests per second
 and p99 1.25 ms, against Go's 104,098 and 1.25 ms (the load generator on the
-same machine is probably the limit). With 10,000 idle connections the Rift
-server holds 526 MB and Go 45 MB: each waiting task keeps about 50 KB (two
-stack pages and a 16 KB value stack). The Linux form compiles and has not
-been run.
+same machine is probably the limit). In the original 2026-11 measurement, 10,000
+idle connections took 526 MB in Rift and 45 MB in Go (about 50 KB per waiting
+task); after shared extern tables, pooled scratch buffers, and direct typed-task
+dispatch (PR #65, measured 2026-12-20 at `aeb3e95`), 10,000 kept-alive
+connections after one verified JSON request each hold **78.4 MB** (`7.16 KB/conn`)
+in Rift vs **101.1 MB** (`9.88 KB/conn`) in Go (`78.1 MB` vs `68.1 MB` before the
+first request; see [HTTP JSON responses](#http-json-responses)). The Linux form
+compiles and passes CI.
 Timers (plan 094, on `main` at `7f9b52c`): `sleep_ms`; `net_read_within`,
 `net_accept_within`, `net_connect_within`, `net_write_within`, and
 `receive_within`, which return `Err(timed_out)` after their limit; and
@@ -2550,13 +2662,19 @@ Rift's CPU time grows from 2.96 s on 1 thread to 3.68 s on 28; Go's from
 - One thread is 6% to 10% slower than Go on these loops (integer remainder
   in a loop, as `loop` in the table above).
 
-## Mutable data, systems programming
+## Mutable data, cycle collection, systems programming
 
-Mutable heap values with a tracing collector in the `app` profile are not built
-yet (phase 2 in `docs/plan.md`). The `system` profile (phase 7) is shipped:
-`profile system`, `repr(C)` records, static `linear` resources, second-class
-exclusive `inout` references, and the zero-libc `--freestanding` C11 AOT
-backend (`examples/system/`, `tests/system.rs`).
+Plain Rift data values are copy-on-write and acyclic; cycles through `Channel`
+and `Task` handles are reclaimed automatically by the handle-scoped cycle
+collector (`src/cycle.rs`, PR #75) both mid-run (keeping long-lived `app`
+services in O(1) bounded memory) and at run end (`0` leaked allocations across
+all 10,000-round cyclic tests in `tests/cycle_memory.rs`, verified under Miri
+with zero overhead on acyclic hot paths). General mutable heap values with a
+tracing collector in the `app` profile remain phase 2 in `docs/plan.md`. The
+`system` profile (phase 7) is shipped: `profile system`, `repr(C)` records,
+static `linear` resources, second-class exclusive `inout` references, and the
+zero-libc `--freestanding` C11 AOT backend (`examples/system/`,
+`tests/system.rs`).
 
 ## Libraries and packages
 

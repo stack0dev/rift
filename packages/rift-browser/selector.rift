@@ -1,0 +1,772 @@
+module selector
+
+import dom
+import html
+
+/// Attribute comparison operator inside `[name op value]`.
+type AttrOp = union {
+  Exists
+  Exact
+  Includes
+  DashMatch
+  Prefix
+  Suffix
+  Substring
+}
+
+type AttrMatcher = record {
+  name: Text
+  op: AttrOp
+  value: Text
+  case_insensitive: Bool
+}
+
+type PseudoClass = union {
+  FirstChild
+  LastChild
+  OnlyChild
+  Empty
+  Root
+  Checked
+  Disabled
+  Enabled
+  NthChild(I64, I64)
+  Not(Text)
+  Is(Text)
+}
+
+/// Compound selector matching a single element (e.g. `a.btn#go[href^="https"]:not(.disabled)`).
+type Compound = record {
+  tag: Text
+  id: Text
+  classes: List<Text>
+  attrs: List<AttrMatcher>
+  pseudos: List<PseudoClass>
+}
+
+/// Relationship between a left compound and the compound to its right.
+type Combinator = union {
+  Descendant
+  Child
+  AdjacentSibling
+  GeneralSibling
+}
+
+type ComplexPart = record {
+  combinator: Combinator
+  compound: Compound
+}
+
+/// Sequence of compounds connected by combinators, stored left-to-right.
+/// `first` has no leading combinator; `rest` holds each `(combinator, compound)`.
+type ComplexSelector = record {
+  first: Compound
+  rest: List<ComplexPart>
+}
+
+type SelectorList = record {
+  items: List<ComplexSelector>
+}
+
+function empty_compound() -> Compound {
+  return Compound {
+    tag: "",
+    id: "",
+    classes: [],
+    attrs: [],
+    pseudos: [],
+  }
+}
+
+function is_compound_empty(c: Compound) -> Bool {
+  return c.tag == "" && c.id == "" && list_length(c.classes) == 0 &&
+  list_length(c.attrs) == 0 && list_length(c.pseudos) == 0
+}
+
+function is_ws(c: I64) -> Bool {
+  return c == 32 || c == 9 || c == 10 || c == 13 || c == 12
+}
+
+function is_ident_char(c: I64) -> Bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+  (c >= 48 && c <= 57) || c == 45 || c == 95 || c >= 128
+}
+
+/// Parses an `an+b` expression for `:nth-child(...)`.
+function parse_nth_expr(raw_s: Text) -> Result<PseudoClass, Text> {
+  const s = text_lower_ascii(text_replace(text_trim(raw_s), " ", ""))
+  if s == "odd" {
+    return Ok(PseudoClass.NthChild(2, 1))
+  }
+  if s == "even" {
+    return Ok(PseudoClass.NthChild(2, 0))
+  }
+  match text_find(s, "n") {
+    None => {
+      const b = match int_of_text(s) {
+        Some(v) => v
+        None => { return Err(f"invalid :nth-child argument `{raw_s}`") }
+      }
+      return Ok(PseudoClass.NthChild(0, b))
+    }
+    Some(npos) => {
+      const a_str = text_slice(s, 0, npos)
+      const a = if a_str == "" || a_str == "+" {
+        1
+      } else if a_str == "-" {
+        -1
+      } else {
+        match int_of_text(a_str) {
+          Some(v) => v
+          None => { return Err(f"invalid :nth-child coefficient `{raw_s}`") }
+        }
+      }
+      const b_str = text_slice(s, npos + 1, text_length(s))
+      const b = if b_str == "" {
+        0
+      } else {
+        match int_of_text(b_str) {
+          Some(v) => v
+          None => { return Err(f"invalid :nth-child offset `{raw_s}`") }
+        }
+      }
+      return Ok(PseudoClass.NthChild(a, b))
+    }
+  }
+}
+
+type ParseState = record {
+  raw: Bytes
+  pos: I64
+}
+
+function skip_ws(st: ParseState) -> ParseState {
+  const n = bytes_length(st.raw)
+  var i = st.pos
+  while i < n && is_ws(int_of_u8(st.raw[i])) {
+    i += 1
+  }
+  return ParseState { ..st, pos: i }
+}
+
+type IdentRes = record {
+  st: ParseState
+  ident: Text
+}
+
+function read_ident(st: ParseState) -> IdentRes {
+  const n = bytes_length(st.raw)
+  const start = st.pos
+  var i = start
+  while i < n {
+    const b = st.raw[i]
+    if b == b'\\' && i + 1 < n {
+      i += 2
+      continue
+    }
+    if !is_ident_char(int_of_u8(b)) {
+      break
+    }
+    i += 1
+  }
+  // Unescape simple backslash escapes (e.g. Tailwind `hover\:bg-blue` or `sm\:flex`)
+  var out = bytes_empty()
+  var k = start
+  while k < i {
+    if st.raw[k] == b'\\' && k + 1 < i {
+      out = bytes_push(out, st.raw[k + 1])
+      k += 2
+    } else {
+      out = bytes_push(out, st.raw[k])
+      k += 1
+    }
+  }
+  return IdentRes {
+    st: ParseState { ..st, pos: i },
+    ident: text_of_bytes_lossy(out),
+  }
+}
+
+type AttrRes = record {
+  st: ParseState
+  attr: AttrMatcher
+}
+
+function parse_attr_selector(st0: ParseState) -> Result<AttrRes, Text> {
+  var st = skip_ws(ParseState { ..st0, pos: st0.pos + 1 })
+  const name_r = read_ident(st)
+  if name_r.ident == "" {
+    return Err("expected attribute name inside [...]")
+  }
+  const attr_name = text_lower_ascii(name_r.ident)
+  st = skip_ws(name_r.st)
+  const n = bytes_length(st.raw)
+  if st.pos >= n {
+    return Err("unclosed attribute selector")
+  }
+  if st.raw[st.pos] == b']' {
+    return Ok(AttrRes {
+      st: ParseState { ..st, pos: st.pos + 1 },
+      attr: AttrMatcher { name: attr_name, op: AttrOp.Exists, value: "", case_insensitive: false },
+    })
+  }
+  var op = AttrOp.Exact
+  const b0 = st.raw[st.pos]
+  if b0 == b'=' {
+    op = AttrOp.Exact
+    st = ParseState { ..st, pos: st.pos + 1 }
+  } else if st.pos + 1 < n && st.raw[st.pos + 1] == b'=' {
+    if b0 == b'~' {
+      op = AttrOp.Includes
+    } else if b0 == b'|' {
+      op = AttrOp.DashMatch
+    } else if b0 == b'^' {
+      op = AttrOp.Prefix
+    } else if b0 == b'$' {
+      op = AttrOp.Suffix
+    } else if b0 == b'*' {
+      op = AttrOp.Substring
+    } else {
+      return Err("unsupported attribute selector operator")
+    }
+    st = ParseState { ..st, pos: st.pos + 2 }
+  } else {
+    return Err("expected `=` or `]` in attribute selector")
+  }
+
+  st = skip_ws(st)
+  if st.pos >= n {
+    return Err("unclosed attribute selector value")
+  }
+  var val = ""
+  if st.raw[st.pos] == b'"' || st.raw[st.pos] == b'\'' {
+    const q = st.raw[st.pos]
+    var i = st.pos + 1
+    var buf = bytes_empty()
+    while i < n && st.raw[i] != q {
+      if st.raw[i] == b'\\' && i + 1 < n {
+        buf = bytes_push(buf, st.raw[i + 1])
+        i += 2
+      } else {
+        buf = bytes_push(buf, st.raw[i])
+        i += 1
+      }
+    }
+    if i >= n {
+      return Err("unterminated quoted string in attribute selector")
+    }
+    val = text_of_bytes_lossy(buf)
+    st = ParseState { ..st, pos: i + 1 }
+  } else {
+    const start = st.pos
+    var i = start
+    while i < n && !is_ws(int_of_u8(st.raw[i])) && st.raw[i] != b']' {
+      i += 1
+    }
+    val = text_of_bytes_lossy(bytes_slice(st.raw, start, i))
+    st = ParseState { ..st, pos: i }
+  }
+
+  st = skip_ws(st)
+  var ci = false
+  if st.pos < n && (st.raw[st.pos] == b'i' || st.raw[st.pos] == b'I') {
+    ci = true
+    st = skip_ws(ParseState { ..st, pos: st.pos + 1 })
+  }
+  if st.pos >= n || st.raw[st.pos] != b']' {
+    return Err("expected `]` to close attribute selector")
+  }
+  return Ok(AttrRes {
+    st: ParseState { ..st, pos: st.pos + 1 },
+    attr: AttrMatcher { name: attr_name, op: op, value: val, case_insensitive: ci },
+  })
+}
+
+type ParenRes = record {
+  st: ParseState
+  inner: Text
+}
+
+function read_balanced_parens(st0: ParseState) -> Result<ParenRes, Text> {
+  const n = bytes_length(st0.raw)
+  if st0.pos >= n || st0.raw[st0.pos] != b'(' {
+    return Err("expected `(`")
+  }
+  var depth = 1
+  var i = st0.pos + 1
+  const start = i
+  while i < n && depth > 0 {
+    const b = st0.raw[i]
+    if b == b'"' || b == b'\'' {
+      const q = b
+      i += 1
+      while i < n && st0.raw[i] != q {
+        if st0.raw[i] == b'\\' && i + 1 < n {
+          i += 2
+        } else {
+          i += 1
+        }
+      }
+      if i < n { i += 1 }
+      continue
+    }
+    if b == b'(' { depth += 1 }
+    if b == b')' { depth -= 1 }
+    i += 1
+  }
+  if depth != 0 {
+    return Err("unclosed `(` in pseudo-class")
+  }
+  return Ok(ParenRes {
+    st: ParseState { ..st0, pos: i },
+    inner: text_of_bytes_lossy(bytes_slice(st0.raw, start, i - 1)),
+  })
+}
+
+type CompoundRes = record {
+  st: ParseState
+  compound: Compound
+}
+
+function parse_compound(st0: ParseState) -> Result<CompoundRes, Text> {
+  var st = st0
+  const n = bytes_length(st.raw)
+  var comp = empty_compound()
+
+  if st.pos < n {
+    const b = st.raw[st.pos]
+    if b == b'*' {
+      comp = Compound { ..comp, tag: "*" }
+      st = ParseState { ..st, pos: st.pos + 1 }
+    } else if is_ident_char(int_of_u8(b)) {
+      const tr = read_ident(st)
+      comp = Compound { ..comp, tag: text_lower_ascii(tr.ident) }
+      st = tr.st
+    }
+  }
+
+  while st.pos < n {
+    const b = st.raw[st.pos]
+    if b == b'#' {
+      const ir = read_ident(ParseState { ..st, pos: st.pos + 1 })
+      if ir.ident == "" {
+        return Err("expected id after `#`")
+      }
+      comp = Compound { ..comp, id: ir.ident }
+      st = ir.st
+      continue
+    }
+    if b == b'.' {
+      const cr = read_ident(ParseState { ..st, pos: st.pos + 1 })
+      if cr.ident == "" {
+        return Err("expected class name after `.`")
+      }
+      comp = Compound { ..comp, classes: list_push(comp.classes, cr.ident) }
+      st = cr.st
+      continue
+    }
+    if b == b'[' {
+      const ar = parse_attr_selector(st)?
+      comp = Compound { ..comp, attrs: list_push(comp.attrs, ar.attr) }
+      st = ar.st
+      continue
+    }
+    if b == b':' {
+      // Skip double-colon pseudo-elements (`::before`, `::after`) if present
+      const pstart = st.pos + 1
+      if pstart < n && st.raw[pstart] == b':' {
+        const pe = read_ident(ParseState { ..st, pos: pstart + 1 })
+        st = pe.st
+        continue
+      }
+      const pr = read_ident(ParseState { ..st, pos: pstart })
+      const pname = text_lower_ascii(pr.ident)
+      st = pr.st
+      if pname == "first-child" {
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.FirstChild) }
+      } else if pname == "last-child" {
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.LastChild) }
+      } else if pname == "only-child" {
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.OnlyChild) }
+      } else if pname == "empty" {
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.Empty) }
+      } else if pname == "root" {
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.Root) }
+      } else if pname == "checked" {
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.Checked) }
+      } else if pname == "disabled" {
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.Disabled) }
+      } else if pname == "enabled" {
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.Enabled) }
+      } else if pname == "nth-child" {
+        const par = read_balanced_parens(st)?
+        const nth = parse_nth_expr(par.inner)?
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, nth) }
+        st = par.st
+      } else if pname == "not" {
+        const par = read_balanced_parens(st)?
+        const _ = parse(par.inner)?
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.Not(par.inner)) }
+        st = par.st
+      } else if pname == "is" || pname == "where" {
+        const par = read_balanced_parens(st)?
+        const _ = parse(par.inner)?
+        comp = Compound { ..comp, pseudos: list_push(comp.pseudos, PseudoClass.Is(par.inner)) }
+        st = par.st
+      } else {
+        return Err(f"unsupported pseudo-class `:{pname}`")
+      }
+      continue
+    }
+    break
+  }
+
+  if is_compound_empty(comp) {
+    return Err("expected selector")
+  }
+  return Ok(CompoundRes { st: st, compound: comp })
+}
+
+type ComplexRes = record {
+  st: ParseState
+  complex: ComplexSelector
+}
+
+function parse_complex(st0: ParseState) -> Result<ComplexRes, Text> {
+  var st = skip_ws(st0)
+  const first_r = parse_compound(st)?
+  st = first_r.st
+  var rest: List<ComplexPart> = []
+  const n = bytes_length(st.raw)
+
+  while st.pos < n {
+    const before_ws = st.pos
+    st = skip_ws(st)
+    if st.pos >= n || st.raw[st.pos] == b',' {
+      break
+    }
+    var comb = Combinator.Descendant
+    var explicit_comb = false
+    const b = st.raw[st.pos]
+    if b == b'>' {
+      comb = Combinator.Child
+      explicit_comb = true
+      st = skip_ws(ParseState { ..st, pos: st.pos + 1 })
+    } else if b == b'+' {
+      comb = Combinator.AdjacentSibling
+      explicit_comb = true
+      st = skip_ws(ParseState { ..st, pos: st.pos + 1 })
+    } else if b == b'~' {
+      comb = Combinator.GeneralSibling
+      explicit_comb = true
+      st = skip_ws(ParseState { ..st, pos: st.pos + 1 })
+    }
+    if !explicit_comb && st.pos == before_ws {
+      return Err("unexpected token in selector")
+    }
+    const next_r = parse_compound(st)?
+    rest = list_push(rest, ComplexPart { combinator: comb, compound: next_r.compound })
+    st = next_r.st
+  }
+  return Ok(ComplexRes {
+    st: st,
+    complex: ComplexSelector { first: first_r.compound, rest: rest },
+  })
+}
+
+/// Parses a CSS selector list (e.g. `main > a.btn, [data-action="go"]`).
+function parse(input: Text) -> Result<SelectorList, Text> {
+  var st = skip_ws(ParseState { raw: bytes_of_text(input), pos: 0 })
+  const n = bytes_length(st.raw)
+  if st.pos >= n {
+    return Err("empty selector")
+  }
+  var items: List<ComplexSelector> = []
+  while st.pos < n {
+    const cr = parse_complex(st)?
+    items = list_push(items, cr.complex)
+    st = skip_ws(cr.st)
+    if st.pos < n {
+      if st.raw[st.pos] == b',' {
+        st = skip_ws(ParseState { ..st, pos: st.pos + 1 })
+        if st.pos >= n {
+          return Err("trailing comma in selector")
+        }
+      } else {
+        return Err("unexpected trailing input in selector")
+      }
+    }
+  }
+  return Ok(SelectorList { items: items })
+}
+
+function match_attr(node: dom.Node, m: AttrMatcher) -> Bool {
+  const actual_opt = dom.node_attr(node, m.name)
+  const actual_raw = match actual_opt {
+    Some(v) => v
+    None => { return false }
+  }
+  const actual = if m.case_insensitive { text_lower_ascii(actual_raw) } else { actual_raw }
+  const target = if m.case_insensitive { text_lower_ascii(m.value) } else { m.value }
+  match m.op {
+    AttrOp.Exists => return true
+    AttrOp.Exact => return actual == target
+    AttrOp.Includes => {
+      if target == "" { return false }
+      for tok in dom.split_ws_tokens(actual) {
+        if tok == target { return true }
+      }
+      return false
+    }
+    AttrOp.DashMatch => return actual == target || text_starts_with(actual, target + "-")
+    AttrOp.Prefix => return target != "" && text_starts_with(actual, target)
+    AttrOp.Suffix => return target != "" && text_ends_with(actual, target)
+    AttrOp.Substring => return target != "" && text_contains(actual, target)
+  }
+}
+
+function match_nth(pos: I64, a: I64, b: I64) -> Bool {
+  if pos <= 0 {
+    return false
+  }
+  if a == 0 {
+    return pos == b
+  }
+  const diff = pos - b
+  if a > 0 {
+    return diff >= 0 && diff % a == 0
+  }
+  // a < 0: need diff <= 0 and (-diff) % (-a) == 0
+  const neg_a = -a
+  if neg_a <= 0 {
+    return false
+  }
+  return diff <= 0 && (-diff) % neg_a == 0
+}
+
+function match_pseudo(doc: dom.Document, node: dom.Node, p: PseudoClass) -> Bool {
+  match p {
+    PseudoClass.FirstChild => return dom.element_position(doc, node.id) == 1
+    PseudoClass.LastChild => {
+      const pos = dom.element_position(doc, node.id)
+      return pos > 0 && pos == dom.sibling_element_count(doc, node.id)
+    }
+    PseudoClass.OnlyChild => return dom.sibling_element_count(doc, node.id) == 1
+    PseudoClass.Empty => {
+      for cid in node.children {
+        match dom.get_node(doc, cid) {
+          Some(c) => {
+            if dom.is_element(c) {
+              return false
+            }
+            if dom.is_text(c) && c.text != "" {
+              return false
+            }
+          }
+          None => {}
+        }
+      }
+      return true
+    }
+    PseudoClass.Root => return node.parent == doc.root
+    PseudoClass.Checked => return dom.has_attr(doc, node.id, "checked")
+    PseudoClass.Disabled => return dom.has_attr(doc, node.id, "disabled")
+    PseudoClass.Enabled => return !dom.has_attr(doc, node.id, "disabled")
+    PseudoClass.NthChild(a, b) => return match_nth(dom.element_position(doc, node.id), a, b)
+    PseudoClass.Not(sub) => {
+      match parse(sub) {
+        Ok(list) => return !matches_parsed(doc, node.id, list)
+        Err(_) => return false
+      }
+    }
+    PseudoClass.Is(sub) => {
+      match parse(sub) {
+        Ok(list) => return matches_parsed(doc, node.id, list)
+        Err(_) => return false
+      }
+    }
+  }
+}
+
+function match_compound(doc: dom.Document, node_id: I64, comp: Compound) -> Bool {
+  const node = match dom.get_node(doc, node_id) {
+    Some(n) => n
+    None => { return false }
+  }
+  if !dom.is_element(node) {
+    return false
+  }
+  if comp.tag != "" && comp.tag != "*" && node.tag != comp.tag {
+    return false
+  }
+  if comp.id != "" && dom.element_id(doc, node_id) != comp.id {
+    return false
+  }
+  for cls in comp.classes {
+    if !dom.node_has_class(node, cls) {
+      return false
+    }
+  }
+  for am in comp.attrs {
+    if !match_attr(node, am) {
+      return false
+    }
+  }
+  for p in comp.pseudos {
+    if !match_pseudo(doc, node, p) {
+      return false
+    }
+  }
+  return true
+}
+
+/// Right-to-left matcher at step `idx` (0 = `complex.first`, `1..=len(rest)` = `complex.rest[idx - 1]`).
+function match_complex_at(doc: dom.Document, node_id: I64, complex: ComplexSelector, idx: I64) -> Bool {
+  if idx == 0 {
+    return match_compound(doc, node_id, complex.first)
+  }
+  const part_idx = idx - 1
+  if part_idx < 0 || part_idx >= list_length(complex.rest) {
+    return false
+  }
+  const part = complex.rest[part_idx]
+  if !match_compound(doc, node_id, part.compound) {
+    return false
+  }
+  match part.combinator {
+    Combinator.Child => {
+      const pid = dom.parent_element(doc, node_id)
+      if pid < 0 { return false }
+      return match_complex_at(doc, pid, complex, idx - 1)
+    }
+    Combinator.Descendant => {
+      var pid = dom.parent_element(doc, node_id)
+      while pid >= 0 {
+        if match_complex_at(doc, pid, complex, idx - 1) {
+          return true
+        }
+        pid = dom.parent_element(doc, pid)
+      }
+      return false
+    }
+    Combinator.AdjacentSibling => {
+      const prev = dom.prev_element_sibling(doc, node_id)
+      if prev < 0 { return false }
+      return match_complex_at(doc, prev, complex, idx - 1)
+    }
+    Combinator.GeneralSibling => {
+      var prev = dom.prev_element_sibling(doc, node_id)
+      while prev >= 0 {
+        if match_complex_at(doc, prev, complex, idx - 1) {
+          return true
+        }
+        prev = dom.prev_element_sibling(doc, prev)
+      }
+      return false
+    }
+  }
+}
+
+/// Returns whether `node_id` matches a single `ComplexSelector`.
+function matches_complex(doc: dom.Document, node_id: I64, complex: ComplexSelector) -> Bool {
+  return match_complex_at(doc, node_id, complex, list_length(complex.rest))
+}
+
+/// Returns whether `node_id` matches any selector in `sel`.
+function matches_parsed(doc: dom.Document, node_id: I64, sel: SelectorList) -> Bool {
+  for complex in sel.items {
+    if matches_complex(doc, node_id, complex) {
+      return true
+    }
+  }
+  return false
+}
+
+/// Computes packed CSS specificity `(id * 1_000_000) + (class_attr_pseudo * 1_000) + tag`.
+function compound_specificity(c: Compound) -> I64 {
+  const id_c = if c.id != "" { 1 } else { 0 }
+  const cls_c = list_length(c.classes) + list_length(c.attrs) + list_length(c.pseudos)
+  const tag_c = if c.tag != "" && c.tag != "*" { 1 } else { 0 }
+  return id_c * 1000000 + cls_c * 1000 + tag_c
+}
+
+function specificity(complex: ComplexSelector) -> I64 {
+  var total = compound_specificity(complex.first)
+  for part in complex.rest {
+    total += compound_specificity(part.compound)
+  }
+  return total
+}
+
+/// Checks whether `node_id` matches CSS selector `input`.
+function matches(doc: dom.Document, node_id: I64, input: Text) -> Result<Bool, Text> {
+  const sel = parse(input)?
+  return Ok(matches_parsed(doc, node_id, sel))
+}
+
+/// Returns all matching element ids under `root_id` in document order.
+function query_selector_all(doc: dom.Document, root_id: I64, input: Text) -> Result<List<I64>, Text> {
+  const sel = parse(input)?
+  var out: List<I64> = []
+  for id in dom.descendant_elements(doc, root_id) {
+    if matches_parsed(doc, id, sel) {
+      out = list_push(out, id)
+    }
+  }
+  return Ok(out)
+}
+
+/// Returns the first matching element id under `root_id`, or `None`.
+function query_selector(doc: dom.Document, root_id: I64, input: Text) -> Result<Option<I64>, Text> {
+  const sel = parse(input)?
+  for id in dom.descendant_elements(doc, root_id) {
+    if matches_parsed(doc, id, sel) {
+      return Ok(Some(id))
+    }
+  }
+  return Ok(None)
+}
+
+/// Walks up from `node_id` (inclusive) to find the closest ancestor matching `input`.
+function closest(doc: dom.Document, node_id: I64, input: Text) -> Result<Option<I64>, Text> {
+  const sel = parse(input)?
+  var cur = node_id
+  while cur >= 0 {
+    if matches_parsed(doc, cur, sel) {
+      return Ok(Some(cur))
+    }
+    cur = dom.parent_element(doc, cur)
+  }
+  return Ok(None)
+}
+
+function verify_selectors() -> Bool
+example verify_selectors()
+{
+  const doc = html.parse("<html><body><main id=\"app\"><nav><a href=\"https://rift.stack0.app\" class=\"nav-link active\">Home</a><a href=\"/docs\" class=\"nav-link\">Docs</a></nav><ul class=\"items\"><li data-id=\"1\">First</li><li data-id=\"2\" class=\"picked\">Second</li><li data-id=\"3\">Third</li></ul><button disabled>Off</button><button class=\"go\">Go</button></main></body></html>")
+  const nav_links = match query_selector_all(doc, doc.root, "main#app > nav a.nav-link") {
+    Ok(xs) => xs
+    Err(_) => { return false }
+  }
+  if list_length(nav_links) != 2 { return false }
+  const https_link = match query_selector(doc, doc.root, "a[href^=\"https://\"]") {
+    Ok(Some(id)) => id
+    _ => { return false }
+  }
+  if dom.inner_text(doc, https_link) != "Home" { return false }
+  const second_li = match query_selector(doc, doc.root, "ul.items > li:nth-child(2)") {
+    Ok(Some(id)) => id
+    _ => { return false }
+  }
+  if dom.inner_text(doc, second_li) != "Second" { return false }
+  const third_li = match query_selector(doc, doc.root, "li.picked + li") {
+    Ok(Some(id)) => id
+    _ => { return false }
+  }
+  if dom.inner_text(doc, third_li) != "Third" { return false }
+  const enabled_btns = match query_selector_all(doc, doc.root, "button:not([disabled])") {
+    Ok(xs) => xs
+    Err(_) => { return false }
+  }
+  return list_length(enabled_btns) == 1 && dom.inner_text(doc, enabled_btns[0]) == "Go"
+}

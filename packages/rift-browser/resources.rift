@@ -1,0 +1,325 @@
+module resources
+
+import dom
+import html
+import session
+import web_client
+
+/// Result of fetching a single subresource (stylesheet, script, or JS `fetch()` call).
+type ResourceResponse = record {
+  url: Text
+  status: I64
+  ok: Bool
+  body: Text
+  content_type: Text
+  error: Text
+}
+
+/// External subresources collected for a page (stylesheets inlined into `doc`, external `<script src>` sources).
+type HydratedResources = record {
+  doc: dom.Document
+  scripts: Map<Text, Text>
+  fetched_urls: List<Text>
+  errors: List<Text>
+}
+
+function parent_dir(path: Text) -> Text {
+  const n = text_length(path)
+  var i = n - 1
+  while i >= 0 {
+    if text_slice(path, i, i + 1) == "/" {
+      return text_slice(path, 0, i + 1)
+    }
+    i -= 1
+  }
+  return ""
+}
+
+function strip_query_and_hash(s: Text) -> Text {
+  var end = text_length(s)
+  match text_find(s, "#") {
+    Some(h) => { end = int_min(end, h) }
+    None => {}
+  }
+  match text_find(s, "?") {
+    Some(q) => { end = int_min(end, q) }
+    None => {}
+  }
+  return text_slice(s, 0, end)
+}
+
+/// Resolves a subresource reference (`href`, `src`, or `fetch(url)`) against `base_url`
+/// for both `http(s)://` and `file://` documents.
+function resolve_subresource(base_url: Text, raw_ref: Text) -> Result<Text, Text>
+example resolve_subresource("file:///app/index.html", "styles/main.css") == Ok("file:///app/styles/main.css")
+example resolve_subresource("file://examples/demo.html", "./app.js") == Ok("file://examples/app.js")
+example resolve_subresource("https://rift.stack0.app/docs/intro", "/assets/app.css") == Ok("https://rift.stack0.app/assets/app.css")
+{
+  const r = text_trim(raw_ref)
+  if r == "" {
+    return Err("empty resource URL")
+  }
+  if text_starts_with(r, "http://") || text_starts_with(r, "https://") || text_starts_with(r, "file://") {
+    return Ok(r)
+  }
+  if text_starts_with(base_url, "http://") || text_starts_with(base_url, "https://") {
+    return session.resolve_url(base_url, r)
+  }
+  if text_starts_with(base_url, "file://") {
+    const base_path = strip_query_and_hash(text_slice(base_url, 7, text_length(base_url)))
+    const dir = parent_dir(base_path)
+    var rel = r
+    if text_starts_with(rel, "./") {
+      rel = text_slice(rel, 2, text_length(rel))
+    }
+    if text_starts_with(rel, "/") {
+      return Ok("file://" + rel)
+    }
+    return Ok("file://" + dir + rel)
+  }
+  return Ok("file://" + r)
+}
+
+/// Fetches a single subresource over HTTP(S) (carrying session cookies) or local `file://`.
+function fetch_resource(
+  sess: session.Session,
+  target_url: Text,
+  method: Text,
+  body_text: Text
+) -> ResourceResponse
+effects { net, clock, fs }
+{
+  if text_starts_with(target_url, "file://") {
+    const path = strip_query_and_hash(text_slice(target_url, 7, text_length(target_url)))
+    match file_read(path) {
+      Ok(txt) => {
+        return ResourceResponse {
+          url: target_url,
+          status: 200,
+          ok: true,
+          body: txt,
+          content_type: "text/plain; charset=utf-8",
+          error: "",
+        }
+      }
+      Err(err) => {
+        return ResourceResponse {
+          url: target_url,
+          status: 404,
+          ok: false,
+          body: "",
+          content_type: "text/plain",
+          error: err,
+        }
+      }
+    }
+  }
+  if !text_starts_with(target_url, "http://") && !text_starts_with(target_url, "https://") {
+    return ResourceResponse {
+      url: target_url,
+      status: 0,
+      ok: false,
+      body: "",
+      content_type: "",
+      error: f"unsupported resource scheme: {target_url}",
+    }
+  }
+
+  var hdrs: Map<Text, Text> = map_empty()
+  hdrs = map_set(hdrs, "user-agent", sess.user_agent)
+  hdrs = map_set(hdrs, "accept", "*/*")
+  hdrs = map_set(hdrs, "accept-encoding", "identity")
+  match session.cookie_header_for(sess.cookies, target_url) {
+    Some(cookie_hdr) => {
+      hdrs = map_set(hdrs, "cookie", cookie_hdr)
+    }
+    None => {}
+  }
+  const req_method = if text_trim(method) == "" { "GET" } else { text_upper_ascii(text_trim(method)) }
+  const req = web_client.ClientRequest {
+    method: req_method,
+    url: target_url,
+    headers: hdrs,
+    body: bytes_of_text(body_text),
+  }
+  const cfg = web_client.ClientConfig {
+    timeout_ms: sess.timeout_ms,
+    max_body_bytes: 5242880,
+    max_redirects: 4,
+    ca_file: "",
+  }
+  match web_client.request(req, cfg) {
+    Err(err) => {
+      return ResourceResponse {
+        url: target_url,
+        status: 0,
+        ok: false,
+        body: "",
+        content_type: "",
+        error: err,
+      }
+    }
+    Ok(resp) => {
+      const ct = option_unwrap_or(web_client.header(resp, "content-type"), "application/octet-stream")
+      const body = text_of_bytes_lossy(resp.body)
+      return ResourceResponse {
+        url: target_url,
+        status: resp.status,
+        ok: resp.status >= 200 && resp.status < 300,
+        body: body,
+        content_type: ct,
+        error: "",
+      }
+    }
+  }
+}
+
+type PendingResource = record {
+  kind: Text
+  raw_ref: Text
+  resolved_url: Text
+}
+
+type FetchedItem = record {
+  kind: Text
+  raw_ref: Text
+  resp: ResourceResponse
+}
+
+function fetch_pending_item(sess: session.Session, item: PendingResource) -> FetchedItem
+effects { net, clock, fs }
+{
+  const resp = fetch_resource(sess, item.resolved_url, "GET", "")
+  return FetchedItem { kind: item.kind, raw_ref: item.raw_ref, resp: resp }
+}
+
+function is_js_script_type(t: Text) -> Bool {
+  const low = text_lower_ascii(text_trim(t))
+  return low == "" || low == "text/javascript" || low == "application/javascript" || low == "module"
+}
+
+function append_inlined_style(doc0: dom.Document, css_text: Text, source_url: Text) -> dom.Document {
+  // Attach to <head> if present, else root
+  var target = doc0.root
+  for id in dom.descendant_elements(doc0, doc0.root) {
+    match dom.get_node(doc0, id) {
+      Some(n) => {
+        if n.tag == "head" {
+          target = id
+          break
+        }
+      }
+      None => {}
+    }
+  }
+  const st_added = dom.append_element(doc0, target, "style", [
+    dom.Attr { name: "data-rift-href", value: source_url },
+  ])
+  const txt_added = dom.append_text(st_added.doc, st_added.id, css_text)
+  return txt_added.doc
+}
+
+/// Discovers and fetches external `<link rel="stylesheet" href="...">` and `<script src="...">`
+/// resources in parallel, inlining stylesheets into `doc` for CSS layout/rendering and returning
+/// external script sources keyed by their `src` attribute and resolved URL.
+function hydrate_external_resources(sess: session.Session, doc0: dom.Document) -> HydratedResources
+effects { net, clock, fs }
+{
+  var pending: List<PendingResource> = []
+  var seen: Map<Text, Bool> = map_empty()
+
+  for id in dom.descendant_elements(doc0, doc0.root) {
+    if list_length(pending) >= 16 {
+      break
+    }
+    match dom.get_node(doc0, id) {
+      None => {}
+      Some(n) => {
+        if n.tag == "link" {
+          const rel = text_lower_ascii(option_unwrap_or(dom.node_attr(n, "rel"), ""))
+          if text_contains(rel, "stylesheet") {
+            match dom.node_attr(n, "href") {
+              Some(href) => {
+                match resolve_subresource(doc0.url, href) {
+                  Ok(resolved) => {
+                    const key = "css:" + resolved
+                    if !map_has(seen, key) {
+                      seen = map_set(seen, key, true)
+                      pending = list_push(pending, PendingResource { kind: "css", raw_ref: href, resolved_url: resolved })
+                    }
+                  }
+                  Err(_) => {}
+                }
+              }
+              None => {}
+            }
+          }
+        } else if n.tag == "script" {
+          const stype = option_unwrap_or(dom.node_attr(n, "type"), "")
+          if is_js_script_type(stype) {
+            match dom.node_attr(n, "src") {
+              Some(src) => {
+                match resolve_subresource(doc0.url, src) {
+                  Ok(resolved) => {
+                    const key = "js:" + resolved
+                    if !map_has(seen, key) {
+                      seen = map_set(seen, key, true)
+                      pending = list_push(pending, PendingResource { kind: "js", raw_ref: src, resolved_url: resolved })
+                    }
+                  }
+                  Err(_) => {}
+                }
+              }
+              None => {}
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if list_length(pending) == 0 {
+    return HydratedResources { doc: doc0, scripts: map_empty(), fetched_urls: [], errors: [] }
+  }
+
+  // Fetch all external stylesheets & scripts in parallel across worker tasks
+  var tasks: List<Task<FetchedItem>> = []
+  for item in pending {
+    tasks = list_push(tasks, spawn fetch_pending_item(sess, item))
+  }
+
+  var doc = doc0
+  var scripts: Map<Text, Text> = map_empty()
+  var fetched_urls: List<Text> = []
+  var errors: List<Text> = []
+
+  for t in tasks {
+    const res = wait(t)
+    if res.resp.ok {
+      fetched_urls = list_push(fetched_urls, res.resp.url)
+      if res.kind == "css" {
+        doc = append_inlined_style(doc, res.resp.body, res.resp.url)
+      } else if res.kind == "js" {
+        scripts = map_set(scripts, res.raw_ref, res.resp.body)
+        scripts = map_set(scripts, res.resp.url, res.resp.body)
+      }
+    } else {
+      errors = list_push(errors, f"failed to load {res.kind} {res.resp.url}: HTTP {res.resp.status} {res.resp.error}")
+    }
+  }
+
+  return HydratedResources {
+    doc: doc,
+    scripts: scripts,
+    fetched_urls: fetched_urls,
+    errors: errors,
+  }
+}
+
+function test_inline_style_injection() -> Bool
+example test_inline_style_injection()
+{
+  const doc0 = html.parse("<html><head><title>T</title></head><body><div>Hi</div></body></html>")
+  const doc1 = append_inlined_style(doc0, ".x { color: red; }", "file:///app/main.css")
+  return text_contains(dom.outer_html(doc1, doc1.root), ".x { color: red; }")
+}

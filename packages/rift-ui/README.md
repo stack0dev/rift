@@ -19,6 +19,47 @@ zero-dependency WebAssembly deployment:
 - **Deterministic record & replay (`app.rift`)**: `replay_events` executes any
   `List<UiEvent>` from initial state and captures every intermediate state,
   rendered tree, minimal DOM patch list, command, and accessibility audit.
+- **Pure-Rift TrueType `.ttf` font rasterizer (`ttf.rift`)**: Zero-dependency
+  SFNT parser (`cmap` format 4/12, `head`/`hhea`/`hmtx`/`loca`/`glyf` simple +
+  compound glyphs) with 4x analytic coverage anti-aliasing and per-size glyph
+  caching (renders Apple SF Pro / Arial / DejaVu Sans natively).
+- **Responsive Flexbox + Grid layout & geometry auditor (`layout.rift`)**:
+  Pure-Rift 2-pass layout supporting `Row`, `Column`, `wrap_row` (`flex-wrap`),
+  `grid` (`repeat(N, 1fr)`), multi-line word wrapping, scroll offsets, `(x, y)`
+  `hit_test`, JSON box export (`layout_to_json`), and automated layout checks
+  (`LAY001`–`LAY007`).
+- **Backend-agnostic Display List & SDF Retina rasterizer (`display.rift`,
+  `preview.rift`)**: Emits one shared `DisplayList` (`FillRoundedRect`,
+  `StrokeRoundedRect`, `DropShadow`, `DrawText`, `DrawLine`, `ClipPush`/`ClipPop`)
+  rasterized with smooth 2D Rounded-Box SDF anti-aliasing, soft shadows, and 2x
+  Retina PNG encoding (`rift run packages/rift-ui --entry headless_demo.run_demo -- out.png`).
+- **Analytic spring physics & headless agent server (`spring.rift`,
+  `headless.rift`)**: Exact closed-form damped harmonic springs (underdamped,
+  critically damped, overdamped; velocity-preserving on interrupt) plus a reusable
+  `HeadlessSession<S>` and newline-delimited JSON stdio server (`headless.serve_demo`)
+  supporting `snapshot`, `click`, `click_xy`, `type`, `key` (`Tab`/`Enter`/`Escape`),
+  `scroll`, `advance_ms`, `resize`, `theme`, `display_list`, and `screenshot`.
+- **Automatic state-space crawler (`explore.rift`)**: `explore_app` automatically
+  discovers every enabled action/input/toggle from rendered trees and BFS-explores
+  reachable states, verifying `audit_tree`, VDOM patch soundness, and multi-viewport
+  `audit_layout` directly inside `rift check`.
+- **Composable App Widget Kit (`widgets.rift`)**: Sortable `data_table`,
+  normalized `bar_chart`, responsive `kpi_strip`, and deterministic cursor-based
+  `TextFieldState` editing (`text_insert`, `text_backspace`, `text_move_left`,
+  `text_move_right`, `text_field_with_caret`).
+- **Pixel-level visual regression diff engine (`visual_diff.rift`)**: Compares
+  before/after renders (`compare_canvases`), reports exact changed pixel %, max
+  channel delta, and changed bounding box, and composes 3-panel Before | After |
+  Diff-Highlight contact sheets (`compose_diff_sheet`).
+- **Native JSON-RPC 2.0 MCP server (`mcp.rift`)**: Run
+  `rift run packages/rift-ui --entry mcp.run_demo_mcp` to expose `ui_inspect`,
+  `ui_click`, `ui_type`, `ui_key`, `ui_explore`, `ui_render`, and `ui_diff` to
+  coding agents over stdio.
+- **Native macOS Metal / AppKit desktop window host (`native/host.m`,
+  `native_host.rift`)**: Builds `target/rift-ui/librift_ui_host.dylib` with
+  `sh packages/rift-ui/native/build.sh` and presents the exact same `DisplayList`
+  Retina framebuffer onto a native macOS `NSWindow` + `CAMetalLayer` via Rift FFI
+  (`rift run packages/rift-ui --entry native_host.run_demo_window`).
 - **Zero-dependency Wasm DOM reconciler (`runtime/dom.mjs`)**: Compiles any
   `rift-ui` app with `rift build --wasm --js` and mounts it onto the browser DOM
   (or a test DOM in Node) in constant memory.

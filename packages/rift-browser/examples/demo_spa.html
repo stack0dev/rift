@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Rift Cloud — Deployment Console</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 20px;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 15px;
+    }
+    .topbar {
+      display: flex;
+      gap: 12px;
+      padding: 14px 18px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      margin-bottom: 16px;
+    }
+    .brand {
+      font-size: 20px;
+      font-weight: bold;
+      color: #38bdf8;
+      width: 240px;
+    }
+    .nav-btn {
+      background: #2563eb;
+      color: #ffffff;
+      border: 1px solid #3b82f6;
+      border-radius: 6px;
+      padding: 8px 14px;
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .card-title {
+      font-size: 13px;
+      color: #94a3b8;
+      margin-bottom: 6px;
+    }
+    .card-val {
+      font-size: 26px;
+      font-weight: bold;
+      color: #f8fafc;
+    }
+    .controls {
+      display: flex;
+      gap: 12px;
+      padding: 14px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      margin-bottom: 16px;
+    }
+    #note-input {
+      width: 240px;
+      height: 36px;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #475569;
+    }
+    .banner-wide {
+      width: 520px;
+      padding: 10px 14px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      color: #e2e8f0;
+      margin-bottom: 12px;
+    }
+    .muted-note {
+      color: #334155;
+      background: #1e293b;
+      padding: 8px 12px;
+      border-radius: 6px;
+    }
+    .badge-clip {
+      width: 170px;
+      height: 18px;
+      overflow: hidden;
+      background: #0f172a;
+      color: #38bdf8;
+      padding: 2px 6px;
+      margin-top: 8px;
+    }
+    @media (max-width: 500px) {
+      .stats-grid {
+        grid-template-columns: 1fr;
+      }
+      #deploy-btn {
+        position: absolute;
+        left: 20px;
+        top: 566px;
+        width: 140px;
+        height: 36px;
+      }
+      #rollback-btn {
+        position: absolute;
+        left: 96px;
+        top: 576px;
+        width: 140px;
+        height: 36px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">RIFT CLOUD</div>
+    <button id="deploy-btn" class="nav-btn">Deploy +1</button>
+    <button id="rollback-btn" class="nav-btn" style="background: #334155; border-color: #475569;">Rollback</button>
+  </div>
+
+  <div class="stats-grid">
+    <div class="card">
+      <div class="card-title">ACTIVE DEPLOYS</div>
+      <div id="deploy-count" class="card-val">0</div>
+    </div>
+    <div class="card">
+      <div class="card-title">HYDRATION STATUS</div>
+      <div id="hydrated-state" class="card-val">SSR</div>
+    </div>
+    <div class="card">
+      <div class="card-title">LAST RELEASE NOTE</div>
+      <div id="release-note" class="card-val">None</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <input id="note-input" type="text" placeholder="Release tag..." value="v0.4.0">
+    <button id="apply-note" class="nav-btn">Apply Tag</button>
+  </div>
+
+  <div class="banner-wide">Cluster us-west-2 healthy - 99.99% uptime across 16 workers</div>
+  <div class="muted-note">Low contrast helper footnote for WCAG check</div>
+  <div class="badge-clip">Very long status stream ticker that clips inside 18px box</div>
+
+  <script>
+    // Mini React/Pylon-style reactive state & DOM hydration
+    const state = { deploys: 3, note: "v0.4.0", hydrated: true };
+    function renderApp() {
+      document.getElementById("deploy-count").textContent = String(state.deploys);
+      document.getElementById("hydrated-state").textContent = state.hydrated ? "LIVE (QJS)" : "SSR";
+      document.getElementById("release-note").textContent = state.note;
+    }
+    document.getElementById("deploy-btn").addEventListener("click", () => {
+      state.deploys += 1;
+      console.log("deployed build #" + state.deploys);
+      renderApp();
+    });
+    document.getElementById("rollback-btn").addEventListener("click", () => {
+      state.deploys = Math.max(0, state.deploys - 1);
+      renderApp();
+    });
+    document.getElementById("apply-note").addEventListener("click", () => {
+      state.note = document.getElementById("note-input").value || "empty";
+      renderApp();
+    });
+    renderApp();
+    console.log("SPA hydrated with " + state.deploys + " deploys");
+  </script>
+</body>
+</html>

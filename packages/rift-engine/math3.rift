@@ -1,0 +1,207 @@
+module math3
+
+/// 3D vector in right-handed world space (+X right, +Y up, +Z toward viewer / -Z forward).
+type Vec3 = record {
+  x: F64
+  y: F64
+  z: F64
+}
+
+/// Axis-aligned 3D bounding box defined by `min` and `max` corners.
+type Aabb = record {
+  min: Vec3
+  max: Vec3
+}
+
+/// Perspective 3D camera with orthonormal basis `(right, up, forward)`.
+type Camera = record {
+  pos: Vec3
+  target: Vec3
+  right: Vec3
+  up: Vec3
+  forward: Vec3
+  fov_y_rad: F64
+  aspect: F64
+  near: F64
+  far: F64
+}
+
+/// Projected 2D screen coordinate with camera-space depth `z_cam` (`> near` means in front).
+type ScreenPt = record {
+  x: F64
+  y: F64
+  z_cam: F64
+  visible: Bool
+}
+
+/// 2D screen-space bounding rectangle of a projected 3D entity (for agent inspection).
+type ScreenRect = record {
+  x: I64
+  y: I64
+  w: I64
+  h: I64
+  visible: Bool
+}
+
+function v3(x: F64, y: F64, z: F64) -> Vec3 {
+  return Vec3 { x: x, y: y, z: z }
+}
+
+function v3_zero() -> Vec3 {
+  return Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+function v3_add(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+function v3_sub(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+function v3_scale(a: Vec3, s: F64) -> Vec3 {
+  return Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+function v3_dot(a: Vec3, b: Vec3) -> F64 {
+  return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+function v3_cross(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  }
+}
+
+function v3_len(a: Vec3) -> F64 {
+  return f64_sqrt(v3_dot(a, a))
+}
+
+function v3_norm(a: Vec3) -> Vec3 {
+  const l = v3_len(a)
+  if l <= 0.000001 {
+    return Vec3 { x: 0.0, y: 0.0, z: -1.0 }
+  }
+  return v3_scale(a, 1.0 / l)
+}
+
+function v3_lerp(a: Vec3, b: Vec3, t: F64) -> Vec3 {
+  return v3_add(a, v3_scale(v3_sub(b, a), t))
+}
+
+function v3_rotate_y(p: Vec3, angle: F64) -> Vec3 {
+  const c = f64_cos(angle)
+  const s = f64_sin(angle)
+  return Vec3 {
+    x: p.x * c + p.z * s,
+    y: p.y,
+    z: -p.x * s + p.z * c,
+  }
+}
+
+function v3_is_finite(v: Vec3) -> Bool {
+  return f64_is_finite(v.x) && f64_is_finite(v.y) && f64_is_finite(v.z)
+}
+
+function aabb_from_center(pos: Vec3, half: Vec3) -> Aabb {
+  return Aabb {
+    min: v3_sub(pos, half),
+    max: v3_add(pos, half),
+  }
+}
+
+function aabb_overlaps(a: Aabb, b: Aabb) -> Bool {
+  return a.min.x < b.max.x && a.max.x > b.min.x &&
+  a.min.y < b.max.y && a.max.y > b.min.y &&
+  a.min.z < b.max.z && a.max.z > b.min.z
+}
+
+/// Constructs a look-at perspective camera for viewport `(width, height)`.
+function make_camera(pos: Vec3, target: Vec3, fov_deg: F64, width: I64, height: I64) -> Camera {
+  const fwd = v3_norm(v3_sub(target, pos))
+  const world_up = v3(0.0, 1.0, 0.0)
+  const right = v3_norm(v3_cross(fwd, world_up))
+  const up = v3_norm(v3_cross(right, fwd))
+  const w = f64_of_int(int_max(1, width))
+  const h = f64_of_int(int_max(1, height))
+  return Camera {
+    pos: pos,
+    target: target,
+    right: right,
+    up: up,
+    forward: fwd,
+    fov_y_rad: fov_deg * 3.141592653589793 / 180.0,
+    aspect: w / h,
+    near: 0.25,
+    far: 180.0,
+  }
+}
+
+/// Projects a 3D world point into 2D pixel coordinates `(0..width, 0..height)`.
+function project_point(cam: Camera, p: Vec3, width: I64, height: I64) -> ScreenPt {
+  const rel = v3_sub(p, cam.pos)
+  const z_cam = v3_dot(rel, cam.forward)
+  if z_cam <= cam.near {
+    return ScreenPt { x: 0.0, y: 0.0, z_cam: z_cam, visible: false }
+  }
+  const x_cam = v3_dot(rel, cam.right)
+  const y_cam = v3_dot(rel, cam.up)
+  const half_h = f64_sin(cam.fov_y_rad * 0.5) / f64_cos(cam.fov_y_rad * 0.5)
+  const half_w = half_h * cam.aspect
+  const ndc_x = x_cam / (z_cam * half_w)
+  const ndc_y = y_cam / (z_cam * half_h)
+  const sx = (ndc_x * 0.5 + 0.5) * f64_of_int(width)
+  const sy = (0.5 - ndc_y * 0.5) * f64_of_int(height)
+  return ScreenPt { x: sx, y: sy, z_cam: z_cam, visible: true }
+}
+
+/// Projects all 8 corners of a 3D AABB to obtain its 2D screen-space bounding rectangle.
+function project_aabb(cam: Camera, box: Aabb, width: I64, height: I64) -> ScreenRect {
+  const corners: List<Vec3> = [
+    v3(box.min.x, box.min.y, box.min.z),
+    v3(box.max.x, box.min.y, box.min.z),
+    v3(box.min.x, box.max.y, box.min.z),
+    v3(box.max.x, box.max.y, box.min.z),
+    v3(box.min.x, box.min.y, box.max.z),
+    v3(box.max.x, box.min.y, box.max.z),
+    v3(box.min.x, box.max.y, box.max.z),
+    v3(box.max.x, box.max.y, box.max.z),
+  ]
+  var any_vis = false
+  var min_x = 1000000.0
+  var min_y = 1000000.0
+  var max_x = -1000000.0
+  var max_y = -1000000.0
+  for c in corners {
+    const sp = project_point(cam, c, width, height)
+    if sp.visible {
+      any_vis = true
+      min_x = f64_min(min_x, sp.x)
+      min_y = f64_min(min_y, sp.y)
+      max_x = f64_max(max_x, sp.x)
+      max_y = f64_max(max_y, sp.y)
+    }
+  }
+  if !any_vis {
+    return ScreenRect { x: 0, y: 0, w: 0, h: 0, visible: false }
+  }
+  const ix0 = int_clamp(int_of_f64(f64_floor(min_x)), 0, width)
+  const iy0 = int_clamp(int_of_f64(f64_floor(min_y)), 0, height)
+  const ix1 = int_clamp(int_of_f64(f64_ceil(max_x)), 0, width)
+  const iy1 = int_clamp(int_of_f64(f64_ceil(max_y)), 0, height)
+  const rw = ix1 - ix0
+  const rh = iy1 - iy0
+  return ScreenRect { x: ix0, y: iy0, w: rw, h: rh, visible: rw > 0 && rh > 0 }
+}
+
+function verify_math3() -> Bool
+example verify_math3()
+{
+  const cam = make_camera(v3(0.0, 5.0, 12.0), v3(0.0, 0.0, 0.0), 55.0, 640, 360)
+  const center = project_point(cam, v3(0.0, 0.0, 0.0), 640, 360)
+  const box = aabb_from_center(v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0))
+  const sr = project_aabb(cam, box, 640, 360)
+  return center.visible && center.x > 315.0 && center.x < 325.0 && sr.visible && sr.w > 20 && sr.h > 20
+}

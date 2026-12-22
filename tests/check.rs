@@ -327,3 +327,20 @@ fn cli_prints_json_diagnostics() {
         "{stdout}"
     );
 }
+
+/// Each name that other languages give to a function of the prelude gets a repair with
+/// Rift's name, which must exist.
+#[test]
+fn a_name_from_another_language_gets_a_repair_with_the_name_in_rift() {
+    for (elsewhere, ours) in rift::check::NAMES_ELSEWHERE {
+        let src = format!("module t\n\nfunction go() -> Unit {{\n  const _ = {elsewhere}\n}}\n");
+        let ws = common::build(&[("t.rift", &src)]);
+        let titles: Vec<String> = common::diags_of(&ws)
+            .iter()
+            .flat_map(|d| d.repairs.iter().map(|r| r.title.clone()))
+            .collect();
+        assert_eq!(titles, [format!("Replace with `{ours}`")], "{src}");
+        let prelude = ws.prelude.expect("the workspace has the prelude");
+        assert!(ws.modules.lookup(prelude, ours).is_some(), "{ours}");
+    }
+}

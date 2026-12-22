@@ -1,0 +1,3500 @@
+mkdir /proj
+mkdir /home
+mkdir /proj/img
+mkdir /proj/doc
+mkdir /home/a
+write /proj/img/raw 3410
+mkdir /proj/doc/ab
+write /proj/doc/f1 1004
+write /proj/b 1283
+mkdir /home/a/v10
+mv /proj/doc/ab /nowhere/x
+du /proj/doc/ab
+rm
+mv /proj/img/raw /f10
+mkdir /proj/imgs/deep
+mkdir /v10/deep
+mkdir /ab
+du /proj/doc/ab
+write /f1 558
+write /ab/xy 2114
+quota /home/a 2892
+write /home/a/b2 3208
+mkdir /home/a/v10/tmp-1/deep
+write /home/raw 3508
+verify
+rm /home/a/v10
+quota /home 8828
+write /home/a/raw 3671
+rm /proj/doc
+rm /f1
+mkdir /proj/img/srcs
+mkdir /proj/img/logs
+write /proj/img/srcs/x 0
+du /home/a.txt
+verify
+rm /f10
+verify
+mv /proj/img/logs /home/a/log
+mkdir /proj/doc
+write /home/a/b2 498
+write /f1 849
+write /proj/img/srcs/raw.gz 2735
+du /proj/img/srcs
+du /proj/doc
+mkdir proj
+write /proj/img/srcs/notes.md 668
+du /home/a/log
+write /ab/b2 525
+write /proj/img/srcs/b2 432
+write /home/a/a.txt 766
+mv /proj/doc /proj/img/nowhere/x
+write /home/a/raw 1258
+write /home/a/x 1349
+du /home
+mkdir /proj/img/srcs/ab
+write /home/a/log/a.txt.bak 765
+write /proj/f1 1198
+write /proj/ 5
+mv /ab /ab/img2
+mv /home/a /home/a/imgs
+write /home/a/log/b 1860
+quota /ab 2239
+write /home/a/log/a.txt.bak 1447
+mkdir /home/src
+write /home/raw.gz 0
+rm /home/a/b2
+write /home/src/notes 3774
+mkdir /home/a/log/doc
+write /proj/doc/raw.gz 54
+write /home/a/log/doc/raw.gz 0
+verify
+rm /home/a/log
+write /proj/img/srcs/ab/f1 3152
+rm
+quota /home/a 3860
+mkdir /proj/imgs
+write /ab/xy 380
+write /proj/raw 0
+mkdir /proj/img/log
+write /proj/img/srcs/ab/a.txt.bak 1460
+rm /proj/img/srcs/ab/a.txt
+mkdir /proj/img/log/src/deep
+write /home/a/xy 4583
+mkdir /home/a/log
+write /proj/img/srcs 2643
+rm /proj/imgs
+write /home/a/log/raw 3155
+mv /proj/f1 /proj/f1/ab
+write /home/xy 4624
+du /proj/x y
+write /proj/img/srcs/ab/xy 380
+mv /home /home/logs
+write /proj/doc/f1 3472
+du /
+mkdir /proj/img/srcs/imgs
+mkdir /ab/docs
+write /home/a/log/x 4365
+write /proj/img/notes.md 3559
+write / 3891
+mkdir /ab/docs/logs
+mkdir /proj/img/srcs/abc
+mv /home/a/log /home/a/log/data.old
+mv /home /ab/docs/log
+mv /proj/img/srcs/abc/a.txt.bak /proj/img/srcs/abc/v1
+write /ab/docs/notes.md 4486
+write /ab/b2 3510
+write /home/src/f1 4530
+write /home/a/notes 2009
+write /ab/notes 4445
+rm
+mkdir /ab/docs/v2
+rm /home/a
+mkdir /ab/data.old
+du /proj/raw
+write /proj/img/srcs/ab/x 0
+mkdir /proj/img/srcs/logs
+write /proj/img/srcs/abc/xy 0
+du /proj/img/srcs/ab/xy
+mv /ab/b2 /home
+write /proj/img/srcs/abc/raw.gz 1730
+mkdir /home/src/ab
+rm /proj/img/srcs/imgs
+mkdir /imgs
+mkdir /proj/srcs
+mv /proj/raw /home/src/ab/notes.md
+rm /home/src/x
+rm
+write /proj/doc/a.txt 3649
+du /proj/img/srcs/ab/f1
+du /proj/f1
+du /f1
+mkdir /ab/docs/logs/v2
+write /ab/docs/logs/f1 4964
+ls /
+rm /proj/img/srcs/raw.gz
+mv /proj/img/srcs/ab/x /imgs/nowhere/x
+mv /ab/docs/logs/raw /ab/docs/logs/raw2
+write /proj/img/srcs/a.txt 0
+verify
+du /proj/img/srcs/ab
+write /proj/img/log 0
+write /ab/docs/v2/b 0
+mv /proj/img/srcs/ab /ab/docs/v2/logs
+mv /proj/doc/raw.gz /proj/doc/raw.gz2
+write /ab/xy 4334
+write /proj/doc/raw.gz 3944
+verify
+write /imgs/b 0
+quota /proj/img/log 2799
+verify
+mkdir /proj/doc/imgs
+write /proj/notes 160
+rm /proj/doc/notes
+mkdir /imgs/logs
+mv /home/raw /home/raw/tmp-1
+write /ab/a.txt.bak 514
+write /ab/docs/raw 4480
+write /proj/img/srcs/abc/raw 2735
+write /proj/img/x 217
+mv /home/raw.gz /imgs/logs/a.txt.bak
+write /ab/x 2298
+verify
+mv /home /proj/img/logs
+du /ab
+du /proj/doc/imgs
+write /ab/docs/logs/v2 0
+write /proj/img/srcs/f10 1756
+du /imgs/logs
+mkdir /proj/img/v1
+write /proj/img/logs/src/ab/a.txt 666
+du /proj/img/v1
+quota /proj/img/srcs/logs 2908
+du /ab/docs/v2/raw.gz
+mkdir /proj/img/v1/v10
+mkdir /proj/img/docs
+write /proj/img/log/f10 2255
+write /proj/img/logs/x 4047
+quota /ab 1829
+write /ab/docs/logs/b 873
+write / 3
+mkdir /proj/v1
+write /proj/img/v1/v10/x 290
+write /proj/img/a.txt 287
+mv /proj/img/docs /ab/docs/v2/srcs
+mv /proj/img/srcs/f10 /ab/docs/logs/v2/b
+write /proj/x five
+write /ab/docs/logs/v2/raw 0
+quota /imgs 5939
+write /ab/docs/logs/v2/a.txt 2107
+rm /ab/data.old/notes.md
+mv /ab/raw /ab/raw/docs
+du /proj/img/logs/x
+rm /proj/srcs
+mkdir /proj/img/logs
+write /proj/img/v1/v10/x 3561
+write /proj/img/logs/src/ab/f1 4492
+write /proj/img/x 0
+rm /proj/img/srcs/abc/raw.gz
+write /ab/docs/logs/raw.gz 2457
+write /proj/v1/notes.md 942
+quota /ab 0
+quota /proj/img/logs/src/ab 3153
+mkdir /proj/img/abc
+write /ab/docs/v2/f10 4486
+mkdir /proj/img/srcs/imgs
+mv /ab/a.txt.bak /proj/doc/notes
+rm /proj/img
+write /proj/doc/notes 2820
+verify
+du /proj/doc/raw.gz2
+write /ab/docs/logs/notes.md 4061
+write /ab/a.txt 4211
+rm /proj/notes
+verify
+mv /ab/data.old /ab/xy
+du /proj/doc/imgs
+mv /imgs/logs /ab/nowhere/x
+write /ab/docs/v2/srcs/b 3915
+write /ab/docs/v2/f10 4072
+write /proj/a.txt.bak 2458
+quota /ab/docs/logs/v2 0
+mv /proj/doc/f1 /ab/xy
+write /proj/doc/imgs/xy 3875
+write /xy 289
+write /ab/docs/logs/v2/f10 2504
+write /raw 4374
+write /proj/doc/imgs/f10 1807
+mv /proj/doc/imgs/f10 /imgs/a.txt.bak
+write /ab/docs/logs/v2/raw 454
+rm /proj/a.txt.bak
+write /ab/docs/v2/srcs/x 285
+write /ab/docs/v2/notes 0
+mv /proj/v1/f1 /ab/docs/v2/srcs/nowhere/x
+quota /ab/data.old 0
+mv /ab/docs/v2/f10 /imgs/logs/notes
+du /imgs/logs/a.txt.bak
+mkdir /ab/docs/v2/v1
+write /f1 4386
+write /ab/docs/xy 1406
+write /proj/v1/notes.md 4162
+rm /proj/doc/raw.gz
+mv /imgs /imgs/logs/v10
+write /ab/docs/logs/v2/a.txt.bak 2902
+write /imgs/f10 2988
+write /ab/f1 1954
+write /ab/data.old/raw.gz 3328
+quota /proj/v1 7865
+mv /ab/f1 /proj/doc/notes.md
+write /ab/docs/notes 157
+mv /ab/b2 /ab/docs/v2/f1
+rm /ab/a.txt
+write /ab/docs/logs/notes 889
+rm /ab/docs/v2/v1/xy
+write /proj/a.txt.bak 0
+write /ab/docs/b 4325
+mkdir /docs
+write /notes 3887
+write /ab/data.old/x 541
+du /docs
+rm /ab/docs/logs/notes
+mv /ab/xy /ab/docs/logs/v2/notes
+mkdir /proj/doc
+write /ab/docs/x 4493
+rm /proj/doc/raw.gz2
+du /ab/data.old
+write /ab/raw 0
+quota /proj/doc/imgs 0
+rm /imgs/logs/a.txt.bak
+mv /proj/b /proj/b2
+write /ab/docs/v2/srcs/x 1584
+write /ab/docs/v2/srcs/f10 0
+mv /ab/docs/xy /ab/docs/v2/srcs/notes
+write /ab/raw.gz 37
+write /ab/docs/v2/a.txt 815
+mkdir /imgs/logs/tmp-1
+du /imgs/a.txt.bak
+mkdir /proj/doc/img2
+write /proj/doc/imgs/xy 3459
+mkdir /ab/abc
+write /notes 2285
+write /imgs/logs/b2 133
+write /proj/doc/raw.gz 2013
+write /ab/data.old/notes.md 1870
+write /ab/docs/logs/v2/a.txt.bak 3569
+du /imgs/logs/a.txt
+mkdir /ab
+du /notes
+mv /ab/abc /imgs/logs/a
+verify
+mkdir /docs/v1
+write /ab/docs/v2/srcs/raw 0
+rm /ab/docs/v2/a.txt
+mkdir /proj/v10/deep
+rm /proj/doc/notes
+write /ab/docs/v2/b2 2670
+quota /ab/docs/logs/v2/raw 77299
+write /f1 272
+write /docs/notes.md 3355
+rm /xy
+write /proj/f10 0
+mv /proj/doc/raw.gz /imgs/logs/notes.md
+mkdir /ab/docs/docs
+du /ab/docs/b
+rm /ab/data.old/a.txt.bak
+write /ab/docs/v2/srcs/f10 0
+write /raw.gz 120
+write /imgs/b2 3655
+mv /imgs/logs /docs/v10
+du /ab/docs/v2/b
+mkdir /ab/docs/docs/data.old
+rm /docs/v10/a
+write /ab/docs/b 2869
+verify
+mkdir /bad_name
+write /proj 553
+write /proj/v1/a.txt.bak 0
+du /proj/doc/img2
+mkdir proj
+du /ab/docs/v2/v1
+rm /ab/data.old
+du /
+mkdir /ab/docs/abc
+mv /ab/docs/v2 /ab/docs/v22
+verify
+du /proj/v1
+write /ab/docs/v22/v1/x 2500
+rm /f1
+mkdir /proj/doc/logs
+write /docs/v1/notes.md 2357
+write /raw.gz 4612
+mkdir /ab/docs/logs/v10
+du /proj/f10
+mkdir /imgs/data
+mkdir /proj/doc/deep
+du /proj/v1/a.txt.bak
+mkdir /ab/docs/v22/img2
+mkdir /imgs/abc
+write /proj/doc/raw.gz 4557
+mkdir /ab/docs/docs/data.old
+write /ab/docs/logs/v10/notes 3867
+quota /ab/docs/logs 19020
+mkdir /bad_name
+rm /proj/f10
+mkdir /ab/docs/srcs
+du /imgs
+write /ab/docs/v22/srcs/notes.md 2173
+mkdir /proj/doc/srcs
+write /proj/x five
+write /imgs/a.txt 0
+write /ab/docs/v22/notes.md 3486
+write /proj/doc/srcs 2344
+quota /docs 0
+mkdir /imgs/ab
+write /proj/doc/logs/b 2898
+du /ab/docs/v22/v1/x
+mv /proj /
+write /ab/docs/v22/img2/a.txt.bak 2169
+write /proj/doc/deep/b2 752
+du /docs
+write /proj/doc/img2/b 4557
+mkdir /tmp
+mkdir /ab/docs/abc/logs
+mkdir /proj/doc/imgs/docs
+mkdir /imgs/data/ab
+quota /tmp 5168
+rm /proj/doc/logs/b
+write /proj/doc/logs/b 1029
+write /ab/docs/logs/v10/f10 1130
+mv /proj/f1 /proj/doc/imgs/raw
+mv /ab/docs/v22/b2 /ab/docs/v22/b22
+write /proj/doc/logs/notes.md 1806
+write /proj/doc/f1 4860
+mv /imgs/ab /ab/docs/logs/v10/ab
+verify
+write /ab/docs/v22/srcs/a.txt 3580
+du /ab/docs/v22/img2
+du /proj/doc/img2/b
+mv /imgs/abc/a.txt /docs/tmp-1
+quota /ab/docs 47103
+write /f10 2878
+rm /ab/docs/v22/srcs/notes
+write /ab/docs/logs/v10/ab/a.txt 1190
+rm /docs/v10
+write /ab/docs/docs/data.old/xy 4860
+du /ab/docs/logs/v2
+write /ab/docs/v22/b2 1250
+mkdir /ab/docs/v2
+verify
+write /ab/docs/logs/f1 3095
+write /ab/docs/v22/srcs/a.txt.bak 2132
+du /ab/docs/logs/v10/notes
+mv /ab/docs/v22/srcs/raw /proj/v1/nowhere/x
+write /ab/notes 2543
+rm /ab/docs/logs/v2
+write /proj/doc/imgs/docs/xy 91
+mv /ab/raw /imgs/abc/b
+verify
+write /docs/v1/raw 2006
+write /proj/ 5
+write /imgs 4862
+rm /proj/doc/logs/f10
+mv /ab/docs/b /ab/docs/logs/v10/ab/b2
+mv /ab/docs/v22/notes /ab/docs/v22/img2/nowhere/x
+write /proj/v1/notes.md 3868
+mkdir /ab/docs/v10
+write /ab/docs/v10/notes 2824
+write /ab/docs/v22/srcs/b 4720
+write /ab/docs/v22/v1/a.txt 3255
+write /ab/docs/abc/logs/xy 3715
+write /proj/doc/imgs/xy 0
+write /ab/docs/logs/v10/a.txt 3450
+mkdir /ab/docs/v10/ab
+mv /ab/docs/v10/notes /ab/docs/abc/logs
+quota /ab/docs/abc/logs 2808
+write /ab/docs/logs/v10/ab/a.txt 2213
+mv /ab/docs/logs/v10/ab /ab/docs/v2/log
+verify
+mkdir /proj/doc/logs/data
+write /proj/x 417
+write /proj/doc/logs/notes 767
+mv /ab/docs/docs/data.old /ab/docs/docs/src
+mv /ab/docs/v2/log/b2 /ab/docs/v2/log/b22
+verify
+write /imgs/f1 1909
+mv /ab/docs/v22 /proj/v1/v10
+mkdir /proj/doc/deep/log
+mkdir /ab/docs/log
+write /proj/ 5
+write /proj/doc/logs/xy 2781
+verify
+du /imgs/abc
+mkdir /ab/docs/log
+mv /proj/doc/imgs/docs/b2 /ab/docs/abc/logs/a
+mkdir /ab/img
+mv /ab/notes /imgs/abc/a.txt
+write /ab/docs/v22/v1/f1 1442
+mkdir /imgs/abc/srcs
+write /ab/docs/abc/logs/raw.gz 1547
+mv /proj/doc/srcs /proj/doc/srcs/tmp
+quota /proj/doc/srcs 2048
+write /imgs/abc/f1 2687
+write /ab/docs/v22/srcs/raw 842
+verify
+mkdir /bad_name
+du /ab/raw.gz
+write /proj/doc/deep 1782
+rm /raw.gz
+mkdir /tmp-1
+write /proj/doc/deep/log 3404
+write /ab/docs/logs/v10/a.txt.bak 4908
+mkdir /proj/doc/img
+mkdir /imgs/data/ab/tmp-1
+mkdir /proj/a
+quota /ab/docs/docs 4138
+write /ab/docs/v22/srcs/notes.md 115
+quota /ab/docs/v22 28710
+rm /ab/docs/logs/v10/f10
+write /ab/docs/v10/ab/raw.gz 2163
+write /proj/doc/imgs/docs/notes.md 1168
+rm /raw
+rm /ab/docs/logs/v10/notes
+du /docs/v1/raw
+write /proj/doc/logs/xy 2741
+write /ab/docs/abc/raw 1845
+ls /
+write /proj/doc/x 2098
+mv /imgs/data/ab/tmp-1/f10 /tmp/v10
+write /imgs 1237
+rm /proj/doc
+mv /ab/docs/v10/ab/raw.gz /proj/b2
+mkdir /docs/tmp
+rm /imgs/a.txt
+write /ab/docs/v10/f10 1151
+mv /ab/notes /imgs/abc/b
+write /imgs/data/ab/tmp-1/b 4435
+write /ab/docs/v2/log/b2 0
+mkdir /ab/img/imgs
+mv /ab/docs/v2 /ab/docs/logs/tmp
+mv /docs /docs/docs
+mv /ab/docs/logs /imgs/data/tmp-1
+write /docs/f10 1116
+mv /ab/docs/v22/v1 /ab/img/logs
+write /proj/a/raw.gz 1469
+write /proj/ 5
+du /ab/docs/v10/ab
+mv /ab/docs/abc /proj/v1/img
+mv /ab/docs/logs/tmp/log /ab/docs/srcs/doc
+rm /imgs/data/ab/tmp-1
+mkdir /
+rm /ab/docs/srcs/doc
+du /docs/v1/notes.md
+write /docs/x 1340
+mkdir /imgs/data/ab/img2
+write /tmp/notes.md 817
+mkdir /imgs/tmp-1
+write /ab/docs/v22/srcs/f10 1234
+du /ab/docs/notes
+write /proj/v1/a.txt.bak 3420
+write /ab/notes 0
+rm /imgs/abc/b
+mv /imgs/abc/srcs/raw.gz /tmp-1/abc
+rm /ab/img/imgs
+verify
+write /raw.gz 1587
+write /ab/img/raw.gz 545
+rm /ab/notes
+rm /docs/f10
+mv /ab/docs/v22/notes /imgs/data/ab/a.txt.bak
+quota /imgs/data/ab/img2 1
+write / 3
+write /ab/docs/docs/src/xy 189
+mkdir /ab/docs/docs/v10
+mkdir /imgs/data/src
+mv /ab/docs/v22/notes.md /imgs/abc/raw
+mv /ab/docs/v22/notes.md /proj/v1/nowhere/x
+mv /proj/v1 /proj/v1/v1
+write /proj/v1/b2 4296
+mkdir /tmp-1
+rm /ab/docs/docs/src/x
+mv /proj/a.txt.bak /proj/a.txt.bak/docs
+mkdir /imgs/abc/srcs/src
+mkdir /imgs/abc/tmp
+mkdir /imgs/abc/srcs/tmp
+mkdir /imgs/data/ab/imgs
+mkdir /ab/docs/v10/a
+rm /docs/x
+write /ab/docs/v10/ab/f1 4474
+mkdir /imgs/data/ab/imgs
+write / 3
+write /proj/v1/img/logs/raw 462
+mkdir /docs/tmp/img
+write /imgs/a.txt 3479
+write /imgs/notes.md 4433
+write /imgs/abc/srcs/tmp/f1 2104
+write /proj/v1/img/notes 1881
+mkdir /img
+write /ab/docs/logs/tmp/a.txt.bak 0
+write /imgs/abc/srcs/tmp/xy 611
+mkdir /
+write /ab/docs/v22/notes.md 859
+write /imgs/abc/srcs/tmp/raw 1514
+mkdir /docs/tmp/img/data
+write /img/a.txt 4724
+quota /proj/v1/img 2848
+mv /ab/docs/v22/srcs/notes.md /proj/v1/img/a.txt
+du /ab/docs/v22/srcs
+verify
+write /ab/docs/srcs/f10 4202
+rm /imgs/tmp-1/b2
+rm /ab/docs/logs/tmp/a.txt.bak
+quota /ab/docs/srcs 6987
+write /ab/docs/v22/srcs/notes 0
+mv /ab/docs/v22/notes.md /proj/v1/img/raw
+write /proj/v1/img 3290
+write /a.txt 3851
+write /proj/a/a.txt 241
+mv /imgs/data /ab/docs/log/imgs
+write /ab/docs/v22/img2/a.txt.bak 4753
+du /ab/docs/v22/srcs
+rm /tmp/raw.gz
+du /ab/docs/v10/f10
+mkdir /proj/doc
+quota /ab/img 7584
+mkdir /docs/tmp/img/data.old
+du /ab/docs/logs/notes.md
+quota /ab 50695
+verify
+write /proj/v1/b 4178
+quota /imgs/abc 7761
+mv /imgs/abc/srcs/src /docs/tmp/logs
+write /ab/docs/docs/raw.gz 259
+write /imgs/abc/tmp/a.txt.bak 2560
+mkdir /docs/tmp/v2
+du /ab/docs/log/imgs/src/f1
+write /ab/docs/v10/ab/b 2856
+rm /ab/docs/log/imgs/ab/img2
+write /docs/tmp/img/data.old 862
+mkdir /imgs/abc/docs
+mkdir /proj/doc/srcs
+du /docs/tmp/v2
+write /proj/v1 1201
+write /imgs/abc/tmp/b2 326
+rm /proj/v1/img/logs
+mkdir /ab/docs/logs/a/deep
+verify
+verify
+mkdir /tmp-1/tmp
+write /ab/docs/log/imgs/notes 4883
+quota /ab/docs/srcs 7945
+mkdir /imgs/abc/docs
+quota /ab/docs/v22/srcs/a.txt 89762
+mkdir /imgs/abc/srcs/a
+quota /ab/docs/log 93
+write /proj/x -5
+write /ab/docs/logs/v10/f10 2644
+write /ab/docs/log/imgs/b2 4309
+mkdir /ab/img/v1
+write /proj/doc/srcs/raw 2357
+mkdir /docs/tmp/v2/src
+write /proj/v1/img/b2 2155
+write /ab/img/v1/b2 4935
+du /ab/docs/v22/srcs/a.txt
+rm /proj/v1/img/a.txt
+mv /ab/docs/v10 /imgs/abc/tmp
+verify
+write /docs/tmp/v2/b2 2406
+mv /imgs /ab/docs/v10/srcs
+write /proj/f1 1717
+mkdir /docs/tmp/v2/img2
+mkdir /img/doc
+mv / /elsewhere
+mv /proj/a/raw.gz /imgs/tmp-1/x
+du /img/a.txt
+write /docs/tmp/img/data/b 2919
+write /docs/tmp/v2/src/b 2383
+ls /
+mkdir proj
+verify
+mv /imgs/abc/srcs /ab/docs/data
+quota /imgs/abc/srcs 3777
+du /proj/doc
+rm /ab/docs/log/imgs/ab/imgs/b
+mkdir /docs/tmp/v2/img
+rm /docs/tmp/img/data.old/b2
+write /ab/docs/v22/srcs/raw 3163
+write /ab/docs/docs/v10/f1 2519
+mv /docs/v1/raw /ab/img/v1
+write /imgs/tmp-1/notes 2205
+rm /ab/docs/v22/srcs/x
+quota /img/doc 0
+write /tmp-1/b 4362
+write /ab/docs/v10/a/b 892
+write /ab/docs/v10/ab/notes.md 1192
+mv /proj/f1 /ab/docs/log/imgs/a.txt.bak
+write /ab/docs/docs/src/f1 742
+mkdir /ab/img/logs/tmp-1
+mkdir /tmp/data
+mv /proj/a/a.txt /ab/docs/f10
+mv /ab/docs/docs/src /tmp/nowhere/x
+mv /proj/f10 /proj/v1/nowhere/x
+verify
+mv /proj /
+mkdir /proj/v1/a
+write /ab/img/logs/tmp-1/b 3800
+du /proj/doc/srcs
+mkdir /imgs/v10
+write /ab/docs/srcs/b2 1437
+write /img/doc/raw 2857
+write /tmp/data/b2 3532
+rm /proj/x
+write /proj/x -5
+mv /ab/docs/docs/src/xy /ab/docs/notes
+write /proj/v1/f10 4138
+write /proj/doc/srcs/b2 4398
+mv /ab/docs/v10/f10 /ab/docs/v10/f102
+mkdir /bad_name
+mv /ab/docs/v22/srcs/raw /tmp-1/b
+write /ab/docs/log/imgs/ab/a.txt 0
+rm /imgs/tmp-1
+mkdir /imgs/abc/abc
+mv /proj/v1/img/raw /proj/v1/img/raw2
+mkdir /ab/docs/v22/data
+write /ab/docs/log/imgs/ab/b2 478
+rm /
+quota /ab/docs/log/imgs 2937
+write /img/raw 125
+write /docs/tmp/b2 1244
+write /ab/docs/logs/v10/raw 2944
+write /ab/docs/log/imgs/ab/imgs/f1 0
+write /tmp-1/tmp/f1 2827
+verify
+write /ab/docs/logs/tmp/b 2047
+verify
+du /img/a.txt
+mv /ab/docs/v10/f10 /ab/docs/srcs/nowhere/x
+rm /docs/tmp/v2/src/b
+mkdir /proj/doc/ab
+mv /ab/docs/log/imgs /ab/docs/v22/data/nowhere/x
+verify
+mkdir /docs/tmp/img/ab
+du /imgs/a.txt.bak
+du /imgs/abc/srcs/tmp
+mkdir /docs/tmp/logs/doc
+mv /ab /ab/docs/docs/ab
+mv /proj/doc /ab/docs/docs/v10/srcs
+mkdir /proj/a/img
+write /ab/notes 641
+mkdir /proj/doc/doc
+du /img/a.txt
+quota /ab/docs/log/imgs 0
+rm /imgs/abc/srcs/tmp/raw.gz
+write /ab/docs/a.txt.bak 47
+rm /ab/docs/v22/x
+write /ab/docs/log/imgs/ab/imgs/b2 3298
+quota /ab/docs/srcs 10099
+mkdir /proj/v1/img/src/deep
+mv /proj/a/raw.gz /proj/doc/srcs/b2
+mkdir /docs/v1/tmp-1
+write /docs/tmp/v2/img/raw 2770
+rm /ab/docs/srcs
+write /ab/docs/log/imgs/ab/imgs/a.txt 3590
+quota /tmp-1/tmp 3603
+du /ab/docs/log/imgs/ab/imgs
+verify
+write /ab/docs/b 2335
+du /raw.gz
+verify
+write /docs/tmp/v2/src/notes.md 4680
+du /ab/docs/v22/b
+rm /ab/img/logs/tmp-1
+rm /proj/v1/img
+write /proj/x five
+write /ab/docs/log/imgs/ab/imgs/raw 0
+write /proj 224
+write /docs/notes 1684
+quota /proj 19129
+quota /ab/docs/log/imgs/ab/imgs 0
+write /ab/docs/v22/data/f10 2396
+mkdir /img/doc/abc
+mv /ab/docs/log /ab/docs/log/docs
+write /imgs/abc/srcs/tmp 2596
+mkdir /docs/tmp
+quota /proj/v1 0
+write /docs/tmp/logs/raw.gz 266
+quota /ab/docs/log 378
+quota /docs/v1 9106
+mv /ab/docs/v22/data /ab
+write /imgs/abc/b2 1954
+mv /notes /ab/docs/v10/a/b2
+write /proj/doc/a.txt.bak 4685
+write /ab/docs/log/imgs/b2 4740
+write /imgs/abc/srcs/tmp/a.txt 351
+rm /proj/v1/a/notes
+write /proj/doc/doc/b 2465
+write / 3
+write /tmp-1/tmp/a.txt.bak 2570
+mkdir /imgs/abc/srcs/a/deep
+mkdir /imgs/abc/srcs/ab
+write /ab/img/raw 1529
+write /ab/img/a.txt 4752
+mkdir /ab/docs/log/docs
+mkdir /proj/docs
+rm /ab/docs/notes
+mkdir /proj/doc/v1
+mkdir /ab/log
+write /proj/doc/srcs/f1 828
+mv /proj/doc/srcs/b2 /ab/docs/log/imgs/ab/imgs/a.txt.bak
+mkdir /img/imgs
+mkdir /proj/v1/img2
+mv /tmp-1/b /ab/docs/logs/tmp/x
+write /docs/tmp/v2/img2/a.txt.bak 4907
+rm /ab/docs/v22/raw
+quota /ab/docs 0
+quota /docs/v1/tmp-1 0
+mv /ab/docs/log/docs/x /proj/doc/v1
+mv /proj/doc/srcs /ab/docs/v22/data/v2
+verify
+write /proj/v1/b 4507
+write /docs/tmp/img/data/a.txt 2477
+mv /ab/docs/v22/f1 /img/imgs
+verify
+verify
+rm /imgs/a.txt.bak
+du /imgs/abc/abc
+write /imgs/abc/tmp/notes.md 3904
+mkdir /ab/docs/log/docs
+du /proj/x y
+write /docs/tmp/img/data/a.txt.bak 2975
+write /ab/img/logs/b2 2463
+rm /docs/tmp/logs/raw.gz
+write /proj/doc/doc/notes.md 1946
+mkdir /proj/docs/tmp-1
+write /proj/doc/ab/raw 979
+mkdir /ab/log/v10
+du /ab/docs/v22/b
+mkdir /imgs/abc/tmp/srcs/deep
+write /imgs/abc/abc/f10 3513
+mv /docs/tmp/v2/src /proj/v1/a/nowhere/x
+write /tmp-1/tmp/xy 1197
+mkdir /ab/docs/a
+write /docs/tmp/logs/doc 2933
+mkdir /proj/v1/img2/src
+mv /ab/docs/log/imgs/src/x /ab/docs/log/imgs/src/x/imgs
+du /proj/doc
+mkdir /bad_name
+du /ab/img/logs/x
+write /ab/docs/log/docs/b 0
+write /ab/docs/log/imgs/raw.gz 3980
+write /docs/tmp/logs/doc/raw 4417
+mkdir /imgs/abc/tmp/v1
+quota /imgs/abc/docs 737
+write /imgs/abc/tmp/v1/xy 3144
+write /docs/tmp/v2/img/f10 1968
+write /docs/v1/b2 3113
+quota /ab/docs/log/imgs 5297
+mv /imgs/xy /docs/tmp/img/data/srcs
+write /img/f1 1415
+mkdir /proj/v1/img2/data
+mkdir /ab/docs/docs/v10
+write /ab/docs/a/a.txt.bak 3831
+write /ab/docs/v22/srcs/raw 1421
+mv /proj/doc/v1 /proj/doc/v12
+mv /proj/v1 /ab/docs/docs/nowhere/x
+rm /
+rm /tmp/data
+rm /imgs/abc/notes
+write /docs/v1/a.txt.bak 0
+write /ab/docs/docs/src/xy 4605
+mkdir /imgs/v2
+write /proj/v1/a/f1 810
+write /imgs/abc/srcs/ab/a.txt 2022
+write /ab/img 2951
+mkdir /imgs/abc/docs/v10
+mkdir /imgs/v10/docs
+mv /ab/docs/docs/src/xy /ab/docs/docs/src/xy2
+mv /ab/docs/v22/img2 /imgs/abc/srcs/tmp/log
+rm /ab/docs/v10/f102
+mkdir /proj/v1/a/img
+write /ab/docs/log/imgs/src/b2 3259
+mkdir /ab/docs/docs/imgs
+du /proj/v1/img2/src
+write /ab/docs/docs/imgs/notes 4436
+mkdir /ab/docs/doc
+write /proj/ 5
+mkdir /proj/a/img/img
+du /proj/v1/a/img
+mv /ab /ab2
+mkdir /proj/doc/doc/srcs
+write /proj/doc/doc/x 0
+write /docs/tmp/v2/img2/x 1173
+mv /imgs/abc/tmp /imgs/abc/tmp2
+mv /imgs/abc/b /imgs/abc/tmp2/docs
+write /imgs/abc/srcs/a/deep/notes 982
+quota /ab2 49991
+write /ab2/docs/docs/imgs/f10 0
+quota /proj/a 0
+write /ab2/docs/log/raw 4771
+write /ab2/docs/docs/src/notes 4777
+mkdir /proj/docs/tmp-1/log
+mkdir /ab2/docs/logs/data
+write /ab2/docs/docs/imgs/a.txt.bak 1078
+mv /proj/doc/v12 /proj/docs/tmp-1/tmp-1
+quota /ab2/docs/a 2992
+mv /ab2/docs/log/imgs/ab /ab2/docs/docs/src/data
+write /proj/xy 0
+write /ab2/docs/doc/notes 4012
+quota /imgs/v10 2079
+rm /ab2/docs/docs/src/data/imgs
+write /proj/v1/notes 3387
+write /imgs/v10/docs/b 4564
+mv /docs/tmp/logs /imgs/abc/tmp
+mkdir /proj/v1/img2/abc
+rm /ab2/docs/v10/ab/b
+write /proj/ 5
+mkdir /docs/tmp/tmp-1
+mkdir /tmp-1/data.old
+write /docs/tmp/img/data/f1 2034
+write /docs/tmp/img/ab/a.txt.bak 2382
+du /ab2/docs/v22/srcs/b
+write /ab2/docs/v22/data/raw 1275
+write /docs/tmp/v2/src/f10 0
+du /imgs/v10/docs
+quota /imgs/abc/srcs/a 6560
+write /proj/docs/x 1076
+write /ab2/log/a.txt 4837
+mkdir /
+mkdir /proj/doc/ab/logs
+mv /proj/doc/ab /docs/tmp/img/data.old/ab
+rm /imgs/abc/srcs/ab/raw
+mkdir /imgs/img
+quota /imgs/v10 5107
+rm /proj/a/img/img
+rm /proj/v1/a
+du /proj/a/raw.gz
+write /docs/v1/tmp-1/f1 2492
+write /proj/ 5
+du /proj/doc/doc
+write /imgs/abc/docs/f10 113
+mv /proj/docs/tmp-1/log /img/doc/abc/data.old
+write /proj/doc/doc/notes.md 0
+mkdir /imgs/abc/src
+mkdir /docs/tmp/img/a
+write /imgs/abc/srcs/a/deep/raw.gz 66
+mv /docs/tmp/img/a/xy /docs/tmp/img/a/xy/doc
+du /tmp/notes.md
+write /docs/tmp/v2/img/notes.md 432
+mkdir /ab2/docs/log/data.old
+verify
+write /docs/tmp/v2/f1 1087
+du /ab2/docs/log
+write /ab2/docs/v10/f10 362
+rm /proj/a/img/b
+rm /docs/v1
+mkdir /ab2/docs/v10/a
+du /ab2/docs/logs/data
+mkdir /ab2/log/v10/img
+quota /proj/v1 7710
+write /docs/tmp/img/a/f10 3037
+verify
+write /docs/tmp/img/data.old/ab/logs/xy 0
+du /proj/docs
+rm /docs/tmp/v2/src/x
+mkdir /tmp-1
+du /imgs/abc/docs
+mv /ab2/a.txt.bak /ab2/docs/a
+write /proj/docs/tmp-1/tmp-1/x 570
+write /docs/tmp/logs/doc/b 2949
+write /ab2/docs/logs/b2 2174
+write /img/doc/abc/data.old/f10 2796
+mkdir /proj/docs/docs
+rm /ab2
+mkdir /proj/logs
+quota /imgs/v2 3326
+quota /proj/a 6652
+du /docs/tmp/img/data.old/ab/logs/xy
+write /docs/tmp/tmp-1/raw.gz 1030
+mv /imgs/abc/tmp2 /imgs/abc/tmp2/tmp-1
+write /proj/b2 1898
+quota /img/doc/abc 2955
+mkdir /bad_name
+mkdir /img/imgs/srcs
+rm /proj/v1/notes.md
+rm /docs/tmp/img/data
+du /imgs/f1
+write /docs/tmp/img/data.old/b2 1105
+write /proj/doc/doc/b2 4712
+quota /proj/docs/tmp-1/tmp-1 1318
+mv /proj/v1/a.txt.bak /proj/docs/tmp-1/tmp-1/nowhere/x
+mkdir /docs/tmp/logs/src
+mv /proj/doc/doc/srcs /docs/tmp/img/a/f10
+write /proj/doc/doc/srcs/f1 819
+mkdir /imgs/abc/srcs/doc
+write /imgs/abc/srcs/doc/f1 840
+mkdir /img/imgs/data
+write /docs/tmp/img/b 3410
+mv /imgs/abc/docs /docs/tmp/logs/doc/ab
+quota /docs/tmp/img 15837
+mv /docs/tmp/v2/img/f10 /docs/tmp/v2/img/f10/v10
+mkdir /imgs/abc/srcs/ab
+mv /proj/docs/b /proj/docs/b/tmp-1
+write /imgs/raw 2169
+rm /docs/tmp/v2/img2
+write /img/notes 2315
+write /proj/docs/tmp-1/f10 278
+mv /docs/tmp/img/data.old /imgs/abc/srcs/a/v10
+rm /imgs/abc/srcs/a/deep/x
+write /imgs/abc/f10 4145
+mkdir /tmp/src
+quota /proj/doc/doc/notes.md 96128
+du /proj/doc/doc/srcs/f1
+mkdir /img/doc/imgs
+write /proj/ 5
+mkdir /proj/a/data.old
+rm /imgs/img/x
+write /proj/v1 4159
+rm /tmp/notes.md
+mv /imgs/abc/srcs/tmp /docs/tmp/img/ab/nowhere/x
+write /f1 3912
+write /proj/docs/notes 0
+mv /proj/doc/doc /imgs/v10/docs/data.old
+mkdir /tmp/src/img
+write /proj/docs/b2 4638
+write /docs/tmp/logs/doc/a.txt.bak 3610
+mkdir /proj/doc/v1
+mkdir /proj/docs/log
+write /imgs/abc/srcs/a/b 909
+du /proj/docs/tmp-1/tmp-1
+du /proj/docs/log
+mv /docs/tmp/tmp-1/raw.gz /docs/tmp/tmp-1/raw.gz2
+mkdir /img/doc/abc/src
+write /img/doc/abc/data.old/xy 1714
+rm /imgs/abc/srcs/a/deep/raw.gz
+write /imgs/abc/srcs/a/deep/xy 882
+rm /notes
+rm /img/doc/imgs
+mkdir /img/doc/abc/ab/deep
+mkdir /proj/doc/v1/data.old
+du /proj/v1/img2/src
+du /docs/tmp/v2/src
+du /docs/notes.md
+du /proj/v1/img2/src
+mv /proj/docs /proj/v1/img2/docs
+write /docs/tmp/img/data.old/ab/xy 1100
+write /proj/doc/doc/srcs/notes 2515
+mv /docs/tmp/logs/doc/ab/v10 /img/imgs
+quota /tmp/src 4959
+du /imgs/v10/docs
+write /img/doc/abc/data.old/xy 2901
+rm /docs/tmp/logs
+mkdir /imgs/abc/src/img2
+mv /proj/b2 /proj/b22
+mkdir /imgs/v10/docs/src
+verify
+write /proj/v1/img2/data/raw.gz 401
+write /imgs/abc/tmp2/a.txt 4063
+du /tmp-1
+write /imgs/abc/abc/f10 1508
+mkdir /imgs/abc/src/img
+quota /tmp-1/tmp 0
+rm /imgs/abc/abc
+du /tmp-1/tmp
+du /proj/v1/img2/src
+write /proj/a/a.txt.bak 3413
+write /proj/doc/doc/srcs/raw 1021
+mv /imgs/abc/src/img2 /imgs/abc/srcs/a/v10
+write /docs/tmp/v2/img/a.txt.bak 306
+write /docs/tmp/img/a.txt.bak 258
+du /proj/x y
+write /tmp/raw 4699
+mv /img/notes /img/notes2
+write /proj/doc/v1/data.old/b2 4897
+du /docs/tmp/b2
+mv /docs/tmp/v2/src/f10 /docs/tmp/v2/src/f102
+write /docs/tmp/img/ab/notes 0
+write /img/doc/abc/notes.md 2356
+quota /proj/doc/v1/data.old 0
+mv /imgs/abc/srcs/doc /imgs/abc/tmp2/docs
+mv /proj/doc/doc/srcs /imgs/v10/v2
+mv /tmp-1/tmp /imgs/abc/srcs/a/deep/notes
+write /docs/tmp/v2/img/f1 3884
+mv /proj /
+du /proj/v1/img2/data/raw.gz
+write /proj/a/notes.md 920
+write /img/doc/notes 4539
+mkdir /tmp/src/data.old
+write /img/imgs/srcs/f1 472
+rm /proj/v1/a.txt.bak
+verify
+verify
+mkdir /imgs/v10/docs/abc
+mkdir /docs/tmp/tmp-1/src
+du /docs/tmp/v2
+write /proj/v1/img2/docs/docs/xy 3886
+rm /docs/tmp/v2
+write /f10 2693
+du /proj/logs
+write /imgs/abc/srcs/a/deep/f1 2615
+write /proj/v1/img2/src/a.txt.bak 1457
+mkdir /v1
+write /imgs/v10/docs/src/notes 396
+write /proj/doc/v1/data.old/raw.gz 2909
+verify
+mkdir /imgs/abc/src/data
+quota /imgs/f1 87159
+write /proj/v1/xy 2767
+du /img/doc/abc/data.old/f10
+write /tmp-1/data.old/f1 0
+quota /proj 21823
+mv /imgs/abc/src/data /imgs/abc/src/data/src
+write /imgs/abc/srcs/a/v10/b 915
+mkdir /docs/doc
+mv /docs/tmp/tmp-1/raw.gz2 /proj/v1/img2/data/f10
+mkdir /tmp-1/tmp/ab
+mv /proj/doc/doc/notes.md /proj/a/xy
+write /a//b 5
+write /xy 354
+write /proj/v1/a.txt.bak 0
+rm /imgs/v10
+write /img/imgs/srcs/notes 3767
+mkdir /imgs/abc/tmp2/data
+du /img/imgs/srcs/f1
+mkdir /proj/v1/img2/img2
+mkdir /imgs/abc/tmp2/ab
+write /proj/v1/img2 2399
+write /docs/tmp/img/ab/b2 0
+rm /tmp/src
+mkdir /imgs/abc
+write /proj/v1/img2/docs/tmp-1/notes 1930
+mv /img /docs/tmp/img/ab/log
+mkdir /imgs/abc/tmp2/data
+write /imgs/a.txt 458
+mv /imgs/abc/src/img /docs/tmp/img/ab/img2
+write /img/doc/abc/src/notes 390
+rm /docs/tmp/img/ab/notes.md
+mkdir /tmp-1/tmp/srcs
+rm /img/raw
+write /docs/doc/xy 4792
+mkdir /img/abc
+mv /tmp-1 /tmp-1/doc
+mkdir /proj/a/img/v2
+write /proj/doc/v1/data.old/notes.md 3834
+mv /docs/tmp/tmp-1/src/f1 /tmp-1/tmp/ab/data
+write /imgs/abc/src/notes 3179
+quota /proj/v1 2521
+ls /
+write /a//b 5
+mkdir /imgs/v2/img2
+rm /proj/v1/raw
+write /img/imgs/srcs/xy 1945
+mkdir /doc
+du /imgs/v2
+mkdir /img/imgs/data/logs
+write /imgs/abc/srcs/ab/x 1627
+mkdir /proj/doc/v1/abc
+mv /proj/a/img /imgs/abc/tmp2/a
+mv /imgs/abc/srcs/ab/xy /imgs/abc/srcs/a/deep/img2
+write /docs/tmp/tmp-1/a.txt.bak 2780
+quota /docs/tmp/img/ab 8212
+write /proj/x 3264
+write /imgs/abc/srcs/a/deep/raw 4661
+write /img/imgs/srcs/b 4932
+write /tmp-1/b 2035
+mv /img/abc/raw /proj/v1/img2/img2/data
+mkdir /proj/a/data.old/srcs
+write /docs/tmp/img/ab/img2/raw 851
+rm /imgs/img/raw
+write /proj/x five
+write /proj/v1/img2/src/xy 1050
+write /imgs/abc/srcs/tmp/xy 319
+write /imgs/abc/tmp2/v1 2156
+du /imgs/abc/tmp2/ab
+write /proj/a/x 1962
+quota /proj/v1/img2/src 5320
+rm /docs/notes
+du /docs/notes.md
+write /doc/a.txt.bak 4752
+write /a.txt.bak 0
+du /img/imgs/data
+rm /docs/tmp/img/data.old/ab/logs
+du /img/imgs/srcs
+du /imgs/abc/src/data
+mv /f10 /imgs/img/a.txt
+mkdir /proj/a/docs
+write /proj/v1/img2/abc/xy 3118
+write /imgs/abc/srcs/a/deep/f10 0
+write /proj/v1/img2/docs/tmp-1/xy 1778
+quota /tmp-1 0
+write /imgs/abc/src/data/b 0
+mv /proj /
+rm /
+write /proj/v1/img2/abc/a.txt.bak 1999
+mv /imgs/v2/img2/xy /proj/v1/img2/srcs
+rm /proj/v1
+write /imgs/abc/srcs/ab/xy 3123
+write /imgs/abc/tmp2/a/notes 0
+du /docs/tmp/img/ab/b2
+mkdir /tmp-1/tmp/data
+mv /proj/doc/srcs /proj/doc/srcs/log
+du /img/doc/raw
+write /proj/doc/v1/abc/raw.gz 1656
+du /img/imgs/srcs
+quota /imgs/img 0
+write /imgs/v2/raw.gz 3031
+write /proj/a/data.old/srcs/b2 845
+write /img/imgs/data/b2 896
+quota /imgs/abc/src 0
+mv /imgs/abc/srcs/tmp/f1 /imgs/abc/srcs/tmp/f12
+rm /proj/xy
+write /proj/x -5
+mv /proj/b22 /img/imgs/data/b
+write /img/imgs/data/logs/b2 2336
+mv /img/imgs/data/notes /docs/tmp/img/a/nowhere/x
+write /docs/tmp/img/a/xy 1438
+mkdir /img/imgs/img2
+mkdir /tmp-1/log
+write /img/raw 0
+write /imgs/raw.gz 3728
+write /imgs/abc/tmp2/docs/raw.gz 2096
+write /v1/xy 1338
+mkdir /tmp-1/img
+rm /imgs/abc
+quota /img/imgs 16204
+rm /tmp-1/tmp/data
+verify
+mkdir /docs/tmp/img/src
+mkdir /tmp-1/tmp/ab/v2/deep
+mv /proj/doc/v1/abc/raw.gz /img/b
+write /docs/tmp/tmp-1/f1 0
+mkdir /bad_name
+mv /tmp-1/notes.md /img/abc/nowhere/x
+write /docs/tmp/img/a 0
+write /proj/a/f1 2080
+mkdir /docs/doc
+verify
+rm /proj/doc/v1/abc
+mkdir /tmp/ab
+write /proj/a/data.old/srcs/b 449
+write /proj/doc/srcs/raw.gz 4431
+rm /img/imgs/data/logs
+mv /imgs/img /docs/tmp/img/data.old/logs
+mv /proj/a/data.old/srcs/raw /proj/a/data.old/srcs/raw/log
+mkdir /tmp-1/data.old/logs
+du /docs
+mkdir /proj/doc/docs
+write /docs/tmp/img/data.old/logs/f1 193
+mkdir /proj/logs/v10
+du /proj/doc
+mv /tmp/raw /tmp/raw2
+write / 3
+mkdir /doc/srcs/deep
+rm /img/imgs/srcs
+mkdir /proj/a/src
+mv /raw.gz /raw.gz2
+write /img/doc/abc/notes 4053
+write /img/doc/abc/data.old/b 1599
+write /docs/tmp/img/a 2613
+mkdir /img/imgs/logs
+du /imgs/a.txt
+verify
+rm /
+write /img/imgs/b 4123
+mv /imgs/a.txt /docs/tmp/tmp-1/f1
+mkdir /proj/a/data.old/tmp
+write /img/imgs/logs/f1 0
+rm /img/abc/xy
+write /tmp/notes.md 87
+write /proj/logs/xy 0
+rm /img/imgs/logs/f1
+write /img/abc/notes 0
+write /docs/tmp 4382
+write /v1/xy 1610
+du /v1
+write /proj/a/src/raw 894
+mv /img/doc/abc/src /proj/a/data.old/srcs/b2
+mv /tmp-1/tmp/ab /tmp-1/tmp
+write /proj/doc/docs/notes 4901
+mv /docs/tmp/img/ab/notes /docs/tmp/img/src/xy
+write /proj/x five
+rm /img/imgs/img2/raw
+mv /tmp-1/tmp/raw.gz /tmp-1/tmp/raw.gz2
+write /img/notes.md 3971
+rm /tmp-1/tmp/ab/a.txt
+mv /proj/a/f1 /img/notes.md
+mv /docs/tmp/tmp-1/a.txt.bak /tmp-1/data.old/logs/b2
+mkdir /proj/doc/v1/docs
+mkdir /img/a
+write /proj/a/src/a.txt.bak 0
+write /v1/b2 2385
+rm /imgs/v2/img2
+mkdir /tmp-1/tmp/ab/a
+mkdir /proj/doc/tmp-1
+quota /tmp-1/data.old 8345
+mkdir /proj/doc/srcs/src
+write /docs/a.txt 1036
+quota /proj/doc/doc 0
+write /tmp-1/log/a.txt.bak 4857
+mkdir proj
+write /img/abc/f1 1119
+du /v1
+write /proj/a/data.old/notes 3253
+mv /proj/doc/doc/srcs /img/b
+rm /proj/a/data.old/srcs/b
+mv /img/raw /proj/doc/v1/a.txt.bak
+write /x 0
+write /tmp-1/tmp/ab/a/raw 3531
+mv /img/doc/abc/data.old /proj/doc/ab
+mv /tmp/ab /docs/tmp/img/data.old/logs
+mv /proj/doc/tmp-1 /docs/tmp/img/data.old/logs/doc
+write /docs/tmp/a.txt.bak 3936
+write /proj/doc/v1/data.old/b2 4367
+rm /proj/doc/srcs/src
+du /proj/a/data.old/srcs
+quota /proj/a/src 716
+quota /docs/tmp/img/a 7326
+mv /proj/a/data.old/tmp /docs/doc/abc
+write /proj/a/data.old/b 389
+mv /img/b /docs/tmp/img/data.old/xy
+mkdir /tmp-1/log/src
+mkdir /tmp-1/tmp/srcs/v1
+write /doc/a.txt 2504
+verify
+write /docs/doc/notes 3600
+mkdir /tmp-1/tmp/srcs/v1
+write /tmp/ab/f1 4906
+write /img/imgs/data/a.txt.bak 4114
+write /proj/logs/f10 0
+mv /docs/tmp/tmp-1/f1 /docs/tmp/tmp-1/f12
+write /img/imgs/data/b2 25
+du /img/imgs/data
+write /docs/doc/abc/notes.md 1167
+write /proj/doc/raw 1996
+mkdir /img/doc/abc/img2
+write /proj/doc 1893
+write /proj/b 3918
+mv /tmp/notes.md /proj/a/docs/raw
+write /docs/tmp/img/data.old/logs/f1 1477
+mv /proj/a/data.old/srcs/b2 /proj/a/data.old/srcs/b22
+write /docs/tmp/img/data.old/logs/notes 1449
+verify
+du /proj/x y
+write /img/doc/notes 4353
+mkdir /docs/tmp/tmp-1
+mv /docs/tmp/img/data.old/ab /docs/tmp/img/data.old/ab2
+mv /docs/tmp/img/b /docs/doc/notes
+rm /v1
+mv /tmp-1/data.old/logs /proj/a/data.old/data
+rm /proj/a/b2
+write /img/imgs/data/a.txt.bak 2367
+write /docs/tmp/img/src/f1 2757
+du /img/imgs/data/b2
+quota /proj/logs/v10 5936
+du /docs/tmp/img/data.old/logs/doc
+write /docs/tmp/img/a/b 2034
+du /img/imgs/data/a.txt.bak
+du /docs/tmp/tmp-1
+quota /proj
+du /docs/tmp/img/a.txt.bak
+write / 3
+rm /tmp-1/data.old/logs/b2
+verify
+mv /docs/tmp/tmp-1/src/raw /docs/tmp/img/data.old/doc
+rm
+mv /proj /
+write /docs/tmp/img/src/notes.md 2731
+rm /tmp/raw2
+mkdir /tmp-1/data.old/logs/abc
+mkdir /proj/doc/doc/log
+du /imgs/b
+mkdir /tmp-1/data.old/logs/srcs
+rm /tmp
+write /proj/doc/doc/srcs/x 0
+write /proj/a/notes 2247
+write /tmp-1/img/xy 4591
+write /docs/tmp/tmp-1/src 4054
+write /proj/doc/doc 829
+mv /tmp-1/data.old/logs /tmp-1/log/src/tmp
+mv /proj /
+quota /tmp-1/tmp/ab/a 4706
+write /proj/doc/v1/b 2776
+verify
+quota /doc 7770
+rm /proj/doc/doc/srcs/x
+write /docs/tmp/img/b2 2934
+du /proj/doc/doc/srcs/f1
+mkdir /proj/a/imgs
+mv /docs/doc/xy /img/a.txt
+rm /imgs/v2
+rm /tmp-1/log/src/tmp/abc
+write /proj/ 5
+rm /proj/doc/doc/srcs
+write /proj/logs/v10/a.txt 1398
+mkdir /img/imgs/logs/log
+write /img/imgs/img2/xy 0
+write /docs/tmp/img/ab/notes 261
+write /docs/tmp/tmp-1/src/f10 0
+rm /docs/tmp/b2
+write /proj/doc/v1/data.old/xy 3498
+mv /proj/doc/v1/docs /tmp-1/log/src/tmp/data.old
+du /proj/x y
+mkdir /docs/tmp/imgs
+write /img/imgs/logs/log/f10 386
+quota /docs/tmp/img/data.old/logs 1
+write /proj/doc/a.txt.bak 4742
+rm /docs/tmp/img/ab/img2
+write /proj/a/imgs/f1 1836
+rm /doc/a.txt.bak
+quota /docs/tmp/img/data.old/ab2 4672
+write /img/doc/abc/data.old/raw 731
+verify
+du /a.txt.bak
+rm /docs/tmp
+write /proj/notes 2859
+quota /img/doc/abc/src 328
+mv /proj/a/data.old /proj/a/data.old2
+write /tmp-1/img/raw 4874
+mkdir /proj/a/data.old2/tmp/deep
+write /proj/logs/notes 2446
+rm /proj/notes
+write /proj/doc/b 2126
+write /img/doc/abc/data.old 2118
+mkdir /docs/imgs
+write /proj/doc/docs/f10 3286
+write /img/doc/abc/data.old/notes.md 3635
+mv /img/notes.md /img/notes.md
+mkdir /img/imgs/data/docs
+write /tmp-1/log/src/tmp/data.old 4475
+mkdir /img/imgs/data/data.old
+quota /tmp-1/log/src/tmp/data.old 3876
+mv /proj/doc/docs /proj/doc/doc/srcs
+write /img/imgs/img2/raw 3223
+verify
+mkdir /proj/a/docs/img
+write /tmp-1/tmp/srcs/v1/f10 4246
+rm /proj/a/f1
+rm /tmp-1/log/src
+rm /proj/a.txt.bak
+quota /tmp-1/tmp/ab/a 7374
+write /tmp-1/data.old/f10 314
+mv /proj/a/data.old2/srcs/b22 /docs/doc/raw.gz
+write /proj/a/docs/img/notes.md 4181
+write /proj/logs/notes 4686
+mkdir /tmp-1/data.old/abc
+write /proj/ 5
+rm /img/imgs/logs/log/f10
+write /proj/a/raw.gz 3958
+du /tmp-1/img/xy
+write /proj/a/data.old2/srcs/raw 374
+du /proj/a/xy
+quota /proj 23489
+write /tmp-1/log/notes 1377
+du /proj/doc/doc/srcs
+rm /proj/logs/f10
+ls /
+mv / /elsewhere
+rm /proj/doc/v1/a.txt.bak
+rm /tmp-1/tmp/f1
+write /proj/a/f10 4055
+du /img/imgs/b
+mkdir /tmp-1/data.old/abc/logs
+rm /xy
+write /img/abc/x 4595
+du /tmp-1/tmp/ab/a
+write / 3
+mv /a.txt.bak /proj/doc/srcs/nowhere/x
+rm /proj/doc/doc/x
+verify
+du /img/imgs/data/b2
+quota /proj
+write /tmp-1/log/raw.gz 3867
+write /proj/a/src/b 1811
+mkdir /proj/a/docs/abc
+write /tmp-1/tmp/ab/a/b2 964
+mv /proj/doc/doc/srcs/raw /doc/data
+verify
+write /tmp-1/data.old/abc/b 3505
+mv /proj /
+mv /proj/a/src/raw /proj/raw.gz
+du /proj/a/data.old2/srcs
+mkdir /img/imgs/logs/tmp
+write /proj/doc/doc/srcs/xy 473
+mv /proj/a/data.old2/srcs/raw /proj/a/data.old2/srcs/raw/logs
+mkdir /tmp-1/data.old/abc/ab
+mkdir /tmp-1/tmp-1
+mv /img/abc/notes /proj/a/data.old2/srcs/notes
+quota /proj/doc 18334
+quota /proj/logs/v10 6082
+verify
+write /img/imgs/logs/tmp/x 1458
+write / 3
+quota /proj/a/docs/abc 0
+write /proj/a/src/b2 618
+write /proj/logs/b 419
+mkdir /tmp-1/tmp/ab/ab
+write /docs/imgs/notes.md 3231
+write /proj/a/docs/abc/b2 1186
+rm /docs/doc/abc/notes.md
+mkdir /docs/imgs/ab
+write /proj/xy 4074
+write /proj/a.txt 118
+rm /img/imgs/data/a.txt.bak
+write /proj/logs/f10 1071
+write /docs/doc/abc/a.txt.bak 3068
+write /proj/doc/doc/log/f10 3650
+write /proj/ 5
+mv / /elsewhere
+mkdir /tmp-1/data.old/abc/ab
+mkdir /doc/data
+rm /doc/a.txt
+write /docs/imgs/xy 2354
+write /docs/imgs/f10 1464
+mv /tmp-1/tmp/ab /proj/a/src/v10
+write /img/doc/abc/src/a.txt 0
+quota /tmp-1/data.old/abc/ab 0
+du /raw.gz2
+du /proj/a/data.old2/srcs/raw
+write /img/imgs/logs/tmp/b2 1272
+mv /img/abc/f1 /proj/nowhere/x
+rm /f10
+write /proj/a/src/f1 3934
+mv / /elsewhere
+write /tmp-1/tmp/srcs/v1 4364
+write /tmp-1/a.txt.bak 1127
+write /proj/a/imgs/notes 3052
+mkdir /data
+mv /proj/raw.gz /proj/raw.gz/srcs
+mkdir /img/imgs/data/srcs/deep
+mv /proj/doc/v1/data.old/b2 /img/imgs/data/data.old/nowhere/x
+du /docs/imgs/f10
+write /img/imgs/data/f10 3276
+write /tmp-1/data.old/abc/a.txt.bak 59
+du /proj/a/docs/abc
+write /img/a/a.txt 725
+mv /img/imgs/data/b2 /docs/raw
+rm /proj/a/docs/raw
+mv /img/abc/notes.md /img/abc/notes.md2
+quota /tmp-1/log 14904
+mv /img/doc/raw /img/imgs/img2/f1
+write /img/doc/abc/img2/f1 0
+du /tmp-1/data.old
+quota /tmp-1/log/a.txt.bak 142238
+write /proj/a/docs/raw.gz 122
+write /proj/logs/f10 1880
+write /proj/doc/v1/data.old/a.txt.bak 2670
+write /proj/a/data.old2/raw.gz 2286
+quota /tmp-1/data.old/abc 8608
+verify
+write /doc/raw 125
+write /tmp-1/data.old/a.txt 3346
+write /docs/doc/abc/a.txt.bak 0
+mv /a.txt /tmp-1/tmp/ab/a/nowhere/x
+write /tmp-1/img 4069
+verify
+mkdir /proj/logs/tmp
+rm /img/imgs/data/data.old
+write /tmp-1/log/b2 4947
+mkdir /docs/img
+mkdir /img/imgs
+write /proj/a/data.old2/a.txt 1474
+mkdir /img/imgs/data/v10
+write /a.txt 107
+write /img/doc/abc/xy 107
+mv /tmp-1/data.old/f10 /img/imgs/data/xy
+write /tmp-1/data.old/f1 4459
+write /docs/img/xy 0
+write /img/imgs/raw 3314
+quota /img/imgs/data/b 0
+rm /docs/imgs/ab/f1
+write /proj/logs/v10/a.txt 1294
+mkdir /doc/data/imgs
+mv /docs/img /proj/a/docs/img/tmp
+write /img/imgs/img2/f1 3142
+du /img/imgs/logs/tmp/raw
+mkdir /doc/data/logs
+verify
+write /tmp-1/tmp/x 715
+mv /img/imgs/logs/tmp/b2 /img/imgs/logs/tmp/b2/data.old
+quota /proj/doc/doc/log 4048
+du /tmp-1/tmp/x
+rm /docs/imgs
+du /tmp-1/tmp/srcs/v1
+verify
+rm /proj/doc/x
+mkdir /proj/logs/tmp/doc
+du /a.txt.bak
+rm /tmp-1/tmp/ab/a
+mkdir /img/doc/abc/tmp-1
+mkdir /tmp-1/tmp/srcs/imgs
+write /proj/doc/doc/a.txt.bak 3157
+mkdir /doc/data/imgs/imgs
+write /tmp-1/tmp/notes.md 2286
+write /a.txt.bak 2840
+mkdir /proj/a/src/tmp-1
+rm /proj/logs/tmp/doc
+mkdir /proj/logs
+du /img/doc
+rm /tmp-1/data.old/abc/a.txt.bak
+mv / /elsewhere
+du /imgs/f1
+write /tmp-1/tmp/ab/raw 0
+write /proj/doc/notes.md 3654
+mkdir /tmp-1/tmp/doc
+du /tmp-1/data.old/abc/b
+mv /proj /
+rm /img/imgs/logs/tmp/x
+mkdir /img/a/tmp-1
+du /imgs
+du /proj/doc/doc/log
+rm /img/f1
+rm /img/imgs/data/docs/xy
+write /tmp-1/raw.gz 0
+mv /tmp-1/tmp/doc /img/doc/abc/tmp-1/doc
+rm /proj/a/data.old2/srcs
+verify
+mv /proj/doc/doc/srcs /proj/doc/srcs/tmp
+du /img/abc/x
+verify
+du /imgs/b
+mv / /img/doc/abc/tmp-1/doc
+verify
+mkdir /img/doc/a
+write /img/xy 3308
+mv /doc/data/logs /tmp-1/data.old/abc/data
+quota /tmp-1/tmp/srcs 0
+rm /proj/a/imgs/notes
+rm /tmp-1/log/a.txt.bak
+write /img/imgs/logs/b 1541
+du /img/doc/abc/img2
+mkdir /img/a/tmp-1/abc
+write /img/imgs/data/v10/f1 4517
+mkdir /proj/a/v10
+write /doc/data/imgs/imgs/a.txt 909
+du /tmp-1/data.old/abc/b
+write /img/imgs/img2/raw 2271
+write /tmp-1/tmp/ab/notes 489
+write /proj/a/data.old2/a.txt.bak 452
+verify
+verify
+write /proj/a/docs/img/tmp/x 2706
+quota /doc/data/imgs/imgs/a.txt 0
+quota /img/doc/abc 7667
+verify
+write /proj/a/data.old2/a.txt.bak 2058
+write /proj/doc/v1/data.old/b 658
+write /img/imgs/data/v10/raw.gz 3937
+quota /proj
+rm /tmp-1/data.old/a.txt
+write /tmp-1/tmp-1/x 0
+quota /tmp-1/data.old 5346
+mv /img/notes2 /proj/a/docs/abc/f10
+mv /proj/a/src/tmp-1 /proj/a/src/tmp-1/v2
+mkdir /tmp-1/tmp-1/tmp-1
+mkdir /img/imgs/imgs
+mkdir /tmp-1/tmp/srcs/log
+mv /proj/a/docs/img/tmp/raw /tmp-1/tmp-1/a
+mkdir /img/a/tmp-1/tmp-1
+mkdir /proj/doc/img
+mv /tmp-1/data.old/abc/ab /doc/data/imgs/imgs/doc
+rm /doc/data/imgs/imgs/a.txt.bak
+write /xy 216
+write /proj/a/docs/a.txt.bak 3605
+quota /proj/doc/img 1032
+rm /img/abc/f1
+write /img/doc/abc/tmp-1/doc/xy 210
+mv /img/doc/abc /proj/a/data.old2/img2
+quota /img/doc/abc/src 5255
+write /img/doc/abc/tmp-1/f1 1563
+mv /img/imgs/data/b /proj/raw.gz
+write /tmp-1/tmp/ab/b 3258
+write /tmp-1/tmp/srcs/imgs/a.txt.bak 3885
+mkdir /tmp-1/tmp-1/tmp-1/src
+write /tmp-1/log/notes.md 4011
+write /img/imgs/img2/raw 3164
+mkdir /bad_name
+mkdir /img/a/img2
+write /img/doc/abc 0
+mkdir /img/imgs/imgs/src
+mv /tmp-1/tmp-1 /tmp-1/tmp-12
+mkdir /img/imgs/imgs/src
+quota /img/doc/abc/img2 0
+du /img/abc/x
+mv /tmp-1/tmp /tmp-1/tmp2
+write /proj/logs/tmp/b2 614
+write /proj/doc/img/f10 4149
+mv /proj/doc /img/a/tmp-1/abc/ab
+du /doc/data/imgs/imgs/doc
+mv /tmp-1/log/notes.md /tmp-1/log/notes.md2
+mkdir /doc/data/data
+mv /proj/a/docs/abc /tmp-1/tmp2/ab/docs
+mv /img/a/tmp-1/abc/ab/v1 /img/a
+mkdir /img/doc/doc
+write /doc/data/imgs 219
+mv /docs/doc/abc/a.txt.bak /a.txt
+verify
+rm /tmp-1/tmp2/ab/ab/notes.md
+du /a.txt.bak
+rm /img/xy
+du /tmp-1/tmp2
+mv /tmp-1/tmp-12/tmp-1 /img/doc/a/data.old
+write /tmp-1/tmp-12/x 3624
+rm /tmp-1/data.old/abc
+write /img/a/tmp-1/abc/ab/srcs/a.txt 1646
+write /img/imgs/imgs/src/notes 1589
+write /img/imgs/data/a.txt.bak 2954
+write /tmp-1/tmp2/ab/a.txt.bak 3295
+write /img/a/img2/x 4200
+mkdir /docs/v10
+mkdir /img/imgs/logs/v10
+mkdir /tmp-1/tmp-12/tmp-1
+mkdir /tmp-1/tmp2/data/deep
+write /img/imgs/logs/v10/raw.gz 851
+du /tmp-1/tmp-12/x
+rm /proj/logs/v10/a.txt
+write /proj/a/v10/b2 3687
+mkdir /proj/a/data.old2/data
+mkdir /docs/doc/abc/log
+du /proj/a/docs
+du /img/doc/abc/img2/f1
+verify
+rm /img/doc/abc/xy
+mkdir /proj/a/srcs
+mv /proj/a/docs/img /docs/v10/data.old
+du /img/imgs/imgs/src
+mv /f1 /f12
+du /img/imgs/logs
+du /proj/a/src
+write /tmp-1/tmp2/raw.gz 2012
+verify
+mv /tmp-1/tmp-12/x /x
+du /doc/data/imgs/imgs/doc
+mv /tmp-1/tmp2/srcs/v1 /proj/logs/v10/srcs
+mv /img/doc/abc/data.old /tmp-1/tmp-12
+du /proj/a/src
+write /img/doc/abc/raw.gz 292
+write /proj/logs/b 486
+write /img/a/tmp-1/tmp-1/x 4166
+mv /img/a/tmp-1/tmp-1/x /proj/a/v10/raw
+write /img/a/img2/raw.gz 3777
+rm /tmp-1/log/notes.md2
+mv /proj/logs /tmp-1/tmp2/ab/ab/data.old
+rm
+quota /img 75761
+write /img/doc/a/data.old/notes.md 140
+mv /img/a/tmp-1/tmp-1 /img/a/tmp-1/tmp-12
+rm /img/a/img2/raw.gz
+write /img/doc/a/a.txt 3698
+write /img/a.txt 0
+mv /tmp-1/tmp2/ab/ab/data.old/xy /tmp-1/tmp2/ab/ab/data.old/tmp/b2
+write /docs/doc/abc/x 4760
+mkdir /proj/a/v10/img2
+write /img/a/tmp-1/abc/ab/srcs/b 4346
+du /tmp-1/tmp2/x
+write /img/imgs/img2/raw 2659
+write /img/doc/a/data.old/src/a.txt.bak 3453
+write /proj/a/srcs/notes.md 325
+rm /img/a/tmp-1/abc/ab/v1
+du /img/imgs/logs/b
+mkdir /doc/data/data/src
+write /proj/a/src/a.txt.bak 4048
+write /tmp-1/log/x 2926
+du /proj/x y
+write /img/imgs/logs/tmp/raw.gz 3166
+write /doc/data/a.txt 2810
+write /img/imgs/logs/xy 321
+write /docs/doc/xy 0
+mkdir /img/imgs/data/tmp
+mkdir /tmp-1/srcs
+mv /doc/data/data /doc/abc
+du /img/doc/abc/tmp-1/doc/xy
+rm /raw.gz2
+du /img/a/tmp-1/abc/ab/b
+mkdir /tmp-1/log/a
+write /img/doc/a/data.old/src/xy 4571
+write /doc/data/imgs/imgs/doc/raw.gz 1038
+write /doc/abc/src/f1 2643
+mkdir /proj/a/v10/tmp
+mkdir /img/imgs/img2/log
+mkdir /img/a/tmp-1/srcs
+write /tmp-1/tmp2/ab/ab/data.old/v10/srcs/notes.md 4221
+mkdir /docs/doc/srcs
+rm /doc/abc/src/f1
+quota /img/imgs 19018
+rm /img/a/img2/notes.md
+mkdir /img/doc/a/doc
+mkdir /img/doc/a/v10
+write /img/doc/a/doc/a.txt.bak 1294
+quota /docs/doc/srcs 1881
+rm /proj/a/src/b2
+write /proj/x -5
+mv /a.txt /img/a/tmp-1/abc/ab/doc/log
+du /img/imgs/imgs/src
+mkdir /proj/ab
+mkdir /docs/v10/data.old/a
+du /img/a/tmp-1
+write /tmp-1/tmp2/ab/b 2685
+mkdir /proj/a/v10/src
+write /img/imgs/data/docs/a.txt 1932
+write /tmp-1/srcs/raw.gz 4738
+mv /raw.gz /doc/data/imgs/docs
+write /img/abc 578
+write /img/imgs/img2/log/raw.gz 2326
+rm /doc/f1
+write /proj/a/data.old2/f1 1547
+mv /img/doc/a/v10 /doc/log
+write /proj/a/f10 3149
+du /img/imgs/data/b
+write /doc/data/xy 882
+mv / /elsewhere
+mv /proj/a/srcs/notes.md /img/a/tmp-1/abc/x
+write /proj/a/v10/b2 120
+rm /tmp-1/srcs/raw.gz
+write /img/imgs/data/docs/notes.md 2077
+rm /tmp-1/tmp2/ab/ab/data.old/v10/srcs/f10
+du /proj/a/v10/img2
+write /img/doc/abc/data.old/raw 4753
+write /docs/v10/notes.md 0
+mv /tmp-1/tmp2/ab/b /img/a/tmp-1/srcs/xy
+rm /img/doc/a/a.txt
+mv /tmp-1/tmp2/ab/ab/data.old/v10 /img/a/tmp-1/tmp
+write /proj/a/v10/img2/notes.md 1700
+mkdir /proj/a/src/data.old
+write /img/doc/notes.md 3144
+write /proj/a/xy 3853
+rm /docs/doc/abc/x
+rm /tmp-1/tmp2/srcs/imgs/b2
+mv /img/doc/abc/raw.gz /proj/a/srcs/notes.md
+write /img/a/tmp-1/tmp-12/raw.gz 1541
+write /docs/v10/data.old/b 4176
+write /proj/a/imgs/xy 4575
+write /tmp-1/tmp2/srcs/log/b2 312
+rm /img/imgs/img2/log
+mv /docs/a.txt /docs/a.txt/v2
+mv /docs/doc/srcs /docs/v10/data.old/tmp/src
+verify
+write /docs/v10/f10 3347
+du /tmp-1/tmp2/ab
+du /tmp-1/tmp2/ab/ab/data.old
+write /proj/a/data.old2/data/xy 0
+write /img/b 3200
+write /img/a/tmp-1/abc/ab/srcs/tmp/raw 4491
+du /docs/v10/f10
+mkdir /tmp-1/img/v1
+quota /img/a/tmp-1/abc/ab/srcs/tmp 3564
+du /tmp-1/b
+write /proj/a/v10/src/f1 3709
+write /proj/a/data.old2/data/b 3568
+write /data/f10 3069
+write /img/imgs/imgs/src 3406
+mkdir /doc/abc/logs
+mv /proj/a/imgs /doc/data/imgs/imgs/a
+write /tmp-1/tmp2/srcs/imgs/raw 1592
+du /img/doc/a/data.old/src/a.txt.bak
+mv /xy /tmp-1/data.old/notes.md
+mkdir /img/imgs/data/data.old
+mv /img/a/tmp-1/tmp-12/x /img/a/tmp-1/tmp-12/x/v2
+du /docs
+du /img/imgs/logs/b
+write /proj/ab/raw 2729
+write /img/doc/abc/data.old/a.txt.bak 4607
+rm /img/a/tmp-1/tmp-12
+mv /img/notes2 /img/imgs/data/v10
+mv /tmp-1/tmp2/srcs/imgs/raw /doc/abc/x
+du /img/imgs/img2/xy
+verify
+write /img/imgs/data/docs/xy 66
+mv /imgs/raw.gz /img/imgs/img2/data
+write /img/doc/abc/img2/f1 2855
+rm /tmp-1/srcs
+du /doc/log
+write /doc/data/imgs/imgs/a/raw 3380
+mv /doc/abc/src/b /img/doc/abc/tmp-1/doc/data.old
+write /img/imgs/imgs/src/a.txt 3926
+mv / /elsewhere
+quota /img/a/tmp-1/abc/ab/img 3150
+quota /proj/a/src/data.old 0
+du /tmp-1/data.old/notes.md
+write /data/b 5
+du /tmp-1/tmp2/ab/ab
+quota /tmp-1/data.old 183
+write /img/doc/abc/x 4028
+rm /a.txt.bak
+rm /img/imgs/data/f10
+mv /img/imgs/imgs /tmp-1/img/v1/v10
+write /docs/doc/a.txt 1034
+mkdir /img/a/img2/imgs
+write /doc/data/raw.gz 2393
+du /doc/log/a.txt
+write /tmp-1/log/a/notes 2154
+du /doc/data/imgs/imgs/doc/raw.gz
+write /docs/b 2313
+mkdir /docs/doc/abc/src
+write /data/a.txt 0
+write /docs/v10/data.old/notes.md 2250
+write /img/doc/abc/data.old/notes 4555
+mkdir /doc/abc/src/src
+du /img/notes2
+mv /tmp-1/log/notes /proj/a/src/nowhere/x
+rm /img/a/tmp-1/abc/ab/b
+mkdir /doc/abc/img2
+mv /img/a/tmp-1/abc/ab/doc /img/doc/notes
+write /img/imgs/data/tmp/b2 580
+write /img/a/tmp-1/abc/ab/doc/log/raw 4636
+write /img/a/tmp-1/abc/ab/f10 0
+verify
+write /tmp-1/img/xy 4085
+write /img/doc/abc/tmp-1/doc/f1 56
+mkdir /doc/data/imgs/img
+mkdir /data/data.old
+mkdir /tmp-1/log/src
+write /img/imgs/data/data.old/f10 3105
+write /proj/a/data.old2/data/x 1656
+du /tmp-1/log/notes
+write /imgs/b 4368
+mv /data/b /img/doc/a/data.old/src
+mv / /elsewhere
+verify
+write /tmp-1/tmp2/ab/ab/xy 4301
+mv /img/notes.md /proj/a/data.old2/a.txt
+mkdir /tmp-1/log/a/a
+mkdir /tmp-1/tmp2/doc
+quota /img/a/tmp-1/srcs 0
+mkdir /doc/data/imgs/img2
+write /img/imgs/logs/tmp/notes.md 4771
+du /tmp-1/tmp2/ab/ab/data.old/b
+rm /img/doc/f1
+mv /proj/a/data.old2/data/xy /proj/a/src/data.old/raw.gz
+write /doc/data/imgs/img/x 1508
+mkdir /img/imgs/img2
+write /img/doc/a/data.old/src/b2 2213
+verify
+mkdir /doc/abc/src/tmp
+rm /doc/raw
+write /docs/v10/data.old/tmp/src/raw 797
+write /img/imgs/data/v10/raw.gz 4889
+write /tmp-1/tmp2/srcs/notes.md 3580
+write /img/a/tmp-1/abc/b2 3742
+mv /tmp-1/tmp-12/x /img/a/tmp-1/abc/ab/img/a.txt.bak
+write /img/imgs/logs/raw.gz 843
+du /img/doc/abc/tmp-1/doc
+du /docs/doc/notes
+write /img/imgs/logs/tmp/xy 0
+write /docs/v10/notes.md 1589
+du /docs/v10/notes.md
+write /a.txt 2516
+write /docs/v10/data.old/a/a.txt 4283
+mkdir /tmp-1/tmp2/doc/srcs
+mv / /elsewhere
+mv /img/doc/abc/tmp-1/doc/f1 /img/imgs/data/xy
+write /data/data.old/f10 4907
+write /tmp-1/log/a/a/xy 140
+write /proj/a/data.old2/data/raw 429
+quota /doc/data/imgs/imgs/a 0
+write /tmp-1/xy 4104
+verify
+write /img/a/tmp-1/tmp/f1 3968
+quota /tmp-1/tmp2/doc 3774
+write /tmp-1/tmp2/ab/docs/f1 400
+mv /tmp-1/tmp2/srcs/notes.md /img/doc/abc/tmp-1/doc/notes
+mkdir /img/a/img2/data
+write /docs/v10/data.old/a/b2 4825
+mv /tmp-1/tmp2/ab/ab/data.old/b /proj/raw
+mkdir /tmp-1/tmp2/doc/imgs
+write /docs/v10/b 3137
+write /img/doc/a/data.old/src/x 4772
+write /docs/v10/data.old/x 1375
+write /img/imgs/data/f10 948
+quota /proj/ab 0
+mv /tmp-1/tmp2/ab/docs /tmp-1/tmp2/ab/docs2
+rm
+write /doc/log/raw 0
+mkdir /img/a/tmp-1
+write /tmp-1/tmp2/doc/imgs/x 1555
+rm /img/imgs/data/v10
+quota /proj
+write /proj/a/docs/a.txt.bak 1143
+mv /data/data.old /data/data.old/data.old
+mkdir /img/a/img2/srcs
+rm /img/a.txt
+rm /img/doc/abc/img2/f1
+write /doc/abc/img2/raw.gz 0
+mkdir /doc/abc/img
+rm /img/imgs/data/tmp/b2
+mkdir /tmp-1/log/a/v2/deep
+write /tmp-1/tmp2/f10 1802
+mkdir /tmp-1/tmp-12/abc
+verify
+du /doc
+mv /img/doc/a/data.old/src/b2 /doc/abc/src/tmp/nowhere/x
+write /img/abc 2804
+write /tmp-1/tmp2/ab/docs2/x 1279
+write /tmp-1/b2 0
+mkdir /tmp-1/img
+write /tmp-1/log/a.txt.bak 1279
+rm /docs/doc
+write /data/b2 0
+mv /docs/b /img/a/f1
+mkdir /tmp-1/a
+write /tmp-1/notes.md 1741
+write /tmp-1/log/src/a.txt 4149
+write /doc/log/notes 0
+mv /proj/a /img/a/tmp-1/abc/ab/doc/log/v10
+quota /doc/data 0
+write /data/data.old/notes 2482
+write /proj/x five
+write /img/a/tmp-1/abc/ab/img/b 1075
+write /img/doc/abc/raw 4853
+write /img/doc/a/data.old/src/b2 419
+mkdir /proj/a/data.old2/log
+write /docs/v10/data.old/raw 2492
+write /tmp-1/data.old/x 2841
+write /tmp-1/tmp2/ab/ab/data.old/tmp/x 4388
+write /imgs/a.txt.bak 0
+write /tmp-1/tmp2/srcs/log/f1 1197
+du /doc/log
+mv /tmp-1/data.old/b /img/doc/abc/tmp-1/v2
+du /proj/a/data.old2/log
+mkdir /img/a/tmp-1/img
+du /docs/v10/b
+write /proj/a/data.old2/notes 1515
+mv /docs/v10/data.old/a/b2 /img/doc/abc/img2/f1
+write /doc/data/imgs/imgs/notes.md 1121
+write /doc/a.txt 4770
+rm /doc/abc/src/tmp
+write /proj/a/notes.md 2579
+write /tmp-1/img/b2 2965
+du /doc/data/imgs/imgs
+du /img/doc/a/data.old
+rm /img/a/tmp-1/img
+mkdir /img/doc/doc/img
+ls /
+du /tmp-1/notes.md
+rm /img/doc/abc/tmp-1
+mkdir /tmp-1/a/imgs
+du /tmp-1/a/imgs
+du /img/imgs/logs/v10
+write /tmp-1/img/v1/v10/raw.gz 0
+mv /tmp-1/tmp2/ab/ab /data/nowhere/x
+mkdir /doc/logs
+mkdir /v10
+mv /img/a/img2/data /img/a/img2/data2
+mkdir /img/imgs/data/data
+write /proj 1739
+ls /
+mv /tmp-1/tmp2 /doc/data/imgs/imgs/a/abc
+mkdir /img/a/tmp-1/a
+write /img/doc/abc/img2/xy 2221
+write /proj/a/data.old2/log/f10 1468
+write /img/doc/a/doc/raw 1677
+rm /img/a/img2
+write /tmp-1 1025
+du /img/a/tmp-1/a
+du /docs/raw
+du /img/doc/a
+du /tmp-1/a/imgs
+write /tmp-1/log/src/raw.gz 2855
+rm /doc/data/xy
+write /img/a/b 379
+quota /img/imgs/logs/log 2202
+write /img/imgs/logs/log/notes.md 3329
+rm /proj/a/data.old2/data/raw
+mv /docs/v10/data.old/f1 /proj/a/src/src
+mv /docs/v10/data.old/a/a.txt /tmp-1/tmp2/ab/ab/data.old/nowhere/x
+du /tmp-1/log/a/a/xy
+write /img/a/tmp-1/abc/ab/srcs/tmp/notes 3901
+write /doc/data/imgs/img2/b2 2074
+verify
+write /doc/abc/a.txt 3699
+write /img/imgs/data/data/notes 3407
+quota /img/imgs/data/data 0
+write /proj/a/src/f1 2392
+mkdir /tmp-1/tmp2/doc/v10/deep
+mkdir /img/abc/img
+write /tmp-1/tmp2/ab/ab/data.old/a.txt.bak 3752
+mkdir /proj/a/v10/abc
+mv /img/abc/x /img/abc/x/img
+write /img/doc/abc/f1 1378
+mkdir /tmp-1/img/v1/img
+mkdir /doc/logs/imgs
+rm /tmp-1/img/x
+rm /img/imgs/data/data.old/f10
+write /imgs/raw 4045
+du /img/a/tmp-1/abc/ab/doc/log
+mkdir /tmp-1/log/a/img2/deep
+mv /img/imgs/data/data.old/f1 /img/doc/doc/nowhere/x
+mv /tmp-1/tmp2/srcs/imgs/a.txt.bak /tmp-1/tmp2/srcs/imgs/a.txt.bak2
+du /img/a/tmp-1/abc/ab/srcs
+du /proj/a/v10/tmp
+mkdir /bad_name
+write /proj/x five
+mkdir /img/abc/log
+mkdir /tmp-1/log/data.old
+verify
+write /data/data.old/xy 2300
+quota /tmp-1/img/v1/img 2882
+mkdir /img/doc/abc/docs
+mkdir /tmp-1/tmp2/srcs/img
+mv /img/imgs/logs/tmp/xy /proj/a/v10/notes.md
+write /doc/data/imgs/imgs/a/notes 3371
+quota /img/doc/a/data.old/src 12102
+rm /tmp-1/log/x
+mv /img/doc/a/data.old/src/f1 /img/imgs/data/docs/docs
+write /tmp-1/data.old/x 1845
+rm /tmp-1/log/a/notes
+write /proj/a/v10/abc/a.txt.bak 3997
+mv /tmp-1/img /img/imgs/logs/log/a
+write /a//b 5
+rm /proj/a/v10/src
+du /proj/a/src/a.txt.bak
+mkdir /tmp-1/tmp2/ab/src
+quota /img/imgs/data/data.old 0
+write /doc/abc/src/xy 3039
+mv /tmp-1/img/raw /docs/v10/data.old/tmp/src/a.txt
+write /img/a/tmp-1/a.txt.bak 184
+write /proj/a/docs/f1 427
+mv /tmp-1/tmp2/ab/notes /tmp-1/tmp2/ab/notes/imgs
+verify
+du /docs/v10/data.old/x
+mv /proj/a/data.old2/raw.gz /tmp-1/img/v1/v10/src/srcs
+rm /
+mkdir /tmp-1/img
+verify
+mv /img/a/tmp-1/abc/ab/srcs/tmp /img/a/tmp-1/abc/ab/doc/log/nowhere/x
+mv /img/imgs /proj/a/data.old2/log/a
+mkdir /img/img2
+write /doc/data/imgs/imgs/a/a.txt.bak 4868
+mv /tmp-1/img/notes.md /tmp-1/a/srcs
+du /tmp-1/xy
+rm /tmp-1/notes.md
+mv /img/doc/a/doc /img/doc/a/doc2
+mkdir /doc/abc/src/v10
+write /img/a/tmp-1/abc/raw.gz 71
+rm /img/notes.md
+mv /proj/ab/raw /data/b
+mv /tmp-1/tmp2/srcs/log/raw /tmp-1/tmp2/srcs/log/raw/docs
+rm /proj/a/docs/f1
+mkdir /tmp-1/tmp2/ab/v2
+write /doc/abc/img2/x 606
+verify
+quota /img/doc/doc/img 3349
+write /img/a/tmp-1/b2 2370
+rm /img/img2
+rm /img/doc/abc/img2/xy
+mkdir /logs
+rm /tmp-1/log/a/a/xy
+mv /img/doc/a/notes /img/imgs/abc
+write /proj/a/v10/abc 1804
+mkdir /doc/abc/ab
+write /img/doc/a/a.txt 4755
+write /img/imgs/notes 3371
+write /tmp-1/tmp2/ab/ab/a.txt.bak 3808
+du /proj/a/data.old2/b
+mkdir /doc/abc/v10
+rm /img/a/tmp-1/tmp
+write /docs/xy 4610
+write /doc/abc/logs/f1 4524
+mkdir /tmp-1/log/a
+write /tmp-1/tmp2/ab/src/notes 468
+du /proj/a/raw.gz
+write /img/a/tmp-1/abc/ab/raw.gz 1713
+rm /tmp-1/tmp2/raw.gz
+rm
+verify
+du /tmp-1/tmp2/notes.md
+mkdir /tmp-1/tmp-12/img2
+write /docs/v10/data.old/tmp/notes 1208
+rm /img/abc/img
+mv /img/imgs/img2/raw /doc/logs/imgs/notes
+quota /docs 42762
+quota /proj
+mkdir /img/a/tmp-1/v10
+write /doc/abc/v10/xy 4131
+write /img/xy 4611
+write /proj/a/data.old2/log/a.txt.bak 2092
+rm /proj/a/v10/tmp
+du /doc/abc/src
+mkdir /tmp-1/log/tmp
+write /tmp-1/tmp2/ab/ab/a.txt.bak 2490
+write /tmp-1/tmp2/srcs/img/raw.gz 4622
+quota /doc/abc/img2 0
+write /img/doc/abc/src/b 148
+mkdir /tmp-1/log/data.old/data
+write /doc/abc/ab/f1 193
+mv /tmp-1/tmp2/srcs /proj
+rm /data/data.old/b
+rm /img
+mv /data/data.old/notes /docs/v10/data.old/a/b2
+mkdir /v10/docs
+mv /tmp-1/log/tmp /doc/abc/img2/doc
+mkdir /tmp-1/tmp-12/abc/srcs
+quota /tmp-1/tmp2/srcs/log/f1 156118
+write /proj/a/docs/a.txt 3331
+mkdir /docs
+write /proj/a/src/f1 1150
+mv / /elsewhere
+du /doc/abc/img2/raw.gz
+du /tmp-1/tmp2/ab/ab/a.txt.bak
+mv /docs/v10/data.old/notes.md /docs/v10/data.old/notes.md2
+mv /tmp-1/img/b2 /tmp-1/tmp2/srcs/imgs/raw.gz
+mv /x /doc/data/imgs/img/notes
+mv /doc/abc/src/v10/a.txt /doc/abc/src/v10/a.txt/src
+mkdir /doc/logs/imgs/src
+write /proj/f1 2298
+mv /proj/f1 /proj/f1/v10
+quota /v10/docs 3903
+write /doc/abc/img2/doc/f1 1085
+mkdir /tmp-1/img/v10
+mkdir /docs/v10/data
+write /doc/abc/img2/doc/a.txt 0
+mv /tmp-1/tmp2/notes.md /tmp-1/tmp2/notes.md2
+write /tmp-1/tmp-12/abc/a.txt 4698
+write /proj/a/data.old2/data/raw 0
+quota /tmp-1/log/a/a 1
+mv /docs/v10/data.old/x /tmp-1/tmp2/ab/docs2/nowhere/x
+mv /proj
+mkdir /proj/a/data
+mv /docs/v10/data.old/tmp/src /docs/v10/data.old/tmp/src/v2
+write /proj/a/srcs/raw 1081
+du /tmp-1/tmp2/ab/ab/a.txt.bak
+mkdir /imgs/doc
+write /tmp-1/tmp2/doc/imgs/raw 522
+rm /docs/v10
+write /tmp-1/f1 1399
+write /doc/abc/v10/f1 0
+mkdir /imgs/src
+write /doc/notes.md 548
+mkdir /tmp-1/a/a
+write /tmp-1/tmp2/ab/notes.md 3436
+write /doc/logs/raw 1979
+mv /data/data.old/xy /data/data.old/xy/imgs
+write /tmp-1/tmp-12/tmp-1/raw.gz 731
+mv /doc/abc/src /tmp-1/img
+write /data/data.old/f1 4876
+du /proj/a/data
+write /tmp-1/tmp2/ab/ab/data.old/a.txt.bak 3844
+mv /doc/data/imgs /tmp-1/log/data.old/img
+rm /
+write /tmp-1/log/data.old/img/imgs/a/raw.gz 2608
+mkdir /tmp-1/tmp2/log
+write /tmp-1/tmp2/ab/a.txt.bak 4206
+write /proj/a/v10/abc/b 1209
+quota /tmp-1/tmp2/ab/docs2 4752
+write /tmp-1/log/data.old/img/notes.md 2571
+write /tmp-1/img/x 3902
+du /docs/raw
+mkdir /tmp-1/tmp2/doc/log/deep
+mkdir /tmp-1/log/src/a
+write /proj/a/v10/img2/a.txt 450
+verify
+write /tmp-1/tmp2/doc/srcs/raw 2807
+mv /tmp-1/img/v1/img /tmp-1/tmp-12/img2/nowhere/x
+mkdir /data/data.old/log
+mv /tmp-1/img/v10/raw.gz /tmp-1/img/v10/raw.gz2
+du /tmp-1/tmp2/ab/src
+write /proj/a/src/f10 1561
+mkdir /proj/log
+du /tmp-1/tmp2/ab
+du /tmp-1/tmp2/ab/docs2/f1
+rm /tmp-1/tmp2/ab/src
+mkdir /tmp-1/img/v10/log
+rm /tmp-1/img/x
+du /tmp-1/log/data.old/img/img2
+du /tmp-1/img
+mkdir /tmp-1/tmp2/doc/v1
+write /doc/abc/src/src/notes 3706
+mkdir /docs/abc
+write /tmp-1/data.old/raw 453
+mv /tmp-1/tmp2/ab/b /tmp-1/log/src/x
+mkdir /proj/tmp
+mv /tmp-1/tmp2/srcs/notes.md /proj/a/data.old2/data/raw
+du /proj/a/src/data.old
+quota /doc/logs 3239
+rm /doc/notes.md
+du /docs/xy
+write /docs/abc/raw 1663
+write /tmp-1/log/data.old/img/img2/f1 4700
+mv /doc/abc/x /tmp-1/img/f10
+write /doc/abc/src/raw.gz 4431
+quota /tmp-1/log/data.old/img/img2 0
+mkdir /tmp-1/img/v10/data.old
+du /proj/log
+mkdir /proj/a/v10/logs
+write /tmp-1/a.txt.bak 2126
+mkdir /tmp-1/tmp2/srcs/tmp
+rm /docs/xy
+write /tmp-1/tmp2/srcs/log/b 1408
+du /proj/a/xy
+write /a//b 5
+mkdir /doc/data/imgs
+rm /proj/a/src/tmp-1
+write /tmp-1/tmp2/ab/ab/data.old/tmp/b 0
+verify
+write /tmp-1/tmp2/srcs/tmp 2606
+write /proj/ab/raw.gz 3978
+write /tmp-1/log/data.old/xy 1314
+mkdir /proj/a/srcs/v10
+rm /tmp-1/tmp2/ab/docs2/f1
+mv /doc/data /doc/data2
+write /tmp-1/log/a/a/b2 3403
+du /tmp-1/a
+rm /doc/log/raw.gz
+verify
+mv /proj/a/srcs /proj/a/srcs/abc
+mkdir /docs/abc/v10
+rm /doc/abc/src/notes.md
+write /tmp-1/log/data.old/raw.gz 1360
+verify
+quota /data 21424
+mv /tmp-1/tmp-12/img2 /imgs/src/img2
+du /tmp-1/img/v1/img
+mv /proj
+quota /proj/a/data.old2/data 0
+mv /tmp-1/img/f10 /tmp-1/tmp-12/tmp-1/notes
+mkdir /tmp-1/log/a
+rm /tmp-1/tmp2/ab/notes
+du /tmp-1/log/a
+du /tmp-1/tmp2/ab/a.txt.bak
+write /tmp-1/tmp2/doc/imgs/f1 4
+mv /data/data.old/notes /proj/a/data.old2
+write /proj/a/data.old2/data/notes 76
+write /tmp-1/tmp-12/a.txt.bak 3888
+write /tmp-1/log/data.old/img/img2/f1 4919
+write /doc/abc/img/notes 898
+mkdir /doc/abc/logs/img2
+write /proj/a/srcs/b2 3648
+du /doc/abc/img/notes
+rm /tmp-1/a/a
+mkdir /doc/abc/v10/v10
+du /imgs/src/img2
+write /tmp-1/img/v10/f1 4288
+quota /tmp-1/img/v1/v10/src 3681
+rm /doc/data2/b
+du /v10
+write /tmp-1/log/data.old/img/x 129
+mv /proj/a/srcs/raw /tmp-1/tmp2/ab/v2/b2
+du /tmp-1/img/v10/f1
+rm /tmp-1/tmp2/doc/v1
+du /proj/x y
+mv /proj/raw /docs/b2
+mkdir /doc/abc/v10/doc
+write /tmp-1/log/data.old/img/x 2296
+mkdir /imgs/src/img
+write /tmp-1/log/data.old/img/img2 4227
+write /tmp-1/img/v1/v10/raw.gz 1182
+mv /tmp-1/log/a/a /proj/a/v10/logs/a
+mkdir /tmp-1/v10
+mkdir /tmp-1/tmp2/doc/ab
+verify
+write /proj/a/v10/logs/a.txt.bak 4670
+rm /tmp-1/b2
+mkdir /tmp-1/a/imgs/data
+write /tmp-1/log/a/b 829
+write /tmp-1/img/b 573
+mv /doc/data2/a.txt /tmp-1/a/xy
+write / 3
+rm /
+quota /tmp-1/img/v10/data.old 2673
+quota /tmp-1/data.old 0
+write /doc/abc/img2/doc/b 2875
+write /tmp-1/img/v10/log/b 3216
+rm /docs/b2
+write /proj/x -5
+write /doc/logs/imgs/a.txt.bak 4383
+mkdir /logs/v1
+rm /tmp-1/tmp2/notes.md
+write /doc/abc/logs/notes 4015
+du /logs
+write /proj/a/srcs/v10/b 249
+rm /tmp-1/log/src/a
+write /tmp-1/tmp2/doc/imgs/notes 969
+quota /data 22040
+mkdir /tmp-1/tmp2/log/data
+write /tmp-1/tmp2/log/a.txt.bak 1514
+mkdir /proj/a/v2
+mkdir /proj/tmp/img
+mv /proj/a/v10/b2 /proj/tmp/img/b2
+mkdir /tmp-1/tmp2/ab/docs
+verify
+quota /tmp-1/tmp2/srcs/img 9584
+mv /tmp-1/log/a.txt.bak /doc/logs/imgs/f10
+mkdir /v10/logs
+mkdir /tmp-1/a/imgs/src
+du /tmp-1/tmp2/doc/imgs
+write /proj/a/data.old2/data/xy 3135
+mv /tmp-1/f1 /tmp-1/log/data.old/img/img2/a.txt.bak
+mv /data /docs/img
+write /doc/abc/src/src/f1 0
+mkdir /v10/docs/img2
+mkdir /tmp-1/log/data.old/v2
+mv /imgs/a.txt /tmp-1/tmp2/ab/v2/f1
+rm /proj/a/data/x
+write /proj/a/data.old2/x 4775
+write /proj/a/v10/img2/raw 2526
+mv /imgs/f1 /proj/log/notes.md
+mv /proj /
+verify
+write /doc/abc/logs/notes.md 3629
+write /tmp-1/tmp-12/abc/xy 1174
+write /imgs/src/b2 2160
+write /tmp-1/img/v1/v10/raw 1966
+write /proj/a/data.old2/a.txt 4005
+mv /proj/a/src/a.txt.bak /doc/abc/ab/x
+mv /doc/abc/img2/raw.gz /doc/abc/img2/raw.gz2
+mkdir /a
+mv /docs/img/data.old/notes /tmp-1/tmp2/ab/v2/notes
+mkdir /v10/docs/img2/logs
+verify
+rm /tmp-1/img/v10/log
+mkdir /doc/data2/imgs/v2
+du /tmp-1/v10/b
+verify
+write /doc/logs/imgs/src/f10 497
+mkdir /tmp-1/tmp-12/logs
+write /docs/abc/v10/a.txt.bak 2358
+write /tmp-1/log/data.old/data/f10 3931
+mkdir /a/v10
+verify
+du /tmp-1/tmp-12/tmp-1/raw.gz
+write /proj/a/v10/logs/raw.gz 65
+write /a//b 5
+mv /tmp-1/log/data.old/img/x /doc/abc/v10/a.txt.bak
+write /tmp-1/img/v1/img/notes.md 4176
+write /docs/img/a.txt.bak 2279
+write /v10/logs/notes.md 2872
+write /tmp-1/tmp-12/abc/srcs/a.txt.bak 2721
+du /tmp-1/tmp2/ab/v2/b2
+write /doc/f1 0
+rm /tmp-1/tmp2/srcs/img
+write /tmp-1/log/data.old/v2/f1 4907
+write /tmp-1/tmp2/srcs/tmp/notes.md 1059
+mv /doc/logs/imgs/src/f10 /doc/raw
+mkdir /proj/a/srcs/v10
+mkdir /tmp-1/img/v10/img2
+mv /imgs/b /tmp-1/log/src/f10
+mv /proj/log/notes.md /tmp-1/log/data.old/v2/b
+mv /logs/v1 /doc/logs/imgs/src/nowhere/x
+mkdir /tmp-1/data.old/v2
+du /tmp-1/log/a
+mv /doc/abc/ab/x /proj/a/notes
+write /doc/raw.gz 0
+write /doc/abc/img/raw.gz 4079
+write /proj/tmp/img/a.txt 4351
+quota /docs/abc/v10 2290
+du /tmp-1/tmp2/srcs/log/f1
+du /imgs/src/img2
+du /proj/x y
+mkdir /proj/a/docs/v2
+write /tmp-1/img/v10/x 1671
+write /tmp-1/log 0
+du /doc/abc/img/notes
+du /tmp-1/tmp2/doc/srcs
+rm /doc/abc/v10/f1
+mv /docs/img/f10 /doc/abc/src/src/xy
+write /proj/a/srcs/raw.gz 2458
+mv /tmp-1/tmp2/notes.md2 /tmp-1/tmp2/notes.md22
+write /tmp-1/log/data.old/img/imgs/doc/a.txt.bak 1742
+mv /docs/raw /proj/a/data.old2/raw.gz
+write /proj/tmp/img/notes.md 1113
+du /tmp-1/tmp2/ab/v2/notes
+quota /proj/a/docs 4594
+mv /proj/a/docs /tmp-1/img/v1/img/img2
+write /proj/a/src/data.old/a.txt 2679
+mkdir /proj/ab/srcs
+rm /doc/log/raw
+verify
+write /b2 1873
+mkdir /doc/data2/imgs/src/deep
+write /imgs/doc/xy 2759
+du /tmp-1/tmp2/ab/ab/a.txt.bak
+write /proj/a/data.old2/log/raw 985
+mv /tmp-1/tmp2/srcs/log/b2 /tmp-1/tmp2/ab/ab/a.txt.bak
+mkdir /proj/v1
+write /doc/logs/raw 2229
+du /doc/abc/logs/img2
+write /doc/abc/v10/xy 880
+du /proj/tmp/img
+mkdir /tmp-1/tmp2/log/log
+rm /tmp-1/img/v10
+write /imgs/src/img/f10 9
+du /tmp-1/tmp2/doc/imgs/raw
+write /doc/abc/img/xy 2429
+du /tmp-1/log/src
+du /tmp-1/img/b
+rm /b2
+mv /tmp-1/tmp2/doc/imgs /tmp-1/tmp2/ab/docs2/v1
+write /doc/abc/v10/f10 1634
+write /proj/a/srcs/v10/x 1678
+rm /tmp-1/tmp2/ab/ab/data.old/tmp
+quota /docs/img/data.old 0
+write /v10/logs/x 4435
+verify
+rm /
+du /proj/tmp/img/a.txt
+mkdir /tmp-1/data.old/abc
+mv /tmp-1/tmp2/ab/ab/a.txt.bak /tmp-1/tmp-12/abc/srcs/b2
+write /proj/a/v10/img2/a.txt 3265
+write /tmp-1/tmp2/ab/b 0
+write /tmp-1/log/data.old/b2 4020
+du /doc/abc/v10
+mkdir /tmp-1/data.old/v2/v2
+quota /doc/logs 0
+write /doc/abc/v10/doc/xy 1212
+quota /tmp-1/tmp2/ab/v2 8128
+mv /tmp-1/a.txt.bak /v10/docs/img2/logs/nowhere/x
+write /tmp-1/img/v1/notes 2236
+write /v10/docs/img2/f1 1702
+du /tmp-1/tmp2/log/xy
+write /proj/tmp/raw 3629
+rm /tmp-1
+write /proj/x -5
+mv /doc/abc/img2/doc/b /logs/f10
+rm /docs/img/data.old/xy
+mv /v10/logs/x /doc/logs/imgs/src/notes.md
+write /proj/a/v10/a.txt 186
+write /proj/a/xy 4073
+mkdir /
+mv /imgs/src/f10 /doc/abc/src/v10/nowhere/x
+mv /proj/a/xy /doc/data2/raw
+mkdir /
+mkdir /proj/v1/doc
+write /proj/ab/raw.gz 600
+rm /proj/ab
+mv / /doc/logs/data.old
+verify
+quota /imgs 9934
+write /proj/a/v10/logs/a/f10 3738
+mkdir /docs/img/tmp-1
+write /doc/abc/a.txt 0
+write /doc/abc/v10/v10/f1 4766
+write /logs/f10 2963
+mv /v10/docs/img2/logs /proj/tmp/img/b2
+mv /proj/a/data.old2/a.txt.bak /proj/a/data.old2/a.txt.bak/docs
+mv /doc/abc/img2/raw.gz2 /proj/v1
+mv /doc/abc/img2/doc/a.txt /logs/v1
+write /docs/img/data.old/log 1485
+verify
+write /doc/abc/x 494
+mkdir /proj/a/src
+write /doc/logs/imgs/a.txt.bak 365
+write /doc/xy 813
+write /doc/logs/imgs/raw.gz 3886
+mv /proj/tmp/img /doc/f1
+write /proj/a/v10/img2/x 0
+write /docs/img/tmp-1/b 2834
+write /doc/abc/v10/v10/f1 2797
+mv /proj/a/v10/notes.md /doc/nowhere/x
+write /proj/a/srcs/v10/a.txt.bak 0
+du /v10
+mv /v10/logs/notes.md /proj/a/v10/abc/b
+write /doc/logs/f10 974
+mkdir /v10/docs/img2/v2
+verify
+write /proj/tmp/raw.gz 1785
+write /doc/logs/imgs/f10 4021
+write /proj/a/data/x 195
+write /proj/log/raw 2873
+mkdir /docs/abc/v10/data
+write /doc/abc/logs/x 2813
+write /doc/x 4816
+mv /doc/f1 /doc/abc/src/v10/x
+quota /doc/logs 7837
+du /logs/f10
+mkdir /imgs/logs
+mkdir /proj/tmp
+write /doc/abc/src/src/a.txt 3606
+du /proj/a/srcs/v10/b
+rm /doc/logs/imgs/f10
+write /doc/abc/logs/img2/f1 0
+write /doc/abc/img2/doc/f10 3102
+write /imgs/doc/raw.gz 2874
+mkdir /proj/a/data/imgs
+mv /doc/abc/a.txt /proj/log/notes
+quota /imgs/src/img2 0
+mv /proj /
+rm /
+rm /proj/a/srcs
+mkdir /docs/abc/ab
+write /doc/data2/imgs/v2/notes 3999
+write /proj/tmp/img/f1 895
+write /proj/v1/doc/a.txt 0
+mv /proj
+mkdir /proj/v1/doc/img
+mv /proj/v1/doc/img/b /proj/a/data.old2
+rm /proj/tmp/img/a.txt
+mkdir /proj/v1/ab
+rm /doc/data2/imgs/v2
+mv /proj/a/data.old2/raw.gz /docs/abc/v10/f10
+write /proj/tmp/img/xy 4352
+write /docs/img/data.old/x 1569
+write /doc/abc/img2/notes.md 3016
+write /proj/a/data.old2 2126
+write /doc/abc/raw.gz 4692
+rm /docs/abc
+quota /imgs/doc 0
+mkdir /proj/tmp/img/tmp-1
+write /doc/logs/raw 1189
+mv /v10/docs/img2/v2 /v10/docs/img2/v22
+verify
+mv /a /a2
+rm /doc/logs/imgs/src/notes
+write /proj/a/b 2457
+mkdir /v10/docs/log
+write /imgs/logs/raw.gz 272
+quota /imgs 13582
+du /doc/abc/img2/raw.gz2
+write /proj/tmp/a.txt 414
+write /doc/abc/src/v10/f10 526
+rm /docs/img/data.old/b2
+write /docs/img/data.old/log/x 37
+mkdir /imgs/logs/imgs
+rm /doc/abc/logs
+verify
+rm /proj/a/v10
+mkdir /proj/tmp/v2
+rm /proj/tmp/img/xy
+mkdir /imgs/data
+mkdir /docs/img/data.old/src
+du /proj/a/data.old2/log
+write /doc/logs/imgs/notes 725
+mkdir /proj/a/v2/a
+write /doc/abc/img2/f1 223
+write /proj/log/raw.gz 388
+write /doc/abc/src/src/f10 1875
+quota /a2 0
+verify
+write /doc/log/b 2022
+du /proj/x y
+verify
+mv /imgs/data /proj/a/v2/a/doc
+du /proj/log/notes
+rm /doc/log/raw
+mkdir /bad_name
+mkdir /v10/docs/img2/img2
+du /proj/a.txt
+quota /proj 19067
+rm /doc/logs/imgs/src
+du /v10/logs/notes.md
+write /doc/abc/x 673
+write /logs/v1/notes 230
+verify
+du /imgs/a.txt.bak
+rm /proj/a/data
+quota /doc/abc/src/v10 964
+mv /doc/logs/f10 /doc/logs/f102
+write /v10/b 1832
+write /doc/abc/img2/a.txt 4558
+write /proj/tmp/v2/f10 1270
+write /doc/abc/img2/a.txt 113
+du /proj/a/data.old2/a.txt.bak
+quota /proj/a/data.old2/data/notes 82643
+write /imgs/doc/x 4025
+write /imgs/notes 4787
+mkdir /imgs/src/v2
+mkdir /proj/ab
+mv /imgs/src/b2 /proj/tmp/v2/x
+mkdir /proj/v1/v1
+write /doc/a.txt.bak 4950
+write /a//b 5
+du /docs/a.txt
+write /proj/a/a.txt.bak 169
+rm /proj/a/data.old2/a.txt.bak
+du /proj/a/v2
+mkdir /imgs/logs/imgs/data
+write /proj/v1/raw 2114
+du /proj/tmp/img
+mkdir /imgs/src/img/imgs
+mv /doc/abc/v10/a.txt.bak /doc/abc/src/v10/xy
+mkdir /imgs/src/abc
+verify
+rm /f12
+du /v10/docs/img2/img2
+rm /imgs/doc/raw.gz
+write /doc/data2/imgs/f10 0
+write /imgs/logs/imgs/a.txt 414
+mv / /proj/tmp/v2/imgs
+du /proj/tmp/img/notes.md
+write /proj/a/data.old2/log/b 260
+du /proj/raw.gz
+mv /proj/tmp /doc/abc/img
+du /proj/a/data.old2/data/notes
+write /doc/abc/v10/doc/xy 1853
+rm /docs/img/data.old/log/x
+verify
+quota /doc/data2/imgs 552
+quota /proj/v1/ab 3920
+mkdir /imgs/src/img2
+verify
+mkdir /imgs/src/img/ab
+write /proj/tmp/img/tmp-1/notes 676
+mkdir /proj/v1/doc/data.old
+quota /proj/log 5301
+write /proj/a.txt.bak 4352
+verify
+rm /proj/f1
+write /v10/docs/img2/img2/raw 3724
+rm /proj/v1/doc/data.old
+mkdir /
+mkdir /proj/tmp/img/img
+du /imgs/src/img/f10
+mkdir /proj/tmp/v2/v10
+write /imgs/src/v2/a.txt 2473
+write /proj/xy 2749
+write /proj/v1/v1/x 0
+mv /proj
+rm /doc/abc/src/v10/x
+mkdir /doc/logs/imgs/img2
+verify
+write /imgs/logs/imgs/x 4267
+mkdir /imgs/src/img/logs
+rm /proj
+write /v10/docs/img2/v22/a.txt 0
+rm /logs/v1
+write /doc/abc/src/src/f10 3692
+mkdir /imgs/logs/docs
+du /doc/abc/v10/doc/raw
+rm /doc/abc/src/v10/xy
+mkdir /a
+mkdir /docs/img/data.old/img
+write /doc/abc/src/v10/f1 3860
+mv /v10/docs/log /v10/docs/img2/srcs
+write /doc/abc/img2/doc/raw 0
+mkdir /v10/img2
+write /doc/abc/ab/raw.gz 2340
+rm /docs/img/data.old/log
+mv /imgs /v10/docs/img2/v2
+write /doc/abc/img 405
+mv /imgs/logs /doc/abc/ab/nowhere/x
+write /doc/abc/src/notes 4498
+write /doc/data2/a.txt.bak 3008
+mkdir /v10/docs/img2/v2
+rm /doc/log/notes
+write /doc/abc/img2/doc/b 3399
+write /v10/docs/img2/srcs/f1 3949
+mkdir /imgs/doc/v2
+mkdir /imgs/src/logs
+write /doc/abc/v10/v10/raw.gz 3899
+write /doc/abc/src/a.txt 4000
+mkdir /imgs/logs/docs/srcs
+write /doc/logs/imgs/a.txt 469
+mkdir /abc
+verify
+mv /docs/img/data.old /docs/img/data.old/srcs
+write /v10/docs/img2/img2/a.txt.bak 3294
+write /v10/img2/a.txt 0
+write /docs/img/data.old/b2 2802
+mv /a.txt /a.txt/srcs
+du /imgs/src/v2
+du /docs/img/data.old/f1
+rm /doc/logs/f102
+write /v10/logs/b2 2411
+mv /v10/docs/img2/img2 /doc/logs/imgs/img2/data.old
+mv /doc/logs/imgs/img2/b2 /docs/img/data.old/img/v2
+rm /doc/abc/ab
+du /docs/a.txt
+write /imgs/src/img/imgs/a.txt 4718
+write /doc/log/raw 4364
+rm /docs/img/b
+write /docs/img/tmp-1/raw 2178
+mkdir /doc/tmp
+du /imgs/src/img/logs
+rm /imgs/logs/imgs/data
+quota /imgs/logs 2904
+write /doc/data2/raw.gz 4241
+mkdir /v10/logs/abc
+write /doc/logs/f1 4298
+write /doc/logs/b 2165
+quota /imgs/src/img/imgs 2474
+rm /v10/logs/notes.md
+mv /a.txt /imgs/src/img/ab/raw.gz
+write /v10/logs/abc/b2 4383
+write /docs/img/data.old/xy 4435
+mv /imgs/src/v2/a.txt /v10/docs/img2/v22/a.txt
+mv /imgs/src/img2 /docs/img/data.old/src/srcs
+write /docs/img/data.old/img/f1 0
+mv /v10/docs/img2/srcs /v10/docs/img2/srcs/srcs
+quota /doc 10855
+du /v10/docs/img2/logs
+rm /docs/img/data.old/img
+write /v10/docs/img2/a.txt 268
+mkdir /v10/img2/logs
+mv /docs/img/tmp-1/b /imgs/src/logs/nowhere/x
+ls /
+mv /imgs/doc/v2 /doc/logs/log
+write /imgs/logs/docs/notes 1074
+mkdir /docs/abc
+write /doc/abc/img2/doc/notes.md 4247
+mv /v10/b /v10/b2
+write /doc/log/b 2395
+mkdir /imgs/src/v2/ab
+du /v10/img2/logs
+rm /doc/abc
+mkdir /imgs/doc/img2
+write /v10/img2/xy 3048
+write /imgs/src/v2/xy 741
+mkdir /doc/data2/imgs/docs
+write /doc/logs/log/notes 2074
+mv /docs/img/data.old /imgs/src/logs/abc
+verify
+write /docs/xy 4017
+du /docs/abc
+rm /v10/docs/img2/v22
+mkdir /imgs/doc/img2/ab
+du /a
+write /docs/img/data.old/src/srcs/xy 1116
+quota /v10/img2 8663
+write /doc/logs/imgs/raw.gz 1349
+du /doc
+verify
+write /doc/log/x 1195
+rm /doc/data2/imgs/f10
+mkdir /v10/a
+write /docs/f1 4898
+write /imgs/logs/docs/raw.gz 4606
+mv /a.txt /v10/docs/img2/nowhere/x
+du /v10/b2
+du /imgs/logs/imgs
+mv /docs/notes.md /docs/notes.md2
+mv /proj /
+quota /v10/docs/img2 0
+write /imgs/raw 2048
+write /doc/logs/imgs/img2/data.old/b 4822
+write /imgs/logs/imgs/f10 818
+write /docs/img/a.txt.bak 0
+write /doc/tmp/a.txt.bak 1547
+mkdir /imgs/src/abc/docs
+du /docs/img/tmp-1/raw
+ls /
+du /docs/img/b2
+quota /imgs/src/v2/ab 1384
+write /v10/docs/b2 2023
+rm /abc
+rm /imgs/logs/imgs
+mkdir /doc/logs/imgs/data
+write /imgs/src/img/x 4900
+write /a2/v10/b2 4604
+du /doc/log
+quota /imgs/src/v2/ab 4369
+mkdir /imgs/src/img/logs
+quota / 82420
+verify
+rm /logs/raw
+du /v10/logs
+quota /imgs/src/abc 1573
+mv /imgs/src/v2 /a2/nowhere/x
+write /doc/a.txt.bak 1096
+quota /a2 0
+write /imgs/doc/img2/ab/f10 4957
+mv /doc/log /imgs/doc/img2/srcs
+mkdir /doc/logs/imgs/log
+quota /imgs/logs/docs 4598
+write /doc/logs/imgs/log/raw 0
+write /imgs/raw 2005
+write /v10/a.txt.bak 4711
+mv /imgs/logs/docs/b2 /imgs/src/img/imgs/src
+mkdir /imgs/doc/v10
+write /doc/a.txt.bak 3908
+du /docs/img/a.txt
+mv /logs /doc/v2
+mv /imgs/logs /imgs/doc/img2/ab/abc
+mv /doc/data2/imgs/docs /doc/log/a
+du /docs/img/data.old/src/srcs
+write /v10/img2/x 1324
+quota /imgs/doc/img2/ab/abc/docs 4667
+du /doc/log
+mv /imgs/a.txt.bak /doc/logs/imgs/log/raw.gz
+rm /doc/logs/imgs/log/raw
+mv /doc/logs/imgs/img2/data.old/raw.gz /v10/logs/logs
+write /doc/logs/imgs/img2/data.old/f10 1438
+write /v10/docs/f10 5000
+mkdir /docs/abc/tmp-1
+write /v10/img2/x 1131
+mkdir /docs/abc/tmp-1
+write /imgs/src/img/ab/f10 1597
+du /doc/logs/imgs/log
+mkdir /v10/docs/v1
+mkdir /bad_name
+du /doc/xy
+write /docs/img/tmp-1/a.txt.bak 173
+write /imgs/doc/img2/ab/raw.gz 10
+mkdir /docs/img/tmp-1/data.old
+mv /a2 /imgs/src/img/imgs/imgs
+mkdir /logs/ab
+write /doc/logs/imgs/img2/f1 4990
+rm /logs/raw
+mv /imgs/src/img/ab /imgs/doc/img2/ab/abc/docs/notes
+mv /doc/logs/a.txt.bak /v10/docs/img2/srcs
+mkdir /imgs/src/abc/logs
+write /docs/abc/f1 2742
+du /
+write /v10/raw.gz 2476
+write /imgs/doc/img2/xy 305
+write /docs/img/tmp-1/data.old/b2 1876
+mkdir /a2/imgs
+ls /
+mkdir /a2/v10/v10
+du /doc/raw
+verify
+write /a/a.txt 1031
+write /v10/img2/x 407
+mv /doc/log/a/b2 /imgs/src/v2/ab/src
+rm /v10/img2/a.txt
+verify
+mkdir /doc/logs/log/a
+write /v10/docs/img2/logs/raw.gz 3907
+write /imgs/doc/img2/ab/b2 4252
+mkdir /doc/data
+write /docs/img/tmp-1/data.old/b2 779
+rm /doc/logs/raw
+rm /doc/logs/imgs
+write /v10/docs/f10 1980
+write /logs/b2 2019
+du /imgs/src/img/imgs
+mkdir /docs/log
+write /v10/docs/f1 2354
+quota /proj
+mkdir /docs/img/src
+write /docs/img/a.txt.bak 1566
+mkdir /doc/doc
+mv /imgs/doc/img2/ab /a2/imgs/doc
+rm /a/f1
+quota /v10/docs 0
+rm /doc/logs/log/notes
+write /docs/img/data.old/raw 3700
+mkdir /doc/log/a
+mv /doc/data2 /v10
+quota /docs/log 3635
+rm /imgs/doc/img2
+quota /a2/imgs/doc/abc 1858
+mkdir /imgs/src/doc
+du /doc/tmp
+quota /imgs/src/abc 1
+write /doc/data2/imgs/b 4033
+quota /a2 6809
+du /imgs/doc/xy
+write /imgs/src/abc 1287
+verify
+verify
+write /doc/logs/log/f1 2793
+write /v10/img2/logs/f10 2944
+mv /a/a.txt /a2/imgs/doc/abc/v1
+mv /v10/img2/logs /v10/logs/abc/nowhere/x
+write /imgs/src/abc/logs/b2 0
+write /a2/imgs/doc/abc/docs/srcs/x 2557
+mv /doc/log /docs/img/data.old/img2
+du /docs/img/tmp-1/data.old
+write /imgs/src/img/imgs/notes 3768
+write /imgs/doc/xy 1885
+mkdir /docs/abc/tmp-1/abc
+mv /docs/abc/tmp-1/abc /imgs/src/img/src
+mv /docs/img/data.old/src /imgs/src/img/ab/img2
+rm /imgs/src/v2/a.txt
+write /imgs/src/logs/x 3545
+mkdir /v10/logs/tmp
+mv /v10/docs/img2/srcs /doc/data2/imgs/a
+verify
+write /v10/docs/b2 3260
+write /docs/img/tmp-1/data.old/raw.gz 283
+write /docs/abc/x 4116
+mv /docs/abc/tmp-1 /imgs/src/abc/docs
+rm /imgs/src/abc/docs
+write /imgs/src/img/xy 1535
+rm /docs/img/data.old/f10
+du /v10/logs/tmp
+write /v10/logs/raw 4676
+write /imgs/src/abc/xy 3819
+verify
+rm /imgs/src/abc
+write /v10/img2/notes 1710
+mkdir /v10/img2/log
+mv /imgs/src/doc /docs/abc/nowhere/x
+write /doc/logs/log/raw 1895
+write /a2/imgs/xy 0
+du /logs
+mkdir /docs/docs
+mv /docs/img/f10 /imgs/src/doc/notes.md
+mv /v10/a /docs/abc/nowhere/x
+mv /imgs/src/v2/ab /logs/doc
+rm /docs/img/data.old/f1
+mkdir /imgs/v10/deep
+write /f1 2558
+du /docs/img/data.old/img2/a
+write /doc/data2/imgs/f10 19
+write /imgs/doc/b2 0
+du /doc/tmp
+write /v10/docs/a.txt.bak 4125
+verify
+mkdir /docs/img/tmp-1/abc
+write /v10/logs/notes.md 559
+write /v10/logs/x 448
+write /a2/imgs/doc/abc/f10 1939
+rm /doc/tmp
+write /v10/docs/img2/v2/notes.md 2858
+mkdir /v10/img2/v2
+du /proj/x y
+du /docs/img/data.old/img2/a
+mv /docs/f1 /a2/imgs/doc/abc/docs/x
+mkdir /v10/img2/v2/img
+write /docs/img/tmp-1/b 1012
+du /docs/img/tmp-1
+rm /imgs/src/logs/x
+mv /logs /docs/abc/img2
+mv /a /a2/imgs/data
+quota /docs/img 13303
+mkdir /imgs/src/docs
+quota /docs/abc/img2 6174
+mkdir /docs/log/abc
+mkdir /v10/logs/abc/v2
+du /doc/raw
+mkdir /a2/v10/v10/abc
+mv /v10/docs/img2/v2/notes.md /v10/docs/img2/v2/notes.md/src
+write /imgs/src/doc/b2 0
+write /a2/imgs/doc/notes 0
+write /v10/img2/v2/img/notes 3688
+mkdir /docs/log/ab
+write /a2/v10/b 4781
+mkdir /docs/abc/tmp-1/docs
+mkdir /docs/docs/docs
+mv /doc/raw /imgs/src/img/ab/img2/srcs/notes
+du /a2/imgs/doc/notes
+write /v10/f1 2536
+write /docs/abc/img2/doc/a.txt 0
+quota /a2/imgs/doc/abc/docs 0
+write /docs/img/tmp-1/data.old/notes 2184
+mkdir /a2/v10/v10/a
+rm /docs/log/ab
+verify
+rm /imgs/src/img/ab/img2/srcs/notes
+write /docs/img/tmp-1/data.old/f10 2278
+rm /a2/imgs/doc/abc/raw.gz
+write /v10/img2/v2/img/f1 62
+mv /proj
+mv /imgs/src/img/xy /v10/xy
+mv /v10/img2/xy /docs/img/xy
+write /docs/log 4892
+mv /v10/img2/f1 /docs/abc/tmp-1/logs
+rm /v10/img2/xy
+write /imgs/src/logs/f10 0
+write /docs/img/data.old/img2/a/raw.gz 3105
+write /imgs/src/img/ab/b2 536
+mkdir /v10/doc
+du /imgs/src/v2
+mv /a2/imgs/doc/abc/docs/srcs /docs/abc/img2/ab/nowhere/x
+write /doc/doc/xy 107
+mkdir /doc/v1
+mv /doc /a2/imgs/doc/abc/docs/srcs/v2
+write /v10/img2/v2/x 5
+mkdir /imgs/src/imgs
+mv /docs/abc/img2/f10 /docs/img/data.old/img2/nowhere/x
+write /docs/log/abc/b 2749
+quota /docs/img/data.old/img2 4942
+write /doc/doc/b 762
+write /doc/logs/log/a/notes.md 3406
+write /v10/img2/v2/img/raw 903
+du /v10/b2
+rm /imgs/src/img/src/a.txt.bak
+write /a2/imgs/notes.md 1018
+quota /docs/img/data.old/img2/a 0
+rm /v10/logs/b2
+write /imgs/xy 3065
+rm /imgs/src/docs
+verify
+quota /v10/logs/abc/v2 0
+write /imgs/src/img/src/f1 168
+quota /docs/img 0
+write /a2/v10/v10/a/x 0
+mkdir /imgs/doc/img
+du /imgs/src/logs
+du /v10/docs/img2/logs
+verify
+rm /imgs/src/img/logs
+ls /
+mkdir /a2/imgs/a
+verify
+write /a2/b 4683
+du /a2/imgs/xy
+verify
+mkdir /doc/data2/imgs/a
+mv /a2/imgs/doc/abc/docs/srcs /docs/abc/nowhere/x
+mv /imgs/src/img/f10 /docs/img/data.old/notes.md
+write /imgs/src/img/src/a.txt 1993
+mkdir /a2/imgs/a/ab
+mv /proj /
+verify
+du /a2/imgs/doc/abc/docs
+write /docs/log/abc/f1 3215
+write /a2/imgs/doc/abc/docs/f1 3143
+verify
+du /docs/img/b2
+mkdir /doc/data2/srcs
+verify
+write /doc/doc/raw.gz 905
+mv /v10/doc /a2/imgs/doc/abc/nowhere/x
+write /imgs/src/imgs/raw.gz 669
+write /a2/imgs/doc/abc/docs/srcs/raw.gz 4051
+write /imgs/doc/f10 4962
+write /doc/v1/raw 4441
+mkdir /docs/docs/v10
+write /docs/abc/tmp-1/docs/b 749
+mkdir /doc/data/imgs
+write /v10/logs/x 4125
+du /imgs/doc/b2
+quota /docs/docs 5122
+quota /v10/doc 2287
+write /v10/x 3140
+write /docs/img/data.old/img2/a/raw.gz 2779
+write /imgs/src/doc/x 4077
+du /docs/docs/v10
+mkdir /docs/abc/srcs
+write /v10/logs/b2 703
+write /v10/logs/abc/v2/xy 0
+verify
+quota /imgs 0
+rm /docs/log/abc
+write /v10/img2/log/b2 2509
+mkdir /a2/imgs/doc/data.old
+write /docs/img/tmp-1/f1 3941
+write /doc/data2/xy 944
+write /doc/doc/xy 4728
+mv /docs/docs/v10 /v10/logs/tmp/img2
+quota /v10/img2/log 4629
+write /a2/imgs/doc/data.old/notes 0
+mkdir /docs/img/data.old/tmp-1
+write /v10/docs/img2/v2/a.txt.bak 3777
+du /a2/imgs/doc
+du /v10/f1
+write /a2/imgs/a/notes 2387
+write /docs/abc/tmp-1/docs/notes 4875
+du /v10/logs/tmp
+mkdir /v10/logs/tmp/src
+mv /doc/data2/imgs/f10 /a2/imgs/doc/abc/docs/srcs
+mkdir /doc/data/abc
+write /a2/b2 329
+mkdir /doc/data2/imgs/doc
+rm /v10/logs/tmp/a.txt
+du /docs/abc/img2/ab
+mv /docs/img/tmp-1/abc /docs/img/tmp-1/abc/v2
+verify
+mkdir /docs/abc/img2/v1
+write /a//b 5
+write /a2/v10/v10/raw 2076
+mkdir /imgs/src/doc/srcs
+du /docs/img/tmp-1/raw
+write /imgs/doc/notes.md 1679
+rm /docs/img/data.old/tmp-1
+write /v10/docs/v1/raw 1869
+mkdir /docs/img/imgs
+mv /a2/v10/f10 /v10/src
+write /proj/x five
+mkdir /imgs/tmp-1
+du /imgs/src/v2
+rm /a2/imgs/doc/data.old/notes
+write /doc/data/imgs/notes 4243
+mkdir /v10/logs/tmp/docs
+mv /v10/docs/img2/v2/notes.md /v10/docs/img2/v2/notes.md/log
+rm /v10/img2/log/b2
+write /docs/img/data.old/img2/notes 234
+rm /a2/v10
+du /docs/img/data.old
+du /imgs/xy
+write /v10/logs/tmp/docs/xy 583
+write /imgs/src/img/a.txt.bak 3894
+du /imgs/src/img/a.txt.bak
+rm /docs/img/data.old/img2
+verify
+write /v10/docs/img2/notes.md 3748
+du /proj/x y
+write /imgs/src/doc/notes.md 2512
+mv / /elsewhere
+rm /docs/abc/tmp-1
+write /v10/docs/img2/logs/xy 2629
+mkdir /a2/imgs/v2
+mv /v10/logs /v10/img2/v2/tmp-1
+du /docs/a.txt
+rm /v10/logs/tmp/img2
+mv /imgs/src/b2 /v10/logs/tmp/src/x
+mkdir /doc/data/a
+mkdir /
+mv /doc/data2/srcs /a2/imgs/data/data.old
+mkdir /
+mkdir /imgs/src/img2
+write /v10/logs/tmp/src/b2 1582
+du /a2/imgs/doc/abc
+mv /imgs/src/imgs/f1 /v10/img2/logs/nowhere/x
+mkdir /doc/v1/img2
+mv /docs /imgs/src/v2/v2
+write /imgs/src/v2/v2/docs/docs/notes 221
+mv /imgs/src/v2/v2/abc/img2/ab /imgs/doc/ab
+rm /doc/data/imgs
+write /proj/x -5
+write /doc/data2/imgs/x 588
+write /v10/a.txt 451
+rm /imgs/src/v2/v2/abc/img2
+write /doc/logs/log/a/notes.md 3310
+write /imgs/src/v2/v2/img/x 1856
+rm /imgs/src/v2/v2/img/a.txt.bak
+mkdir /doc/logs/log/img
+write /imgs/src/v2/v2/img/imgs/raw 2420
+mkdir /imgs/abc
+write /imgs/src/doc/srcs/raw.gz 2555
+quota /doc/v1/img2 4964
+mkdir /doc/data2/tmp-1
+rm /a2/imgs/xy
+quota /imgs/abc 147
+mkdir /imgs/abc/docs
+write /imgs/src/doc/xy 4082
+mkdir /v10/logs/tmp/doc
+mkdir /img
+rm /imgs/src/img/ab/img2/a.txt
+write /doc/data/abc/a.txt.bak 0
+mv / /elsewhere
+write /imgs/src/img/ab/img2/x 3510
+write /a2/imgs/doc/raw.gz 2653
+write /imgs/src/img/ab/img2/b 1347
+write /v10/logs/tmp/doc/notes.md 1715
+mkdir /imgs/doc/img
+mv /imgs/src/doc/b2 /v10/logs/abc/v2/a.txt.bak
+write /imgs/doc/ab/b2 4697
+mkdir /doc/data/imgs
+write /imgs/src/img2/a.txt 1730
+rm /imgs/src
+write /v10/logs/tmp/doc/b 2821
+quota /v10/logs/abc/v2 278
+write /doc/logs/log/notes 2845
+mkdir /imgs/doc/v10/log
+write /a2/imgs/doc/abc/docs/srcs/a.txt 159
+mv /doc/doc/xy /doc/doc/xy/tmp-1
+write /v10/docs/img2/f10 2429
+write /proj/x five
+write /v10/logs/tmp/doc/raw.gz 4887
+rm /doc/raw.gz
+write /a2/imgs/a/xy 1123
+write /doc/data2/imgs/a.txt 2551
+write /doc/v1/img2/raw.gz 0
+rm /v10/xy
+du /v10/logs/notes.md
+rm /v10/logs/abc/b2
+mkdir /a2/imgs/a/data
+mkdir /doc/data/imgs/logs/deep
+du /v10/logs/abc
+write /doc/data/imgs/raw 609
+mkdir /v10/docs/img2/v1
+mkdir /v10/logs/abc/v2
+quota /imgs/doc/v10 3079
+write /a2/imgs/a/a.txt 177
+mkdir /v10/doc/docs
+write /doc/doc/b 1460
+write /v10/logs/tmp/src/notes 2248
+mv /v10/img2/v2/x /imgs/doc/v10/f10
+du /a2/imgs/data
+write /a2/imgs/doc/raw.gz 3680
+quota /v10 40993
+mv /a2/imgs/a/a.txt /a2/imgs/doc/abc/notes.md
+mv /doc/data2/imgs/doc /a2/imgs/doc/abc/logs
+write /doc/logs/log/a/raw.gz 1282
+write /doc/data2/tmp-1/b 4673
+write /v10/a/xy 1425
+mv /v10/docs/img2/v2 /doc/logs/log/a/docs
+mkdir /a2/imgs/v2/data
+write /doc/v1/b 571
+quota /imgs/doc 9509
+write /v10/logs/tmp/notes.md 4884
+quota /doc/logs/log/img 5674
+du /doc/logs/log/notes
+write /doc/data/raw.gz 4269
+mkdir /a
+mkdir /doc/logs/data
+du /doc/data2
+verify
+du /proj/x y
+write /a/xy 1247
+write /doc/logs/b2 1915
+mv /a2/imgs/doc/data.old /a2/imgs/doc/data.old2
+write /doc/data/abc/raw 3920
+write /proj/ 5
+mkdir /doc/doc/data
+mkdir /doc/data2/tmp-1/abc
+mv /a2/imgs/doc/abc/docs/notes /a2/imgs/doc/abc/docs/notes/data
+rm /doc/v1/img2
+mkdir /v10/img2/logs/v1
+mv /a2/imgs/doc/abc/docs/notes /a2/imgs/v2/data/notes
+mv /doc/v1 /a2/imgs/imgs
+mv /doc/doc/data /v10/img2/logs/docs
+mv /a2/imgs/a/xy /v10/img2/v2/img/f10
+mkdir /imgs/doc/ab
+write /v10/logs/abc/notes.md 954
+mv /proj /
+mkdir /a2/imgs/a/tmp
+quota /imgs/abc 5828
+rm /v10/logs/notes.md
+du /v10/docs
+quota /doc/data/a 314
+mkdir /v10/logs/tmp/src
+write /v10/docs/img2/notes.md 0
+mv /doc/doc/xy /doc/notes.md
+mv /doc/data/abc/a.txt.bak /a2/imgs/a/data/nowhere/x
+du /a2/imgs/v2/data
+write /v10/img2/logs/docs 1669
+verify
+write /a2/imgs/doc/abc/docs/xy 4287
+mkdir /doc/imgs
+write /v10/logs/tmp/src/b2 1833
+write /doc/data/a 2566
+mv /v10/logs/tmp/src/xy /a2/imgs/log
+mv /a2/imgs/a /v10/img2/logs/docs/img2
+mkdir /a2/imgs/doc/doc
+du /a2/imgs/v2
+mv /a2/imgs/v2 /v10/logs/abc/v2/v2
+rm /v10/logs/abc/v2/xy
+write /doc/logs/f10 333
+write /v10/logs/abc/f10 672
+du /doc/doc/b
+du /v10/logs/raw
+write /v10/logs/abc/b 2510
+mv /v10/logs/raw /v10/logs/abc/v2/x
+rm /a2/imgs/doc/raw.gz
+write /imgs/tmp-1/xy 4601
+write /v10/docs/xy 0
+write /v10/docs/x 4832
+mv /a2/imgs/doc/abc /a2/imgs/doc/abc2
+write /v10/img2/logs/docs/raw.gz 0
+verify
+write /doc/data2/imgs/a/a.txt.bak 4256
+mv /imgs /v10/docs/img2/v2/data
+mv /imgs/doc/xy /v10/img2/log/x
+rm /
+verify
+mkdir /bad_name
+quota /v10/a 4488
+mkdir /v10/doc/docs/data
+mkdir /a2/imgs/data/srcs
+mkdir /v10/img2/logs/img
+mv /v10/img2/v2/img/notes /imgs/abc/docs/a.txt
+write /imgs/abc/a.txt.bak 20
+mv /v10/logs/tmp/f1 /a2/imgs/v2/a
+mkdir /doc/data/tmp-1
+write /a2/imgs/v2/xy 1521
+rm /a2
+mkdir /v10/logs/log
+mv /v10/f1 /v10/docs/raw.gz
+write /v10/img2/logs/raw 980
+mkdir /v10/doc/tmp
+verify
+write /v10/docs/v1/f10 0
+verify
+write /doc/raw.gz 4761
+write /proj/ 5
+du /v10/img2/v2/f10
+du /doc/data/imgs
+write /v10/img2/logs/v1/xy 2105
+du /v10/docs
+rm /v10/img2/v2/img/raw
+verify
+mv /v10/img2/logs/img /v10/logs/abc/f10
+du /imgs/doc/v10/f10
+mv /v10/logs/abc/v2 /v10/img2/v2/img/tmp-1
+mkdir /v10/logs/data
+mkdir /v10/doc/tmp/doc
+mkdir /v10/doc/docs/doc
+write /a.txt 0
+mkdir /doc/logs/doc
+write /doc/logs/log/b 1022
+du /v10/a
+mv /doc/logs/doc /v10/doc/docs/data.old
+write /v10/docs/img2/v2/f1 4289
+mkdir /doc/data2/tmp-1/doc
+mkdir /doc/imgs/img
+mv /imgs /doc/data/tmp-1/v10
+write /v10/docs/img2/logs/notes 3611
+write /doc/data/a/x 926
+write /v10/img2/logs/img/f10 111
+write /doc/a.txt 2526
+write /v10/docs/raw 4372
+mkdir /doc/imgs/data
+quota /doc/data2/tmp-1/doc 1962
+rm /doc/data2/imgs/b2
+mv /v10/img2/logs/img/f10 /doc/logs/log/b2
+quota /doc/data/abc 1589
+mkdir proj
+write /imgs/doc/notes.md 535
+write /v10/docs/raw.gz 3516
+rm
+du /f1
+mv /doc/data2/imgs/a /doc/doc
+mkdir /v10/a
+du /v10/b2
+verify
+ls /
+rm /doc/logs/log/img
+write /v10/img2/logs/docs/a.txt 702
+write /v10/logs/abc/f1 83
+write /v10/docs/img2/logs/raw.gz 816
+mkdir /v10/doc/img2
+quota /doc/data2/imgs 0
+write /v10/img2/logs/notes.md 4576
+mkdir /doc/logs/log/logs
+du /doc/data/abc
+write /imgs/doc/img/a.txt 2022
+write /v10/docs/v1 2293
+quota /v10/logs/raw 79906
+write /v10/logs/log/b 2974
+mv /a.txt /v10/docs/xy
+write /v10/x 4246
+write /imgs/doc/img/xy 3075
+mv /v10/logs/data /v10/img2/logs/docs/img2/log
+mv /imgs/doc/ab /v10/logs/ab
+mkdir /imgs/doc/imgs/deep
+mkdir /doc/data/log
+mv /v10/logs/raw /imgs/doc/b2
+write /v10/logs/ab/notes.md 4404
+write /raw 1299
+write /doc/data/a/xy 4644
+write /v10/doc/docs/doc 1339
+du /v10/a/xy
+mv / /elsewhere
+mkdir /doc/logs/data/logs/deep
+mv /v10/docs/img2/f10 /doc/imgs/b
+du /v10/doc/tmp
+verify
+quota /imgs/tmp-1 9789
+du /v10/logs/tmp/src
+rm /f1
+mv /v10/doc /img
+write /doc/logs/data/notes.md 2912
+write /v10/doc/img2/raw 130
+write /doc/imgs/img/b2 2954
+quota /doc/data2/imgs/a 1858
+verify
+mkdir /v10/logs/ab/abc
+write /v10/docs/v1/b2 4104
+write /v10/doc/docs/data.old/raw 4388
+verify
+write /v10/img2/x 0
+mv /proj /
+rm /doc/data2/tmp-1/abc
+mkdir proj
+mkdir /doc/data/log/img
+write /doc/imgs/img/b2 3167
+mv /v10/logs /imgs/tmp-1/nowhere/x
+mkdir /v10/img2/logs/v10
+du /v10/docs/img2
+rm /v10/doc/docs/data.old
+rm /v10/img2/v2/img
+rm /
+rm /v10/logs/tmp/src
+write /v10/logs/abc/raw 1883
+rm /doc/logs/log/notes
+quota /v10/doc/docs/data 2648
+quota /proj
+mv /v10/docs/img2/v1 /v10/img2/logs/docs/docs
+verify
+mv /doc/xy /doc/logs/log/a/notes.md
+rm
+write /doc/b2 1330
+rm /v10/docs/img2/logs/raw.gz
+write /doc/imgs/data/b 14
+write /imgs/doc/v10/log/f10 0
+write /v10/doc/tmp/notes.md 0
+mkdir /v10/doc/img2/doc
+verify
+write /v10/img2/logs/docs/docs/b2 3998
+mv /v10/img2/logs/docs/a.txt /v10/img2/logs/docs/raw.gz
+mkdir /doc/logs/data/data
+mkdir /doc/logs/log/tmp-1
+du /doc/data2/tmp-1/doc
+quota /v10/doc/docs 4294
+du /v10/doc/docs/doc
+write /doc/logs/data 3423
+mv /imgs/doc /img2
+write /img2/img/f10 1651
+write /a/raw 4357
+mkdir /doc/logs/log
+du /v10/logs/x
+mv /v10/doc/tmp/notes.md /v10/doc/tmp/notes.md/log
+mkdir /v10/docs/img2/data
+du /v10/doc/img2
+write /v10/docs/a.txt 1850
+mkdir /v10/doc/tmp/tmp
+write /v10/doc/tmp/tmp/notes 2856
+du /v10/img2/x
+du /doc/logs/log/a/raw.gz
+rm /v10/img2/logs/docs/a.txt
+mkdir /imgs/tmp-1/src
+mkdir /imgs/tmp-1/src/docs
+write /v10/img2/logs/docs/img2/notes 1761
+mkdir /v10/logs/log/data.old
+rm /v10/logs/abc/x
+write /v10/logs/tmp 3943
+mv /v10/img2/v2 /doc/data/a/data
+mkdir /doc/imgs/data/imgs
+mv /v10/doc/img2/doc /v10/img2/logs/img/abc
+mkdir /imgs/tmp-1/data
+write /v10/img2/logs/img 741
+mv /doc/logs/log/tmp-1 /doc/logs/log/tmp-1/img
+write /imgs/tmp-1/src/a.txt 3946
+du /v10/img2/logs/docs/raw.gz
+mv /a /a/logs
+write /v10/doc/tmp/tmp/b 3914
+mkdir /doc/logs/v10
+write / 3
+write /doc/data/log/b2 2260
+quota /v10/logs 19455
+write /doc/logs/notes 4765
+rm /doc/xy
+mkdir /v10/a/data
+write /imgs/raw 3696
+mkdir /imgs/tmp-1/data/srcs
+write /v10/img2/log/raw.gz 3242
+write /v10/docs/img2/v2/notes 1153
+verify
+mv /v10/doc/tmp/f10 /v10/img2/logs/docs/docs/nowhere/x
+verify
+mkdir /doc/data/log/v2
+du /doc/data/a
+write /imgs/tmp-1/data/srcs/x 2127
+mkdir /v10/docs/v1/a
+du /v10/logs/log/b2
+du /raw
+mkdir /v10/logs
+du /v10/img2/logs/docs
+du /doc/logs/v10
+quota /v10/img2/logs/docs/img2 3746
+mkdir /doc/logs/log/data
+write /doc/data2/notes.md 498
+mv /doc/imgs/img /doc/imgs/img2
+write /doc/imgs/img2/f10 0
+rm
+rm /v10/docs/a.txt
+quota /imgs/tmp-1/data 0
+mkdir /doc/data/imgs/img2
+mkdir /doc/logs/data/doc
+mkdir /doc/logs/data/doc
+mkdir /doc/data/imgs/docs
+mkdir /ab
+write /v10/doc/raw 4059
+mv /v10/doc/tmp/doc /img2/v10/abc
+mv /proj /
+mkdir /doc/data/abc/src
+du /ab
+mv /imgs/tmp-1/data/srcs /imgs/src
+mkdir /doc/data/v2
+quota /doc/data2/tmp-1/doc 5347
+mkdir /doc/logs/log/src/deep
+write /img2/v10/log/x 4221
+mkdir /v10/a/img2
+verify
+mkdir /doc/data/tmp-1/tmp
+write /doc/logs/data/doc/raw.gz 923
+mkdir /v10/doc/docs/a
+write /doc/data2/tmp-1/doc/a.txt.bak 3222
+mkdir /v10/a/img2/v10
+write /doc/logs/log/tmp-1/raw.gz 3844
+write /doc/data/abc/src/b 4199
+write /v10/logs/tmp/doc/raw 1731
+du /v10/img2/logs/docs/img2/ab
+write /doc/data/tmp-1/a.txt.bak 3098
+rm /img2/v10/abc
+rm /doc/data2/raw
+mkdir /imgs/a
+rm /v10/docs/img2/logs
+mv /v10/a/img2/v10 /doc/data/log/v2/abc
+write /imgs/tmp-1/data/f1 252
+write /doc/data2/imgs/a.txt 1984

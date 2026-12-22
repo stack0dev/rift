@@ -25,6 +25,7 @@ use crate::check::SymbolId;
 use crate::format;
 use crate::fsafe::{Dir, Kind, Lock, Taken};
 use crate::json::{self, Json};
+use crate::law_lock::LawLock;
 use crate::lexer::Fnv;
 use crate::parser::{parse_def, split_file};
 use crate::span::{Span, count_newlines, offset_of};
@@ -226,6 +227,11 @@ pub struct Policy {
     /// Refuse transactions while any stop site in the project is `open` or `fails`
     /// (or while errors prevent deciding stops).
     pub block_open_stops: bool,
+    /// Let a program that `rift_run` runs start processes. They can change every file of
+    /// the project, this one included.
+    pub allow_run_process: bool,
+    /// Let a program that `rift_run` runs call C functions, with the same consequence.
+    pub allow_run_ffi: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -288,6 +294,8 @@ pub struct TxResult {
     pub failed_examples: Vec<Located>,
     /// The failed laws whose results changed because of the transaction.
     pub failed_laws: Vec<Located>,
+    /// What the changed definitions can reach; `None` when the changes were not applied.
+    pub impact: Option<ImpactSummary>,
     /// Each symbol the transaction changed and its new revision; `None` if removed.
     pub revisions: Vec<(String, Option<u64>)>,
     /// Old versions the transaction created.
@@ -297,6 +305,17 @@ pub struct TxResult {
     /// The path and text of every file as the changes would leave it. Set only by
     /// `transact_preview`, and only for a dry run that reached the roll back.
     pub preview: Option<Vec<(String, String)>>,
+}
+
+/// `crate::impact::Impact` of the definitions a transaction changed, in counts and names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImpactSummary {
+    /// The definitions that depend on a changed one and did not change themselves.
+    pub affected: Vec<String>,
+    pub laws: usize,
+    /// The functions with examples.
+    pub functions_with_examples: usize,
+    pub entries: Vec<String>,
 }
 
 impl TxResult {
@@ -311,6 +330,7 @@ impl TxResult {
             fixed: 0,
             failed_examples: Vec::new(),
             failed_laws: Vec::new(),
+            impact: None,
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
@@ -340,7 +360,7 @@ fn lock_stamp(root: &Path) -> Option<Stamp> {
 }
 
 /// Snapshot of every project `law` definition as `(file, module.name) -> trimmed text`.
-fn law_snapshots(ws: &Workspace) -> BTreeMap<(String, String), String> {
+pub(crate) fn law_snapshots(ws: &Workspace) -> BTreeMap<(String, String), String> {
     let mut out = BTreeMap::new();
     for f in &ws.files {
         if f.kind != FileKind::User || is_locked_pkg_path(&f.path) {
@@ -385,6 +405,9 @@ fn locked_law_violation(
     None
 }
 
+/// The project has a record of locked laws and no policy.
+const POLICY_REMOVED: &str = "`.rift/policy.json` is missing, but `.rift/laws.json` shows that the project had one; the owner restores it, or removes `.rift/laws.json` too";
+
 /// Parses `.rift/policy.json`, failing closed on invalid JSON, unknown keys, or wrong types.
 pub fn parse_policy(text: &str) -> Result<Policy, String> {
     let val = json::parse(text).map_err(|e| format!("invalid .rift/policy.json: {e}"))?;
@@ -403,6 +426,8 @@ pub fn parse_policy(text: &str) -> Result<Policy, String> {
             "block_failed_laws" => p.block_failed_laws = b,
             "block_unproved_laws" => p.block_unproved_laws = b,
             "block_open_stops" => p.block_open_stops = b,
+            "allow_run_process" => p.allow_run_process = b,
+            "allow_run_ffi" => p.allow_run_ffi = b,
             _ => return Err(format!("invalid .rift/policy.json: unknown key `{k}`")),
         }
     }
@@ -415,7 +440,10 @@ impl Policy {
         let path = dir.join(".rift").join("policy.json");
         match std::fs::read_to_string(&path) {
             Ok(text) => Ok((parse_policy(&text)?, true)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Policy::default(), false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match LawLock::load(dir)? {
+                Some(_) => Err(POLICY_REMOVED.into()),
+                None => Ok((Policy::default(), false)),
+            },
             Err(e) => Err(format!("cannot read `{}`: {e}", path.display())),
         }
     }
@@ -434,9 +462,23 @@ impl Policy {
     /// Renders this policy as pretty-printed JSON with a trailing newline.
     pub fn to_json_pretty(&self) -> String {
         format!(
-            "{{\n  \"lock_laws\": {},\n  \"block_failed_laws\": {},\n  \"block_unproved_laws\": {},\n  \"block_open_stops\": {}\n}}\n",
-            self.lock_laws, self.block_failed_laws, self.block_unproved_laws, self.block_open_stops
+            "{{\n{}\n}}\n",
+            self.settings()
+                .map(|(name, on)| format!("  \"{name}\": {on}"))
+                .join(",\n")
         )
+    }
+
+    /// Every setting by its key in `policy.json`.
+    pub fn settings(&self) -> [(&'static str, bool); 6] {
+        [
+            ("lock_laws", self.lock_laws),
+            ("block_failed_laws", self.block_failed_laws),
+            ("block_unproved_laws", self.block_unproved_laws),
+            ("block_open_stops", self.block_open_stops),
+            ("allow_run_process", self.allow_run_process),
+            ("allow_run_ffi", self.allow_run_ffi),
+        ]
     }
 
     /// Returns whether any gate is enabled.
@@ -639,14 +681,20 @@ fn verified_stamp(dir: &Dir, name: &str, expected_hash: u64) -> Stamp {
     let Ok(before) = file.metadata().map(|m| Stamp::of(&m)) else {
         return Stamp::STALE;
     };
-    let mut buf = Vec::with_capacity(before.len.min(1 << 24) as usize);
-    if std::io::Read::read_to_end(&mut file, &mut buf).is_err() {
-        return Stamp::STALE;
+    let mut h = Fnv::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        match std::io::Read::read(&mut file, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => h.write(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Stamp::STALE,
+        }
     }
     let Ok(after) = file.metadata().map(|m| Stamp::of(&m)) else {
         return Stamp::STALE;
     };
-    if before == after && hash_bytes(&buf) == expected_hash {
+    if before == after && h.finish() == expected_hash {
         before
     } else {
         Stamp::STALE
@@ -1183,8 +1231,14 @@ impl Project {
         {
             return fail(&f, e.to_string());
         }
+        let payload_bytes: usize = header
+            .files
+            .iter()
+            .map(|(_, _, len)| (*len).min(1 << 20) as usize)
+            .sum();
+        let buf_cap = (payload_bytes + 4096).clamp(4096, 1 << 20);
         let written = {
-            let mut out = std::io::BufWriter::with_capacity(1 << 20, &f);
+            let mut out = std::io::BufWriter::with_capacity(buf_cap, &f);
             wal::write_record(&mut out, header, write_file).and_then(|n| out.flush().map(|_| n))
         };
         let n = match written {
@@ -1486,10 +1540,13 @@ impl Project {
         if same {
             return Ok(false);
         }
-        // Flush earlier commits first. A crash later then cannot bring their text back
-        // over the change made outside Rift.
+        // Flush earlier file commits first. A crash later then cannot bring their text back
+        // over the change made outside Rift. When no Rift file commits are pending in the
+        // log (e.g. only earlier disk-sync markers), nothing can overwrite the outside save.
         let places = !self.unplaced.is_empty();
-        self.checkpoint()?;
+        if places || !self.pending.is_empty() || self.wal_len > WAL_LIMIT {
+            self.checkpoint()?;
+        }
         // A checkpoint that put a committed file in place changed that file's stamp,
         // so the stamps are taken again, after it, as `reload` takes them.
         let scanned = if places { scan(&self.root)? } else { scanned };
@@ -2174,8 +2231,9 @@ impl Project {
         let tag = new_tag(self.snapshot + 1);
         let entry = tagged(entry, &tag);
 
-        // 1. Temporary files, each in its directory, opened without following links.
+        // 1. Assemble each file once and write temporary files without following links.
         let mut dirs: Vec<(Dir, String)> = Vec::with_capacity(writes.len());
+        let mut payloads: Vec<Vec<u8>> = Vec::with_capacity(writes.len());
         let mut hashes = Vec::with_capacity(writes.len());
         let remove_tmps = |dirs: &[(Dir, String)]| {
             for (dir, name) in dirs {
@@ -2183,16 +2241,18 @@ impl Project {
             }
         };
         for (path, fid) in &writes {
+            let (bytes, h) = self.assemble_file(*fid);
             let written = self.dir.parent_of(path, true).and_then(|(dir, name)| {
                 let name = name.to_string();
-                let file = dir.create_fresh(&tmp_name(&name, &tag));
+                let mut file = dir.create_fresh(&tmp_name(&name, &tag))?;
                 dirs.push((dir, name));
-                let mut out = std::io::BufWriter::with_capacity(1 << 20, file?);
-                let h = self.write_text(*fid, &mut out)?;
-                out.flush().map(|_| h)
+                file.write_all(&bytes)
             });
             match written {
-                Ok(h) => hashes.push((path.clone(), h)),
+                Ok(()) => {
+                    payloads.push(bytes);
+                    hashes.push((path.clone(), h));
+                }
                 Err(e) => {
                     remove_tmps(&dirs);
                     return Err(format!("cannot write {path}: {e}"));
@@ -2202,20 +2262,22 @@ impl Project {
         // Two paths of one transaction can be one file on this disk (names that differ
         // only in case). The second temporary file replaced the first, so both names
         // now resolve to one file. Refuse before the commit point.
-        let mut seen: HashMap<(u64, u64), &str> = HashMap::new();
-        for ((path, _), (dir, name)) in writes.iter().zip(&dirs) {
-            let id = dir
-                .open_regular(&tmp_name(name, &tag), false, false)
-                .and_then(|f| file_identity(&f));
-            let clash = match id {
-                Ok(id) => seen
-                    .insert(id, path)
-                    .map(|other| format!("`{other}` and `{path}` are the same file on this disk")),
-                Err(e) => Some(format!("cannot write {path}: {e}")),
-            };
-            if let Some(reason) = clash {
-                remove_tmps(&dirs);
-                return Err(reason);
+        if writes.len() > 1 {
+            let mut seen: HashMap<(u64, u64), &str> = HashMap::new();
+            for ((path, _), (dir, name)) in writes.iter().zip(&dirs) {
+                let id = dir
+                    .open_regular(&tmp_name(name, &tag), false, false)
+                    .and_then(|f| file_identity(&f));
+                let clash = match id {
+                    Ok(id) => seen.insert(id, path).map(|other| {
+                        format!("`{other}` and `{path}` are the same file on this disk")
+                    }),
+                    Err(e) => Some(format!("cannot write {path}: {e}")),
+                };
+                if let Some(reason) = clash {
+                    remove_tmps(&dirs);
+                    return Err(reason);
+                }
             }
         }
         // 2. The log record.
@@ -2224,17 +2286,21 @@ impl Project {
             entry: &entry,
             files: writes
                 .iter()
-                .map(|(path, fid)| {
+                .zip(&payloads)
+                .map(|((path, _), bytes)| {
                     let old = self
                         .disk
                         .contains_key(path)
                         .then(|| self.file_hashes.get(path).copied())
                         .flatten();
-                    (path.as_str(), old, self.file_len(*fid))
+                    (path.as_str(), old, bytes.len() as u64)
                 })
                 .collect(),
         };
-        let logged = self.append_record(&header, |i, out| self.write_text(writes[i].1, out));
+        let logged = self.append_record(&header, |i, out| {
+            out.write_all(&payloads[i])?;
+            Ok(hashes[i].1)
+        });
         let n = match logged {
             Ok(n) => n,
             Err(e) => {
@@ -2276,27 +2342,20 @@ impl Project {
 
     /// Writes a file's current text to `out`, chunk by chunk, without building it in
     /// memory. Returns the hash of the text.
-    fn write_text(&self, fid: FileId, out: &mut dyn std::io::Write) -> std::io::Result<u64> {
+    fn assemble_file(&self, fid: FileId) -> (Vec<u8>, u64) {
         let f = &self.ws.files[fid as usize];
-        let mut h = Fnv::new();
-        let mut put = |bytes: &[u8]| {
-            h.write(bytes);
-            out.write_all(bytes)
-        };
-        put(f.preamble_text.as_bytes())?;
-        for &c in &f.chunks {
-            put(self.ws.def_text(c).as_bytes())?;
-        }
-        Ok(h.finish())
-    }
-
-    fn file_len(&self, fid: FileId) -> u64 {
-        let f = &self.ws.files[fid as usize];
-        f.preamble_text.len() as u64
+        let cap = f.preamble_text.len()
             + f.chunks
                 .iter()
-                .map(|&c| self.ws.def_text(c).len() as u64)
-                .sum::<u64>()
+                .map(|&c| self.ws.def_text(c).len())
+                .sum::<usize>();
+        let mut bytes = Vec::with_capacity(cap);
+        bytes.extend_from_slice(f.preamble_text.as_bytes());
+        for &c in &f.chunks {
+            bytes.extend_from_slice(self.ws.def_text(c).as_bytes());
+        }
+        let h = hash_bytes(&bytes);
+        (bytes, h)
     }
 
     /// Checks every revision a transaction names. Returns the conflicts.
@@ -2370,8 +2429,20 @@ impl Project {
     pub fn policy_status(&self) -> Result<(Policy, bool), String> {
         match self.rift.read_text("policy.json") {
             Ok(text) => Ok((parse_policy(&text)?, true)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Policy::default(), false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match self.law_lock()? {
+                Some(_) => Err(POLICY_REMOVED.into()),
+                None => Ok((Policy::default(), false)),
+            },
             Err(e) => Err(format!("cannot read .rift/policy.json: {e}")),
+        }
+    }
+
+    /// Reads `.rift/laws.json` as `policy_status` reads the policy.
+    pub fn law_lock(&self) -> Result<Option<LawLock>, String> {
+        match self.rift.read_text(crate::law_lock::FILE) {
+            Ok(text) => LawLock::parse(&text).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read .rift/{}: {e}", crate::law_lock::FILE)),
         }
     }
 
@@ -2383,13 +2454,31 @@ impl Project {
 
     /// Applies a transaction: every change or none.
     pub fn transact(&mut self, ops: Vec<Op>, opts: &TxOptions) -> Result<TxResult, String> {
-        self.transact_with(ops, opts, false)
+        self.transact_with(ops, opts, false, true)
+    }
+
+    /// Like `transact`, when the caller has already called `sync` under the project lock.
+    pub(crate) fn transact_synced(
+        &mut self,
+        ops: Vec<Op>,
+        opts: &TxOptions,
+    ) -> Result<TxResult, String> {
+        self.transact_with(ops, opts, false, false)
     }
 
     /// Like `transact`. A dry run also returns the files as the changes would leave
     /// them, in `TxResult::preview`, before it rolls the changes back.
     pub fn transact_preview(&mut self, ops: Vec<Op>, opts: &TxOptions) -> Result<TxResult, String> {
-        self.transact_with(ops, opts, true)
+        self.transact_with(ops, opts, true, true)
+    }
+
+    /// Like `transact_preview`, when the caller has already called `sync` under the lock.
+    pub(crate) fn transact_preview_synced(
+        &mut self,
+        ops: Vec<Op>,
+        opts: &TxOptions,
+    ) -> Result<TxResult, String> {
+        self.transact_with(ops, opts, true, false)
     }
 
     fn transact_with(
@@ -2397,10 +2486,19 @@ impl Project {
         ops: Vec<Op>,
         opts: &TxOptions,
         preview: bool,
+        do_sync: bool,
     ) -> Result<TxResult, String> {
-        self.sync()?;
+        if do_sync {
+            self.sync()?;
+        }
         let policy = self.policy()?;
         let locked_before = policy.lock_laws.then(|| law_snapshots(&self.ws));
+        // Without a record the comparison with the project before the edit is all there
+        // is; `rift check --policy` asks for the record.
+        let recorded = match policy.lock_laws {
+            true => self.law_lock()?,
+            false => None,
+        };
         // Every text a transaction writes is in Rift's one layout.
         let ops: Vec<Op> = ops.into_iter().map(formatted).collect();
         if ops.is_empty() {
@@ -2527,6 +2625,7 @@ impl Project {
             fixed,
             failed_examples,
             failed_laws,
+            impact: Some(self.impact_of(&applied)),
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
@@ -2558,6 +2657,13 @@ impl Project {
                 result.reason = Some(reason);
                 return Ok(result);
             }
+        }
+
+        // A law that was changed on disk, where the comparison above does not see it.
+        if let Some(reason) = recorded.and_then(|lock| lock.violation(&self.ws)) {
+            applied.roll_back(self);
+            result.reason = Some(format!("{reason}; the transaction was rolled back"));
+            return Ok(result);
         }
 
         // Code may move away from old versions, never toward them.
@@ -2761,6 +2867,32 @@ impl Project {
         result.committed = true;
         result.snapshot = snapshot;
         Ok(result)
+    }
+
+    /// What the definitions that `applied` changed can reach, in the project as it is
+    /// with the changes.
+    fn impact_of(&self, applied: &Applied) -> ImpactSummary {
+        let changed: Vec<SymbolId> = match applied {
+            Applied::Incremental { touched, .. } => (touched.names.iter())
+                .filter_map(|name| self.resolve(name))
+                .collect(),
+            Applied::Rebuilt(before) => (0..self.ws.defs.len() as SymbolId)
+                .filter(|&id| self.ws.defs[id as usize].is_some() && !self.ws.is_builtin_def(id))
+                .filter(|&id| {
+                    let name = self.ws.qualified_name(id);
+                    let old = (name.split_once('.')).and_then(|(m, n)| before.lookup(m, n));
+                    old.is_none_or(|old| before.def_text(old) != self.ws.def_text(id))
+                })
+                .collect(),
+        };
+        let impact = crate::impact::of(&self.ws, &changed);
+        let name = |id| self.ws.qualified_name(id);
+        ImpactSummary {
+            affected: impact.reached.iter().map(|r| name(r.id)).collect(),
+            laws: impact.laws.len(),
+            functions_with_examples: impact.examples.len(),
+            entries: impact.entries.iter().map(|&id| name(id)).collect(),
+        }
     }
 
     fn target_file(
@@ -3464,13 +3596,21 @@ impl Project {
         // One blank line between definitions and one newline at the end, in every file
         // the transaction changed.
         for &fid in &touched.files.clone() {
-            let chunks = self.ws.files[fid as usize].chunks.clone();
-            for (i, &c) in chunks.iter().enumerate() {
-                let last = i + 1 == chunks.len();
-                if !is_spaced(self.ws.def_text(c), last) {
-                    let want = spaced(self.ws.def_text(c), last);
-                    self.replace_touching(c, want, &mut undo, &mut touched);
-                }
+            let bad: Vec<(SymbolId, bool)> = {
+                let chunks = &self.ws.files[fid as usize].chunks;
+                let len = chunks.len();
+                chunks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &c)| {
+                        let last = i + 1 == len;
+                        (!is_spaced(self.ws.def_text(c), last)).then_some((c, last))
+                    })
+                    .collect()
+            };
+            for (c, last) in bad {
+                let want = spaced(self.ws.def_text(c), last);
+                self.replace_touching(c, want, &mut undo, &mut touched);
             }
         }
         touched.recording = self.ws.stop_recording();
@@ -3487,7 +3627,13 @@ impl Project {
         if self.ws.headers[id as usize].is_some() {
             touched.names.push(self.ws.qualified_name(id));
         }
-        if let Some((file, _)) = self.ws.position_in_file(id) {
+        if let Some(file) = self
+            .ws
+            .defs
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .map(|e| e.file)
+        {
             touched.files.push(file);
         }
     }

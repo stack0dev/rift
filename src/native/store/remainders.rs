@@ -232,11 +232,10 @@ function go() -> I64 {{
             );
             let (ws, _) = Workspace::build(vec![("t.rift".into(), src.clone())], 1);
             let f = ws.typed(ws.lookup("t", "go").unwrap()).unwrap();
-            let ranged = super::super::ranges::lower(f).unwrap();
-            let reduced = reduce(&ranged);
+            let reduced = reduce(f);
             let has_rem = reduced
                 .as_ref()
-                .unwrap_or(&ranged)
+                .unwrap_or(f)
                 .blocks
                 .iter()
                 .flat_map(|b| &b.insts)

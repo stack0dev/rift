@@ -155,6 +155,29 @@ pub enum CallKind {
     /// A network prelude function that may also stand as a `select` arm (`net_accept`,
     /// `net_read`, `udp_recv`); outside `select` it compiles as `CallKind::Extern`.
     NetSelect(NetSelectOp),
+    /// `list_range`. A `for` over the call counts from its start to its end and makes no
+    /// list; anywhere else it compiles as `CallKind::Extern`.
+    ListRange,
+}
+
+/// The start and the end of the `list_range` call that `iter`, the list of a `for`, is.
+/// Such a loop counts and makes no list, in every mode and in every backend.
+pub(crate) fn range_bounds(
+    f: &FnDef,
+    ann: &Annotations,
+    call_kind: impl Fn(SymbolId) -> CallKind,
+    iter: ExprId,
+) -> Option<[ExprId; 2]> {
+    let ExprKind::Call { args, .. } = &f.exprs[iter.0 as usize].kind else {
+        return None;
+    };
+    let &Res::Call(func) = &ann.res[iter.0 as usize] else {
+        return None;
+    };
+    match args[..] {
+        [start, end] if call_kind(func) == CallKind::ListRange => Some([start, end]),
+        _ => None,
+    }
 }
 
 /// A socket-reading built-in that may stand as an arm of a `select`.
@@ -312,6 +335,8 @@ pub enum Op {
     Take(u32),
     Store(u32),
     Pop,
+    /// Counts a step, for a call that the compiler writes out in other instructions.
+    Step,
     /// Drops every operand of the current frame and leaves the locals. A `?` that
     /// returns through the `ensures` checks emits it, so the checks start with no
     /// operands.
@@ -1270,22 +1295,40 @@ impl<'a> Gen<'a> {
             } => {
                 let span = self.ex(*iter).span;
                 let outer = self.scope.len();
-                self.expr(*iter);
-                let list = self.declare("$list", true);
-                self.emit(Op::Store(list), span);
+                let range = range_bounds(self.f, self.ann, self.call_kind, *iter);
+                // What the index is compared with: the end of a range, or the list, whose
+                // length is read before each element.
+                let bound = if let Some([start, end]) = range {
+                    self.expr(start);
+                    self.expr(end);
+                    self.emit(Op::Step, span);
+                    self.declare("$end", false)
+                } else {
+                    self.expr(*iter);
+                    self.declare("$list", true)
+                };
+                self.emit(Op::Store(bound), span);
                 let index = self.declare("$index", false);
-                self.constant(Value::Int(0), span);
+                if range.is_none() {
+                    self.constant(Value::Int(0), span);
+                }
                 self.emit(Op::Store(index), span);
                 let start = self.here();
                 self.emit(Op::Load(index), span);
-                self.emit(Op::Load(list), span);
-                self.emit(Op::ListLen, span);
+                self.emit(Op::Load(bound), span);
+                if range.is_none() {
+                    self.emit(Op::ListLen, span);
+                }
                 self.emit(Op::Lt(Num::I64), span);
                 let to_end = self.emit(Op::JumpIfFalse(0), span);
                 let mark = self.scope.len();
-                self.emit(Op::Load(list), name.span);
+                if range.is_none() {
+                    self.emit(Op::Load(bound), name.span);
+                }
                 self.emit(Op::Load(index), name.span);
-                self.emit(Op::Index, name.span);
+                if range.is_none() {
+                    self.emit(Op::Index, name.span);
+                }
                 self.open_loop(mark);
                 if &*name.text == "_" {
                     self.emit(Op::Pop, name.span);
@@ -1506,7 +1549,7 @@ impl<'a> Gen<'a> {
             Res::Call(func) => {
                 let op = if matches!(
                     (self.call_kind)(*func),
-                    CallKind::Extern | CallKind::NetSelect(_)
+                    CallKind::Extern | CallKind::NetSelect(_) | CallKind::ListRange
                 ) {
                     let types = match self.ann.call_types.get(&id.0) {
                         Some(t) => {
@@ -2094,7 +2137,10 @@ impl<'a> Gen<'a> {
                         self.emit(Op::Channel(op), span);
                         return;
                     }
-                    CallKind::Body | CallKind::Extern | CallKind::NetSelect(_) => {}
+                    CallKind::Body
+                    | CallKind::Extern
+                    | CallKind::NetSelect(_)
+                    | CallKind::ListRange => {}
                 }
                 let value = matches!(self.res(id), Res::CallValue);
                 if value {

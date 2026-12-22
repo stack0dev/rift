@@ -82,8 +82,18 @@ For an evaluation, use an idle host, a fresh output directory, and a time limit
 that allows the model to finish. Repeat `--model` to include more local
 models. Use `--list bench/measured.txt` for the 36 paired tasks.
 Repeat the exact command to resume. The runner checks the saved configuration
-before it resumes. It writes one row per counted attempt to `summary.csv`.
+before it resumes. It writes one row per counted attempt to `summary.csv` and a
+paired 2×2 factorial analysis to `report.md`.
 Keep the transcripts and full logs local. They can contain paths and file contents.
+
+To run the same 4-way 2×2 factorial matrix (`ts`, `ts-mcp`, `rift`, `rift-mcp`)
+with frontier Claude Code models using a dedicated clean `--config-dir`:
+
+```sh
+python3 -B bench/agent_matrix.py --agent claude --config-dir ~/.claude-bench \
+  --model sonnet --list bench/smoke.txt --runs 2 --timeout 300 \
+  --out target/bench/frontier-sonnet
+```
 
 ## Running
 
@@ -245,6 +255,34 @@ because the TypeScript task turns on comparison by identity or on a number that 
 into text unseen), and `rift-hindered` (harder in Rift: a trace task whose crash does not
 say where it began, where TypeScript prints a call stack). A group has fewer tasks than the whole set and
 shows less.
+
+## 4-Way Factorial Evaluation (Language vs. Structured Tooling)
+
+To separate the effect of the Rift language from the effect of structured MCP tooling,
+`bench/agent_matrix.py` runs a randomized 2×2 factorial matrix across four paired arms:
+
+| Arm | Language | Tooling |
+|---|---|---|
+| `ts` | TypeScript | Standard 6-tool CLI (`tsc`, `node`, file read/edit) |
+| `ts-mcp` | TypeScript | Standard tools + `bench/harness/ts_mcp.py` (`ts_status`, `ts_symbols`, `ts_read`, `ts_edit` with optimistic revisions & instant `tsc` diagnostics, `ts_diagnostics`, `ts_run`) |
+| `rift` | Rift | Standard 6-tool CLI (`rift check`, `rift run`, file read/edit) |
+| `rift-mcp` | Rift | Standard tools + `rift mcp` |
+
+Run across one or more models (local Ollama or any OpenAI-compatible `--api-base`):
+
+```sh
+python3 bench/agent_matrix.py \
+  --model qwen3-coder --model gpt-5.3-codex \
+  --list bench/measured.txt --runs 3 \
+  --api-base http://127.0.0.1:11434/v1 \
+  --out target/bench/factorial-4way
+```
+
+`bench/agent_matrix.py` automatically invokes `bench/analysis/factorial_4way.py` to write
+`report.md` with per-arm Wilson 95% intervals, exact two-sided McNemar p-values, paired
+bootstrap 95% CIs for the pure language effects (`rift - ts`, `rift-mcp - ts-mcp`), pure
+tooling effects (`ts-mcp - ts`, `rift-mcp - rift`), and the Diff-in-Diff interaction
+`(rift-mcp - rift) - (ts-mcp - ts)`.
 
 ## Coverage
 

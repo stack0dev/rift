@@ -53,6 +53,12 @@ export default function PackagePage({ params }: { params: { slug: string } }) {
           </Section>
         )}
 
+        {pkg.shot && (
+          <Section id="image" title="Example output" caption={pkg.shot.text}>
+            <img className="shot" src={pkg.shot.src} width={pkg.shot.width} height={pkg.shot.height} alt={pkg.shot.alt} loading="lazy" decoding="async" />
+          </Section>
+        )}
+
         <Section id="contents" title="Contents">
           <dl className="parts">
             {pkg.parts.map(([name, text]) => (

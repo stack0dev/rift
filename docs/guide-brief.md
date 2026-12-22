@@ -4,9 +4,9 @@
 - `rift new DIR [--template basic|web|fullstack|worker|ui] [--name PKG] [--json]` creates a project.
 - `rift verify [PATH] [--json] [--strict] [--check-fmt] [--audit-deps] [--behavior]` runs all selected checks without edits.
 - `rift check [PATH] [--json] [--deny-open] [--policy]` checks types, effects, examples, laws, stops and policy.
-- `rift policy init|show [DIR]` — create or inspect `.rift/policy.json` (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`).
+- `rift policy init|lock|show [DIR]` — create or inspect `.rift/policy.json` (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`, `allow_run_process`, `allow_run_ffi`). `rift_run` programs cannot change project sources or `.rift/`.
 - `rift stops [PATH] [--format json]` lists stop sites (`proved`, `open`, `fails`).
-- `rift run [PATH] [--entry mod.fn] [--record F] [--replay F] [--fs-root D] [--net-allow R] [--net-deny-private] [--deny-listen] [--env-allow V] [--deny-effect E] [--timeout-ms N] [-- ARG...]` runs a program.
+- `rift run [PATH] [--entry mod.fn] [--record F] [--replay F] [--fs-root D] [--net-allow R] [--net-deny-private] [--deny-listen] [--env-allow V] [--deny-effect E] [--allow-effect E] [--timeout-ms N] [-- ARG...]` runs a program.
 - `rift run -e 'print("hi")'` runs statements in an implicit `script.main() -> Unit`. Use `-` for stdin or give one file. `check`, `stops`, and `trace` accept the same inputs. `rift run --script FILE` passes all remaining arguments to `program_args()`.
 - `rift run --batch FILE` reuses unchanged code. Send one JSON object per line, such as `{"args":["Ada"],"stdin":"hi\n"}`. Read one JSON reply per line.
 - `rift build [PATH] -o FILE [--entry mod.fn] [--deny-open] [--aot-c] [--emit-c F] [--freestanding] [--wasm] [--js]` builds a native bundle, C99, freestanding C11 or WASM.
@@ -142,8 +142,8 @@ Pure-Rift batteries embedded in the compiler and loaded lazily on `import` (loca
 - `web_ws`: WebSockets (`WsMessage`, `WsConn`, `is_upgrade`, `accept`, `send_text`, `send_binary`, `recv`, `close`).
 
 ## Common Gotchas
-- Type arguments on generic calls are inferred from arguments or expected return type (`list_length(xs)`, `map_get(m, k)`); write `<T>` explicitly when ambiguous (for example `const m = map_empty<Text, I64>()`).
-- Use `return x` inside a function block. A named function or function value can also use a single expression, as in `function double(n: I64) -> I64 => n * 2` or `fn(n: I64) -> I64 => n * 2`.
+- Write the type arguments when the arguments and the expected type do not give them: `const m = map_empty<Text, I64>()`.
+- Use `return x` inside a function block. A named function or function value can also be one expression: `function double(n: I64) -> I64 => n * 2`.
 - Do not use `let`; bindings are `const` (immutable) and `var` (mutable).
 - Records have no methods (`p.x` accesses fields; functions are standalone `fn(p)`).
 - `Option<T>` and `Result<T, E>` have NO `.value` or `.unwrap()` — always extract with `match x { Some(v) => ... None => ... }` / `match r { Ok(v) => ... Err(e) => ... }` or `?`.

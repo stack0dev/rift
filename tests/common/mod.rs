@@ -135,6 +135,7 @@ pub const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(300);
 /// the test's threads waiting for the one that hangs.
 pub struct Bound {
     done: Option<std::sync::mpsc::Sender<()>>,
+    watch: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Bound {
@@ -143,7 +144,7 @@ impl Bound {
         let (done, wait) = std::sync::mpsc::channel::<()>();
         let test = std::thread::current().name().unwrap_or("?").to_string();
         let what = what.to_string();
-        std::thread::spawn(move || {
+        let watch = std::thread::spawn(move || {
             if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                 eprintln!(
                     "{test}: waited more than {} s for {what}; the test would wait for ever",
@@ -152,13 +153,21 @@ impl Bound {
                 std::process::exit(101);
             }
         });
-        Bound { done: Some(done) }
+        Bound {
+            done: Some(done),
+            watch: Some(watch),
+        }
     }
 }
 
 impl Drop for Bound {
     fn drop(&mut self) {
         drop(self.done.take());
+        // The tests that count live allocations count this thread's too, so it must have
+        // ended when the bound is over.
+        if let Some(watch) = self.watch.take() {
+            let _ = watch.join();
+        }
     }
 }
 

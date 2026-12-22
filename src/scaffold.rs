@@ -4,8 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::json;
+use crate::law_lock::LawLock;
 use crate::pkg;
 use crate::project::Policy;
+use crate::store::Workspace;
 
 /// Project starter template selected by `rift new --template`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,7 +173,27 @@ fn starter_policy() -> Policy {
         block_failed_laws: true,
         block_unproved_laws: false,
         block_open_stops: false,
+        allow_run_process: false,
+        allow_run_ffi: false,
     }
+}
+
+/// Records the laws of the project at `dir`, whose files are all written, for
+/// `lock_laws`. `prefix` is its path in the scaffolded directory, as `files` has it.
+fn lock_starter_laws(dir: &Path, prefix: &str, files: &mut Vec<String>) -> Result<(), String> {
+    let mut sources = Vec::new();
+    for rel in files.iter().filter_map(|f| f.strip_prefix(prefix)) {
+        if rel.ends_with(".rift") {
+            let path = dir.join(rel);
+            let text = fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+            sources.push((rel.to_string(), text));
+        }
+    }
+    let (ws, _) = Workspace::build(sources, 1);
+    LawLock::of(&ws).save(dir)?;
+    files.push(format!("{prefix}.rift/laws.json"));
+    Ok(())
 }
 
 fn scaffold_basic(dir: &Path, pkg_name: &str, files: &mut Vec<String>) -> Result<(), String> {
@@ -182,6 +204,7 @@ fn scaffold_basic(dir: &Path, pkg_name: &str, files: &mut Vec<String>) -> Result
     files.push(".rift/policy.json".into());
 
     write_rel(dir, "main.rift", BASIC_MAIN_RIFT, files)?;
+    lock_starter_laws(dir, "", files)?;
     Ok(())
 }
 
@@ -194,6 +217,7 @@ fn scaffold_web(dir: &Path, pkg_name: &str, files: &mut Vec<String>) -> Result<(
 
     write_rel(dir, "app.rift", WEB_APP_RIFT, files)?;
     write_rel(dir, "README.md", &web_readme(pkg_name), files)?;
+    lock_starter_laws(dir, "", files)?;
     Ok(())
 }
 
@@ -219,6 +243,7 @@ fn scaffold_fullstack(dir: &Path, pkg_name: &str, files: &mut Vec<String>) -> Re
     write_rel(dir, "web/tsconfig.json", FULLSTACK_TSCONFIG_JSON, files)?;
     write_rel(dir, "web/src/App.tsx", FULLSTACK_APP_TSX, files)?;
     write_rel(dir, "README.md", &fullstack_readme(pkg_name), files)?;
+    lock_starter_laws(&server_dir, "server/", files)?;
     Ok(())
 }
 
@@ -230,6 +255,7 @@ fn scaffold_worker(dir: &Path, pkg_name: &str, files: &mut Vec<String>) -> Resul
     files.push(".rift/policy.json".into());
 
     write_rel(dir, "main.rift", WORKER_MAIN_RIFT, files)?;
+    lock_starter_laws(dir, "", files)?;
     Ok(())
 }
 
@@ -241,6 +267,7 @@ fn scaffold_ui(dir: &Path, pkg_name: &str, files: &mut Vec<String>) -> Result<()
     files.push(".rift/policy.json".into());
 
     write_rel(dir, "main.rift", UI_MAIN_RIFT, files)?;
+    lock_starter_laws(dir, "", files)?;
     Ok(())
 }
 

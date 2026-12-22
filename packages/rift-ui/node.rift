@@ -79,6 +79,61 @@ function row(
   return Node.Elem("div", key, [attr("style", style.box_to_css(b)), attr("data-role", "row")], children)
 }
 
+/// Wrapping horizontal layout container (`flex-wrap:wrap`) so chips and buttons wrap cleanly on mobile.
+function wrap_row(
+  key: Text,
+  gap: style.Space,
+  align: style.Align,
+  justify: style.Justify,
+  children: List<Node>
+) -> Node {
+  const b = style.row_box(gap, align, justify)
+  return Node.Elem(
+    "div",
+    key,
+    [attr("style", style.box_to_css(b) + ";flex-wrap:wrap"), attr("data-role", "row")],
+    children
+  )
+}
+
+/// Equal-column responsive CSS grid container (`cols >= 1`).
+function grid(key: Text, cols: I64, gap: style.Space, pad: style.Space, children: List<Node>) -> Node {
+  const safe_cols = int_max(1, cols)
+  const gpx = style.space_px(gap)
+  const ppx = style.space_px(pad)
+  var css = f"display:grid;grid-template-columns:repeat({safe_cols},1fr);gap:{gpx}px"
+  if ppx > 0 {
+    css = css + f";padding:{ppx}px"
+  }
+  return Node.Elem(
+    "div",
+    key,
+    [attr("style", css), attr("data-role", "grid"), attr("data-cols", text_of_int(safe_cols))],
+    children
+  )
+}
+
+/// Multi-line wrapped paragraph copy with semantic tone.
+function paragraph(key: Text, tone: style.Tone, content: Text) -> Node {
+  return Node.Elem("p", key, [attr("data-tone", style.tone_name(tone)), attr("data-role", "paragraph")], [Node.Text(content)])
+}
+
+/// Floating status toast banner.
+function toast(key: Text, tone: style.Tone, message: Text, dismiss_action: Text) -> Node {
+  return Node.Elem(
+    "div",
+    key,
+    [
+      attr("role", "status"),
+      attr("data-role", "toast"),
+      attr("data-tone", style.tone_name(tone)),
+      attr("data-action", dismiss_action),
+      attr("aria-label", message),
+    ],
+    [Node.Text(message)]
+  )
+}
+
 /// Bordered surface card.
 function card(key: Text, pad: style.Space, children: List<Node>) -> Node {
   const b = style.card_box(pad)

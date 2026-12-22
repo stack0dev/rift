@@ -539,7 +539,7 @@
   }
   .section-side code { font-family: var(--font-mono); white-space: nowrap; }
   .group-title { font: 600 18px/1.3 var(--font-display); letter-spacing: -0.015em; }
-  .section-body > .group-title { margin-top: 40px; }
+  .section-body > .group-title:not(:first-child) { margin-top: 40px; }
   .section-body > .group-title + * { margin-top: 14px; }
   .section-body { min-width: 0; }
   .section-body > p:not(.foot), .lead {
@@ -810,10 +810,10 @@
 
   /* Agent task results. */
   .tasks .row { grid-template-columns: 170px minmax(0, 1fr) 64px; padding: 10px 0; }
-  .task-bars { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; }
+  .task-bars { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 3px; }
   .task-bars span { height: 24px; background: #1f1f1f; }
   .task-bars span[data-passed="true"] { background: #6e6e6e; }
-  .tasks .row:first-child .task-bars span[data-passed="true"] { background: var(--color-signal); }
+  .tasks .row[data-rift="true"] .task-bars span[data-passed="true"] { background: var(--color-signal); }
 
   /* Build targets and packages. */
   .targets .row { grid-template-columns: 170px minmax(0, 1fr); align-items: baseline; gap: 4px 18px; padding: 14px 0; border-top: 1px solid var(--color-rule); }
@@ -945,6 +945,21 @@
     color: var(--color-fg-2);
     font-size: 12.5px;
   }
+
+  /* ---------- Package images ---------- */
+
+  .shot {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--color-rule-strong);
+    background: var(--color-screen);
+  }
+  /* One frame for every tab, so the page does not move when the tab changes. */
+  .suite-panel .shot { aspect-ratio: 16 / 9; object-fit: contain; }
+  .suite-panel > p { max-width: 70ch; margin-top: 18px; color: var(--color-fg-2); font: 400 16px/1.6 var(--font-display); }
+  .suite-panel .foot { margin-top: 18px; }
+  .suite-panel .foot code { color: var(--color-kw); font-size: 12.5px; overflow-wrap: anywhere; }
 
   /* ---------- Footer ---------- */
 

@@ -1,0 +1,574 @@
+module render
+
+import css
+import html
+import layout
+import snapshot
+
+/// 8-bit sRGB rendered page image (`rgb` length = `width * height * 3`).
+type Image = record {
+  width: I64
+  height: I64
+  rgb: Bytes
+}
+
+/// Labeled panel for multi-viewport comparison sheets (e.g., Desktop + Mobile).
+type Panel = record {
+  title: Text
+  img: Image
+}
+
+function clamp01(v: F64) -> F64 {
+  return f64_min(1.0, f64_max(0.0, v))
+}
+
+function fabs(v: F64) -> F64 {
+  if v < 0.0 { return -v }
+  return v
+}
+
+function new_image(width: I64, height: I64, bg: css.Color) -> Image {
+  const w = int_max(1, width)
+  const h = int_max(1, height)
+  var row: List<U8> = []
+  const ru = u8_wrap(bg.r)
+  const gu = u8_wrap(bg.g)
+  const bu = u8_wrap(bg.b)
+  var x = 0
+  while x < w {
+    row = list_push(row, ru)
+    row = list_push(row, gu)
+    row = list_push(row, bu)
+    x += 1
+  }
+  const one_row = bytes_of_list(row)
+  var buf = bytes_empty()
+  var y = 0
+  while y < h {
+    buf = bytes_concat(buf, one_row)
+    y += 1
+  }
+  return Image { width: w, height: h, rgb: buf }
+}
+
+function blend_px(buf0: Bytes, off: I64, r: I64, g: I64, b: I64, alpha_255: I64) -> Bytes {
+  if alpha_255 <= 0 {
+    return buf0
+  }
+  var buf = buf0
+  if alpha_255 >= 255 {
+    buf = bytes_set(buf, off, u8_wrap(r))
+    buf = bytes_set(buf, off + 1, u8_wrap(g))
+    buf = bytes_set(buf, off + 2, u8_wrap(b))
+    return buf
+  }
+  const inv = 255 - alpha_255
+  const nr = (int_of_u8(buf[off]) * inv + r * alpha_255 + 127) / 255
+  const ng = (int_of_u8(buf[off + 1]) * inv + g * alpha_255 + 127) / 255
+  const nb = (int_of_u8(buf[off + 2]) * inv + b * alpha_255 + 127) / 255
+  buf = bytes_set(buf, off, u8_wrap(nr))
+  buf = bytes_set(buf, off + 1, u8_wrap(ng))
+  buf = bytes_set(buf, off + 2, u8_wrap(nb))
+  return buf
+}
+
+function sd_rrect(px: F64, py: F64, cx: F64, cy: F64, hw: F64, hh: F64, r: F64) -> F64 {
+  const qx = fabs(px - cx) - (hw - r)
+  const qy = fabs(py - cy) - (hh - r)
+  const ox = f64_max(qx, 0.0)
+  const oy = f64_max(qy, 0.0)
+  return f64_sqrt(ox * ox + oy * oy) + f64_min(f64_max(qx, qy), 0.0) - r
+}
+
+function fill_rrect(
+  img: Image,
+  x: I64,
+  y: I64,
+  w: I64,
+  h: I64,
+  radius: I64,
+  col: css.Color,
+  alpha_scale: F64
+) -> Image {
+  if w <= 0 || h <= 0 || col.a <= 0 || alpha_scale <= 0.0 {
+    return img
+  }
+  const x0 = int_max(0, x)
+  const y0 = int_max(0, y)
+  const x1 = int_min(img.width, x + w)
+  const y1 = int_min(img.height, y + h)
+  if x0 >= x1 || y0 >= y1 {
+    return img
+  }
+  const eff_a = (f64_of_int(col.a) / 255.0) * clamp01(alpha_scale)
+  const a255_full = int_clamp(int_of_f64(f64_round(eff_a * 255.0)), 0, 255)
+  var buf = img.rgb
+  if radius <= 0 {
+    var py = y0
+    while py < y1 {
+      const rb = py * img.width
+      var px = x0
+      while px < x1 {
+        buf = blend_px(buf, (rb + px) * 3, col.r, col.g, col.b, a255_full)
+        px += 1
+      }
+      py += 1
+    }
+    return Image { ..img, rgb: buf }
+  }
+  const hw = f64_of_int(w) * 0.5
+  const hh = f64_of_int(h) * 0.5
+  const cx = f64_of_int(x) + hw
+  const cy = f64_of_int(y) + hh
+  const rad = f64_min(f64_of_int(radius), f64_min(hw, hh))
+  var py = y0
+  while py < y1 {
+    const fpy = f64_of_int(py) + 0.5
+    const rb = py * img.width
+    var px = x0
+    while px < x1 {
+      const d = sd_rrect(f64_of_int(px) + 0.5, fpy, cx, cy, hw, hh, rad)
+      const cov = clamp01(0.5 - d)
+      if cov > 0.0 {
+        const a255 = int_clamp(int_of_f64(f64_round(cov * eff_a * 255.0)), 0, 255)
+        buf = blend_px(buf, (rb + px) * 3, col.r, col.g, col.b, a255)
+      }
+      px += 1
+    }
+    py += 1
+  }
+  return Image { ..img, rgb: buf }
+}
+
+function stroke_rect(
+  img: Image,
+  x: I64,
+  y: I64,
+  w: I64,
+  h: I64,
+  bw: I64,
+  col: css.Color,
+  alpha: F64
+) -> Image {
+  if w <= 0 || h <= 0 || bw <= 0 || col.a <= 0 {
+    return img
+  }
+  const t = int_max(1, bw)
+  var out = img
+  out = fill_rrect(out, x, y, w, t, 0, col, alpha)
+  out = fill_rrect(out, x, y + h - t, w, t, 0, col, alpha)
+  out = fill_rrect(out, x, y + t, t, int_max(0, h - t * 2), 0, col, alpha)
+  out = fill_rrect(out, x + w - t, y + t, t, int_max(0, h - t * 2), 0, col, alpha)
+  return out
+}
+
+function pack_g(r0: I64, r1: I64, r2: I64, r3: I64, r4: I64, r5: I64, r6: I64) -> I64 {
+  return r0 | (r1 << 5) | (r2 << 10) | (r3 << 15) | (r4 << 20) | (r5 << 25) | (r6 << 30)
+}
+
+function glyph_5x7(cp: I64) -> I64 {
+  if cp == 32 { return 0 }
+  if cp == 48 { return pack_g(14, 17, 19, 21, 25, 17, 14) }
+  if cp == 49 { return pack_g(4, 12, 4, 4, 4, 4, 14) }
+  if cp == 50 { return pack_g(14, 17, 1, 2, 4, 8, 31) }
+  if cp == 51 { return pack_g(30, 1, 1, 14, 1, 1, 30) }
+  if cp == 52 { return pack_g(2, 6, 10, 18, 31, 2, 2) }
+  if cp == 53 { return pack_g(31, 16, 30, 1, 1, 17, 14) }
+  if cp == 54 { return pack_g(6, 8, 16, 30, 17, 17, 14) }
+  if cp == 55 { return pack_g(31, 1, 2, 4, 8, 8, 8) }
+  if cp == 56 { return pack_g(14, 17, 17, 14, 17, 17, 14) }
+  if cp == 57 { return pack_g(14, 17, 17, 15, 1, 2, 12) }
+  if cp == 65 { return pack_g(14, 17, 17, 31, 17, 17, 17) }
+  if cp == 66 { return pack_g(30, 17, 17, 30, 17, 17, 30) }
+  if cp == 67 { return pack_g(14, 17, 16, 16, 16, 17, 14) }
+  if cp == 68 { return pack_g(28, 18, 17, 17, 17, 18, 28) }
+  if cp == 69 { return pack_g(31, 16, 16, 30, 16, 16, 31) }
+  if cp == 70 { return pack_g(31, 16, 16, 30, 16, 16, 16) }
+  if cp == 71 { return pack_g(14, 17, 16, 23, 17, 17, 15) }
+  if cp == 72 { return pack_g(17, 17, 17, 31, 17, 17, 17) }
+  if cp == 73 { return pack_g(14, 4, 4, 4, 4, 4, 14) }
+  if cp == 74 { return pack_g(7, 2, 2, 2, 18, 18, 12) }
+  if cp == 75 { return pack_g(17, 18, 20, 24, 20, 18, 17) }
+  if cp == 76 { return pack_g(16, 16, 16, 16, 16, 16, 31) }
+  if cp == 77 { return pack_g(17, 27, 21, 21, 17, 17, 17) }
+  if cp == 78 { return pack_g(17, 25, 21, 19, 17, 17, 17) }
+  if cp == 79 { return pack_g(14, 17, 17, 17, 17, 17, 14) }
+  if cp == 80 { return pack_g(30, 17, 17, 30, 16, 16, 16) }
+  if cp == 81 { return pack_g(14, 17, 17, 17, 21, 18, 13) }
+  if cp == 82 { return pack_g(30, 17, 17, 30, 20, 18, 17) }
+  if cp == 83 { return pack_g(15, 16, 16, 14, 1, 1, 30) }
+  if cp == 84 { return pack_g(31, 4, 4, 4, 4, 4, 4) }
+  if cp == 85 { return pack_g(17, 17, 17, 17, 17, 17, 14) }
+  if cp == 86 { return pack_g(17, 17, 17, 17, 17, 10, 4) }
+  if cp == 87 { return pack_g(17, 17, 17, 21, 21, 27, 17) }
+  if cp == 88 { return pack_g(17, 17, 10, 4, 10, 17, 17) }
+  if cp == 89 { return pack_g(17, 17, 10, 4, 4, 4, 4) }
+  if cp == 90 { return pack_g(31, 1, 2, 4, 8, 16, 31) }
+  if cp == 97 { return pack_g(0, 0, 14, 1, 15, 17, 15) }
+  if cp == 98 { return pack_g(16, 16, 22, 25, 17, 17, 30) }
+  if cp == 99 { return pack_g(0, 0, 14, 16, 16, 17, 14) }
+  if cp == 100 { return pack_g(1, 1, 13, 19, 17, 17, 15) }
+  if cp == 101 { return pack_g(0, 0, 14, 17, 31, 16, 14) }
+  if cp == 102 { return pack_g(6, 9, 8, 28, 8, 8, 8) }
+  if cp == 103 { return pack_g(0, 0, 15, 17, 15, 1, 14) }
+  if cp == 104 { return pack_g(16, 16, 22, 25, 17, 17, 17) }
+  if cp == 105 { return pack_g(4, 0, 12, 4, 4, 4, 14) }
+  if cp == 106 { return pack_g(2, 0, 6, 2, 2, 18, 12) }
+  if cp == 107 { return pack_g(16, 16, 18, 20, 24, 20, 18) }
+  if cp == 108 { return pack_g(12, 4, 4, 4, 4, 4, 14) }
+  if cp == 109 { return pack_g(0, 0, 26, 21, 21, 21, 17) }
+  if cp == 110 { return pack_g(0, 0, 22, 25, 17, 17, 17) }
+  if cp == 111 { return pack_g(0, 0, 14, 17, 17, 17, 14) }
+  if cp == 112 { return pack_g(0, 0, 30, 17, 30, 16, 16) }
+  if cp == 113 { return pack_g(0, 0, 15, 17, 15, 1, 1) }
+  if cp == 114 { return pack_g(0, 0, 22, 25, 16, 16, 16) }
+  if cp == 115 { return pack_g(0, 0, 15, 16, 14, 1, 30) }
+  if cp == 116 { return pack_g(8, 8, 28, 8, 8, 9, 6) }
+  if cp == 117 { return pack_g(0, 0, 17, 17, 17, 19, 13) }
+  if cp == 118 { return pack_g(0, 0, 17, 17, 17, 10, 4) }
+  if cp == 119 { return pack_g(0, 0, 17, 17, 21, 21, 10) }
+  if cp == 120 { return pack_g(0, 0, 17, 10, 4, 10, 17) }
+  if cp == 121 { return pack_g(0, 0, 17, 17, 15, 1, 14) }
+  if cp == 122 { return pack_g(0, 0, 31, 2, 4, 8, 31) }
+  if cp == 33 { return pack_g(4, 4, 4, 4, 4, 0, 4) }
+  if cp == 46 { return pack_g(0, 0, 0, 0, 0, 12, 12) }
+  if cp == 44 { return pack_g(0, 0, 0, 0, 4, 4, 8) }
+  if cp == 58 { return pack_g(0, 12, 12, 0, 12, 12, 0) }
+  if cp == 47 { return pack_g(1, 1, 2, 4, 8, 16, 16) }
+  if cp == 45 { return pack_g(0, 0, 0, 31, 0, 0, 0) }
+  if cp == 95 { return pack_g(0, 0, 0, 0, 0, 0, 31) }
+  if cp == 40 { return pack_g(2, 4, 8, 8, 8, 4, 2) }
+  if cp == 41 { return pack_g(8, 4, 2, 2, 2, 4, 8) }
+  if cp == 43 { return pack_g(0, 4, 4, 31, 4, 4, 0) }
+  if cp == 61 { return pack_g(0, 0, 31, 0, 31, 0, 0) }
+  if cp == 37 { return pack_g(25, 25, 2, 4, 8, 19, 19) }
+  if cp == 64 { return pack_g(14, 17, 23, 21, 23, 16, 14) }
+  if cp == 35 { return pack_g(10, 31, 10, 10, 31, 10, 0) }
+  if cp == 36 { return pack_g(4, 15, 20, 14, 5, 30, 4) }
+  if cp == 63 { return pack_g(14, 17, 1, 6, 4, 0, 4) }
+  if cp == 124 { return pack_g(4, 4, 4, 4, 4, 4, 4) }
+  return 0
+}
+
+function draw_text_clipped(
+  img: Image,
+  x: I64,
+  y: I64,
+  txt: Text,
+  scale: I64,
+  col: css.Color,
+  clip_x1: I64,
+  clip_y1: I64,
+  wrap_w: I64
+) -> Image {
+  const sc = int_max(1, scale)
+  const step_x = 6 * sc
+  const step_y = 9 * sc
+  var buf = img.rgb
+  var cx = x
+  var cy = y
+  const max_x = int_min(img.width, clip_x1)
+  const max_y = int_min(img.height, clip_y1)
+
+  for cp in text_codes(txt) {
+    if wrap_w > 0 && cx > x && cx + 5 * sc > x + wrap_w {
+      cx = x
+      cy += step_y
+    }
+    if cy >= max_y {
+      break
+    }
+    const bits = glyph_5x7(cp)
+    if bits != 0 {
+      var row = 0
+      while row < 7 {
+        const rb = (bits >> (row * 5)) & 31
+        if rb != 0 {
+          var ci = 0
+          while ci < 5 {
+            if (rb & (16 >> ci)) != 0 {
+              var sy = 0
+              while sy < sc {
+                const py = cy + row * sc + sy
+                if py >= 0 && py < max_y {
+                  var sx = 0
+                  while sx < sc {
+                    const px = cx + ci * sc + sx
+                    if px >= 0 && px < max_x {
+                      buf = blend_px(buf, (py * img.width + px) * 3, col.r, col.g, col.b, col.a)
+                    }
+                    sx += 1
+                  }
+                }
+                sy += 1
+              }
+            }
+            ci += 1
+          }
+        }
+        row += 1
+      }
+    }
+    cx += step_x
+  }
+  return Image { ..img, rgb: buf }
+}
+
+function short_code_badge(code: Text) -> Text {
+  if code == "horizontal_overflow" { return "OVERFLOW" }
+  if code == "overlapping_interactive" { return "OVERLAP" }
+  if code == "clipped_text" { return "CLIPPED" }
+  if code == "small_tap_target" { return "TAP" }
+  if code == "offscreen_interactive" { return "OFFSCREEN" }
+  if code == "zero_size_interactive" { return "ZERO" }
+  if code == "low_contrast" { return "CONTRAST" }
+  return code
+}
+
+function paint_box(img0: Image, b: layout.LayoutBox, w: I64, h: I64) -> Image {
+  var img = img0
+  const bx = int_of_f64(b.x)
+  const by = int_of_f64(b.y)
+  const bw = int_of_f64(b.w)
+  const bh = int_of_f64(b.h)
+  const rad = int_of_f64(b.style.border_radius)
+
+  if b.style.bg_color.a > 0 {
+    img = fill_rrect(img, bx, by, bw, bh, rad, b.style.bg_color, b.style.opacity)
+  }
+  if b.style.border_width > 0.0 {
+    const bpx = int_max(1, int_of_f64(b.style.border_width))
+    img = stroke_rect(img, bx, by, bw, bh, bpx, b.style.border_color, b.style.opacity)
+  }
+  if b.text != "" {
+    const tx = bx + int_of_f64(b.style.padding_left + b.style.border_width)
+    const ty = by + int_of_f64(b.style.padding_top + b.style.border_width) + 2
+    const sc = if b.style.font_size >= 24.0 { 2 } else { 1 }
+    const clips = b.style.overflow_x == "hidden" || b.style.overflow_y == "hidden"
+    const clip_x1 = if clips { bx + bw } else { w }
+    const clip_y1 = if clips { by + bh } else { h }
+    const wrap_w = int_max(20, bw - int_of_f64(b.style.padding_left + b.style.padding_right + b.style.border_width * 2.0))
+    img = draw_text_clipped(img, tx, ty, b.text, sc, b.style.color, clip_x1, clip_y1, wrap_w)
+  }
+  return img
+}
+
+/// Renders a laid-out page to an 8-bit sRGB `Image`. When `findings` is non-empty and
+/// `draw_overlay` is true, highlights layout/visual violations with red/amber bounding boxes.
+function render_page(tree: layout.LayoutTree, findings: List<snapshot.Finding>, draw_overlay: Bool) -> Image {
+  const w = int_clamp(int_of_f64(tree.viewport.width), 64, 1600)
+  const h = int_clamp(int_of_f64(tree.viewport.height), 48, 1600)
+  var img = new_image(w, h, css.rgb(255, 255, 255))
+
+  // Pass 1: normal-flow (non-positioned) boxes in DOM order
+  var positioned: List<layout.LayoutBox> = []
+  for b in tree.boxes {
+    if b.style.visibility_hidden || b.style.opacity <= 0.01 {
+      continue
+    }
+    if b.style.position == "absolute" || b.style.position == "fixed" {
+      positioned = list_push(positioned, b)
+    } else {
+      img = paint_box(img, b, w, h)
+    }
+  }
+  // Pass 2: positioned boxes sorted by ascending z-index
+  const np = list_length(positioned)
+  var i = 1
+  while i < np {
+    const key = positioned[i]
+    var j = i - 1
+    while j >= 0 && positioned[j].z_index > key.z_index {
+      positioned = list_set(positioned, j + 1, positioned[j])
+      j -= 1
+    }
+    positioned = list_set(positioned, j + 1, key)
+    i += 1
+  }
+  for pb in positioned {
+    img = paint_box(img, pb, w, h)
+  }
+
+  // Optional visual audit overlay
+  if draw_overlay && list_length(findings) > 0 {
+    var box_by_node: Map<I64, layout.LayoutBox> = map_empty()
+    for b in tree.boxes {
+      box_by_node = map_set(box_by_node, b.node_id, b)
+    }
+    for f in findings {
+      match map_get(box_by_node, f.node_id) {
+        None => {}
+        Some(b) => {
+          const is_err = snapshot.is_error(f.severity)
+          const tint = if is_err { css.rgb(239, 68, 68) } else { css.rgb(245, 158, 11) }
+          const bx = int_max(0, int_of_f64(b.x))
+          const by = int_max(0, int_of_f64(b.y))
+          const bw = int_min(w - bx, int_max(8, int_of_f64(b.w)))
+          const bh = int_min(h - by, int_max(8, int_of_f64(b.h)))
+          img = fill_rrect(img, bx, by, bw, bh, 0, tint, 0.16)
+          img = stroke_rect(img, bx, by, bw, bh, 2, tint, 0.95)
+          const badge = short_code_badge(f.code)
+          const badge_w = text_length(badge) * 6 + 8
+          const badge_y = if by >= 14 { by - 13 } else { by + 2 }
+          const badge_x = int_clamp(bx, 0, int_max(0, w - badge_w))
+          img = fill_rrect(img, badge_x, badge_y, badge_w, 12, 2, tint, 0.95)
+          img = draw_text_clipped(img, badge_x + 4, badge_y + 3, badge, 1, css.rgb(255, 255, 255), w, h, 0)
+        }
+      }
+    }
+  }
+
+  return img
+}
+
+/// Composes multiple labeled viewport panels side-by-side onto a dark slate presentation sheet.
+function compose_side_by_side(panels: List<Panel>) -> Image {
+  const n = list_length(panels)
+  if n == 0 {
+    return new_image(16, 16, css.rgb(15, 23, 42))
+  }
+  const outer = 20
+  const gap = 20
+  const hdr_h = 28
+  var total_w = outer * 2 + (n - 1) * gap
+  var max_h = 0
+  for p in panels {
+    total_w += p.img.width
+    max_h = int_max(max_h, p.img.height)
+  }
+  const total_h = outer * 2 + hdr_h + max_h
+  var sheet = new_image(total_w, total_h, css.rgb(15, 23, 42))
+  var cur_x = outer
+  for p in panels {
+    sheet = draw_text_clipped(sheet, cur_x, outer + 6, p.title, 1, css.rgb(226, 232, 240), total_w, total_h, 0)
+    var buf = sheet.rgb
+    var y = 0
+    while y < p.img.height {
+      const ty = outer + hdr_h + y
+      var x = 0
+      while x < p.img.width {
+        const tx = cur_x + x
+        const soff = (y * p.img.width + x) * 3
+        const doff = (ty * total_w + tx) * 3
+        buf = bytes_set(buf, doff, p.img.rgb[soff])
+        buf = bytes_set(buf, doff + 1, p.img.rgb[soff + 1])
+        buf = bytes_set(buf, doff + 2, p.img.rgb[soff + 2])
+        x += 1
+      }
+      y += 1
+    }
+    sheet = Image { ..sheet, rgb: buf }
+    sheet = stroke_rect(sheet, cur_x - 1, outer + hdr_h - 1, p.img.width + 2, p.img.height + 2, 1, css.rgb(51, 65, 85), 1.0)
+    cur_x += p.img.width + gap
+  }
+  return sheet
+}
+
+// --- Zero-dependency Pure-Rift 8-bit RGB PNG encoder ---
+
+function crc32_step(crc: I64, byte_val: I64) -> I64 {
+  var c = crc ^ byte_val
+  var bit = 0
+  while bit < 8 {
+    if (c & 1) != 0 {
+      c = ((c >> 1) & 2147483647) ^ 3988292384
+    } else {
+      c = (c >> 1) & 2147483647
+    }
+    bit += 1
+  }
+  return c
+}
+
+function crc32(data: Bytes) -> U32 {
+  var c = 4294967295
+  const n = bytes_length(data)
+  var i = 0
+  while i < n {
+    c = crc32_step(c, int_of_u8(data[i]))
+    i += 1
+  }
+  return u32_wrap(c ^ 4294967295)
+}
+
+function make_chunk(kind: Text, payload: Bytes) -> Bytes {
+  const kind_bytes = bytes_of_text(kind)
+  const crc_input = bytes_concat(kind_bytes, payload)
+  var out = bytes_empty()
+  out = bytes_push_u32_be(out, u32_wrap(bytes_length(payload)))
+  out = bytes_concat(out, crc_input)
+  out = bytes_push_u32_be(out, crc32(crc_input))
+  return out
+}
+
+function encode_png(img: Image) -> Bytes
+requires img.width > 0
+requires img.height > 0
+{
+  const sig: List<U8> = [137, 80, 78, 71, 13, 10, 26, 10]
+  var out = bytes_of_list(sig)
+
+  var ihdr = bytes_empty()
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(img.width))
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(img.height))
+  ihdr = bytes_push(ihdr, u8_wrap(8))
+  ihdr = bytes_push(ihdr, u8_wrap(2))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  out = bytes_concat(out, make_chunk("IHDR", ihdr))
+
+  const row_bytes = img.width * 3
+  var raw = bytes_empty()
+  var s1 = 1
+  var s2 = 0
+  var r = 0
+  while r < img.height {
+    raw = bytes_push(raw, u8_wrap(0))
+    s2 = (s2 + s1) % 65521
+    const base = r * row_bytes
+    const slice = bytes_slice(img.rgb, base, base + row_bytes)
+    raw = bytes_concat(raw, slice)
+    var k = 0
+    while k < row_bytes {
+      s1 = (s1 + int_of_u8(slice[k])) % 65521
+      s2 = (s2 + s1) % 65521
+      k += 1
+    }
+    r += 1
+  }
+
+  const z_hdr: List<U8> = [120, 1]
+  var zlib = bytes_of_list(z_hdr)
+  const total_raw = bytes_length(raw)
+  var off = 0
+  while off < total_raw {
+    const block_len = int_min(65535, total_raw - off)
+    const is_final = (off + block_len) >= total_raw
+    const nlen = 65535 - block_len
+    zlib = bytes_push(zlib, if is_final { u8_wrap(1) } else { u8_wrap(0) })
+    zlib = bytes_push_u16_le(zlib, block_len)
+    zlib = bytes_push_u16_le(zlib, nlen)
+    zlib = bytes_concat(zlib, bytes_slice(raw, off, off + block_len))
+    off += block_len
+  }
+
+  zlib = bytes_push_u32_be(zlib, u32_wrap((s2 << 16) | s1))
+  out = bytes_concat(out, make_chunk("IDAT", zlib))
+  out = bytes_concat(out, make_chunk("IEND", bytes_empty()))
+  return out
+}
+
+function test_render_page_and_png() -> Bool
+example test_render_page_and_png()
+{
+  const doc = html.parse(
+    "<html><head><style>body { background: #f8fafc; padding: 12px; } .card { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; }</style></head><body><div class=\"card\"><h1>Hello</h1><button>Go</button></div></body></html>"
+  )
+  const tree = layout.compute(doc, layout.viewport(96.0, 64.0))
+  const findings = layout.audit_layout(doc, tree)
+  const img = render_page(tree, findings, true)
+  const png = encode_png(img)
+  const sig: List<U8> = [137, 80, 78, 71, 13, 10, 26, 10]
+  return img.width == 96 && img.height == 64 && bytes_starts_with(png, bytes_of_list(sig))
+}

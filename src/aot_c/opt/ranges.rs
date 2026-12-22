@@ -57,6 +57,21 @@ impl Plan {
     }
 }
 
+// The length of a list the loop reads: a constant range, or a borrowed parameter.
+fn range_or_param_length(f: &Func, facts: &Facts, input: Val) -> Option<String> {
+    if let Some(Op::CallExtern {
+        builtin: Some(vm::Builtin::ListRange),
+        args,
+        ..
+    }) = facts.def(input)
+    {
+        let n = facts.int(args[1])?.checked_sub(facts.int(args[0])?)?;
+        return (1..=1 << 22).contains(&n).then(|| n.to_string());
+    }
+    let borrowed = (f.params.iter().position(|&v| v == input)).is_some_and(|i| f.borrows.has(i));
+    (borrowed && f.kind(input) == Kind::Value).then(|| format!("rift_list_len({input})"))
+}
+
 // The output of a map loop grows once per input element. Reserve space
 // up front when the input length is known at the empty list definition.
 // Keep the normal push and copy-on-write paths for every iteration.
@@ -67,12 +82,9 @@ impl Plan {
             return None;
         };
         let &Op::Compare {
-            rel: Rel::Lt, b, ..
+            rel: Rel::Lt, a, b, ..
         } = facts.def(*cond)?
         else {
-            return None;
-        };
-        let &Op::ListLen { list: input } = facts.def(b)? else {
             return None;
         };
         let body = &f.blocks[then.block.0 as usize];
@@ -87,27 +99,29 @@ impl Plan {
             return None;
         };
         let initial = if x.0 == t.block.0 as usize { y.1 } else { x.1 };
-        let capacity = match facts.def(input) {
-            Some(Op::CallExtern {
-                builtin: Some(vm::Builtin::ListRange),
-                args,
-                ..
-            }) => {
-                let n = facts.int(args[1])?.checked_sub(facts.int(args[0])?)?;
-                if !(1..=1 << 22).contains(&n) {
+        // The largest value of a counter that starts at zero or more.
+        let mut counter = None;
+        let capacity = match *facts.def(b)? {
+            Op::Const(Const::Int(end)) => {
+                let i = header.params.iter().position(|&v| v == a)?;
+                let start = facts.int(initial.args[i])?;
+                let &Op::IntArith {
+                    op: Arith::Add,
+                    a: from,
+                    b: step,
+                    ..
+                } = facts.def(back.args[i])?
+                else {
+                    return None;
+                };
+                let n = end.checked_sub(start)?;
+                if from != a || facts.int(step)? != 1 || !(1..=1 << 22).contains(&n) {
                     return None;
                 }
+                counter = (start >= 0).then_some((a, end - 1));
                 n.to_string()
             }
-            _ if f
-                .params
-                .iter()
-                .position(|&v| v == input)
-                .is_some_and(|i| f.borrows.has(i))
-                && f.kind(input) == Kind::Value =>
-            {
-                format!("rift_list_len({input})")
-            }
+            Op::ListLen { list: input } => range_or_param_length(f, facts, input)?,
             _ => return None,
         };
         for (j, &list) in header.params.iter().enumerate() {
@@ -130,7 +144,7 @@ impl Plan {
                         && let Some(start) = facts.int(a)
                         && positions.iter().filter(|&&p| p == pos).count() == 1
                     {
-                        self.field_remainder(facts, list, pos, start, value);
+                        self.field_remainder(facts, counter, list, pos, start, value);
                     }
                     if let Some(&Op::ListPush { list: src, .. }) = facts.def(value)
                         && matches!(facts.def(src), Some(Op::TakeField{record,index}) if *record==list && *index==pos)
@@ -151,6 +165,7 @@ impl Plan {
     fn field_remainder(
         &mut self,
         facts: &Facts,
+        counter: Option<(Val, i64)>,
         record: Val,
         index: u16,
         start: i64,
@@ -184,7 +199,7 @@ impl Plan {
             return None;
         };
         let d = facts.int(b)?;
-        if (0..d).contains(&start) && upper(facts, None, term, 8)? <= d {
+        if (0..d).contains(&start) && upper(facts, counter, term, 8)? <= d {
             self.code
                 .insert(result, format!("{result} = {a} >= {b} ? {a} - {b} : {a};"));
         }

@@ -562,6 +562,8 @@ fn check_policy_rejects_multiple_project_roots_regardless_of_order() {
         "module b\nfunction fb(x: I64) -> I64 { return x + 1 }\n",
     )
     .unwrap();
+    std::fs::create_dir_all(a.join(".rift")).unwrap();
+    std::fs::write(a.join(".rift/policy.json"), "{}").unwrap();
     std::fs::write(b.join(".rift/policy.json"), r#"{"block_open_stops": true}"#).unwrap();
 
     // Single roots behave according to their own policy.
@@ -1077,11 +1079,11 @@ fn build_deny_open_nested_policy_undecided_laws_and_array_not_analysed() {
         &["check", "--policy", "inner/app.rift"],
         &nested,
     );
+    let inner_err = String::from_utf8_lossy(&inner_chk.stderr);
     assert!(
-        inner_chk.status.success(),
-        "inner project with its own .rift/ must not inherit outer policy:\n{}{}",
-        String::from_utf8_lossy(&inner_chk.stdout),
-        String::from_utf8_lossy(&inner_chk.stderr)
+        !inner_chk.status.success() && inner_err.contains("inner` has no .rift/policy.json"),
+        "inner project with its own .rift/ must not inherit outer policy:\n{}{inner_err}",
+        String::from_utf8_lossy(&inner_chk.stdout)
     );
 
     // 2b. Populated global `~/.rift/store` cache must NOT become a project root, and

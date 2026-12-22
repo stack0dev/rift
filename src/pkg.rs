@@ -17,7 +17,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::check::Iface;
 use crate::ed25519;
@@ -87,6 +86,26 @@ impl DepSource {
             };
         }
         DepSource::Path(spec.to_string())
+    }
+
+    /// Whether the source is on this machine: a directory, a `file://` URL, or a path that
+    /// Git reads as a local repository. As in Git, `host:path` is an SSH address when no
+    /// slash comes before the colon. On Windows one letter there is a drive.
+    fn is_local(&self) -> bool {
+        match self {
+            DepSource::Path(_) => true,
+            DepSource::Url(url) => is_file_url(url),
+            DepSource::Git { url, .. } => {
+                if url.contains("://") {
+                    return is_file_url(url);
+                }
+                let Some((host, _)) = url.split_once(':') else {
+                    return true;
+                };
+                let drive = cfg!(windows) && host.len() == 1;
+                drive || host.contains('/')
+            }
+        }
     }
 
     /// Canonical string stored in `rift.lock`'s `source` field.
@@ -1171,17 +1190,22 @@ pub fn init(project_dir: &Path, name: Option<&str>) -> Result<Manifest, String> 
     Ok(m)
 }
 
+/// A directory for one download, removed on drop. The temporary directory can be shared
+/// with other users, so the name is random, only this user can open the directory, and
+/// creation fails when the path exists.
 struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
     fn new(prefix: &str) -> Result<Self, String> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()));
-        if dir.exists() {
-            let _ = fs::remove_dir_all(&dir);
-        }
-        fs::create_dir_all(&dir)
+        let mut name = [0u8; 16];
+        ed25519::fill_random_bytes(&mut name)?;
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", ed25519::to_hex(&name)));
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(&dir)
             .map_err(|e| format!("cannot create temporary directory `{}`: {e}", dir.display()))?;
         Ok(Self(dir))
     }
@@ -1193,15 +1217,33 @@ impl Drop for TempDirGuard {
     }
 }
 
+/// The transports Git may use for a package. The list leaves out `ext::`, which runs a
+/// command, and every other remote helper. It replaces the user's `protocol.*` settings.
+const GIT_PROTOCOLS: &str = "https:http:ssh:git:file";
+
+fn is_file_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
+}
+
+/// Refuses a manifest or lockfile value that `git` or `curl` could read as an option.
+/// `git fetch` accepts options after its positional arguments, and `--upload-pack` runs a
+/// command.
+fn check_fetch_arg(what: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() || value.starts_with('-') || value.contains(char::is_control) {
+        return Err(format!("invalid package {what} {value:?}"));
+    }
+    Ok(())
+}
+
 fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
         .arg("-c")
         .arg("core.hooksPath=/dev/null")
-        .arg("-c")
-        .arg("protocol.file.allow=always")
         .args(args)
+        .env("GIT_ALLOW_PROTOCOL", GIT_PROTOCOLS)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .map_err(|e| format!("cannot invoke `git`: {e}"))?;
@@ -1249,11 +1291,14 @@ fn fetch_git(
     reference: Option<&str>,
     pinned_rev: Option<&str>,
 ) -> Result<FetchedPkg, String> {
+    let target = pinned_rev.or(reference).unwrap_or("HEAD");
+    check_fetch_arg("Git URL", url)?;
+    check_fetch_arg("Git revision", target)?;
     let tmp = TempDirGuard::new("rift-pkg-git")?;
     run_git(&tmp.0, &["init", "-q"])?;
-    run_git(&tmp.0, &["remote", "add", "origin", url])?;
-    let target = pinned_rev.or(reference).unwrap_or("HEAD");
-    if run_git(&tmp.0, &["fetch", "-q", "--depth", "1", "origin", target]).is_err() {
+    run_git(&tmp.0, &["remote", "add", "--", "origin", url])?;
+    let shallow = ["fetch", "-q", "--depth", "1", "--", "origin", target];
+    if run_git(&tmp.0, &shallow).is_err() {
         // Fallback when server refuses shallow fetch by commit SHA.
         run_git(&tmp.0, &["fetch", "-q", "origin"])?;
         run_git(&tmp.0, &["checkout", "-q", "--detach", target])?;
@@ -1280,6 +1325,7 @@ fn fetch_git(
 }
 
 fn fetch_url(url: &str) -> Result<FetchedPkg, String> {
+    check_fetch_arg("URL", url)?;
     let tmp = TempDirGuard::new("rift-pkg-url")?;
     let clean = url.split('?').next().unwrap_or(url);
     let fname = clean.rsplit('/').next().unwrap_or("package");
@@ -1288,8 +1334,11 @@ fn fetch_url(url: &str) -> Result<FetchedPkg, String> {
     }
     let downloaded = tmp.0.join(fname);
     let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "60", "-o"])
+        .args(["-fsSL", "--globoff", "--max-time", "60"])
+        .args(["--proto", "=https,http,file"])
+        .args(["--proto-redir", "=https,http", "-o"])
         .arg(&downloaded)
+        .arg("--url")
         .arg(url)
         .output()
         .map_err(|e| format!("cannot invoke `curl`: {e}"))?;
@@ -1472,6 +1521,12 @@ fn resolve_dep_recursive(
     );
 
     for (sub_name, sub_src, sub_pk) in &fetched.sub_deps {
+        if sub_src.is_local() && !src.is_local() {
+            return Err(format!(
+                "package `{name}` is remote and cannot use the local source `{}` for `{sub_name}`",
+                sub_src.canonical_source()
+            ));
+        }
         resolve_dep_recursive(
             project_dir,
             sub_name,
@@ -2107,4 +2162,48 @@ pub fn load_locked_sources(project_dir: &Path) -> Result<Vec<(String, String, St
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_on_this_machine_is_told_from_a_remote_one() {
+        for local in [
+            "../lib",
+            "git+file:///srv/lib",
+            "git+FILE:///srv/lib",
+            "git+/srv/lib",
+            "git+./a:b",
+            "file:///srv/lib.tar.gz",
+        ] {
+            assert!(DepSource::parse_arg(local, None).is_local(), "{local}");
+        }
+        for remote in [
+            "git+https://example.com/lib.git",
+            "git+ssh://git@example.com/lib",
+            "git+git@example.com:lib.git",
+            "https://example.com/lib.tar.gz",
+        ] {
+            assert!(!DepSource::parse_arg(remote, None).is_local(), "{remote}");
+        }
+    }
+
+    #[test]
+    fn a_download_directory_has_a_new_name_and_is_removed_on_drop() {
+        let a = TempDirGuard::new("rift-pkg-test").unwrap();
+        let b = TempDirGuard::new("rift-pkg-test").unwrap();
+        assert_ne!(a.0, b.0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&a.0).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let path = a.0.clone();
+        drop(a);
+        assert!(!path.exists());
+        assert!(b.0.is_dir());
+    }
 }

@@ -454,9 +454,9 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), ServeErr
     Ok(())
 }
 
-/// Stops this process and every process in its group after `limit`, first printing
-/// `last_words()` as one line on standard output. Used by `rift run-snapshot`. The
-/// group is killed only when this process leads it, which is how the daemon starts
+/// Stops this process, every process in its group, and every process that descends from
+/// it after `limit`, first printing `last_words()` as one line on standard output. Used
+/// by `rift run-snapshot`. The others are killed only when this process leads it, which is how the daemon starts
 /// the command. Otherwise only this process ends, with status 124.
 pub fn stop_group_after(limit: Duration, last_words: impl FnOnce() -> String + Send + 'static) {
     std::thread::spawn(move || {
@@ -469,6 +469,8 @@ pub fn stop_group_after(limit: Duration, last_words: impl FnOnce() -> String + S
             // SAFETY: `getpgrp` and `getpid` take no arguments and cannot fail.
             let leads_group = unsafe { libc::getpgrp() == libc::getpid() };
             if leads_group {
+                // Those that left the group first: the signal to it ends this process too.
+                crate::proc_tree::kill_descendants(std::process::id());
                 // SAFETY: `kill` takes two integers and reads no memory. Process id 0 means
                 // the caller's own process group, and this process leads it, so no other
                 // program's processes are in it.
@@ -672,6 +674,7 @@ fn run_child(root: &Path, request: &Json, timeout_ms: u64) -> Result<Json, Strin
     let grace = Duration::from_millis(timeout_ms) + Duration::from_secs(2);
     let mut out = rx.recv_timeout(grace);
     if out.is_err() {
+        crate::proc_tree::kill_descendants(child.id());
         #[cfg(unix)]
         // The process did not stop itself. It leads a group, so `-pid` is the group.
         // SAFETY: `kill` takes two integers and reads no memory. The child is not

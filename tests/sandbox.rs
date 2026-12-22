@@ -536,3 +536,274 @@ effects { net }
     let err_str = res.to_string();
     assert!(err_str.contains("private/reserved IP"), "{err_str}");
 }
+
+/// A program whose `main` runs `body`, which can end in `?`.
+fn app(effects: &str, body: &str) -> String {
+    format!(
+        "module app\n\nfunction main() -> Result<Unit, Text>\neffects {{ {effects} }}\n{{\n{body}\n  return Ok(())\n}}\n"
+    )
+}
+
+/// The limits that do not hold for a child process or a C function, each alone.
+fn limits_on_the_runtime(dir: &std::path::Path) -> Vec<(&'static str, Sandbox)> {
+    let with = |set: &dyn Fn(&mut Sandbox)| {
+        let mut sandbox = Sandbox::default();
+        set(&mut sandbox);
+        sandbox
+    };
+    let denies = |name: &'static str| with(&|s| s.deny_effect_name(name).unwrap());
+    vec![
+        ("fs_root", with(&|s| s.set_fs_root(dir).unwrap())),
+        (
+            "net_allow",
+            with(&|s| s.net_allow = Some(vec![NetRule::parse("example.com").unwrap()])),
+        ),
+        ("net_deny_private", with(&|s| s.net_deny_private = true)),
+        ("deny_listen", with(&|s| s.deny_listen = true)),
+        (
+            "env_allow",
+            with(&|s| s.env_allow = Some(vec!["HOME".into()])),
+        ),
+        (
+            "protect_project",
+            with(&|s| s.set_protect_project(dir).unwrap()),
+        ),
+        ("deny_effects", denies("fs")),
+        ("deny_effects", denies("net")),
+        ("deny_effects", denies("env")),
+    ]
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_process_or_a_c_function_is_refused_beside_a_limit_that_does_not_hold_for_it() {
+    let dir = TestDir::new("unconfined");
+    let process = app("process", "  const _ = process_run(\"true\", [])?");
+    let memory = app("ffi", "  c_free(c_alloc(8))");
+    let c = format!(
+        "{}\nextern \"C\" \"libc\" \"abs\" function c_abs(x: I32) -> I32\neffects {{ ffi }}\n",
+        app("ffi", "  const _ = c_abs(1)")
+    );
+    for (limit, sandbox) in limits_on_the_runtime(&dir) {
+        for (effect, src) in [("process", &process), ("ffi", &memory), ("ffi", &c)] {
+            for native in [Native::Off, Native::Tir, Native::Typed] {
+                let e = run_rift_with_sandbox(src, sandbox.clone(), native).unwrap_err();
+                assert!(e.contains(&format!("denied `{effect}` effect")), "{e}");
+                assert!(e.contains(&format!("`{limit}` does not hold")), "{e}");
+            }
+            let mut allowed = sandbox.clone();
+            allowed.allow_effect_name(effect).unwrap();
+            run_rift_with_sandbox(src, allowed.clone(), Native::Typed).unwrap();
+            // A denial counts for more.
+            allowed.deny_effect_name(effect).unwrap();
+            run_rift_with_sandbox(src, allowed, Native::Typed).unwrap_err();
+        }
+    }
+    // A limit on time or on the clock holds without the runtime's help, or not at all.
+    let mut clock = Sandbox {
+        timeout_ms: Some(60_000),
+        ..Sandbox::default()
+    };
+    clock.deny_effect_name("clock").unwrap();
+    run_rift_with_sandbox(&process, clock, Native::Typed).unwrap();
+    assert!(Sandbox::default().allow_effect_name("fs").is_err());
+}
+
+#[test]
+fn a_sandbox_keeps_every_setting_through_json() {
+    let dir = TestDir::new("sandbox-json");
+    let mut sandbox = Sandbox::default();
+    sandbox.allow_effect_name("ffi").unwrap();
+    sandbox.set_protect_project(&dir).unwrap();
+    assert_eq!(
+        Sandbox::from_json(&sandbox.to_json(), None).unwrap(),
+        sandbox
+    );
+    assert!(Sandbox::parse_json_str(r#"{"allow_effects":["net"]}"#, None).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn net_deny_private_refuses_a_unix_socket() {
+    let dir = TestDir::new("s");
+    let path = dir.join("s");
+    let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let src = app(
+        "fs, net",
+        &format!("  net_close(unix_connect(\"{}\")?)", path.display()),
+    );
+    run_rift_with_sandbox(&src, Sandbox::default(), Native::Typed).unwrap();
+    let sandbox = Sandbox {
+        net_deny_private: true,
+        ..Sandbox::default()
+    };
+    let e = run_rift_with_sandbox(&src, sandbox, Native::Typed).unwrap_err();
+    assert!(e.contains("denied unix socket"), "{e}");
+}
+
+#[test]
+fn a_protected_project_keeps_its_policy_sources_and_package_files() {
+    let base = TestDir::new("protect");
+    let project = base.join("project");
+    std::fs::create_dir_all(project.join("inner/.rift")).unwrap();
+    std::fs::create_dir_all(project.join(".rift")).unwrap();
+    let kept = [
+        ".rift/policy.json",
+        "app.rift",
+        "rift.json",
+        "rift.lock",
+        "inner/.rift/policy.json",
+        "inner/app.rift",
+    ];
+    for name in kept {
+        std::fs::write(project.join(name), "kept").unwrap();
+    }
+    std::fs::write(project.join("data.txt"), "data").unwrap();
+    std::fs::write(base.join("other.rift"), "other").unwrap();
+
+    let mut paths: Vec<String> = kept
+        .iter()
+        .map(|name| project.join(name).display().to_string())
+        .collect();
+    paths.push(
+        project
+            .join("inner/../.rift/policy.json")
+            .display()
+            .to_string(),
+    );
+    // Names that a file system that ignores case takes for the protected ones.
+    paths.push(project.join(".RIFT/policy.json").display().to_string());
+    paths.push(project.join("RIFT.jſon").display().to_string());
+    paths.push(project.join("new/.rift/policy.json").display().to_string());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(project.join(".rift"), base.join("link")).unwrap();
+        symlink(project.join("app.rift"), project.join("notes.txt")).unwrap();
+        paths.push(base.join("link/policy.json").display().to_string());
+    }
+    let mut sandbox = Sandbox::default();
+    sandbox.set_protect_project(&project).unwrap();
+    let text = |path: &str| path.replace('\\', "\\\\");
+    let denied = |body: String, sandbox: &Sandbox| {
+        let e = run_rift_with_sandbox(&app("fs", &body), sandbox.clone(), Native::Typed)
+            .expect_err(&body);
+        assert!(e.contains("cannot change the project's"), "{body}: {e}");
+    };
+    for path in &paths {
+        let path = text(path);
+        for call in [
+            format!("  file_write(\"{path}\", \"x\")?"),
+            format!("  file_append(\"{path}\", \"x\")?"),
+            format!("  file_write_bytes(\"{path}\", b\"x\")?"),
+            format!("  file_append_bytes(\"{path}\", b\"x\")?"),
+            format!("  file_remove(\"{path}\")?"),
+            format!("  dir_create(\"{path}\")?"),
+        ] {
+            denied(call, &sandbox);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let path = project.join(".rift/s").display().to_string();
+        let src = app(
+            "fs, net",
+            &format!("  net_close_listener(unix_listen(\"{path}\")?)"),
+        );
+        let e = run_rift_with_sandbox(&src, sandbox.clone(), Native::Typed).unwrap_err();
+        assert!(e.contains("cannot change the project's"), "{e}");
+        // A write goes through a link to a source file; a removal takes the link.
+        let link = project.join("notes.txt").display().to_string();
+        denied(format!("  file_write(\"{link}\", \"x\")?"), &sandbox);
+        let src = app("fs", &format!("  file_remove(\"{link}\")?"));
+        run_rift_with_sandbox(&src, sandbox.clone(), Native::Typed).unwrap();
+    }
+    // Inside a root that is the project itself too, with a relative path.
+    let mut rooted = sandbox.clone();
+    rooted.set_fs_root(&project).unwrap();
+    denied("  file_remove(\".rift/policy.json\")?".into(), &rooted);
+    for name in kept {
+        assert_eq!(std::fs::read_to_string(project.join(name)).unwrap(), "kept");
+    }
+    assert!(!project.join("new").exists());
+
+    // The rest is as it was: reads, other files, and files outside the project.
+    let src = app(
+        "fs, io",
+        &format!(
+            "  print(file_read(\"{}\")?)\n  file_write(\"{}\", \"new\")?\n  file_write(\"{}\", \"new\")?\n  file_remove(\"{}\")?",
+            text(&project.join(".rift/policy.json").display().to_string()),
+            text(&project.join("out.txt").display().to_string()),
+            text(&base.join("other.rift").display().to_string()),
+            text(&project.join("data.txt").display().to_string()),
+        ),
+    );
+    assert_eq!(
+        run_rift_with_sandbox(&src, sandbox, Native::Typed).unwrap(),
+        "kept\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("out.txt")).unwrap(),
+        "new"
+    );
+}
+
+/// Waits past the time at which a survivor would write `marker`.
+#[cfg(unix)]
+fn assert_never_written(marker: &std::path::Path) {
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert!(!marker.exists(), "`{}` was written", marker.display());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_time_limit_ends_what_the_program_started_in_another_group_or_the_background() {
+    let dir = TestDir::new("survivors");
+    let script = dir.join("session.pl");
+    std::fs::write(
+        &script,
+        "use POSIX; if (!fork) { setsid(); sleep 2; open F, \">$ARGV[0]\"; exit } wait;",
+    )
+    .unwrap();
+    let session = dir.join("session");
+    let background = dir.join("background");
+    let sandbox = Sandbox {
+        timeout_ms: Some(600),
+        ..Sandbox::default()
+    };
+    let in_session = app(
+        "process",
+        &format!(
+            "  const _ = process_run(\"perl\", [\"{}\", \"{}\"])?",
+            script.display(),
+            session.display()
+        ),
+    );
+    let in_background = app(
+        "process, io, clock",
+        &format!(
+            "  const out = process_run(\"sh\", [\"-c\", \"(sleep 2; touch {}) >/dev/null 2>&1 & exit 3\"])?\n  print(text_of_int(out.status))\n  sleep_ms(60000)",
+            background.display()
+        ),
+    );
+    for src in [&in_session, &in_background] {
+        let e = run_rift_with_sandbox(src, sandbox.clone(), Native::Typed).unwrap_err();
+        assert!(e.contains("timed out"), "{e}");
+    }
+    assert_never_written(&session);
+    assert!(!background.exists());
+
+    // A run that ends in time leaves the process running, and its status is the child's.
+    let ends = in_background.replace("  sleep_ms(60000)\n", "");
+    let in_time = Sandbox {
+        timeout_ms: Some(30_000),
+        ..Sandbox::default()
+    };
+    let out = run_rift_with_sandbox(&ends, in_time, Native::Typed).unwrap();
+    assert_eq!(out, "3\n");
+    common::bounded("the background process", || {
+        while !background.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+}

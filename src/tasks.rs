@@ -1138,8 +1138,8 @@ pub struct StackRun {
     /// When machine code fell back to a separate `RunStack`, holds a conservative low
     /// address on this `StackRun`'s slot below all live Rust + entry-stub frames.
     foreign_sp: u64,
-    /// The `TaskTree` of the task currently suspending on this stack run (set by
-    /// `Here::suspend_with` before switching to `Run::park`), and whether cancellation
+    /// The `TaskTree` of the task suspended on this stack run (set by `Here::suspend_with`
+    /// before switching to `Run::park` and cleared once resumed), and whether cancellation
     /// may wake it immediately (`false` in replay while `taken < cap` or `NotCancelled`).
     task_tree: TaskTree,
     cancel_ready: bool,
@@ -1952,25 +1952,27 @@ impl Flight {
     }
 
     /// The run stops: kills the call's child process, and when the task is parked, gives
-    /// its stack run back to be made ready.
+    /// its stack run back to be made ready. The flight is abandoned before the child is
+    /// killed, so that the kill is never taken for the end of the call.
     fn abandon(&self) -> Option<(RunPtr, usize)> {
-        self.cancel.stop();
         let mut s = lock(&self.state);
-        match std::mem::replace(&mut *s, FlightState::Abandoned) {
-            FlightState::Running => None,
+        let parked = match std::mem::replace(&mut *s, FlightState::Abandoned) {
+            FlightState::Running | FlightState::Abandoned => None,
             FlightState::Parked { run, at } => Some((run, at)),
             // The task takes the end that came first.
             ended @ FlightState::Ended(_) => {
                 *s = ended;
                 None
             }
-            FlightState::Abandoned => None,
             // The task took the end and is about to leave the run's list.
             FlightState::Taken => {
                 *s = FlightState::Taken;
                 None
             }
-        }
+        };
+        drop(s);
+        self.cancel.stop();
+        parked
     }
 
     /// The end of the call, for the task that was resumed: `None` when the run stopped
@@ -2350,6 +2352,14 @@ impl Leave {
         }
     }
 
+    /// Lets go of the task `set_task` recorded, once this stack run is resumed. The pool
+    /// keeps a finished stack run as a spare, and a reference to its last task there would
+    /// hide a cycle through that task from the cycle collector.
+    fn clear_task(self) {
+        // SAFETY: the task that runs on the stack run holds it exclusively.
+        unsafe { (*self.0.as_ptr()).task_tree = TaskTree::root() };
+    }
+
     /// Sets the timer of the wait this stack run is about to be suspended in, or clears
     /// it after the wait (`StackRun::timer`).
     fn set_timer(self, timer: Option<TimerId>) {
@@ -2579,6 +2589,8 @@ pub struct Run<'h> {
     /// The sockets the run made (`Here::adopt`), which a stop closes, and how many of them
     /// lived when the list was last cut down.
     sockets_made: Mutex<(Vec<WeakSocket>, usize)>,
+    /// Handle-scoped cycle collector for cyclic `Channel` and `Task` graphs.
+    cycles: crate::cycle::Cycles,
     /// The entry's call returned (`entry_returned`).
     returned: AtomicBool,
     /// The entry returned `Unit` or `Ok` (`entry_returned`).
@@ -2723,6 +2735,7 @@ impl<'h> Run<'h> {
             flying: AtomicUsize::new(0),
             never: AtomicUsize::new(0),
             sockets_made: Mutex::new((Vec::new(), 0)),
+            cycles: crate::cycle::Cycles::new(),
             returned: AtomicBool::new(false),
             returned_well: AtomicBool::new(false),
             trace_ended: AtomicBool::new(false),
@@ -4168,6 +4181,11 @@ impl<'h> Run<'h> {
         }
     }
 
+    /// Reclaims any remaining unreachable `Channel`/`Task` cycles once no task is running.
+    pub(crate) fn collect_cycles_at_end(&self) -> usize {
+        self.cycles.collect_at_end()
+    }
+
     /// The entry's call ended: `well` when it returned `Unit` or `Ok`, not when it
     /// stopped with a run-time error or returned `Err`. From now on, when nothing but
     /// tasks that wait on the network is left, the run stops (`strand`); its error is
@@ -4503,7 +4521,7 @@ impl<'h> Run<'h> {
     /// `SPINS` rounds before it blocks.
     fn wait_for(&self, task: &Task, caller: &TaskTree, cancel_ready: bool) -> Result<(), bool> {
         for _ in 0..SPINS {
-            if task.outcome().is_some() {
+            if task.is_finished() {
                 return Ok(());
             }
             if self.stopping() {
@@ -4520,7 +4538,7 @@ impl<'h> Run<'h> {
         self.blocked.fetch_add(1, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         let r = loop {
-            if task.outcome().is_some() {
+            if task.is_finished() {
                 break Ok(());
             }
             if self.stopping() {
@@ -4549,6 +4567,11 @@ impl<'h> Run<'h> {
     /// On one thread no task blocks, and until a task waited (`switched`) no stack run
     /// waits, so it only sets the outcome, with plain stores (`Task::finish_alone`).
     pub fn finish(&self, task: &Task, outcome: Outcome, at: usize) {
+        if let Outcome::Done(ref v) = outcome
+            && crate::value::is_container(v)
+        {
+            self.cycles.register_task(task);
+        }
         if let Outcome::Failed(trap) = &outcome {
             self.audit(trap);
         }
@@ -4742,7 +4765,7 @@ impl<'h> Run<'h> {
                         }
                         node = next;
                     }
-                    if found || task.outcome().is_some() || self.stopping() {
+                    if found || task.is_finished() || self.stopping() {
                         break;
                     }
                     if round < 32 {
@@ -5047,8 +5070,10 @@ impl<'h> Run<'h> {
 }
 
 impl Drop for Run<'_> {
-    /// Frees the spare stack runs. Every stack run finished before the run returned.
+    /// Frees the spare stack runs and breaks any remaining unreachable handle cycles.
+    /// Every stack run finished before the run returned.
     fn drop(&mut self) {
+        self.cycles.collect_at_end();
         let p = self.pool.get_mut().unwrap_or_else(PoisonError::into_inner);
         assert!(
             p.live.is_empty()
@@ -5309,6 +5334,7 @@ impl Here<'_, '_> {
             }
             // SAFETY: as the caller guarantees.
             unsafe { leave.suspend(waits) };
+            leave.clear_task();
             return;
         };
         let serve = self
@@ -5325,6 +5351,7 @@ impl Here<'_, '_> {
         // SAFETY: as the caller guarantees; the queue is the pool's; `serve` lives until
         // the caller of the run calls `hand_over` (`vm::run_alone`).
         unsafe { self.run.start_scheduler(s, leave, waits, serve) };
+        leave.clear_task();
     }
 
     /// Notes what this task waited for when the run stopped because every task waited, or
@@ -5360,6 +5387,18 @@ impl Here<'_, '_> {
         }
     }
 
+    /// Registers `c` with the cycle collector the first time a value that can hold a
+    /// handle is sent on it. Every path that tries a send calls this first.
+    #[inline(always)]
+    fn register_sent(&self, c: &Channel, op: &Op) {
+        if let Op::Send(v) = op
+            && crate::value::is_container(v)
+            && c.mark_registered()
+        {
+            self.run.cycles.register_channel(c);
+        }
+    }
+
     /// Tries `op` on `c` at `turn`, and wakes the waiters it lets go on. Records the
     /// operation when the run records.
     fn attempt(&mut self, c: &Channel, op: Op, turn: Turn) -> Tried {
@@ -5369,6 +5408,7 @@ impl Here<'_, '_> {
     /// Only the first attempt of an ordinary live transfer may back off.
     /// Timed receives, select arms and retries after a wake use `attempt`.
     fn try_channel(&mut self, c: &Channel, op: Op, turn: Turn, backoff: bool) -> Tried {
+        self.register_sent(c, &op);
         let kind = op.kind();
         let (a, woken) =
             c.attempt_with_backoff(op, turn, self.run.orders && turn != Turn::Any, backoff);
@@ -6122,21 +6162,6 @@ impl Here<'_, '_> {
             _ => (name, None),
         };
         let result = match call {
-            "net_listen" => self.net_listen(args[0].as_text(), unused),
-            "net_connect" => self.net_connect(name, args[0].as_text(), deadline, unused),
-            "unix_listen" => self.unix_listen(args[0].as_text()),
-            "unix_connect" => self.unix_connect(name, args[0].as_text(), deadline, unused),
-            "net_accept" => {
-                let l = &*as_socket(&args[0]);
-                let id = self.next_socket();
-                match self.socket_op(name, l, Dir::Read, deadline, unused, net::accept)? {
-                    Ok(fd) => {
-                        let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
-                        Ok(ok(Value::handle(c)))
-                    }
-                    Err(e) => Ok(err(&e)),
-                }
-            }
             "net_read" => {
                 let max = args[1].as_int();
                 if max < 1 {
@@ -6194,6 +6219,17 @@ impl Here<'_, '_> {
                     Err(e) => Ok(err(&e)),
                 }
             }
+            "net_accept" => {
+                let l = &*as_socket(&args[0]);
+                let id = self.next_socket();
+                match self.socket_op(name, l, Dir::Read, deadline, unused, net::accept)? {
+                    Ok(fd) => {
+                        let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
+                        Ok(ok(Value::handle(c)))
+                    }
+                    Err(e) => Ok(err(&e)),
+                }
+            }
             "net_close" | "net_close_listener" | "udp_close" => {
                 as_socket(&args[0]).close();
                 Ok(Value::Unit)
@@ -6202,6 +6238,44 @@ impl Here<'_, '_> {
                 as_socket(&args[0]).close_write();
                 Ok(Value::Unit)
             }
+            _ => self.net_other(call, name, args, deadline, unused),
+        };
+        if record {
+            self.record_net_end(name, args, &result);
+        }
+        result
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_net_end(&mut self, name: &str, args: &[Value], result: &Result<Value, String>) {
+        let id = self.kept_id();
+        let ended = self.run.host(|h| {
+            h.end(&id, name, args, result);
+            h.ended()
+        });
+        if ended {
+            self.run.stop_by(self.token);
+        }
+    }
+
+    /// Less frequent network operations (`net_listen`, `net_connect`, UDP, TLS handshake,
+    /// Unix sockets), kept out of `Here::net`'s stack frame so idle connections waiting
+    /// in `net_read` save minimal stack bytes.
+    #[inline(never)]
+    fn net_other(
+        &mut self,
+        call: &str,
+        name: &str,
+        args: &[Value],
+        deadline: Option<u64>,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        match call {
+            "net_listen" => self.net_listen(args[0].as_text(), unused),
+            "net_connect" => self.net_connect(name, args[0].as_text(), deadline, unused),
+            "unix_listen" => self.unix_listen(args[0].as_text()),
+            "unix_connect" => self.unix_connect(name, args[0].as_text(), deadline, unused),
             "net_listener_address" | "udp_address" => {
                 Ok(Value::text(&as_socket(&args[0]).address(false)))
             }
@@ -6331,18 +6405,7 @@ impl Here<'_, '_> {
                 }
             }
             other => unreachable!("`{other}` is not a function of the network"),
-        };
-        if record {
-            let id = self.kept_id();
-            let ended = self.run.host(|h| {
-                h.end(&id, name, args, &result);
-                h.ended()
-            });
-            if ended {
-                self.run.stop_by(self.token);
-            }
         }
-        result
     }
 
     /// `net_listen(address)`: a listener on the first address that `address` names on
@@ -7369,7 +7432,7 @@ impl Here<'_, '_> {
                     }
                 }
                 SelectArm::Wait(t) => {
-                    if t.outcome().is_some() {
+                    if t.is_finished() {
                         return Ok(Some(chosen(None, false)));
                     }
                 }
@@ -7572,7 +7635,7 @@ impl Here<'_, '_> {
     ) -> Result<Vec<usize>, String> {
         for arm in arms.iter() {
             if let SelectArm::Wait(t) = arm
-                && t.outcome().is_none()
+                && !t.is_finished()
             {
                 self.carry(t);
             }
@@ -7998,7 +8061,7 @@ impl Effects for Here<'_, '_> {
         self.publish();
         self.run.release();
         let r = loop {
-            if task.outcome().is_some() {
+            if task.is_finished() {
                 break Ok(());
             }
             if self.run.stopping() {
@@ -8039,6 +8102,7 @@ impl Effects for Here<'_, '_> {
             return Tried::Failed(TASK_CANCELLED.into());
         }
         if !self.run.orders && c.capacity() != 0 {
+            self.register_sent(c, &op);
             let kind = op.kind();
             return match c.buffered(op) {
                 channel::Buffered::Done(got) => Tried::Done(got),
@@ -9240,6 +9304,36 @@ mod tests {
     }
 
     #[test]
+    fn a_flight_is_abandoned_before_its_child_process_is_killed() {
+        let flight = Flight {
+            sleeps: false,
+            task_tree: TaskTree::root(),
+            cancel_ready: true,
+            state: Mutex::new(FlightState::Running),
+            cancel: Cancel::default(),
+            // Read only in `Parked`, which this flight never is.
+            run: NonNull::dangling(),
+            slot: AtomicUsize::new(0),
+        };
+        std::thread::scope(|scope| {
+            // While this thread holds the state, the flight cannot be abandoned, so its
+            // child must live.
+            let state = lock(&flight.state);
+            let stop = scope.spawn(|| assert!(flight.abandon().is_none()));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!flight.cancel.is_stopped());
+            drop(state);
+            stop.join().unwrap();
+        });
+        assert!(flight.cancel.is_stopped());
+        flight.end(Ok(Ok(Value::Unit)));
+        assert!(
+            flight.take().is_none(),
+            "the end of the killed call is dropped"
+        );
+    }
+
+    #[test]
     #[should_panic(
         expected = "the entry gave back 7 steps and had taken 5 that it had not given back"
     )]
@@ -9386,7 +9480,10 @@ mod tests {
         here.leave_job();
         assert!(here.id().is_root());
         here.finished(&b, Outcome::Done(Value::Unit));
-        assert!(matches!(b.outcome(), Some(Outcome::Done(Value::Unit))));
+        assert!(matches!(
+            b.outcome().as_deref(),
+            Some(Outcome::Done(Value::Unit))
+        ));
         assert!(here.take_job(&b).is_none());
         // Tasks 1 and 2.1 are left on the queue, the oldest first.
         let first = here.next_queued().unwrap();
@@ -9613,7 +9710,9 @@ mod tests {
             run.close();
         });
         for (k, t) in tasks.iter().enumerate() {
-            assert!(matches!(t.outcome(), Some(Outcome::Done(Value::Int(n))) if *n == k as i64));
+            assert!(
+                matches!(t.outcome().as_deref(), Some(Outcome::Done(Value::Int(n))) if *n == k as i64)
+            );
         }
         drop(root);
     }

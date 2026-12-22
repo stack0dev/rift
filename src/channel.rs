@@ -65,8 +65,8 @@
 
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::lock::{Guard, Lock};
 use crate::tasks::TaskId;
@@ -415,6 +415,16 @@ impl Buffer {
             Self::Values(q) => q.pop_front(),
         }
     }
+
+    /// The messages stored as `Value`s, in order. Flat storage gives none.
+    fn values(&self) -> impl Iterator<Item = &Value> {
+        let (single, queue) = match self {
+            Self::Single(slot) => (slot.as_ref(), None),
+            Self::Values(q) => (None, Some(q)),
+            Self::Integers(_) | Self::Floats(_) | Self::Bools(_) => (None, None),
+        };
+        single.into_iter().chain(queue.into_iter().flatten())
+    }
 }
 
 /// What the lock guards.
@@ -489,6 +499,42 @@ pub struct ChannelData {
     /// How many solo parks until we forget a queue of readers or writers.
     /// This is only a scheduling hint. The lock still guards all channel data.
     backlog: AtomicU8,
+    /// Set once when the first container value is sent on this channel and its weak handle
+    /// is registered with `Run::cycles`.
+    registered: AtomicBool,
+}
+
+/// A weak reference to a channel's `ChannelData`, held by `crate::cycle::Cycles`.
+#[derive(Clone)]
+pub(crate) struct WeakChannel(Weak<ChannelData>);
+
+impl WeakChannel {
+    pub(crate) fn upgrade(&self) -> Option<Channel> {
+        self.0.upgrade().map(|arc| Channel(ManuallyDrop::new(arc)))
+    }
+
+    pub(crate) fn strong_count(&self) -> usize {
+        self.0.strong_count()
+    }
+}
+
+/// Lock guard held by `crate::cycle::Cycles` over an idle (zero-waiter) candidate channel.
+pub(crate) struct ChannelCycleGuard<'a>(Guard<'a, State>);
+
+impl ChannelCycleGuard<'_> {
+    /// The queued values that can hold a handle. A queue of integers, floats or
+    /// booleans gives none.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Value> {
+        self.0.values.values()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.values.is_empty()
+    }
+
+    pub(crate) fn drain_values(&mut self, out: &mut Vec<Value>) {
+        out.extend(std::iter::from_fn(|| self.0.values.pop_front()));
+    }
 }
 
 /// A channel: a counted handle to its `ChannelData`. A copy is another handle to the same
@@ -547,7 +593,33 @@ impl Channel {
                 senders: Waiters::new(),
                 receivers: Waiters::new(),
             }),
+            registered: AtomicBool::new(false),
         })))
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakChannel {
+        WeakChannel(Arc::downgrade(&self.0))
+    }
+
+    pub(crate) fn weak_count(&self) -> usize {
+        Arc::weak_count(&self.0)
+    }
+
+    /// Marks this channel as registered with the cycle collector; returns `true` only once.
+    #[inline]
+    pub(crate) fn mark_registered(&self) -> bool {
+        !self.0.registered.load(Ordering::Relaxed)
+            && !self.0.registered.swap(true, Ordering::AcqRel)
+    }
+
+    /// Tries to lock the channel without blocking for cycle collection. Returns `None` if
+    /// another thread currently holds the lock or if any task is parked waiting on it.
+    pub(crate) fn try_lock_for_cycle(&self) -> Option<ChannelCycleGuard<'_>> {
+        let guard = self.0.state.try_lock()?;
+        if !guard.senders.is_empty() || !guard.receivers.is_empty() {
+            return None;
+        }
+        Some(ChannelCycleGuard(guard))
     }
 
     pub fn id(&self) -> &ChannelId {

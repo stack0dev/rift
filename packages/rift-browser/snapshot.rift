@@ -1,0 +1,696 @@
+module snapshot
+
+import dom
+import html
+import session
+import std_json
+
+/// Interactive element captured in a snapshot with a stable `@eN` agent reference.
+type RefEntry = record {
+  ref_id: Text
+  node_id: I64
+  role: Text
+  name: Text
+  tag: Text
+  href: Text
+  input_type: Text
+  value: Text
+  checked: Bool
+  disabled: Bool
+}
+
+/// Compact agent-readable snapshot of a page.
+type PageSnapshot = record {
+  url: Text
+  title: Text
+  refs: List<RefEntry>
+  lines: List<Text>
+}
+
+/// Severity of an automated UI/accessibility/runtime audit finding.
+type Severity = union {
+  Error
+  Warning
+}
+
+/// Single automated finding (shared schema for HTML/a11y, runtime, and M3 layout checks).
+type Finding = record {
+  code: Text
+  severity: Severity
+  node_id: I64
+  selector_hint: Text
+  message: Text
+}
+
+function severity_text(s: Severity) -> Text {
+  match s {
+    Severity.Error => return "error"
+    Severity.Warning => return "warning"
+  }
+}
+
+function is_error(s: Severity) -> Bool {
+  match s {
+    Severity.Error => return true
+    Severity.Warning => return false
+  }
+}
+
+function is_hidden_node(doc: dom.Document, node: dom.Node) -> Bool {
+  if node.tag == "head" || node.tag == "script" || node.tag == "style" ||
+  node.tag == "noscript" || node.tag == "template" || node.tag == "meta" ||
+  node.tag == "link" || node.tag == "title" {
+    return true
+  }
+  if dom.has_attr(doc, node.id, "hidden") {
+    return true
+  }
+  match dom.node_attr(node, "aria-hidden") {
+    Some(v) => {
+      if text_lower_ascii(text_trim(v)) == "true" {
+        return true
+      }
+    }
+    None => {}
+  }
+  if node.tag == "input" {
+    const itype = text_lower_ascii(option_unwrap_or(dom.node_attr(node, "type"), "text"))
+    if itype == "hidden" {
+      return true
+    }
+  }
+  match dom.node_attr(node, "style") {
+    Some(st) => {
+      const low = text_replace(text_lower_ascii(st), " ", "")
+      if text_contains(low, "display:none") || text_contains(low, "visibility:hidden") {
+        return true
+      }
+    }
+    None => {}
+  }
+  return false
+}
+
+function interactive_role(doc: dom.Document, node: dom.Node) -> Option<Text> {
+  match dom.node_attr(node, "role") {
+    Some(r) => {
+      const rl = text_lower_ascii(text_trim(r))
+      if rl == "button" || rl == "link" || rl == "tab" || rl == "checkbox" ||
+      rl == "radio" || rl == "switch" || rl == "menuitem" || rl == "textbox" ||
+      rl == "combobox" || rl == "option" || rl == "slider" {
+        return Some(rl)
+      }
+    }
+    None => {}
+  }
+  if node.tag == "a" && dom.has_attr(doc, node.id, "href") {
+    return Some("link")
+  }
+  if node.tag == "button" {
+    return Some("button")
+  }
+  if node.tag == "summary" {
+    return Some("button")
+  }
+  if node.tag == "textarea" {
+    return Some("textbox")
+  }
+  if node.tag == "select" {
+    return Some("combobox")
+  }
+  if node.tag == "input" {
+    const itype = text_lower_ascii(option_unwrap_or(dom.node_attr(node, "type"), "text"))
+    if itype == "hidden" {
+      return None
+    }
+    if itype == "submit" || itype == "button" || itype == "reset" {
+      return Some("button")
+    }
+    if itype == "checkbox" {
+      return Some("checkbox")
+    }
+    if itype == "radio" {
+      return Some("radio")
+    }
+    return Some("textbox")
+  }
+  match dom.node_attr(node, "tabindex") {
+    Some(ti) => {
+      if text_trim(ti) != "-1" {
+        return Some("interactive")
+      }
+    }
+    None => {}
+  }
+  return None
+}
+
+function is_heading_tag(tag: Text) -> Bool {
+  return tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
+}
+
+function is_landmark_tag(tag: Text) -> Bool {
+  return tag == "main" || tag == "nav" || tag == "header" || tag == "footer" ||
+  tag == "aside" || tag == "section" || tag == "article" || tag == "form" || tag == "dialog"
+}
+
+function is_text_block_tag(tag: Text) -> Bool {
+  return tag == "p" || tag == "li" || tag == "blockquote" || tag == "pre" ||
+  tag == "figcaption" || tag == "dt" || tag == "dd" || tag == "th" || tag == "td"
+}
+
+/// Finds `<label for="id">` text in `doc` (or enclosing `<label>` text).
+function find_label_for(doc: dom.Document, node_id: I64, label_map: Map<Text, Text>) -> Text {
+  const id_attr = dom.element_id(doc, node_id)
+  if id_attr != "" {
+    match map_get(label_map, id_attr) {
+      Some(txt) => {
+        if txt != "" { return txt }
+      }
+      None => {}
+    }
+  }
+  var cur = dom.parent_element(doc, node_id)
+  while cur >= 0 {
+    match dom.get_node(doc, cur) {
+      Some(p) => {
+        if p.tag == "label" {
+          return dom.inner_text(doc, cur)
+        }
+      }
+      None => {}
+    }
+    cur = dom.parent_element(doc, cur)
+  }
+  return ""
+}
+
+function build_label_map(doc: dom.Document) -> Map<Text, Text> {
+  var m: Map<Text, Text> = map_empty()
+  for id in dom.descendant_elements(doc, doc.root) {
+    match dom.get_node(doc, id) {
+      Some(n) => {
+        if n.tag == "label" {
+          match dom.node_attr(n, "for") {
+            Some(target) => {
+              if target != "" {
+                m = map_set(m, target, dom.inner_text(doc, id))
+              }
+            }
+            None => {}
+          }
+        }
+      }
+      None => {}
+    }
+  }
+  return m
+}
+
+/// Computes the accessible name of an element (`aria-label` > `<label>` > text/alt/value/placeholder/title).
+function accessible_name(doc: dom.Document, node: dom.Node, label_map: Map<Text, Text>) -> Text {
+  match dom.node_attr(node, "aria-label") {
+    Some(al) => {
+      const t = dom.collapse_ws(al)
+      if t != "" { return t }
+    }
+    None => {}
+  }
+  if node.tag == "input" || node.tag == "textarea" || node.tag == "select" {
+    const lbl = find_label_for(doc, node.id, label_map)
+    if lbl != "" { return lbl }
+    const itype = text_lower_ascii(option_unwrap_or(dom.node_attr(node, "type"), "text"))
+    if itype == "submit" || itype == "button" || itype == "reset" {
+      const v = dom.collapse_ws(option_unwrap_or(dom.node_attr(node, "value"), ""))
+      if v != "" { return v }
+    }
+    match dom.node_attr(node, "placeholder") {
+      Some(ph) => {
+        const t = dom.collapse_ws(ph)
+        if t != "" { return t }
+      }
+      None => {}
+    }
+  }
+  if node.tag == "img" {
+    return dom.collapse_ws(option_unwrap_or(dom.node_attr(node, "alt"), ""))
+  }
+  const visible = dom.inner_text(doc, node.id)
+  if visible != "" {
+    return visible
+  }
+  // Check child <img alt="..."> inside link/button
+  for cid in dom.descendant_elements(doc, node.id) {
+    match dom.get_node(doc, cid) {
+      Some(c) => {
+        if c.tag == "img" {
+          const alt = dom.collapse_ws(option_unwrap_or(dom.node_attr(c, "alt"), ""))
+          if alt != "" { return alt }
+        }
+      }
+      None => {}
+    }
+  }
+  match dom.node_attr(node, "title") {
+    Some(ti) => {
+      const t = dom.collapse_ws(ti)
+      if t != "" { return t }
+    }
+    None => {}
+  }
+  return ""
+}
+
+function truncate_text(s: Text, max_len: I64) -> Text {
+  if max_len <= 3 || text_length(s) <= max_len {
+    return s
+  }
+  return text_slice(s, 0, max_len - 1) + "…"
+}
+
+function indent_str(depth: I64) -> Text {
+  var parts: List<Text> = []
+  var i = 0
+  const capped = int_min(depth, 8)
+  while i < capped {
+    parts = list_push(parts, "  ")
+    i += 1
+  }
+  return text_join(parts, "")
+}
+
+type WalkAcc = record {
+  refs: List<RefEntry>
+  lines: List<Text>
+}
+
+function walk_snapshot(doc: dom.Document, node_id: I64, depth: I64, label_map: Map<Text, Text>, acc0: WalkAcc) -> WalkAcc {
+  const node = match dom.get_node(doc, node_id) {
+    Some(n) => n
+    None => { return acc0 }
+  }
+  var acc = acc0
+  match node.kind {
+    dom.NodeKind.Document => {
+      for cid in node.children {
+        acc = walk_snapshot(doc, cid, depth, label_map, acc)
+      }
+      return acc
+    }
+    dom.NodeKind.Element => {
+      if is_hidden_node(doc, node) {
+        return acc
+      }
+      const pad = indent_str(depth)
+      match interactive_role(doc, node) {
+        Some(role) => {
+          const ref_num = list_length(acc.refs) + 1
+          const ref_id = f"@e{ref_num}"
+          const name = truncate_text(accessible_name(doc, node, label_map), 100)
+          const href = option_unwrap_or(dom.node_attr(node, "href"), "")
+          const itype = if node.tag == "input" {
+            text_lower_ascii(option_unwrap_or(dom.node_attr(node, "type"), "text"))
+          } else {
+            ""
+          }
+          const val = if node.tag == "input" {
+            option_unwrap_or(dom.node_attr(node, "value"), "")
+          } else if node.tag == "textarea" {
+            dom.text_content(doc, node.id)
+          } else {
+            ""
+          }
+          const checked = dom.has_attr(doc, node.id, "checked")
+          const disabled = dom.has_attr(doc, node.id, "disabled")
+          const entry = RefEntry {
+            ref_id: ref_id,
+            node_id: node.id,
+            role: role,
+            name: name,
+            tag: node.tag,
+            href: href,
+            input_type: itype,
+            value: val,
+            checked: checked,
+            disabled: disabled,
+          }
+          var detail = f"{pad}{ref_id} {role} \"{name}\""
+          if href != "" {
+            detail = detail + f" -> {truncate_text(href, 80)}"
+          }
+          if val != "" && role == "textbox" {
+            detail = detail + f" value=\"{truncate_text(val, 40)}\""
+          }
+          if checked {
+            detail = detail + " [checked]"
+          }
+          if disabled {
+            detail = detail + " [disabled]"
+          }
+          return WalkAcc {
+            refs: list_push(acc.refs, entry),
+            lines: list_push(acc.lines, detail),
+          }
+        }
+        None => {}
+      }
+
+      if is_heading_tag(node.tag) {
+        const txt = truncate_text(dom.inner_text(doc, node.id), 140)
+        if txt != "" {
+          acc = WalkAcc { ..acc, lines: list_push(acc.lines, f"{pad}{node.tag}: {txt}") }
+        }
+        return acc
+      }
+
+      if is_landmark_tag(node.tag) {
+        const lbl = option_unwrap_or(dom.node_attr(node, "aria-label"), "")
+        const header_line = if lbl != "" { f"{pad}[{node.tag} \"{lbl}\"]" } else { f"{pad}[{node.tag}]" }
+        const before_len = list_length(acc.lines)
+        var child_acc = WalkAcc { refs: acc.refs, lines: list_push(acc.lines, header_line) }
+        for cid in node.children {
+          child_acc = walk_snapshot(doc, cid, depth + 1, label_map, child_acc)
+        }
+        // Drop empty landmark wrapper if it emitted no children
+        if list_length(child_acc.lines) == before_len + 1 {
+          return acc
+        }
+        return child_acc
+      }
+
+      if is_text_block_tag(node.tag) {
+        // Check if this block contains interactive descendants; if so, recurse so refs are captured.
+        var has_interactive = false
+        for did in dom.descendant_elements(doc, node.id) {
+          match dom.get_node(doc, did) {
+            Some(dn) => {
+              match interactive_role(doc, dn) {
+                Some(_) => {
+                  has_interactive = true
+                  break
+                }
+                None => {}
+              }
+            }
+            None => {}
+          }
+        }
+        if !has_interactive {
+          const txt = truncate_text(dom.inner_text(doc, node.id), 160)
+          if txt != "" {
+            acc = WalkAcc { ..acc, lines: list_push(acc.lines, f"{pad}- {txt}") }
+          }
+          return acc
+        }
+      }
+
+      for cid in node.children {
+        acc = walk_snapshot(doc, cid, depth, label_map, acc)
+      }
+      return acc
+    }
+    _ => return acc
+  }
+}
+
+/// Captures an agent-friendly semantic snapshot with sequential `@e1`, `@e2`, ... interactive refs.
+function capture(doc: dom.Document) -> PageSnapshot {
+  const label_map = build_label_map(doc)
+  const acc = walk_snapshot(doc, doc.root, 0, label_map, WalkAcc { refs: [], lines: [] })
+  return PageSnapshot {
+    url: doc.url,
+    title: dom.title(doc),
+    refs: acc.refs,
+    lines: acc.lines,
+  }
+}
+
+/// Looks up a ref such as `"@e3"` in a snapshot and returns its `RefEntry`.
+function find_ref(snap: PageSnapshot, ref_id: Text) -> Option<RefEntry> {
+  for r in snap.refs {
+    if r.ref_id == ref_id {
+      return Some(r)
+    }
+  }
+  return None
+}
+
+/// Formats a `PageSnapshot` as compact plain text for an AI agent.
+function format_text(snap: PageSnapshot) -> Text {
+  var out: List<Text> = [
+    f"URL: {snap.url}",
+    f"Title: {snap.title}",
+    f"Interactive refs: {list_length(snap.refs)}",
+    "---",
+  ]
+  for line in snap.lines {
+    out = list_push(out, line)
+  }
+  return text_join(out, "\n")
+}
+
+/// Serializes a `PageSnapshot` to structured JSON.
+function to_json(snap: PageSnapshot) -> Json {
+  var ref_items: List<Json> = []
+  for r in snap.refs {
+    ref_items = list_push(ref_items, std_json.object([
+      std_json.field("ref", Json.Text(r.ref_id)),
+      std_json.field("node_id", Json.Int(r.node_id)),
+      std_json.field("role", Json.Text(r.role)),
+      std_json.field("name", Json.Text(r.name)),
+      std_json.field("tag", Json.Text(r.tag)),
+      std_json.field("href", Json.Text(r.href)),
+      std_json.field("input_type", Json.Text(r.input_type)),
+      std_json.field("value", Json.Text(r.value)),
+      std_json.field("checked", Json.Bool(r.checked)),
+      std_json.field("disabled", Json.Bool(r.disabled)),
+    ]))
+  }
+  var line_items: List<Json> = []
+  for l in snap.lines {
+    line_items = list_push(line_items, Json.Text(l))
+  }
+  return std_json.object([
+    std_json.field("url", Json.Text(snap.url)),
+    std_json.field("title", Json.Text(snap.title)),
+    std_json.field("ref_count", Json.Int(list_length(snap.refs))),
+    std_json.field("refs", Json.Array(ref_items)),
+    std_json.field("outline", Json.Array(line_items)),
+  ])
+}
+
+/// Extracts unique resolved HTTP(S) links from `doc`.
+function extract_links(doc: dom.Document) -> List<Text> {
+  var seen: Map<Text, Bool> = map_empty()
+  var out: List<Text> = []
+  for id in dom.descendant_elements(doc, doc.root) {
+    match dom.get_node(doc, id) {
+      Some(n) => {
+        if n.tag == "a" {
+          match dom.node_attr(n, "href") {
+            Some(href) => {
+              const trimmed = text_trim(href)
+              if trimmed != "" && !text_starts_with(trimmed, "#") &&
+              !text_starts_with(text_lower_ascii(trimmed), "mailto:") &&
+              !text_starts_with(text_lower_ascii(trimmed), "tel:") &&
+              !text_starts_with(text_lower_ascii(trimmed), "javascript:") {
+                match session.resolve_url(doc.url, trimmed) {
+                  Ok(resolved) => {
+                    const canon = session.strip_fragment(resolved)
+                    if !map_has(seen, canon) {
+                      seen = map_set(seen, canon, true)
+                      out = list_push(out, canon)
+                    }
+                  }
+                  Err(_) => {}
+                }
+              }
+            }
+            None => {}
+          }
+        }
+      }
+      None => {}
+    }
+  }
+  return out
+}
+
+function selector_hint_for(doc: dom.Document, node: dom.Node) -> Text {
+  const id_val = dom.element_id(doc, node.id)
+  if id_val != "" {
+    return f"{node.tag}#{id_val}"
+  }
+  const classes = dom.node_classes(node)
+  if list_length(classes) > 0 {
+    return f"{node.tag}.{classes[0]}"
+  }
+  return node.tag
+}
+
+/// Runs automated HTML, accessibility, and HTTP status checks on `doc` / `status`.
+function audit_document(doc: dom.Document, status: I64) -> List<Finding> {
+  var findings: List<Finding> = []
+  if status >= 400 {
+    findings = list_push(findings, Finding {
+      code: "http_error",
+      severity: Severity.Error,
+      node_id: 0,
+      selector_hint: "document",
+      message: f"HTTP status {status} on {doc.url}",
+    })
+  }
+  if dom.title(doc) == "" {
+    findings = list_push(findings, Finding {
+      code: "missing_title",
+      severity: Severity.Warning,
+      node_id: 0,
+      selector_hint: "head > title",
+      message: "Document is missing a non-empty <title>",
+    })
+  }
+
+  const label_map = build_label_map(doc)
+  var seen_ids: Map<Text, I64> = map_empty()
+  var anchor_refs: List<I64> = []
+
+  for id in dom.descendant_elements(doc, doc.root) {
+    match dom.get_node(doc, id) {
+      None => {}
+      Some(n) => {
+        const hint = selector_hint_for(doc, n)
+        const eid = dom.element_id(doc, id)
+        if eid != "" {
+          if map_has(seen_ids, eid) {
+            findings = list_push(findings, Finding {
+              code: "duplicate_id",
+              severity: Severity.Error,
+              node_id: id,
+              selector_hint: hint,
+              message: f"Duplicate element id `{eid}`",
+            })
+          } else {
+            seen_ids = map_set(seen_ids, eid, id)
+          }
+        }
+        if is_hidden_node(doc, n) {
+          continue
+        }
+        if is_heading_tag(n.tag) && dom.inner_text(doc, id) == "" {
+          findings = list_push(findings, Finding {
+            code: "empty_heading",
+            severity: Severity.Warning,
+            node_id: id,
+            selector_hint: hint,
+            message: f"Heading <{n.tag}> has no visible text",
+          })
+        }
+        if n.tag == "img" && !dom.has_attr(doc, id, "alt") {
+          findings = list_push(findings, Finding {
+            code: "missing_alt",
+            severity: Severity.Error,
+            node_id: id,
+            selector_hint: hint,
+            message: "<img> is missing an `alt` attribute",
+          })
+        }
+        if n.tag == "a" {
+          match dom.node_attr(n, "href") {
+            Some(href) => {
+              if text_starts_with(href, "#") && text_length(href) > 1 {
+                anchor_refs = list_push(anchor_refs, id)
+              }
+            }
+            None => {}
+          }
+        }
+        match interactive_role(doc, n) {
+          Some(role) => {
+            const name = accessible_name(doc, n, label_map)
+            if name == "" {
+              const code = if n.tag == "input" || n.tag == "textarea" || n.tag == "select" {
+                "unlabeled_input"
+              } else {
+                "missing_accessible_name"
+              }
+              findings = list_push(findings, Finding {
+                code: code,
+                severity: Severity.Error,
+                node_id: id,
+                selector_hint: hint,
+                message: f"Interactive {role} (<{n.tag}>) has no accessible name",
+              })
+            }
+          }
+          None => {}
+        }
+      }
+    }
+  }
+
+  for aid in anchor_refs {
+    match dom.get_node(doc, aid) {
+      Some(n) => {
+        const href = option_unwrap_or(dom.node_attr(n, "href"), "")
+        const target = text_slice(href, 1, text_length(href))
+        if !map_has(seen_ids, target) {
+          findings = list_push(findings, Finding {
+            code: "broken_anchor",
+            severity: Severity.Warning,
+            node_id: aid,
+            selector_hint: selector_hint_for(doc, n),
+            message: f"In-page anchor `{href}` has no matching id `{target}`",
+          })
+        }
+      }
+      None => {}
+    }
+  }
+  return findings
+}
+
+/// Serializes a list of `Finding`s to JSON.
+function findings_to_json(findings: List<Finding>) -> Json {
+  var items: List<Json> = []
+  for f in findings {
+    items = list_push(items, std_json.object([
+      std_json.field("code", Json.Text(f.code)),
+      std_json.field("severity", Json.Text(severity_text(f.severity))),
+      std_json.field("node_id", Json.Int(f.node_id)),
+      std_json.field("selector", Json.Text(f.selector_hint)),
+      std_json.field("message", Json.Text(f.message)),
+    ]))
+  }
+  return Json.Array(items)
+}
+
+function verify_snapshot_and_audit() -> Bool
+example verify_snapshot_and_audit()
+{
+  const src = "<html><head><title>Demo App</title></head><body><main><h1>Welcome</h1><form><label for=\"email\">Email</label><input id=\"email\" type=\"email\" value=\"ada@example.com\"><button>Save</button><button></button></form><img src=\"/pic.png\"><a href=\"#missing\">Jump</a><div id=\"dup\"></div><div id=\"dup\"></div></main></body></html>"
+  const doc = html.parse_with_url(src, "https://example.com/")
+  const snap = capture(doc)
+  if list_length(snap.refs) != 4 {
+    return false
+  }
+  const e1 = match find_ref(snap, "@e1") {
+    Some(r) => r
+    None => { return false }
+  }
+  if e1.role != "textbox" || e1.name != "Email" {
+    return false
+  }
+  const findings = audit_document(doc, 200)
+  // Expect: duplicate_id, missing_accessible_name (empty button), missing_alt (img), broken_anchor (#missing)
+  var has_dup = false
+  var has_alt = false
+  var has_name = false
+  var has_anchor = false
+  for f in findings {
+    if f.code == "duplicate_id" { has_dup = true }
+    if f.code == "missing_alt" { has_alt = true }
+    if f.code == "missing_accessible_name" { has_name = true }
+    if f.code == "broken_anchor" { has_anchor = true }
+  }
+  return has_dup && has_alt && has_name && has_anchor
+}

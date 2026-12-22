@@ -51,7 +51,7 @@ use super::{
 };
 use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, FormatPart, PatKind, Pattern, Stmt, UnOp};
 use crate::check::{Annotations, FnSig, FnTy, Iface, IntKind, Res, SymbolId, Ty};
-use crate::compile::{Arith, CallKind, ChannelOp, Rel};
+use crate::compile::{Arith, CallKind, ChannelOp, Rel, range_bounds};
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::value::Value;
@@ -739,6 +739,16 @@ struct Loop {
     /// Where `continue` goes in a `for` loop: the step to the next element. A `while`
     /// loop's `continue` jumps back to the header.
     next: Option<Join>,
+}
+
+/// What a `for` loop goes over.
+#[derive(Clone, Copy)]
+enum Over {
+    /// The numbers of a `list_range` call, below `end`.
+    Range {
+        end: Val,
+    },
+    List(Val),
 }
 
 struct Lowerer<'a> {
@@ -2051,7 +2061,9 @@ impl<'a> Lowerer<'a> {
     /// `for name in iter { body }`, as the bytecode compiles it: the list is evaluated
     /// once and held, and an index goes from 0 while it is below the list's length,
     /// read again before each element. The end of the body and each `continue` go to
-    /// the step to the next element, which counts a step on its jump back.
+    /// the step to the next element, which counts a step on its jump back. A loop over a
+    /// `list_range` call makes no list: the index goes from the range's start to its end,
+    /// and is the element.
     fn for_loop(&mut self, name: &'a ast::Ident, iter: ExprId, body: &'a ast::Block) {
         let span = self.ex(iter).span;
         let item = match self.ty(iter) {
@@ -2059,15 +2071,24 @@ impl<'a> Lowerer<'a> {
             // `TYP008`.
             other => self.bug(format!("a `for` over {other:?}")),
         };
-        let list = self.expr(iter);
-        let outer = self.vars.len();
         let i64 = Kind::Int(IntKind::I64);
-        let zero = self.value(Op::Const(Const::Int(0)), i64, span);
+        let range = range_bounds(self.f, self.ann, |id| self.ws.call_kind(id), iter);
+        let (first, over) = if let Some([start, end]) = range {
+            let start = self.expr(start);
+            let end = self.expr(end);
+            self.emit(Op::Step, None, span);
+            (start, Over::Range { end })
+        } else {
+            let list = self.expr(iter);
+            let zero = self.value(Op::Const(Const::Int(0)), i64, span);
+            (zero, Over::List(list))
+        };
+        let outer = self.vars.len();
         // A name no program can write, so `lookup` never finds it.
         self.vars.push(Var {
             name: "$index".into(),
             kind: i64,
-            value: zero,
+            value: first,
         });
         let mut assigned = self.assigned_in(body, None);
         assigned.push(outer);
@@ -2084,13 +2105,16 @@ impl<'a> Lowerer<'a> {
             self.vars[i].value = p;
         }
         let index = self.vars[outer].value;
-        let len = self.value(Op::ListLen { list }, i64, span);
+        let end = match over {
+            Over::Range { end } => end,
+            Over::List(list) => self.value(Op::ListLen { list }, i64, span),
+        };
         let more = self.value(
             Op::Compare {
                 kind: i64,
                 rel: Rel::Lt,
                 a: index,
-                b: len,
+                b: end,
             },
             Kind::Bool,
             span,
@@ -2102,7 +2126,10 @@ impl<'a> Lowerer<'a> {
         };
         let at_header = self.snapshot(self.vars.len());
         self.branch_to(more, &mut exit, 1, Vec::new());
-        let element = self.list_item(list, index, item, name.span);
+        let element = match over {
+            Over::Range { .. } => index,
+            Over::List(list) => self.list_item(list, index, item, name.span),
+        };
         let next = Join {
             vars: self.vars.len(),
             extra: Vec::new(),
@@ -2936,7 +2963,7 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Step, None, span);
                 return self.value(op, kind, span);
             }
-            CallKind::Body | CallKind::Extern | CallKind::NetSelect(_) => {}
+            CallKind::Body | CallKind::Extern | CallKind::NetSelect(_) | CallKind::ListRange => {}
         }
         if !sig.is_extern {
             // A generic function has one typed form, which holds a value of a type

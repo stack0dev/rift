@@ -1,0 +1,490 @@
+module server
+
+import dom
+import html
+import js
+import layout
+import render
+import resources
+import selector
+import session
+import snapshot
+import std_json
+
+/// Live stateful agent browser session for persistent JSON-RPC stdio control (`rift-browser serve`).
+type AgentBrowser = record {
+  sess: session.Session
+  raw_doc: dom.Document
+  viewport: layout.Viewport
+  enable_js: Bool
+  js_actions: List<js.Action>
+  last_engine: Text
+  last_console: List<Text>
+  last_js_errors: List<Text>
+}
+
+type StepResult = record {
+  browser: AgentBrowser
+  reply: Json
+  should_quit: Bool
+}
+
+function new_agent_browser() -> AgentBrowser {
+  const s = session.new_session()
+  return AgentBrowser {
+    sess: s,
+    raw_doc: s.doc,
+    viewport: layout.desktop_viewport(),
+    enable_js: true,
+    js_actions: [],
+    last_engine: "none",
+    last_console: [],
+    last_js_errors: [],
+  }
+}
+
+function selector_for_node(doc: dom.Document, node_id: I64) -> Text {
+  match dom.get_node(doc, node_id) {
+    None => { return "" }
+    Some(n) => {
+      const eid = dom.element_id(doc, node_id)
+      if eid != "" {
+        return f"#{eid}"
+      }
+      match dom.node_attr(n, "name") {
+        Some(nm) => {
+          if nm != "" {
+            return f"{n.tag}[name=\"{nm}\"]"
+          }
+        }
+        None => {}
+      }
+      const classes = dom.node_classes(n)
+      if list_length(classes) > 0 {
+        return f"{n.tag}.{classes[0]}"
+      }
+      return n.tag
+    }
+  }
+}
+
+/// Resolves either an `@e1` snapshot ref or a CSS selector to `(node_id, css_selector)`.
+type ResolvedTarget = record {
+  node_id: I64
+  css_selector: Text
+}
+
+function resolve_target(doc: dom.Document, ref_or_sel: Text) -> Option<ResolvedTarget> {
+  const s = text_trim(ref_or_sel)
+  if s == "" {
+    return None
+  }
+  if text_starts_with(s, "@e") {
+    const snap = snapshot.capture(doc)
+    for r in snap.refs {
+      if r.ref_id == s {
+        return Some(ResolvedTarget { node_id: r.node_id, css_selector: selector_for_node(doc, r.node_id) })
+      }
+    }
+    return None
+  }
+  match selector.query_selector(doc, doc.root, s) {
+    Ok(Some(nid)) => { return Some(ResolvedTarget { node_id: nid, css_selector: s }) }
+    _ => { return None }
+  }
+}
+
+function err_reply(msg: Text) -> Json {
+  return std_json.object([
+    std_json.field("ok", Json.Bool(false)),
+    std_json.field("error", Json.Text(msg)),
+  ])
+}
+
+function hydrate_if_enabled(b0: AgentBrowser, extra_actions: List<js.Action>, eval_code: Text) -> AgentBrowser
+effects { net, clock, fs, ffi }
+{
+  if !b0.enable_js && text_trim(eval_code) == "" && list_length(extra_actions) == 0 {
+    return b0
+  }
+  var all_actions = b0.js_actions
+  for a in extra_actions {
+    all_actions = list_push(all_actions, a)
+  }
+  const out = js.run_page_session(b0.sess, b0.raw_doc, all_actions, eval_code)
+  const next_sess = session.Session { ..b0.sess, doc: out.doc }
+  return AgentBrowser {
+    ..b0,
+    sess: next_sess,
+    js_actions: all_actions,
+    last_engine: out.engine,
+    last_console: out.console,
+    last_js_errors: out.errors,
+  }
+}
+
+/// Processes one JSON command object against `b0` and returns the next state and JSON reply.
+function handle_command(b0: AgentBrowser, req: Json) -> StepResult
+effects { net, clock, fs, ffi }
+{
+  const cmd = text_lower_ascii(option_unwrap_or(std_json.get_text(req, "cmd"), ""))
+  if cmd == "" {
+    return StepResult { browser: b0, reply: err_reply("missing `cmd` field"), should_quit: false }
+  }
+  if cmd == "quit" || cmd == "exit" {
+    return StepResult {
+      browser: b0,
+      reply: std_json.object([std_json.field("ok", Json.Bool(true)), std_json.field("bye", Json.Bool(true))]),
+      should_quit: true,
+    }
+  }
+  if cmd == "status" {
+    const snap = snapshot.capture(b0.sess.doc)
+    return StepResult {
+      browser: b0,
+      reply: std_json.object([
+        std_json.field("ok", Json.Bool(true)),
+        std_json.field("url", Json.Text(b0.sess.url)),
+        std_json.field("status", Json.Int(b0.sess.status)),
+        std_json.field("title", Json.Text(snap.title)),
+        std_json.field("ref_count", Json.Int(list_length(snap.refs))),
+        std_json.field("quickjs_available", Json.Bool(js.has_quickjs())),
+        std_json.field("last_engine", Json.Text(b0.last_engine)),
+        std_json.field("viewport", std_json.object([
+          std_json.field("width", Json.Int(int_of_f64(b0.viewport.width))),
+          std_json.field("height", Json.Int(int_of_f64(b0.viewport.height))),
+        ])),
+      ]),
+      should_quit: false,
+    }
+  }
+  if cmd == "viewport" {
+    const w = option_unwrap_or(std_json.get_int(req, "width"), 1280)
+    const h = option_unwrap_or(std_json.get_int(req, "height"), 800)
+    const vp = layout.viewport(f64_of_int(int_max(160, w)), f64_of_int(int_max(120, h)))
+    const b1 = AgentBrowser { ..b0, viewport: vp }
+    return StepResult {
+      browser: b1,
+      reply: std_json.object([
+        std_json.field("ok", Json.Bool(true)),
+        std_json.field("width", Json.Int(int_of_f64(vp.width))),
+        std_json.field("height", Json.Int(int_of_f64(vp.height))),
+        std_json.field("mobile", Json.Bool(vp.is_mobile)),
+      ]),
+      should_quit: false,
+    }
+  }
+  if cmd == "open" {
+    const url = option_unwrap_or(std_json.get_text(req, "url"), "")
+    if url == "" {
+      return StepResult { browser: b0, reply: err_reply("`open` requires `url`"), should_quit: false }
+    }
+    const want_js = option_unwrap_or(std_json.get_bool(req, "js"), b0.enable_js)
+    const next_vp = match std_json.get_text(req, "viewport") {
+      Some(vs) => option_unwrap_or(layout.parse_viewport(vs), b0.viewport)
+      None => b0.viewport
+    }
+    match session.open_url(b0.sess, url) {
+      Err(err) => { return StepResult { browser: b0, reply: err_reply(err), should_quit: false } }
+      Ok(next_sess0) => {
+        const next_sess = if !want_js {
+          const ext = resources.hydrate_external_resources(next_sess0, next_sess0.doc)
+          session.Session { ..next_sess0, doc: ext.doc }
+        } else {
+          next_sess0
+        }
+        var b1 = AgentBrowser {
+          ..b0,
+          sess: next_sess,
+          raw_doc: next_sess0.doc,
+          viewport: next_vp,
+          enable_js: want_js,
+          js_actions: [],
+          last_engine: "none",
+          last_console: [],
+          last_js_errors: [],
+        }
+        if want_js {
+          b1 = hydrate_if_enabled(b1, [], "")
+        }
+        const snap = snapshot.capture(b1.sess.doc)
+        return StepResult {
+          browser: b1,
+          reply: std_json.object([
+            std_json.field("ok", Json.Bool(true)),
+            std_json.field("url", Json.Text(b1.sess.url)),
+            std_json.field("status", Json.Int(b1.sess.status)),
+            std_json.field("engine", Json.Text(b1.last_engine)),
+            std_json.field("snapshot", snapshot.to_json(snap)),
+          ]),
+          should_quit: false,
+        }
+      }
+    }
+  }
+  if cmd == "snapshot" {
+    const snap = snapshot.capture(b0.sess.doc)
+    return StepResult {
+      browser: b0,
+      reply: std_json.object([
+        std_json.field("ok", Json.Bool(true)),
+        std_json.field("snapshot", snapshot.to_json(snap)),
+      ]),
+      should_quit: false,
+    }
+  }
+  if cmd == "query" {
+    const sel = option_unwrap_or(std_json.get_text(req, "selector"), "")
+    if sel == "" {
+      return StepResult { browser: b0, reply: err_reply("`query` requires `selector`"), should_quit: false }
+    }
+    match selector.query_selector_all(b0.sess.doc, b0.sess.doc.root, sel) {
+      Err(err) => { return StepResult { browser: b0, reply: err_reply(err), should_quit: false } }
+      Ok(ids) => {
+        var matches: List<Json> = []
+        for nid in ids {
+          match dom.get_node(b0.sess.doc, nid) {
+            Some(n) => {
+              matches = list_push(matches, std_json.object([
+                std_json.field("node_id", Json.Int(nid)),
+                std_json.field("tag", Json.Text(n.tag)),
+                std_json.field("text", Json.Text(dom.inner_text(b0.sess.doc, nid))),
+              ]))
+            }
+            None => {}
+          }
+        }
+        return StepResult {
+          browser: b0,
+          reply: std_json.object([
+            std_json.field("ok", Json.Bool(true)),
+            std_json.field("count", Json.Int(list_length(ids))),
+            std_json.field("matches", Json.Array(matches)),
+          ]),
+          should_quit: false,
+        }
+      }
+    }
+  }
+  if cmd == "fill" {
+    const target = option_unwrap_or(std_json.get_text(req, "ref"), option_unwrap_or(std_json.get_text(req, "selector"), ""))
+    const val = option_unwrap_or(std_json.get_text(req, "value"), "")
+    match resolve_target(b0.sess.doc, target) {
+      None => { return StepResult { browser: b0, reply: err_reply(f"target not found: {target}"), should_quit: false } }
+      Some(rt) => {
+        const s1 = session.fill_input(b0.sess, rt.node_id, val)
+        var b1 = AgentBrowser { ..b0, sess: s1 }
+        if b1.enable_js && rt.css_selector != "" {
+          b1 = hydrate_if_enabled(b1, [js.action_fill(rt.css_selector, val)], "")
+        }
+        return StepResult {
+          browser: b1,
+          reply: std_json.object([
+            std_json.field("ok", Json.Bool(true)),
+            std_json.field("node_id", Json.Int(rt.node_id)),
+            std_json.field("snapshot", snapshot.to_json(snapshot.capture(b1.sess.doc))),
+          ]),
+          should_quit: false,
+        }
+      }
+    }
+  }
+  if cmd == "click" {
+    const target = option_unwrap_or(std_json.get_text(req, "ref"), option_unwrap_or(std_json.get_text(req, "selector"), ""))
+    match resolve_target(b0.sess.doc, target) {
+      None => { return StepResult { browser: b0, reply: err_reply(f"target not found: {target}"), should_quit: false } }
+      Some(rt) => {
+        // If it's a link with href and JS isn't intercepting, navigate via session.click_link
+        const is_link = match dom.get_node(b0.sess.doc, rt.node_id) {
+          Some(n) => n.tag == "a" && dom.has_attr(b0.sess.doc, rt.node_id, "href")
+          None => false
+        }
+        if is_link && !b0.enable_js {
+          match session.click_link(b0.sess, rt.node_id) {
+            Err(err) => { return StepResult { browser: b0, reply: err_reply(err), should_quit: false } }
+            Ok(s1) => {
+              const b1 = AgentBrowser { ..b0, sess: s1, raw_doc: s1.doc, js_actions: [] }
+              return StepResult {
+                browser: b1,
+                reply: std_json.object([
+                  std_json.field("ok", Json.Bool(true)),
+                  std_json.field("url", Json.Text(b1.sess.url)),
+                  std_json.field("snapshot", snapshot.to_json(snapshot.capture(b1.sess.doc))),
+                ]),
+                should_quit: false,
+              }
+            }
+          }
+        }
+        const b1 = hydrate_if_enabled(b0, [js.action_click(rt.css_selector)], "")
+        return StepResult {
+          browser: b1,
+          reply: std_json.object([
+            std_json.field("ok", Json.Bool(true)),
+            std_json.field("engine", Json.Text(b1.last_engine)),
+            std_json.field("snapshot", snapshot.to_json(snapshot.capture(b1.sess.doc))),
+          ]),
+          should_quit: false,
+        }
+      }
+    }
+  }
+  if cmd == "eval" {
+    const code = option_unwrap_or(std_json.get_text(req, "code"), "")
+    if code == "" {
+      return StepResult { browser: b0, reply: err_reply("`eval` requires `code`"), should_quit: false }
+    }
+    const out = js.run_page_session(b0.sess, b0.raw_doc, b0.js_actions, code)
+    const b1 = AgentBrowser {
+      ..b0,
+      sess: session.Session { ..b0.sess, doc: out.doc },
+      last_engine: out.engine,
+      last_console: out.console,
+      last_js_errors: out.errors,
+    }
+    return StepResult {
+      browser: b1,
+      reply: std_json.object([
+        std_json.field("ok", Json.Bool(true)),
+        std_json.field("result", js.outcome_to_json(out)),
+        std_json.field("snapshot", snapshot.to_json(snapshot.capture(b1.sess.doc))),
+      ]),
+      should_quit: false,
+    }
+  }
+  if cmd == "layout" || cmd == "audit" {
+    const vp = match std_json.get_text(req, "viewport") {
+      Some(vs) => option_unwrap_or(layout.parse_viewport(vs), b0.viewport)
+      None => b0.viewport
+    }
+    const tree = layout.compute(b0.sess.doc, vp)
+    const layout_findings = layout.audit_layout(b0.sess.doc, tree)
+    if cmd == "layout" {
+      return StepResult {
+        browser: b0,
+        reply: std_json.object([
+          std_json.field("ok", Json.Bool(true)),
+          std_json.field("layout", layout.to_json(tree)),
+          std_json.field("findings", snapshot.findings_to_json(layout_findings)),
+        ]),
+        should_quit: false,
+      }
+    }
+    var all_findings = snapshot.audit_document(b0.sess.doc, b0.sess.status)
+    for f in layout_findings {
+      all_findings = list_push(all_findings, f)
+    }
+    return StepResult {
+      browser: b0,
+      reply: std_json.object([
+        std_json.field("ok", Json.Bool(true)),
+        std_json.field("finding_count", Json.Int(list_length(all_findings))),
+        std_json.field("findings", snapshot.findings_to_json(all_findings)),
+      ]),
+      should_quit: false,
+    }
+  }
+  if cmd == "screenshot" {
+    const out_path = option_unwrap_or(std_json.get_text(req, "path"), "")
+    if out_path == "" {
+      return StepResult { browser: b0, reply: err_reply("`screenshot` requires `path`"), should_quit: false }
+    }
+    const vp = match std_json.get_text(req, "viewport") {
+      Some(vs) => option_unwrap_or(layout.parse_viewport(vs), b0.viewport)
+      None => b0.viewport
+    }
+    const overlay = option_unwrap_or(std_json.get_bool(req, "overlay"), true)
+    const tree = layout.compute(b0.sess.doc, vp)
+    const findings = layout.audit_layout(b0.sess.doc, tree)
+    const img = render.render_page(tree, findings, overlay)
+    const png = render.encode_png(img)
+    match file_write_bytes(out_path, png) {
+      Err(err) => { return StepResult { browser: b0, reply: err_reply(err), should_quit: false } }
+      Ok(_) => {
+        return StepResult {
+          browser: b0,
+          reply: std_json.object([
+            std_json.field("ok", Json.Bool(true)),
+            std_json.field("path", Json.Text(out_path)),
+            std_json.field("width", Json.Int(img.width)),
+            std_json.field("height", Json.Int(img.height)),
+            std_json.field("bytes", Json.Int(bytes_length(png))),
+            std_json.field("layout_findings", Json.Int(list_length(findings))),
+          ]),
+          should_quit: false,
+        }
+      }
+    }
+  }
+  if cmd == "back" {
+    if b0.sess.history_index <= 0 {
+      return StepResult { browser: b0, reply: err_reply("no previous history entry"), should_quit: false }
+    }
+    const prev_idx = b0.sess.history_index - 1
+    const prev_url = b0.sess.history[prev_idx].url
+    match session.open_url(b0.sess, prev_url) {
+      Err(err) => { return StepResult { browser: b0, reply: err_reply(err), should_quit: false } }
+      Ok(s1) => {
+        const s2 = session.Session { ..s1, history_index: prev_idx }
+        const b1 = AgentBrowser { ..b0, sess: s2, raw_doc: s2.doc, js_actions: [] }
+        return StepResult {
+          browser: b1,
+          reply: std_json.object([
+            std_json.field("ok", Json.Bool(true)),
+            std_json.field("url", Json.Text(b1.sess.url)),
+            std_json.field("snapshot", snapshot.to_json(snapshot.capture(b1.sess.doc))),
+          ]),
+          should_quit: false,
+        }
+      }
+    }
+  }
+  return StepResult { browser: b0, reply: err_reply(f"unknown cmd `{cmd}`"), should_quit: false }
+}
+
+/// Runs the persistent newline-delimited JSON-RPC control server over stdin/stdout.
+function run_stdio_server() -> Result<Unit, Text>
+effects { io, net, clock, fs, ffi }
+{
+  var browser = new_agent_browser()
+  while true {
+    match read_line() {
+      None => { break }
+      Some(line) => {
+        const trimmed = text_trim(line)
+        if trimmed == "" { continue }
+        match std_json.parse(trimmed) {
+          Err(err) => {
+            print(std_json.stringify(err_reply(f"invalid JSON: {err}")))
+          }
+          Ok(req) => {
+            const step = handle_command(browser, req)
+            browser = step.browser
+            print(std_json.stringify(step.reply))
+            if step.should_quit {
+              break
+            }
+          }
+        }
+      }
+    }
+  }
+  return Ok(())
+}
+
+function test_resolve_target_ref_and_selector() -> Bool
+example test_resolve_target_ref_and_selector()
+{
+  const doc = html.parse("<html><body><button id=\"go\">Launch</button></body></html>")
+  const by_ref = resolve_target(doc, "@e1")
+  const by_sel = resolve_target(doc, "#go")
+  match by_ref {
+    None => { return false }
+    Some(r1) => {
+      match by_sel {
+        None => { return false }
+        Some(r2) => { return r1.node_id == r2.node_id && r1.css_selector == "#go" }
+      }
+    }
+  }
+}

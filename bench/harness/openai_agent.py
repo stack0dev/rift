@@ -265,6 +265,9 @@ _RIFT_FORBIDDEN_FLAGS = frozenset(
 _RIFT_PATH_VALUE_FLAGS = frozenset({"--record", "--replay"})
 _RIFT_NONPATH_VALUE_FLAGS = frozenset(
     {
+        "-e",
+        "--eval",
+        "--section",
         "--entry",
         "--max-steps",
         "--tasks",
@@ -314,6 +317,35 @@ _TSC_FORBIDDEN_FLAGS = frozenset(
         "--sourceRoot",
     }
 )
+_MYPY_FORBIDDEN_FLAGS = frozenset(
+    {
+        "--config-file",
+        "--custom-typeshed-dir",
+        "--python-executable",
+        "--cache-dir",
+        "--sqlite-cache",
+        "--any-exprs-report",
+        "--cobertura-xml-report",
+        "--html-report",
+        "--junit-xml",
+        "--linecount-report",
+        "--linecoverage-report",
+        "--lineprecision-report",
+        "--txt-report",
+        "--xslt-html-report",
+        "--xslt-txt-report",
+        "--xml-report",
+        "-c",
+        "--command",
+        "-m",
+        "--module",
+        "-p",
+        "--package",
+        "--shadow-file",
+        "--junit-format",
+    }
+)
+_PYTHON_SAFE_FLAGS = frozenset({"-u", "-B"})
 _TSC_VALUE_FLAGS = frozenset(
     {
         "--target",
@@ -453,6 +485,66 @@ def prepare_command(
             out_argv.append("--noEmit")
         return out_argv, None
 
+    if prog == "mypy":
+        for raw_tok in argv[1:]:
+            if raw_tok.startswith("@"):
+                return None, "error: response files (`@...`) are not allowed for `mypy`"
+            raw_flag = raw_tok.split("=", 1)[0]
+            if raw_flag in _MYPY_FORBIDDEN_FLAGS:
+                return None, f"error: flag `{raw_flag}` is not allowed for `mypy`"
+        has_strict = False
+        has_no_inc = False
+        idx = 1
+        while idx < len(argv):
+            tok = argv[idx]
+            if tok == "--strict":
+                has_strict = True
+                idx += 1
+                continue
+            if tok == "--no-incremental":
+                has_no_inc = True
+                idx += 1
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            try:
+                safe_path_or_dot(work, tok)
+            except ValueError as exc:
+                return None, f"error: {exc}"
+            idx += 1
+        out_argv = [exe, *argv[1:]]
+        if not has_strict:
+            out_argv.append("--strict")
+        if not has_no_inc:
+            out_argv.append("--no-incremental")
+        return out_argv, None
+
+    if prog == "python3":
+        safe_flags = []
+        idx = 1
+        while idx < len(argv):
+            tok = argv[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok.startswith("-"):
+                if tok in _PYTHON_SAFE_FLAGS:
+                    safe_flags.append(tok)
+                    idx += 1
+                    continue
+                return None, f"error: flag `{tok}` is not allowed for `python3`"
+            break
+        if idx >= len(argv):
+            return None, "error: `python3` requires a workspace script file"
+        script_arg = argv[idx]
+        try:
+            safe_path(work, script_arg)
+        except ValueError as exc:
+            return None, f"error: {exc}"
+        prog_args = argv[idx + 1 :]
+        return [exe, "-s", "-E", *safe_flags, script_arg, *prog_args], None
+
     if prog == "rift":
         if len(argv) < 2 or argv[1] not in _RIFT_ALLOWED_SUBCOMMANDS:
             allowed_subs = ", ".join(sorted(_RIFT_ALLOWED_SUBCOMMANDS))
@@ -509,10 +601,19 @@ def prepare_command(
 
 
 class McpClient:
-    """Minimal stdio JSON-RPC 2.0 client for `rift mcp`."""
+    """Minimal stdio JSON-RPC 2.0 client for `rift mcp` or `ts_mcp.py`."""
 
-    def __init__(self, rift_bin: str, work: pathlib.Path, env: dict):
+    def __init__(
+        self,
+        cmd: list[str],
+        work: pathlib.Path,
+        env: dict,
+        label: str = "mcp",
+        rift_bin: str | None = None,
+    ):
         self._id = 0
+        self.cmd = cmd
+        self.label = label
         self.rift_bin = rift_bin
         self.work = work
         self.env = dict(env)
@@ -520,7 +621,7 @@ class McpClient:
         if len(self.env.get("TMPDIR", "")) > 40 and not self.env.get("XDG_RUNTIME_DIR"):
             self.env["XDG_RUNTIME_DIR"] = "/tmp"
         self.proc = subprocess.Popen(
-            [rift_bin, "mcp", str(work)],
+            cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -558,7 +659,7 @@ class McpClient:
             line = self.proc.stdout.readline()
             if not line:
                 err = self.proc.stderr.read() if self.proc.stderr else ""
-                raise RuntimeError(f"rift mcp closed unexpectedly: {err[:400]}")
+                raise RuntimeError(f"{self.label} closed unexpectedly: {err[:400]}")
             line = line.strip()
             if not line:
                 continue
@@ -587,16 +688,17 @@ class McpClient:
                 self.proc.kill()
             except Exception:
                 pass
-        try:
-            subprocess.run(
-                [self.rift_bin, "daemon", "--stop", str(self.work)],
-                env=self.env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-        except Exception:
-            pass
+        if self.rift_bin:
+            try:
+                subprocess.run(
+                    [self.rift_bin, "daemon", "--stop", str(self.work)],
+                    env=self.env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+            except Exception:
+                pass
 
 
 def base_tools() -> list:
@@ -847,6 +949,8 @@ def chat_completion(
         ollama_msgs = []
         for m in messages:
             msg = {"role": m["role"], "content": m.get("content") or ""}
+            if m.get("thinking"):
+                msg["thinking"] = m["thinking"]
             if m.get("tool_calls"):
                 tc_out = []
                 for tc in m["tool_calls"]:
@@ -899,9 +1003,12 @@ def chat_completion(
                 }
             )
         norm_msg = {"role": "assistant", "content": m.get("content") or None}
+        if m.get("thinking"):
+            norm_msg["thinking"] = m["thinking"]
         if norm_tcs:
             norm_msg["tool_calls"] = norm_tcs
         cached = int(raw.get("prompt_eval_cached_count") or 0)
+        prompt_eval = int(raw.get("prompt_eval_count") or 0)
         return {
             "id": f"ollama-{raw.get('created_at', '')}",
             "choices": [
@@ -911,7 +1018,7 @@ def chat_completion(
                 }
             ],
             "usage": {
-                "prompt_tokens": int(raw.get("prompt_eval_count") or 0) + cached,
+                "prompt_tokens": max(prompt_eval, cached),
                 "prompt_tokens_details": {"cached_tokens": cached},
                 "completion_tokens": int(raw.get("eval_count") or 0),
             },
@@ -949,6 +1056,9 @@ def main() -> int:
     ap.add_argument("--request-timeout", type=float, default=120.0)
     ap.add_argument("--rift-bin", default="rift")
     ap.add_argument("--rift-mcp", action="store_true")
+    ap.add_argument("--rift-mcp-compact", action="store_true")
+    ap.add_argument("--ts-mcp", action="store_true")
+    ap.add_argument("--ts-mcp-script", default=str(pathlib.Path(__file__).with_name("ts_mcp.py")))
     ap.add_argument("--price-in", type=float, default=0.0)
     ap.add_argument("--price-cache", type=float, default=-1.0)
     ap.add_argument("--price-out", type=float, default=0.0)
@@ -960,7 +1070,11 @@ def main() -> int:
     work = pathlib.Path(args.work)
     prompt = pathlib.Path(args.prompt_file).read_text(encoding="utf-8")
     api_key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
-    allowed_bins = {"rift"} if args.lang == "rift" else {"tsc", "node"}
+    allowed_bins = (
+        {"rift"}
+        if args.lang == "rift"
+        else ({"mypy", "python3"} if args.lang == "py" else {"tsc", "node"})
+    )
 
     clean_env = {
         k: v
@@ -1007,11 +1121,29 @@ def main() -> int:
     )
 
     mcp = None
+    mcp_name = ""
     mcp_tool_names = set()
     tools = base_tools()
+    mcp_cmd: list[str] | None = None
     if args.rift_mcp and args.lang == "rift":
+        mcp_cmd = [args.rift_bin, "mcp"]
+        if args.rift_mcp_compact:
+            mcp_cmd.append("--compact")
+        mcp_cmd.append(str(work))
+        mcp_name = "rift"
+    elif args.ts_mcp and args.lang == "ts":
+        mcp_cmd = [sys.executable, str(pathlib.Path(args.ts_mcp_script).resolve()), str(work)]
+        mcp_name = "ts"
+
+    if mcp_cmd is not None:
         try:
-            mcp = McpClient(args.rift_bin, work, clean_env)
+            mcp = McpClient(
+                mcp_cmd,
+                work,
+                clean_env,
+                label=f"{mcp_name} mcp",
+                rift_bin=args.rift_bin if mcp_name == "rift" else None,
+            )
             for t in mcp.tools:
                 tname = t["name"]
                 mcp_tool_names.add(tname)
@@ -1034,7 +1166,7 @@ def main() -> int:
                     "duration_ms": 0,
                     "duration_api_ms": 0,
                     "num_turns": 0,
-                    "result": f"failed to start rift mcp: {exc}",
+                    "result": f"failed to start {mcp_name} mcp: {exc}",
                     "total_cost_usd": 0.0,
                     "usage": {"input_tokens": 0, "output_tokens": 0},
                 }
@@ -1050,7 +1182,7 @@ def main() -> int:
             "model": args.model,
             "api_base": args.api_base,
             "tools": tool_names,
-            "mcp_servers": ["rift"] if mcp is not None else [],
+            "mcp_servers": [mcp_name] if mcp is not None else [],
             "skills": [],
             "plugins": [],
             "slash_commands": [],
@@ -1229,7 +1361,8 @@ def main() -> int:
                     and turns < args.max_turns
                 ):
                     empty_retries += 1
-                    messages.pop()
+                    if not msg.get("thinking"):
+                        messages.pop()
                     messages.append(
                         {
                             "role": "user",

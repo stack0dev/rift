@@ -160,6 +160,7 @@ fn request(src: &str) -> RunRequest {
     RunRequest {
         files: vec![("app.rift".to_string(), src.to_string())],
         entry: None,
+        args: Vec::new(),
         max_steps: 1_000_000,
         record: false,
         replay: None,

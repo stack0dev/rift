@@ -141,7 +141,7 @@ pub const NOT_ANALYSED: [&str; 8] = [
     "a `send` to a closed channel",
     "a second `close` of a channel",
     "every task waiting",
-    "a `list_range` that needs more memory than there is",
+    "a list from `list_range` that needs more memory than there is",
     "`channel` on a platform without stack switching",
     "array bounds, shape, and axis checks (`array_*`)",
 ];

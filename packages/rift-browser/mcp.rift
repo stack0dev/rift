@@ -1,0 +1,328 @@
+module mcp
+
+import server
+import std_json
+
+/// JSON-RPC 2.0 MCP server exposing `rift-browser` as an agent tool suite over stdio.
+/// Run with: `rift run packages/rift-browser -- mcp`
+
+function prop_str(desc: Text) -> Json {
+  return std_json.object([
+    std_json.field("type", Json.Text("string")),
+    std_json.field("description", Json.Text(desc)),
+  ])
+}
+
+function prop_bool(desc: Text) -> Json {
+  return std_json.object([
+    std_json.field("type", Json.Text("boolean")),
+    std_json.field("description", Json.Text(desc)),
+  ])
+}
+
+function tool_def(name: Text, desc: Text, props: List<std_json.Field>, required: List<Text>) -> Json {
+  var req_arr: List<Json> = []
+  for r in required {
+    req_arr = list_push(req_arr, Json.Text(r))
+  }
+  return std_json.object([
+    std_json.field("name", Json.Text(name)),
+    std_json.field("description", Json.Text(desc)),
+    std_json.field("inputSchema", std_json.object([
+      std_json.field("type", Json.Text("object")),
+      std_json.field("properties", std_json.object(props)),
+      std_json.field("required", Json.Array(req_arr)),
+    ])),
+  ])
+}
+
+function tools_list_json() -> Json {
+  return std_json.object([
+    std_json.field("tools", Json.Array([
+      tool_def(
+        "browser_open",
+        "Open a URL or local HTML file, load external stylesheets/scripts, optionally hydrate JS + fetch(), and return the semantic @e1 snapshot.",
+        [
+          std_json.field("url", prop_str("HTTP(S) URL or local HTML file path")),
+          std_json.field("js", prop_bool("Execute page JavaScript (default true)")),
+          std_json.field("viewport", prop_str("Optional WxH viewport such as 1280x800 or 390x844")),
+        ],
+        ["url"]
+      ),
+      tool_def(
+        "browser_snapshot",
+        "Capture the current page's semantic @e1 interactive ref tree and outline.",
+        [],
+        []
+      ),
+      tool_def(
+        "browser_click",
+        "Click an interactive element by @e1 snapshot ref or CSS selector and return the updated snapshot.",
+        [std_json.field("target", prop_str("Snapshot ref like @e1 or CSS selector like #submit"))],
+        ["target"]
+      ),
+      tool_def(
+        "browser_fill",
+        "Fill an input/textarea by @e1 ref or CSS selector and dispatch input/change events.",
+        [
+          std_json.field("target", prop_str("Snapshot ref like @e1 or CSS selector")),
+          std_json.field("value", prop_str("Text value to enter")),
+        ],
+        ["target", "value"]
+      ),
+      tool_def(
+        "browser_query",
+        "Query the live DOM with a CSS selector and return matching elements.",
+        [std_json.field("selector", prop_str("CSS selector (e.g. main a.nav)"))],
+        ["selector"]
+      ),
+      tool_def(
+        "browser_eval",
+        "Evaluate JavaScript against the live page DOM (via QuickJS-NG when compiled, else built-in rift-lite).",
+        [std_json.field("code", prop_str("JavaScript expression or statements to execute"))],
+        ["code"]
+      ),
+      tool_def(
+        "browser_layout",
+        "Run the CSS cascade + Flexbox/Grid layout engine and return bounding boxes plus responsive/overlap/contrast/clip findings.",
+        [std_json.field("viewport", prop_str("Optional WxH viewport (e.g. 390x844 for mobile)"))],
+        []
+      ),
+      tool_def(
+        "browser_audit",
+        "Run combined HTML, accessibility, HTTP, and CSS layout/visual/WCAG contrast audits on the current page.",
+        [std_json.field("viewport", prop_str("Optional WxH viewport"))],
+        []
+      ),
+      tool_def(
+        "browser_screenshot",
+        "Render the current laid-out page (with optional red/amber visual bug overlays) to a PNG file.",
+        [
+          std_json.field("path", prop_str("Output PNG file path")),
+          std_json.field("viewport", prop_str("Optional WxH viewport")),
+          std_json.field("overlay", prop_bool("Draw layout violation boxes over offending elements (default true)")),
+        ],
+        ["path"]
+      ),
+      tool_def(
+        "browser_status",
+        "Return the current browser session URL, title, viewport, JS engine, and QuickJS-NG availability.",
+        [],
+        []
+      ),
+    ])),
+  ])
+}
+
+function rpc_ok(id: Json, result: Json) -> Json {
+  return std_json.object([
+    std_json.field("jsonrpc", Json.Text("2.0")),
+    std_json.field("id", id),
+    std_json.field("result", result),
+  ])
+}
+
+function rpc_err(id: Json, code: I64, msg: Text) -> Json {
+  return std_json.object([
+    std_json.field("jsonrpc", Json.Text("2.0")),
+    std_json.field("id", id),
+    std_json.field("error", std_json.object([
+      std_json.field("code", Json.Int(code)),
+      std_json.field("message", Json.Text(msg)),
+    ])),
+  ])
+}
+
+function tool_call_to_server_req(tool_name: Text, args: Json) -> Option<Json> {
+  if tool_name == "browser_open" {
+    var fields: List<std_json.Field> = [std_json.field("cmd", Json.Text("open"))]
+    match std_json.get_text(args, "url") {
+      Some(u) => { fields = list_push(fields, std_json.field("url", Json.Text(u))) }
+      None => {}
+    }
+    match std_json.get_bool(args, "js") {
+      Some(b) => { fields = list_push(fields, std_json.field("js", Json.Bool(b))) }
+      None => {}
+    }
+    match std_json.get_text(args, "viewport") {
+      Some(v) => { fields = list_push(fields, std_json.field("viewport", Json.Text(v))) }
+      None => {}
+    }
+    return Some(std_json.object(fields))
+  }
+  if tool_name == "browser_snapshot" {
+    return Some(std_json.object([std_json.field("cmd", Json.Text("snapshot"))]))
+  }
+  if tool_name == "browser_status" {
+    return Some(std_json.object([std_json.field("cmd", Json.Text("status"))]))
+  }
+  if tool_name == "browser_click" {
+    const t = option_unwrap_or(std_json.get_text(args, "target"), "")
+    return Some(std_json.object([
+      std_json.field("cmd", Json.Text("click")),
+      std_json.field("ref", Json.Text(t)),
+    ]))
+  }
+  if tool_name == "browser_fill" {
+    const t = option_unwrap_or(std_json.get_text(args, "target"), "")
+    const v = option_unwrap_or(std_json.get_text(args, "value"), "")
+    return Some(std_json.object([
+      std_json.field("cmd", Json.Text("fill")),
+      std_json.field("ref", Json.Text(t)),
+      std_json.field("value", Json.Text(v)),
+    ]))
+  }
+  if tool_name == "browser_query" {
+    const s = option_unwrap_or(std_json.get_text(args, "selector"), "")
+    return Some(std_json.object([
+      std_json.field("cmd", Json.Text("query")),
+      std_json.field("selector", Json.Text(s)),
+    ]))
+  }
+  if tool_name == "browser_eval" {
+    const c = option_unwrap_or(std_json.get_text(args, "code"), "")
+    return Some(std_json.object([
+      std_json.field("cmd", Json.Text("eval")),
+      std_json.field("code", Json.Text(c)),
+    ]))
+  }
+  if tool_name == "browser_layout" {
+    var fields: List<std_json.Field> = [std_json.field("cmd", Json.Text("layout"))]
+    match std_json.get_text(args, "viewport") {
+      Some(v) => { fields = list_push(fields, std_json.field("viewport", Json.Text(v))) }
+      None => {}
+    }
+    return Some(std_json.object(fields))
+  }
+  if tool_name == "browser_audit" {
+    var fields: List<std_json.Field> = [std_json.field("cmd", Json.Text("audit"))]
+    match std_json.get_text(args, "viewport") {
+      Some(v) => { fields = list_push(fields, std_json.field("viewport", Json.Text(v))) }
+      None => {}
+    }
+    return Some(std_json.object(fields))
+  }
+  if tool_name == "browser_screenshot" {
+    var fields: List<std_json.Field> = [std_json.field("cmd", Json.Text("screenshot"))]
+    match std_json.get_text(args, "path") {
+      Some(p) => { fields = list_push(fields, std_json.field("path", Json.Text(p))) }
+      None => {}
+    }
+    match std_json.get_text(args, "viewport") {
+      Some(v) => { fields = list_push(fields, std_json.field("viewport", Json.Text(v))) }
+      None => {}
+    }
+    match std_json.get_bool(args, "overlay") {
+      Some(ov) => { fields = list_push(fields, std_json.field("overlay", Json.Bool(ov))) }
+      None => {}
+    }
+    return Some(std_json.object(fields))
+  }
+  return None
+}
+
+type McpStep = record {
+  browser: server.AgentBrowser
+  response: Option<Json>
+}
+
+function handle_rpc(b0: server.AgentBrowser, msg: Json) -> McpStep
+effects { net, clock, fs, ffi }
+{
+  const method = option_unwrap_or(std_json.get_text(msg, "method"), "")
+  const id_opt = std_json.get(msg, "id")
+  const has_id = match id_opt {
+    Some(_) => true
+    None => false
+  }
+  const id = option_unwrap_or(id_opt, Json.Null)
+
+  if method == "notifications/initialized" || !has_id {
+    return McpStep { browser: b0, response: None }
+  }
+  if method == "ping" {
+    return McpStep { browser: b0, response: Some(rpc_ok(id, std_json.object([]))) }
+  }
+  if method == "initialize" {
+    const res = std_json.object([
+      std_json.field("protocolVersion", Json.Text("2024-11-05")),
+      std_json.field("capabilities", std_json.object([
+        std_json.field("tools", std_json.object([])),
+      ])),
+      std_json.field("serverInfo", std_json.object([
+        std_json.field("name", Json.Text("rift-browser")),
+        std_json.field("version", Json.Text("0.3.0")),
+      ])),
+      std_json.field("instructions", Json.Text("Headless pure-Rift agent browser with CSS layout/WCAG auditing, PNG rendering, and QuickJS-NG JS hydration. Call browser_open first, then inspect via browser_snapshot, browser_layout, browser_audit, browser_click, browser_fill, browser_eval, or browser_screenshot.")),
+    ])
+    return McpStep { browser: b0, response: Some(rpc_ok(id, res)) }
+  }
+  if method == "tools/list" {
+    return McpStep { browser: b0, response: Some(rpc_ok(id, tools_list_json())) }
+  }
+  if method == "tools/call" {
+    const params = option_unwrap_or(std_json.get(msg, "params"), std_json.object([]))
+    const tool_name = option_unwrap_or(std_json.get_text(params, "name"), "")
+    const args = option_unwrap_or(std_json.get(params, "arguments"), std_json.object([]))
+    match tool_call_to_server_req(tool_name, args) {
+      None => {
+        return McpStep { browser: b0, response: Some(rpc_err(id, -32601, f"unknown tool: {tool_name}")) }
+      }
+      Some(sreq) => {
+        const step = server.handle_command(b0, sreq)
+        const ok = option_unwrap_or(std_json.get_bool(step.reply, "ok"), false)
+        const payload = std_json.object([
+          std_json.field("content", Json.Array([
+            std_json.object([
+              std_json.field("type", Json.Text("text")),
+              std_json.field("text", Json.Text(std_json.stringify(step.reply))),
+            ]),
+          ])),
+          std_json.field("isError", Json.Bool(!ok)),
+        ])
+        return McpStep { browser: step.browser, response: Some(rpc_ok(id, payload)) }
+      }
+    }
+  }
+  return McpStep { browser: b0, response: Some(rpc_err(id, -32601, f"method not found: {method}")) }
+}
+
+/// Runs the JSON-RPC 2.0 MCP server over stdio.
+function run_mcp_server() -> Result<Unit, Text>
+effects { io, net, clock, fs, ffi }
+{
+  var browser = server.new_agent_browser()
+  while true {
+    match read_line() {
+      None => { break }
+      Some(line) => {
+        const trimmed = text_trim(line)
+        if trimmed == "" { continue }
+        match std_json.parse(trimmed) {
+          Err(err) => {
+            print(std_json.stringify(rpc_err(Json.Null, -32700, f"parse error: {err}")))
+          }
+          Ok(msg) => {
+            const step = handle_rpc(browser, msg)
+            browser = step.browser
+            match step.response {
+              Some(resp) => { print(std_json.stringify(resp)) }
+              None => {}
+            }
+          }
+        }
+      }
+    }
+  }
+  return Ok(())
+}
+
+function test_mcp_tools_list_has_10_tools() -> Bool
+example test_mcp_tools_list_has_10_tools()
+{
+  const list_obj = tools_list_json()
+  match std_json.get_array(list_obj, "tools") {
+    Some(arr) => { return list_length(arr) == 10 }
+    None => { return false }
+  }
+}
