@@ -1002,6 +1002,10 @@ impl Bytes {
     }
 
     /// The allocation as a list's, for the checks that machine code calls.
+    #[cfg(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
     pub(crate) fn items(&self) -> &Items {
         &self.0
     }
