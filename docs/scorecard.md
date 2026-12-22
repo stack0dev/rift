@@ -342,6 +342,14 @@ register. Instructions of `nbody`, against `d7afd6c`: 6.0% fewer (322 to 303
 million). Its pair loop has 102 words. The other programs changed by 0.4% or less.
 Measured 2026-12-22, instructions only.
 
+An allocator for blocks of up to 512 bytes (`src/pool.rs`), in place of the
+system's: instructions of `events` 25% fewer, `csv_rows` 24%, `json` 24%, and
+`regex` 17%. A tree of 2 million nodes with distinct leaves takes 40% fewer and
+a list of a million links 34%. `trees` did not change: its nodes are equal, and
+the run already shares them. The other programs changed by 2.4% or less, none to
+more. The peak memory of eight programs changed by 0.3 MB or less, and `records`
+takes 1.3 MB less. Measured 2026-12-22, instructions only.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the
