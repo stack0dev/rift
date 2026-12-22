@@ -869,7 +869,10 @@ fn scan_func_features(
     for blk in &f.blocks {
         for inst in &blk.insts {
             match &inst.op {
-                Op::BytesGet { .. } | Op::BytesRead { .. } | Op::BytesPush { .. } => {
+                Op::BytesLen { .. }
+                | Op::BytesGet { .. }
+                | Op::BytesRead { .. }
+                | Op::BytesPush { .. } => {
                     feat.bytes = true;
                 }
                 Op::CompareValue { .. } => feat.val_eq = true,
@@ -2220,7 +2223,8 @@ fn emit_inst(
                 c.local_set(d);
             }
         }
-        Op::ListLen { list } => {
+        // A `Bytes` has a list's header, so its length is at the same place.
+        Op::ListLen { list } | Op::BytesLen { bytes: list } => {
             c.local_get(lay.loc(*list));
             c.load(OP_I32_LOAD, 2, 8);
             c.op(OP_I64_EXTEND_I32_S);

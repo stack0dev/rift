@@ -381,7 +381,9 @@ impl Frame {
                         Some(*list)
                     }
                     Op::Borrow { holder, .. } => Some(*holder),
-                    Op::BytesGet { bytes, .. } | Op::BytesRead { bytes, .. } => Some(*bytes),
+                    Op::BytesLen { bytes }
+                    | Op::BytesGet { bytes, .. }
+                    | Op::BytesRead { bytes, .. } => Some(*bytes),
                     _ => None,
                 };
                 inst.op.each_operand(|v, _| {
@@ -1992,6 +1994,7 @@ fn step_slot_facts(
         | Op::FieldNumber { .. }
         | Op::PayloadNumber { .. }
         | Op::TagIs { .. }
+        | Op::BytesLen { .. }
         | Op::BytesGet { .. }
         | Op::BytesRead { .. } => {}
         Op::ListGet { list, index } => {
@@ -3884,7 +3887,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
             }
-            Op::ListLen { list } => {
+            Op::ListLen { list } | Op::BytesLen { bytes: list } => {
                 let d = dst.unwrap();
                 self.debug_check_list(*list, typed_rt::ListAccess::Len, 0, false);
                 let base = self.load_payload_ptr(RAX, *list);

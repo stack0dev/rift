@@ -1239,3 +1239,225 @@ function always_shared_computed(n: I64) -> Text {{
     assert!(msg.contains("is outside the list"), "{msg}");
     assert_eq!(text(&ws, "always_shared_computed", &[5]), "[13 14 12 ]5");
 }
+
+/// Loops over lists and bytes that the function borrows, and over bytes it owns.
+const BORROWED: &str = "
+function hex(b: Bytes) -> Text {
+  var out = \"<\"
+  for i in list_range(0, bytes_length(b)) {
+    out = out + text_of_int(int_of_u8(b[i])) + \" \"
+  }
+  return out + \">\"
+}
+
+function sum_to(xs: List<I64>, n: I64, d: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + 100 / (d - i) + xs[i]
+    i = i + 1
+  }
+  return t
+}
+
+function sums(n: I64, d: I64) -> Text {
+  return text_of_int(sum_to([5, 6, 7, 8], n, d))
+}
+
+function rows(n: I64) -> Text {
+  const all = [[1, 2, 3], [], [4], [5, 6, 7, 8], [9, 10]]
+  var t = 0
+  for row in all {
+    var i = 0
+    while i < list_length<I64>(row) {
+      t = t * 3 + row[i]
+      i = i + 1
+    }
+    var j = 0
+    while j < n {
+      t = t + row[j]
+      j = j + 1
+    }
+  }
+  return text_of_int(t)
+}
+
+function one_of(a: List<I64>, b: List<Bool>, c: List<F64>, d: Bytes, n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + a[i]
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    if b[i] {
+      t = t + 1000
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    if c[i] > 1.5 {
+      t = t + 100000
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    t = t + int_of_u8(d[i])
+    i = i + 1
+  }
+  return t
+}
+
+function kinds(n: I64) -> Text {
+  const d = bytes_push(bytes_push(bytes_push(bytes_empty(), 3), 4), 5)
+  return text_of_int(one_of([1, 2, 3, 4], [true, false, true, true], [1.0, 2.0, 3.0, 4.0], d, n))
+}
+
+function nth<T>(xs: List<T>, n: I64) -> List<T> {
+  var out: List<T> = []
+  var i = 0
+  while i < n {
+    out = list_push<T>(out, xs[i])
+    i = i + 1
+  }
+  return out
+}
+
+function generic(n: I64) -> Text {
+  return ints(nth<I64>([4, 5, 6], n)) + ints(nth<I64>(nth<I64>([7, 8, 9], 3), n))
+}
+
+function pushes(n: I64) -> Text {
+  var b = bytes_empty()
+  var i = 0
+  while i < n {
+    b = bytes_push(b, u8_wrap(i * 100))
+    i = i + 1
+  }
+  return hex(b)
+}
+
+function held_bytes(n: I64, k: I64) -> Text {
+  const first = bytes_push(bytes_empty(), 9)
+  var b = first
+  var kept = first
+  var i = 0
+  while i < n {
+    b = bytes_push(b, b[i])
+    if i == k {
+      kept = b
+    }
+    b = bytes_push(b, u8_wrap(bytes_length(b)))
+    i = i + 1
+  }
+  return hex(b) + hex(kept) + hex(first)
+}
+
+function pads(n: I64) -> Text {
+  var b = bytes_empty()
+  for i in list_range(0, n) {
+    b = bytes_push(b, 7)
+  }
+  const before = b
+  while bytes_length(b) % 8 != 6 {
+    b = bytes_push(b, 1)
+  }
+  return hex(b) + hex(before)
+}
+
+function word_sum(b: Bytes, n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + int_of_u32(bytes_u32_be(b, i * 4)) % 1000 + int_of_u8(b[i]) + bytes_length(b)
+    i = i + 1
+  }
+  return t
+}
+
+function words(n: I64) -> Text {
+  var b = bytes_empty()
+  for i in list_range(0, 13) {
+    b = bytes_push(b, u8_wrap(i * 37))
+  }
+  return text_of_int(word_sum(b, n)) + \" \" + text_of_int(word_sum(bytes_slice(b, 5, 13), 2))
+}
+
+function set_after_a_stop(n: I64, d: I64) -> Text {
+  const kept = [10, 20, 30, 40]
+  var xs = kept
+  var i = 0
+  while i < n {
+    xs = list_set<I64>(xs, i, 100 / (d - i) + xs[i])
+    i = i + 1
+  }
+  return ints(xs) + ints(kept)
+}
+
+function many(a: List<I64>, b: List<I64>, c: List<I64>, d: List<I64>, e: List<I64>, f: List<I64>, g: List<I64>, n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t * 2 + a[i] + b[i] + c[i] + d[i] + e[i] + f[i] + g[i]
+    t = t % 1000003 + a[n - 1 - i] * g[i]
+    i = i + 1
+  }
+  return t
+}
+
+function crowded(n: I64) -> Text {
+  const x = [1, 2, 3]
+  const y = [4, 5, 6]
+  return text_of_int(many(x, y, x, y, [7, 8, 9], x, [0, 1], n))
+}
+";
+
+#[test]
+fn loops_over_borrowed_lists_and_over_bytes_agree_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{BORROWED}"));
+    let outside = |name: &str, args: &[i64]| {
+        let message = stops(&ws, name, args);
+        assert!(message.contains("is outside the"), "{name}: {message}");
+    };
+    // 100/9 + 5 + 100/8 + 6 + 100/7 + 7 + 100/6 + 8
+    assert_eq!(text(&ws, "sums", &[4, 9]), "79");
+    assert_eq!(text(&ws, "sums", &[0, 0]), "0");
+    outside("sums", &[5, 9]);
+    assert!(stops(&ws, "sums", &[4, 2]).contains("zero"));
+    // A borrowed row has another list in each pass of the outer loop, some of them empty.
+    text(&ws, "rows", &[0]);
+    outside("rows", &[1]);
+    outside("rows", &[4]);
+    // Lists of four kinds, whose registers the loops may share.
+    assert_eq!(text(&ws, "kinds", &[3]), "202018");
+    outside("kinds", &[4]);
+    outside("kinds", &[5]);
+    // A list of numbers reaches the loop of a generic function.
+    assert_eq!(text(&ws, "generic", &[3]), "[4 5 6 ][7 8 9 ]");
+    outside("generic", &[4]);
+    assert_eq!(text(&ws, "pushes", &[0]), "<>");
+    assert_eq!(
+        text(&ws, "pushes", &[10]),
+        "<0 100 200 44 144 244 88 188 32 132 >"
+    );
+    for k in [0, 2, 9] {
+        let shown = text(&ws, "held_bytes", &[4, k]);
+        assert!(shown.starts_with("<9 9 2 9 4 2 6 9 8 >"), "{shown}");
+        assert!(shown.ends_with("<9 >"), "{shown}");
+    }
+    assert_eq!(text(&ws, "pads", &[6]), "<7 7 7 7 7 7 ><7 7 7 7 7 7 >");
+    assert_eq!(text(&ws, "pads", &[3]), "<7 7 7 1 1 1 ><7 7 7 >");
+    text(&ws, "words", &[3]);
+    assert!(!stops(&ws, "words", &[4]).is_empty());
+    assert_eq!(
+        text(&ws, "set_after_a_stop", &[4, 9]),
+        "[21 32 44 56 ][10 20 30 40 ]"
+    );
+    outside("set_after_a_stop", &[5, 9]);
+    assert!(stops(&ws, "set_after_a_stop", &[4, 0]).contains("zero"));
+    text(&ws, "crowded", &[2]);
+    outside("crowded", &[3]);
+}

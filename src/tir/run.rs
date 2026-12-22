@@ -519,6 +519,10 @@ enum Ins {
         d: u32,
         list: u32,
     },
+    BytesLen {
+        d: u32,
+        bytes: u32,
+    },
     ListGet {
         d: u32,
         list: u32,
@@ -1723,6 +1727,10 @@ fn translate<'f>(
                     d: word_of(d()),
                     list: owned_of(*list),
                 },
+                Op::BytesLen { bytes } => Ins::BytesLen {
+                    d: word_of(d()),
+                    bytes: owned_of(*bytes),
+                },
                 Op::ListGet { list, index } => Ins::ListGet {
                     d: word_of(d()),
                     list: owned_of(*list),
@@ -2912,6 +2920,10 @@ fn run_until_error<'w>(
             }
             Ins::ListLen { d, list } => {
                 let n = read!(list).as_list().len();
+                st.words[wb + d as usize] = n as u64;
+            }
+            Ins::BytesLen { d, bytes } => {
+                let n = vm::bytes_length(&read!(bytes));
                 st.words[wb + d as usize] = n as u64;
             }
             Ins::ListGet { d, list, index } => {

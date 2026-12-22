@@ -325,6 +325,16 @@ loop of `sieve` runs 8 instructions a pass, from 16. The code the benchmarks
 run is 2.2% larger. No index check was removed. A set whose index is computed
 in the body of the loop still tests the reference count in each pass.
 
+List checks for `Bytes` and borrowed lists, and registers by use: a loop over
+a `Bytes`, or over a list that the function only reads, tests it once on the
+way in and keeps its address and length in registers. A list read or a write
+of a number no longer counts as a call when registers are given out. When
+registers run out, the value used least in loops goes to the stack. Retired
+instructions of a whole `rift run`, against `f4a841b`: `rle` 45% fewer, `lru`
+28%, `sha` 26%, `fnv` 22%, `image` 17%, `weighted` 17%, `graph` 12%, `sort` 7%,
+`records` 3%. The other programs changed by about 1% or less, `matmul` by 1.1%
+more. Measured 2026-12-22 on a busy machine, so no times were taken.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the

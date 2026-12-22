@@ -34,19 +34,31 @@
 //! every other use of a value as an operand ends all facts of its slot, and so does an
 //! instruction that defines a value there. The reason for each:
 //!
-//! - `ListLen` reads the length word and writes nothing.
+//! - `ListLen`, `BytesLen`, and `BytesRead` read the header, and `BytesRead` some bytes
+//!   after it, and write nothing.
 //! - `ListGet`, `Index`, and a `Borrow` of an element read the header and one element.
-//!   Their fast path tested the kind and the index.
+//!   Their fast path tested the kind and the index. `BytesGet` tests only the index: a
+//!   `Bytes` has one kind, or is the empty header, whose length is 0.
 //! - `ListSet`, `ListTakeAt`, and `ListPutAt` write one element in place after testing
 //!   the kind, the count, and the index. The kind, the count, and the length are as
 //!   before. A write ends `taken`: the element is no longer known to be `Unit`, and two
 //!   values may be one index. `ListTakeAt` then makes `taken` for its own index.
-//! - `ListPush` stores one element and adds one to the length after testing the kind,
-//!   the count, and the room. The kind and the count stay the same. Each index in
+//! - `ListPush` and `BytesPush` store one element and add one to the length after testing
+//!   the kind, the count, and the room. The kind and the count stay the same. Each index in
 //!   `inside` is still valid because the length increased. As for a set, clear `taken`.
 //!
 //! The result of `ListSet`, `ListPutAt`, and `ListPush` is the same list. When it has the
 //! operand's slot, the facts stay; when it has another slot, the facts of both end.
+//!
+//! Borrowed values. A list or a `Bytes` that the function borrows, a parameter or an
+//! `Op::Borrow`, has facts too, under a slot number of its own (`lent_slot`). The borrow
+//! rule (`src/tir/mod.rs`) makes them simple: from the definition of a borrowed value to
+//! its last use its holder is neither taken nor written in place, and the instructions
+//! that use it only read it. So the value names one allocation that does not change, and
+//! no use of it, in a call or anywhere else, ends its facts. They end where the value is
+//! defined, and at the start of a block where it is not live (`starts`), since the
+//! registers that hold it may hold another value there. A borrowed value never has
+//! `unique` or `taken`: nothing writes it.
 //!
 //! A fact that names an integer value ends where that value is defined: by its
 //! instruction, or at the start of its block for a block parameter. A value is defined
@@ -65,12 +77,15 @@
 //! a loop with one place between the test at its top and its body (`regs::Entered`),
 //! the code makes, at that place, the facts that the instructions at the start of the
 //! body need: the kind of each list they read or write, and one reference for each
-//! list they write (`wanted`). An instruction counts when every instruction of the
-//! body's block before it goes on to the next (`goes_on`), so that a first pass always
-//! reaches it and what is made for it is not made for nothing. A loop that calls a
-//! function makes none: the tests are a small part of such a pass, and the second copy
-//! of the loop would hold the call. A fact is made only
-//! when every pass keeps it to the next: taken as made, it must be known again after
+//! list they write (`wanted`). The runtime may copy or allocate there for an
+//! instruction only when every instruction of the body's block before it goes on to the
+//! next (`goes_on`), so that a first pass always reaches it and what is made for it is
+//! not made for nothing. For any other instruction of that block, one that comes after
+//! an instruction that can stop the program, the way in makes the tests alone
+//! (`Make::can_ready`): a list that fails one runs the pass in the second copy, which
+//! no program can see. A loop that calls a function makes none: the tests are a small
+//! part of such a pass, and the second copy of the loop would hold the call. A fact is
+//! made only when every pass keeps it to the next: taken as made, it must be known again after
 //! each jump back (`not_kept`). The body is then reached only from the way in, which
 //! made the fact, and from the end of a pass, which kept it.
 //!
@@ -131,9 +146,8 @@
 //!
 //! A `ListGet` whose list is known to have its kind, and a `ListSet` of a number whose
 //! list is known to have its kind and one reference, have one test left, that of the
-//! index, and their runtime call is made with every register kept
-//! (`keeps_registers`). So they are no calls for the registers, and a loop of them
-//! keeps its numbers and its lists in the registers that a call would change.
+//! index. Their runtime call only stops the program (`only_stops`), so the steps
+//! around them can be counted together (`typed::FnGen::counts_on`).
 //!
 //! Only an instruction in a loop relies on a fact (`in_loops`). A test left out of code
 //! that runs once saves a few instructions once, and costs the second copy of the code
@@ -156,7 +170,23 @@ use crate::value::layout;
 const MOST_INSIDE: usize = 4;
 const _: () = assert!(MOST_INSIDE >= 2);
 
-/// The facts about the list in one owned slot (the module's comment).
+/// Marks the slot number of a borrowed value (`lent_slot`).
+const LENT: u32 = 1 << 31;
+
+/// The number that the facts of borrowed value `v` are kept under, apart from the number
+/// of every owned slot.
+pub fn lent_slot(v: Val) -> u32 {
+    debug_assert!(v.0 < LENT);
+    v.0 | LENT
+}
+
+/// The borrowed value whose facts are kept under `slot`, or `None` for an owned slot.
+pub fn lent(slot: u32) -> Option<Val> {
+    (slot & LENT != 0).then_some(Val(slot & !LENT))
+}
+
+/// The facts about the list in one owned slot, or about one borrowed list (the module's
+/// comment).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlotFacts {
     pub kind: Option<u8>,
@@ -277,9 +307,11 @@ impl State {
 /// How a list instruction uses its list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Access {
-    /// `ListLen`.
+    /// `ListLen` and `BytesLen`.
     Len,
-    /// `ListGet`, `Index`, and a `Borrow` of an element.
+    /// `BytesRead`: more than one byte from an index on.
+    Span,
+    /// `ListGet`, `Index`, `BytesGet`, and a `Borrow` of an element.
     Read,
     /// `ListSet`.
     Set,
@@ -287,12 +319,20 @@ enum Access {
     Take,
     /// `ListPutAt`.
     Put,
-    /// `ListPush`.
+    /// `ListPush` and `BytesPush`.
     Push,
 }
 
+impl Access {
+    /// Whether the instruction writes the list, for which it needs one reference.
+    fn writes(self) -> bool {
+        !matches!(self, Access::Len | Access::Span | Access::Read)
+    }
+}
+
 /// An instruction that keeps the facts of its list's slot: its list, how it uses it,
-/// the kind byte its fast path needs (none for `ListLen`), and its index.
+/// the kind byte its fast path needs (none for `ListLen` and the reads of a `Bytes`), and
+/// its index.
 #[derive(Clone, Copy, Debug)]
 struct ListOp {
     list: Val,
@@ -323,7 +363,10 @@ pub fn stored_kind(func: &Func, value: Val) -> u8 {
 fn list_op(func: &Func, inst: &Inst) -> Option<ListOp> {
     let values = Some(layout::KIND_VALUES);
     let (list, access, kind, index) = match &inst.op {
-        Op::ListLen { list } => (*list, Access::Len, None, None),
+        Op::ListLen { list } | Op::BytesLen { bytes: list } => (*list, Access::Len, None, None),
+        Op::BytesRead { bytes, .. } => (*bytes, Access::Span, None, None),
+        Op::BytesGet { bytes, index } => (*bytes, Access::Read, None, Some(*index)),
+        Op::BytesPush { bytes, .. } => (*bytes, Access::Push, Some(layout::KIND_BYTES), None),
         Op::ListGet { list, index } => {
             let kind = flat_kind(func.kind(inst.dst?));
             (*list, Access::Read, Some(kind), Some(*index))
@@ -382,9 +425,6 @@ pub struct Facts {
     /// The loops with one place on the way in (`regs::Entered`), each with what the code
     /// does there (plan 103).
     entries: Vec<Entry>,
-    /// By block and instruction: the list instructions whose runtime call keeps every
-    /// register (`keeps_registers`).
-    kept_calls: HashSet<(u32, u32)>,
     /// The lists that loops could keep in registers, the widest loop first.
     wishes: Vec<Wish>,
 }
@@ -427,7 +467,8 @@ pub struct Make {
     /// Whether the way in may call `rt_list_ready` to copy a shared list (true for a
     /// push and for an indexed write whose index is live at the start of the body or
     /// constant; false for a computed index, where a shared list goes straight to the
-    /// second copy with no call and no early allocation, plan 111).
+    /// second copy with no call and no early allocation, plan 111; false too for a
+    /// read, for a borrowed list, and for an instruction after one that can stop).
     pub can_ready: bool,
     pub extra: u8,
     /// The index operand of the instruction that needs the fact, when it has one: the
@@ -467,6 +508,9 @@ struct Wanted {
     extra: u8,
     /// The index in the body's block of the instruction that needs the fact.
     inst: usize,
+    /// The first instruction of the block that reads the list, when `inst` is a write
+    /// after it: the kind is made for that one when the one reference cannot be.
+    read: Option<usize>,
     /// That instruction's index operand, and the `Step`s of the block before it
     /// (`Make::index`, `Make::steps`).
     index: Option<Val>,
@@ -515,16 +559,16 @@ impl Facts {
         (self.entries.iter()).filter(|e| e.kept || !e.makes.is_empty())
     }
 
-    /// Whether the runtime call of the list instruction at instruction `inst` of block
-    /// `block` keeps every register, so that the instruction is not a call for the
-    /// registers (`regs::assign`): a `ListGet` whose list is known to have its kind,
-    /// and a `ListSet` of a number or a `Bool` whose list is known to have its kind
-    /// and one reference. The only test left in such an instruction is that of its
-    /// index, and a list that fails it stops the program in the call. The call is
-    /// made through `typed::kept_call` wherever the instruction is written, also in
-    /// the code made with no facts, where it is the whole instruction.
-    pub fn keeps_registers(&self, block: usize, inst: usize) -> bool {
-        self.kept_calls.contains(&(block as u32, inst as u32))
+    /// Whether the runtime call of `op`, instruction `inst` of block `block` of `func`,
+    /// can only stop the program: a `ListGet` whose list is known to have its kind, and
+    /// a `ListSet` of a number or a `Bool` whose list is known to have its kind and one
+    /// reference. The only test left in such an instruction is that of its index.
+    pub fn only_stops(&self, func: &Func, block: usize, inst: usize, op: &Op) -> bool {
+        self.known(block, inst).is_some_and(|k| match op {
+            Op::ListGet { .. } => k.kind,
+            Op::ListSet { value, .. } => k.kind && k.unique && func.kind(*value) != Kind::Value,
+            _ => false,
+        })
     }
 
     /// The lists that loops could keep in registers, the widest loop first.
@@ -583,7 +627,7 @@ impl Facts {
         let loops = regs::entered(func);
         let mut wanted = wanted(func, slot_of, live, &loops);
         let starts = loop {
-            let starts = starts(func, slot_of, &loops, &wanted);
+            let starts = starts(func, slot_of, live, &loops, &wanted);
             let found = not_kept(func, slot_of, &loops, &wanted, &starts)
                 .or_else(|| not_used(func, slot_of, &loops, &wanted, &starts));
             let Some((at, kind_kept)) = found else {
@@ -591,15 +635,18 @@ impl Facts {
             };
             // A list whose kind every pass keeps, but not its one reference, still has
             // its kind made on the way in, for the instructions that read it.
-            if kind_kept && wanted[at].unique {
-                wanted[at].unique = false;
+            // So does one that an instruction before the write reads (`Wanted::read`).
+            let w = &mut wanted[at];
+            let read = w.read.take();
+            if w.unique && (kind_kept || read.is_some()) {
+                w.unique = false;
+                w.inst = read.unwrap_or(w.inst);
             } else {
                 wanted.remove(at);
             }
         };
         // What is known at each list instruction, and the facts relied on, by slot.
         let mut known = HashMap::new();
-        let mut kept_calls = HashSet::new();
         let mut relied: HashSet<(u32, Relied)> = HashSet::new();
         // The instructions that rely on a fact: the slot, the block, and the index.
         let mut reliers: Vec<(u32, usize, usize)> = Vec::new();
@@ -614,16 +661,6 @@ impl Facts {
                         after: k.after,
                         ..Known::default()
                     };
-                }
-                let keeps = match &inst.op {
-                    Op::ListGet { .. } => k.kind,
-                    Op::ListSet { value, .. } => {
-                        k.kind && k.unique && func.kind(*value) != Kind::Value
-                    }
-                    _ => false,
-                };
-                if keeps {
-                    kept_calls.insert((bi as u32, ii as u32));
                 }
                 let op = list_op(func, inst).expect("`step` found a list instruction");
                 if k.kind || k.unique || k.inside || k.taken {
@@ -747,7 +784,6 @@ impl Facts {
             known,
             relied_at,
             entries,
-            kept_calls,
             wishes: wishes(func, slot_of, live, &loops),
         }
     }
@@ -772,6 +808,7 @@ fn only_relied(f: &mut SlotFacts, has: &dyn Fn(Relied) -> bool) {
 fn starts(
     func: &Func,
     slot_of: &dyn Fn(Val) -> Option<u32>,
+    live: &Liveness,
     loops: &[Entered],
     wanted: &[Wanted],
 ) -> Vec<Option<State>> {
@@ -790,6 +827,7 @@ fn starts(
             for t in b.end.each_target() {
                 let to = t.block.0 as usize;
                 let mut out = passed(func, slot_of, &state, t);
+                (out.0).retain(|e| lent(e.0).is_none_or(|v| live.live_in[to].contains(v)));
                 for w in wanted {
                     let l = &loops[w.at];
                     if (l.header, l.body) == (bi, to) {
@@ -886,15 +924,14 @@ fn not_used(
 }
 
 /// The facts that the code could make on the way into each loop of `loops`: for the
-/// list of each list instruction at the start of the loop's body that every first pass
-/// reaches, its kind, and one reference when the instruction writes the list.
+/// list of each list instruction in the first block of the loop's body, its kind, and
+/// one reference when an instruction of the block writes the list. The list is the
+/// value that the slot holds where the body starts: one that is live there.
 ///
-/// The instruction is reached when every instruction of the body's block before it
-/// goes on to the next (`goes_on`), and its list is the value that the slot holds where
-/// the body starts: one that is live there.
-///
-/// One reference is wanted only where the way in can tell that the instruction would
-/// copy a shared list itself: a push always does, and an instruction with an index
+/// The way in may copy a shared list or allocate for the empty one (`Make::can_ready`)
+/// only where it can tell that the instruction would do so itself: every instruction
+/// of the block before it goes on to the next (`goes_on`), so the first pass reaches
+/// it, and a push always copies a shared list, and an instruction with an index
 /// does when the index is inside the list, which the way in can test when the index
 /// is live where the body starts or is a constant (`Make::index`).
 fn wanted(
@@ -916,35 +953,42 @@ fn wanted(
             continue;
         }
         let mut steps = 0;
+        // Whether every instruction of the block so far goes on to the next.
+        let mut sure = true;
         for (k, inst) in func.blocks[l.body].insts.iter().enumerate() {
             steps += matches!(inst.op, Op::Step) as u32;
             if let Some(o) = list_op(func, inst)
                 && let Some(kind) = o.kind
                 && let Some(slot) = slot_of(o.list)
                 && live.live_in[l.body].contains(o.list)
-                && !out.iter().any(|w| (w.at, w.slot) == (at, slot))
             {
                 let mut uses = 0;
                 inst.op.each_operand(|v, _| uses += (v == o.list) as u32);
                 let readable = |i: Val| live.live_in[l.body].contains(i) || constants.contains(&i);
-                let writes = !matches!(o.access, Access::Len | Access::Read);
-                if uses == 1 {
+                let writes = o.access.writes();
+                let had = out.iter_mut().find(|w| (w.at, w.slot) == (at, slot));
+                if let Some(w) = had {
+                    // A write after a read of the list: one reference is tested too.
+                    if uses == 1 && writes && !w.unique && w.kind == kind {
+                        w.unique = true;
+                        w.read = Some(std::mem::replace(&mut w.inst, k));
+                    }
+                } else if uses == 1 {
                     out.push(Wanted {
                         at,
                         slot,
                         kind,
                         unique: writes,
-                        can_ready: !writes || o.index.is_none_or(readable),
+                        can_ready: sure && writes && o.index.is_none_or(readable),
                         extra: (o.access == Access::Push) as u8,
                         inst: k,
+                        read: None,
                         index: o.index.filter(|&i| readable(i)),
                         steps,
                     });
                 }
             }
-            if !goes_on(&inst.op) {
-                break;
-            }
+            sure &= goes_on(&inst.op);
         }
     }
     out
@@ -988,9 +1032,10 @@ fn wishes(
             continue;
         }
         for &slot in &slots {
-            let held = (0..func.kinds.len() as u32)
-                .map(Val)
-                .any(|v| slot_of(v) == Some(slot) && live.live_in[l.body].contains(v));
+            let held = match lent(slot) {
+                Some(v) => live.live_in[l.body].contains(v),
+                None => (live.live_in[l.body].iter()).any(|v| slot_of(v) == Some(slot)),
+            };
             if !held || disturbed(func, slot_of, l, slot) {
                 continue;
             }
@@ -1008,10 +1053,15 @@ fn wishes(
                     }
                     let flat = matches!(
                         inst.op,
-                        Op::ListGet { .. } | Op::ListSet { .. } | Op::ListPush { .. }
+                        Op::ListGet { .. }
+                            | Op::ListSet { .. }
+                            | Op::ListPush { .. }
+                            | Op::BytesGet { .. }
+                            | Op::BytesRead { .. }
+                            | Op::BytesPush { .. }
                     ) && o.kind != Some(layout::KIND_VALUES);
                     base |= flat;
-                    len |= o.index.is_some() || o.access == Access::Len;
+                    len |= o.index.is_some() || matches!(o.access, Access::Len | Access::Span);
                 }
             }
             len &= !pushed;
@@ -1075,7 +1125,9 @@ fn goes_on(op: &Op) -> bool {
         | Op::IntNot { .. }
         | Op::F64Neg { .. }
         | Op::ListLen { .. }
+        | Op::BytesLen { .. }
         | Op::ListPush { .. }
+        | Op::BytesPush { .. }
         | Op::FieldNumber { .. }
         | Op::PayloadNumber { .. }
         | Op::TagIs { .. } => true,
@@ -1131,14 +1183,16 @@ fn step(
         && let Some(f) = state.get(slot)
     {
         known.kind = o.kind.is_some() && f.kind == o.kind;
-        known.unique = f.unique && !matches!(o.access, Access::Len | Access::Read);
+        known.unique = f.unique && o.access.writes();
         known.inside = o.index.is_some_and(|i| f.inside.contains(&i));
         known.taken = o.access == Access::Put && o.index.is_some() && f.taken == o.index;
     }
-    // Every other use of an owned value ends the facts of its slot.
+    // Every other use of an owned value ends the facts of its slot. No use of a borrowed
+    // value changes what it names.
     inst.op.each_operand(|v, _| {
         if kept.is_none_or(|(o, _)| o.list != v)
             && let Some(slot) = slot_of(v)
+            && lent(slot).is_none()
         {
             state.clear(slot);
         }
@@ -1162,14 +1216,14 @@ fn step(
         }
     }
     let (o, slot) = kept?;
-    if o.access != Access::Len {
+    if !matches!(o.access, Access::Len | Access::Span) {
         let f = state.slot(slot);
-        f.kind = o.kind;
+        f.kind = o.kind.or(f.kind);
         if let Some(i) = o.index {
             f.add_inside(i);
         }
         match o.access {
-            Access::Len | Access::Read => {}
+            Access::Len | Access::Span | Access::Read => {}
             Access::Set | Access::Put | Access::Push => {
                 f.unique = true;
                 f.taken = None;
@@ -1223,6 +1277,7 @@ pub(super) mod tests {
         let asg = regs::assign(f);
         let slot_of = |v: Val| match asg.locs[v.0 as usize] {
             Some(regs::Loc::Owned(k)) => Some(k),
+            Some(regs::Loc::Borrowed(_)) => Some(lent_slot(v)),
             _ => None,
         };
         Facts::relied(f, &slot_of, &crate::tir::liveness(f), everywhere)
@@ -1247,7 +1302,10 @@ pub(super) mod tests {
                     continue;
                 };
                 let op = match inst.op {
-                    Op::ListLen { .. } => "len",
+                    Op::ListLen { .. } | Op::BytesLen { .. } => "len",
+                    Op::BytesGet { .. } => "byte",
+                    Op::BytesRead { .. } => "bytes",
+                    Op::BytesPush { .. } => "push",
                     Op::ListGet { .. } => "get",
                     Op::Index { .. } => "index",
                     Op::Borrow { .. } => "borrow",
@@ -1521,15 +1579,14 @@ pub(super) mod tests {
         assert_eq!(push, [format!("k{ints}u+")]);
         let read = made(&looping("    t = t + xs[i]"), "f");
         assert_eq!(read, [format!("k{ints}")]);
-        // A read of the list before its set can stop the program: the set's one
-        // reference is tested in each pass, and the kind is made for the read.
+        // A read of the list before its set can stop the program, so the way in only
+        // tests the one reference that the set needs and calls nothing.
         let read_set = made(&looping("    xs = list_set<I64>(xs, i, xs[i] + 1)"), "f");
-        assert_eq!(read_set, [format!("k{ints}")]);
-        // A read of another list before the set, which can stop the program: nothing is
-        // made for the list that is set, and nothing for the one that is read, which
-        // the function borrows and so has in no owned slot.
+        assert_eq!(read_set, [format!("k{ints}u")]);
+        // The same for a read of another list before the set. That list is a parameter
+        // the function borrows, whose kind is made too.
         let other = made(&looping("    xs = list_set<I64>(xs, i, ys[i])"), "f");
-        assert_eq!(other, Vec::<String>::new());
+        assert_eq!(other, [format!("k{ints} k{ints}u")]);
         // Two lists, each pushed to: a push stops no program, so both are made.
         let two = "function f(a0: List<I64>, b0: List<I64>, n: I64) -> List<I64> {
   var a = a0
@@ -1555,9 +1612,6 @@ pub(super) mod tests {
         assert_eq!(made(&looping(under), "f"), none);
         let leaves = "    if i == k {\n      break\n    }\n    xs = list_set<I64>(xs, i, 7)";
         assert_eq!(made(&looping(leaves), "f"), none);
-        // After a division, which can stop the program.
-        let divides = "    t = t + n / k\n    xs = list_set<I64>(xs, i, t)";
-        assert_eq!(made(&looping(divides), "f"), none);
         // Another name takes the list in some pass, or a call reads it: either ends
         // every fact of its slot, so no pass keeps a fact to the next.
         let shared = "    xs = list_set<I64>(xs, i, 7)\n    if i == k {\n      t = t + list_length<I64>(list_concat<I64>(xs, xs))\n    }";

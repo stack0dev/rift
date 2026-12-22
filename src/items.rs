@@ -1001,8 +1001,13 @@ impl Bytes {
         }
     }
 
+    /// The allocation as a list's, for the checks that machine code calls.
+    pub(crate) fn items(&self) -> &Items {
+        &self.0
+    }
+
     /// Makes this the only handle of an allocation with room for `extra` more bytes.
-    fn reserve(&mut self, extra: usize) {
+    pub(crate) fn reserve(&mut self, extra: usize) {
         if self.0.kind() == Kind::Empty {
             self.0 = Items::allocate(Kind::Bytes, extra.max(MIN_CAP));
         } else {

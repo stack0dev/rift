@@ -248,6 +248,7 @@ fn removable(op: &Op) -> bool {
         | Op::Not { .. }
         | Op::Box { .. }
         | Op::ListLen { .. }
+        | Op::BytesLen { .. }
         | Op::CompareText { .. }
         | Op::CompareValue { .. }
         | Op::Field { .. }

@@ -1254,3 +1254,70 @@ fn the_steps_of_a_pass_are_counted_with_one_subtraction_when_only_a_stop_can_com
         );
     }
 }
+
+#[test]
+fn a_pass_of_a_loop_that_reads_a_borrowed_list_or_bytes_tests_only_the_index() {
+    // A list or bytes the function borrows cannot change while the function runs, so
+    // the way in tests its kind and loads the address of the elements and the length,
+    // and a pass loads the element alone.
+    if cfg!(debug_assertions) {
+        return;
+    }
+    for (kind, body) in [
+        ("List<I64>", "t = t + xs[i]"),
+        ("List<Bool>", "if xs[i] {\n      t = t + 1\n    }"),
+        ("Bytes", "t = t + int_of_u8(xs[i])"),
+        ("Bytes", "t = t + int_of_u8(xs[i]) + bytes_length(xs)"),
+    ] {
+        let src = format!(
+            "function f(xs: {kind}, n: I64) -> I64 {{
+  var t = 0
+  var i = 0
+  while i < n {{
+    {body}
+    i = i + 1
+  }}
+  return t
+}}
+"
+        );
+        let words = code(&src, "f");
+        let &(start, end) = loops_by_length(&words)
+            .first()
+            .expect("the code has a loop");
+        let pass = &words[start..=end];
+        assert_eq!(list_tests(pass), (0, 0, 0, 0), "{body}: {pass:08x?}");
+        // `ldr`, `ldrb`, `ldur`, `ldp`, and every other load has bit 27 set, bit 25
+        // clear, and is no store.
+        let loads = |w: u32| w & 0x3A00_0000 == 0x3800_0000 && w & 0x00C0_0000 != 0;
+        let found = pass.iter().filter(|&&w| loads(w)).count();
+        assert_eq!(found, 1, "{body}: {pass:08x?}");
+    }
+}
+
+#[test]
+fn a_pass_of_a_loop_of_bytes_push_tests_the_bytes_once_on_the_way_in() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let words = code(
+        "function f(n: I64) -> Bytes {
+  var b = bytes_empty()
+  var i = 0
+  while i < n {
+    b = bytes_push(b, u8_wrap(i))
+    i = i + 1
+  }
+  return b
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    let (kinds, _, counts, _) = list_tests(pass);
+    assert_eq!((kinds, counts), (0, 0), "{pass:08x?}");
+    assert!(!pass.iter().any(|&w| loads_from_frame(w)), "{pass:08x?}");
+}

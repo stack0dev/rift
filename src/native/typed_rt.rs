@@ -2352,12 +2352,17 @@ unsafe extern "C" fn rt_list_ready(
     // ends when the closure returns.
     let done = unsafe {
         with_context(raw, |_| {
-            let Value::List(items) = list.borrow_mut() else {
-                panic!("a loop made ready {:?}", list.borrow());
-            };
-            let kind = crate::items::Kind::of_byte(kind_and_extra as u8)
-                .expect("the kind of a list that an inline instruction reads");
-            items.ready(kind, (kind_and_extra >> 8) as usize);
+            let extra = (kind_and_extra >> 8) as usize;
+            match list.borrow_mut() {
+                Value::List(items) => {
+                    let kind = crate::items::Kind::of_byte(kind_and_extra as u8)
+                        .expect("the kind of a list that an inline instruction reads");
+                    items.ready(kind, extra);
+                }
+                // What `Bytes::push` does before it writes.
+                Value::Bytes(bytes) => bytes.reserve(extra),
+                other => panic!("a loop made ready {other:?}"),
+            }
         })
     };
     done.is_none() as u64
@@ -2368,7 +2373,7 @@ unsafe extern "C" fn rt_list_ready(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum ListAccess {
-    /// `ListLen`: the slot holds a list.
+    /// `ListLen` and `BytesLen`: the slot holds a list or a `Bytes`.
     Len = 0,
     /// `ListGet`: the list has the kind, and the index is below the length.
     Get = 1,
@@ -2399,8 +2404,10 @@ unsafe extern "C" fn rt_check_list(
     // SAFETY: as in `rt_dup`.
     let done = unsafe {
         with_context(raw, |_| {
-            let Value::List(items) = list.borrow() else {
-                panic!("an inline list instruction read {:?}", list.borrow());
+            let items = match list.borrow() {
+                Value::List(items) => items,
+                Value::Bytes(bytes) => bytes.items(),
+                other => panic!("an inline list instruction read {other:?}"),
             };
             if access == ListAccess::Len as u64 {
                 return;
@@ -2688,8 +2695,10 @@ unsafe extern "C" fn rt_check_kept(
     // SAFETY: as in `rt_dup`.
     let done = unsafe {
         with_context(raw, |_| {
-            let Value::List(items) = list.borrow() else {
-                panic!("a loop keeps {:?} in registers", list.borrow());
+            let items = match list.borrow() {
+                Value::List(items) => items,
+                Value::Bytes(bytes) => bytes.items(),
+                other => panic!("a loop keeps {other:?} in registers"),
             };
             if base != 0 {
                 assert_eq!(
