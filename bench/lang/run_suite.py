@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 from scorecard import (
-    BATCH_REQUESTS, EXTENDED, HERE, ROOT, SCRIPT_ROUNDS, http_section, read_samples,
+    BATCH_REQUESTS, EXTENDED, HERE, ROOT, SCRIPT_ROUNDS, application_section, http_section, read_samples,
     script_results, summary_table, tool_sections,
 )
 
@@ -84,7 +84,8 @@ def main():
     run(HERE / "compare.py", "results.csv", "--source", "--scripts", "--tuned", "--runs", str(args.runs))
     run(HERE / "extended.py", "extended.csv", "--runs", str(args.runs))
     run(HERE / "toolchain.py", "toolchain.csv")
-    run(ROOT / "bench/net/http_bench.py", "http.csv")
+    run(ROOT / "bench/net/http_bench.py", "http.csv", "--seconds", "15")
+    run(HERE / "applications.py", "applications.csv", "--runs", str(args.runs))
     run(HERE / "startup.py", "startup.csv", "--runs", str(SCRIPT_ROUNDS))
     run(HERE / "batch.py", "batch.csv", "--runs", str(SCRIPT_ROUNDS), "--requests", str(BATCH_REQUESTS))
     script_results(out)
@@ -93,9 +94,10 @@ def main():
     if rounds != args.runs or rounds != extra_rounds:
         raise ValueError("Incomplete runtime suites")
     tool_sections(out / "toolchain.csv")
+    application_section(out / "applications.csv")
     http_section(out / "http.csv")
     print(summary_table(data))
-    print(f"Validated all six suites in {out}")
+    print(f"Validated all seven suites in {out}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,18 @@
+module transient
+
+type Reading = record { name: Text, value: I64 }
+
+function reading(i: I64) -> Reading {
+  return Reading { name: "ok", value: i }
+}
+
+function main() -> Unit
+effects { io }
+{
+  var total = 0
+  for i in list_range(0, 1000000) {
+    const r = reading(i)
+    total += r.value + text_length(r.name)
+  }
+  print(text_of_int(total))
+}

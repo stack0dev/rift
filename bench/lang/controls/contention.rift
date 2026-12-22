@@ -1,0 +1,50 @@
+module contention
+
+function produce(c: Channel<I64>, start: I64, count: I64) -> Unit {
+  for i in list_range(start, start + count) {
+    send<I64>(c, i)
+  }
+}
+
+function consume(c: Channel<I64>, count: I64) -> I64 {
+  var total = 0
+  for _ in list_range(0, count) {
+    match receive<I64>(c) {
+      Some(value) => { total += value }
+      None => return -1
+    }
+  }
+  return total
+}
+
+function transfer(shared: Bool, capacity: I64, count: I64) -> I64 {
+  const common = channel<I64>(capacity)
+  var writers: List<Task<Unit>> = []
+  var readers: List<Task<I64>> = []
+  for pair in list_range(0, 4) {
+    const c = if shared { common } else { channel<I64>(capacity) }
+    writers = list_push(writers, spawn produce(c, pair * count, count))
+    readers = list_push(readers, spawn consume(c, count))
+  }
+  var total = 0
+  for reader in readers {
+    total += wait<I64>(reader)
+  }
+  for writer in writers {
+    wait<Unit>(writer)
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io, env }
+{
+  const args = program_args()
+  const shared = args[0] == "shared"
+  const buffered = args[1] == "buffered"
+  const sustained = list_length<Text>(args) > 2 && args[2] == "sustained"
+  const count = if buffered { 100000 } else { 10000 }
+  const messages = if sustained { count * 10 } else { count }
+  const capacity = if buffered { 64 } else { 0 }
+  print(text_of_int(transfer(shared, capacity, messages)))
+}

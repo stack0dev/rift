@@ -6,21 +6,26 @@ Run this test separately or use the [full suite](../lang/README.md).
 
 ```sh
 cargo build --release --locked
-python3 -B bench/net/http_bench.py --output target/http.csv
+python3 -B bench/net/http_bench.py --seconds 5 --output target/http.csv
 ```
 
-Both servers read HTTP headers on loopback. Each response contains a sequence
+All three servers read HTTP headers on loopback. Each response contains a sequence
 number for the connection and a Boolean. The Go client checks the status,
 content length, and exact body. It starts a new request after each response.
 Latency includes client work. This test uses no TLS, database, or remote network.
 
 Each of five rounds starts fresh servers in random order. Rift uses eight workers.
-Go uses `GOMAXPROCS=8`. The client keeps 64 connections open for a one-second
-warmup and five measured seconds. It counts requests that start in that period.
+Go uses `GOMAXPROCS=8`. [Rust](rust/server.rs) uses one thread per connection.
+Rust formats the fixed JSON schema directly. Go and Rift use JSON encoders.
+The client keeps 64 connections open for a one-second warmup and five
+measured seconds. The full suite uses 15 measured seconds. It counts requests that start in that period.
 It reports throughput and the 50th, 95th, 99th, and 99.9th percentiles of latency.
 A separate process answers one request on each of 256 connections. The runner
 waits one second and reads the server's resident memory from `ps` while the
 connections remain open. This figure includes the server's base memory.
+Listen time measures launch through receipt of the address on stdout.
+The executable size includes the shared CLI for Rift. Rust and Go run
+standalone executables.
 
 ## Fixed responses
 

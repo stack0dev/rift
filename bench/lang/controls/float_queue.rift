@@ -1,0 +1,25 @@
+module float_queue
+
+function drain(n: I64) -> I64 {
+  const c = channel<F64>(n)
+  for i in list_range(0, n) {
+    send(c, f64_of_int(i) * 0.5)
+  }
+  var count = 0
+  for i in list_range(0, n) {
+    match receive(c) {
+      Some(x) => {
+        if x != f64_of_int(i) * 0.5 { return -1 }
+        count += 1
+      }
+      None => return -1
+    }
+  }
+  return count
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(drain(1048576)))
+}

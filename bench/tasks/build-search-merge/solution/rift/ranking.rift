@@ -1,0 +1,45 @@
+module ranking
+
+type Update = record {
+  id: I64
+  version: I64
+  score: I64
+  group: I64
+  deleted: Bool
+}
+
+function replaces(a: Update, b: Update) -> Bool {
+  if a.version != b.version { return a.version > b.version }
+  if a.deleted != b.deleted { return a.deleted }
+  if a.score != b.score { return a.score > b.score }
+  return a.group < b.group
+}
+
+function merge(shards: List<List<Update>>, limit: I64, quota: I64) -> List<I64> {
+  if limit < 1 || quota < 1 { return [] }
+  var latest: Map<I64, Update> = map_empty()
+  for shard in shards {
+    for row in shard {
+      match map_get(latest, row.id) {
+        Some(prev) => { if !replaces(row, prev) { continue } }
+        None => {}
+      }
+      latest = map_set(latest, row.id, row)
+    }
+  }
+  var totals: Map<I64, I64> = map_empty()
+  var found: List<I64> = []
+  const rows = list_sort_by(map_values(latest), fn(a: Update, b: Update) -> Bool {
+    if a.score != b.score { return a.score > b.score }
+    return a.id < b.id
+  })
+  for row in rows {
+    if row.deleted { continue }
+    const count = map_get_or(totals, row.group, 0)
+    if count >= quota { continue }
+    found = list_push(found, row.id)
+    if list_length(found) == limit { break }
+    totals = map_set(totals, row.group, count + 1)
+  }
+  return found
+}

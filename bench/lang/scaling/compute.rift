@@ -1,0 +1,32 @@
+module compute
+
+function work(first: I64, count: I64) -> I64 {
+  var total = 0
+  for seed in list_range(first, first + count) {
+    var x = seed
+    for _ in list_range(0, 250000) {
+      x = (x * 48271) % 2147483647
+    }
+    total += x
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io, env }
+{
+  const workers = match int_of_text(program_args()[0]) {
+    Some(n) => n
+    None => 1
+  }
+  const count = 112 / workers
+  var jobs: List<Task<I64>> = []
+  for k in list_range(0, workers) {
+    jobs = list_push(jobs, spawn work(1 + k * count, count))
+  }
+  var total = 0
+  for job in jobs {
+    total += wait<I64>(job)
+  }
+  print(text_of_int(total))
+}

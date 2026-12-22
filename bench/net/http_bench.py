@@ -70,21 +70,26 @@ def main():
         for name in ("load", "server"):
             subprocess.run(["go", "build", "-o", Path(tmp) / name, "./" + name],
                            cwd=HERE / "go", check=True, timeout=120)
+        subprocess.run(["rustc", "--edition=2024", "-O", HERE / "rust/server.rs", "-o", Path(tmp) / "rust"],
+                       check=True, timeout=120)
         builds = {"source": [RIFT, "run", "--tasks", "8", HERE / "rift/server.rift", "--"],
-                  "go": [Path(tmp) / "server"]}
+                  "go": [Path(tmp) / "server"], "rust": [Path(tmp) / "rust"]}
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow(("round", "build", "seconds", "requests", "rps", "p50_us", "p95_us",
-                         "p99_us", "p999_us", "idle_256_bytes"))
+                         "p99_us", "p999_us", "idle_256_bytes", "listen_ms", "executable_bytes"))
         for trial in range(1, args.runs + 1):
             for key in rng.sample(list(builds), len(builds)):
+                start = time.monotonic_ns()
                 with server(builds[key]) as (_, address):
+                    listen_ms = (time.monotonic_ns() - start) / 1e6
                     stats = subprocess.check_output(
                         [Path(tmp) / "load", "run", address, "64", str(args.seconds), "/json", "json"],
                         text=True, timeout=args.seconds + 15).split()
                 if stats[::2] != ["requests", "rps", "p50", "p95", "p99", "p99.9"]:
                     raise ValueError(stats)
                 rss = idle(builds[key])
-                writer.writerow([trial, key, args.seconds, *[s.removesuffix("us") for s in stats[1::2]], rss])
+                writer.writerow([trial, key, args.seconds, *[s.removesuffix("us") for s in stats[1::2]],
+                                 rss, f"{listen_ms:.6f}", builds[key][0].stat().st_size])
                 file.flush()
                 print(trial, key, *stats, "idle bytes", rss, flush=True)
 

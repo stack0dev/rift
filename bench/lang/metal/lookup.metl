@@ -1,0 +1,8 @@
+list codes {
+  8 3 11 9 10 5 15 4 12 1 14 6 2 0 7 13
+}
+
+fn run(n) req 0 <= n <= 100000000 ens 0 <= out < 16 =
+  fold i in n, s=0 inv 0 <= s < 16 { codes[bit(bxor(s,i),15)] }
+
+fn main(n) = run(min(100000000,max(0,n)))

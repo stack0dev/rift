@@ -1,0 +1,16 @@
+module idle_channels
+
+function main() -> Unit
+effects { io }
+{
+  var channels: List<Channel<I64>> = []
+  for i in list_range(0, 50000) {
+    channels = list_push(channels, channel<I64>(64))
+  }
+  const last = channels[49999]
+  send<I64>(last, 42)
+  match receive<I64>(last) {
+    Some(n) => print(text_of_int(n))
+    None => print("closed")
+  }
+}
