@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="color-scheme" content="dark">
+<title>Rift Runner 3D</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23facc15'%3E%3Cpath d='M8 1L14 8L8 15L2 8Z'/%3E%3C/svg%3E">
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: #000; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100dvh; display: block; outline: none; touch-action: none; }
+  #notice { position: fixed; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; font: 14px/20px system-ui, sans-serif; color: #fff; }
+  #notice[hidden], #again[hidden] { display: none; }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  button, #stick { font: 500 14px/1 system-ui, sans-serif; color: #fff; background: rgb(255 255 255 / 0.12); border: 1px solid rgb(255 255 255 / 0.28); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
+  button:active { background: rgb(255 255 255 / 0.28); }
+  button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  #again { position: fixed; left: 50%; top: 62%; transform: translateX(-50%); height: 40px; padding: 0 20px; border-radius: 10px; background: #fff; color: #111; border: 0; }
+  #touch { display: none; }
+  @media (pointer: coarse) { #touch { display: block; } }
+  #stick, #jump, #dash { position: fixed; border-radius: 50%; box-sizing: border-box; padding: 0; }
+  #stick { left: calc(24px + env(safe-area-inset-left)); bottom: calc(28px + env(safe-area-inset-bottom)); width: 132px; height: 132px; display: grid; place-content: center; }
+  #thumb { width: 52px; height: 52px; border-radius: 50%; background: rgb(255 255 255 / 0.55); }
+  #jump { right: calc(24px + env(safe-area-inset-right)); bottom: calc(28px + env(safe-area-inset-bottom)); width: 84px; height: 84px; }
+  #dash { right: calc(108px + env(safe-area-inset-right)); bottom: calc(96px + env(safe-area-inset-bottom)); width: 64px; height: 64px; }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="0" role="img" aria-label="Rift Runner 3D. W, A, S, D or the arrow keys move. The space bar jumps. Shift dashes. R starts again."></canvas>
+<div id="touch">
+  <div id="stick" aria-label="Move"><div id="thumb"></div></div>
+  <button id="dash" type="button">Dash</button>
+  <button id="jump" type="button">Jump</button>
+</div>
+<button id="again" type="button" hidden>Play again</button>
+<div id="status" role="status"></div>
+<div id="notice" role="alert" hidden></div>
+<script type="module">
+  import { instantiate } from "./game.mjs";
+  import { hasWebGpu } from "./gpu.mjs";
+  import { runGame } from "./play.mjs";
+
+  const el = (id) => document.getElementById(id);
+  function show(text) {
+    el("notice").textContent = text;
+    el("notice").hidden = false;
+    el("game").hidden = el("touch").hidden = el("again").hidden = true;
+  }
+
+  if (!hasWebGpu()) {
+    show("This browser does not have WebGPU. Use a current version of Chrome, Edge, or Safari.");
+  } else {
+    const controls = { stick: el("stick"), thumb: el("thumb"), jump: el("jump"), dash: el("dash"), again: el("again") };
+    runGame({
+      canvas: el("game"),
+      controls,
+      status: el("status"),
+      instantiate,
+      wasm: fetch("game.wasm").then((r) => {
+        if (!r.ok) throw new Error("The browser cannot load game.wasm.");
+        return r.arrayBuffer();
+      }),
+      onFail(e) {
+        console.error(e);
+        show("The game stopped. Load the page again.");
+      },
+    }).catch((e) => {
+      console.error(e);
+      show(`The game cannot start. ${e.message}`);
+    });
+  }
+</script>
+</body>
+</html>

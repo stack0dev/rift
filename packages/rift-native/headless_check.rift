@@ -1,0 +1,204 @@
+module headless_check
+
+import mesh
+import paint
+import window
+
+type Pixel = record {
+  r: I64
+  g: I64
+  b: I64
+}
+
+function pixel(image: Bytes, wide: I64, x: I64, y: I64) -> Pixel
+requires x >= 0
+requires y >= 0
+{
+  const at = (y * wide + x) * 4
+  return Pixel { r: int_of_u8(image[at]), g: int_of_u8(image[at + 1]), b: int_of_u8(image[at + 2]) }
+}
+
+function near(a: Pixel, r: I64, g: I64, b: I64) -> Bool {
+  return int_abs(a.r - r) <= 2 && int_abs(a.g - g) <= 2 && int_abs(a.b - b) <= 2
+}
+
+function expect(ok: Bool, claim: Text) -> Result<Unit, Text>
+effects { io }
+{
+  if !ok { return Err("failed: " + claim) }
+  print("ok: " + claim)
+  return Ok(())
+}
+
+/// A wall from -1 to 1, at a distance of 0 in front of the camera of `meshes`.
+function wall() -> List<F64> {
+  return [-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0]
+}
+
+/// Draws scenes of walls, which have the colour of their solid in this light.
+function meshes() -> Result<Unit, Text>
+effects { ffi, io }
+{
+  const black = paint.rgb(0.0, 0.0, 0.0)
+  const red = paint.rgb(1.0, 0.0, 0.0)
+  const green = paint.rgb(0.0, 1.0, 0.0)
+  const blue = paint.rgb(0.0, 0.0, 1.0)
+  const all = paint.rect(0.0, 0.0, 40.0, 20.0)
+  // Ten units in front of the eye, the picture is 4 units wide and 2 high: 10 points a unit.
+  const camera = mesh.Camera {
+    eye: mesh.point(0.0, 0.0, 10.0),
+    right: mesh.point(1.0, 0.0, 0.0),
+    up: mesh.point(0.0, 1.0, 0.0),
+    forward: mesh.point(0.0, 0.0, -1.0),
+    angle: 2.0 * f64_atan2(1.0, 10.0),
+    near: 1.0,
+    far: 100.0,
+  }
+  const light = mesh.Light {
+    sun: mesh.point(0.0, 1.0, 0.0),
+    sun_strength: 0.0,
+    ground: 1.0,
+    sky: 0.0,
+    shine: 0.0,
+    most: 1.0,
+    fog: paint.Color { ..black, a: 0.5 },
+    fog_start: 50.0,
+    fog_length: 10.0,
+  }
+  const sky = mesh.Backdrop { horizon: 0.5, top: blue, above: blue, below: black, bottom: black }
+  const flat = mesh.upload(wall())?
+  const one = mesh.point(1.0, 1.0, 1.0)
+
+  // A green wall of half the width behind a red one, on the right half of it.
+  var solids: List<F64> = []
+  mesh.solid(inout solids, flat, mesh.placed(mesh.point(0.0, 0.0, 0.0), mesh.point(0.5, 0.5, 1.0), 0.0), red, 0.0)
+  mesh.solid(inout solids, flat, mesh.placed(mesh.point(0.5, 0.0, -1.0), one, 0.0), green, 0.0)
+  mesh.draw(40.0, 20.0, camera, light, sky, solids)?
+  var frame: List<F64> = []
+  paint.picture(inout frame, paint.solid(all, all, black), 1.0)
+  window.render(frame, 40.0, 20.0, 2.0, black)?
+  var image = window.pixels()
+  expect(near(pixel(image, 80, 2, 2), 0, 0, 255) && near(pixel(image, 80, 2, 37), 0, 0, 0), "the backdrop changes at the horizon")?
+  expect(near(pixel(image, 80, 31, 20), 255, 0, 0) && near(pixel(image, 80, 28, 20), 0, 0, 0), "a solid has its place and its size")?
+  expect(near(pixel(image, 80, 45, 20), 255, 0, 0) && near(pixel(image, 80, 55, 20), 0, 255, 0), "a near solid hides a far one that comes later")?
+
+  frame = []
+  paint.picture(inout frame, paint.Quad { ..paint.solid(paint.rect(0.0, 0.0, 40.0, 20.0), paint.rect(0.0, 0.0, 30.0, 20.0), black), radius: 8.0 }, 0.5)
+  window.render(frame, 40.0, 20.0, 2.0, black)?
+  image = window.pixels()
+  expect(near(pixel(image, 80, 40, 20), 128, 0, 0), "a later frame shows the same picture, with an opacity")?
+  expect(near(pixel(image, 80, 0, 0), 0, 0, 0) && near(pixel(image, 80, 61, 2), 0, 0, 0), "a picture has round corners and a clip")?
+
+  solids = []
+  mesh.solid(inout solids, flat, mesh.placed(mesh.point(0.0, 0.0, -80.0), mesh.point(20.0, 20.0, 1.0), 0.0), green, 0.0)
+  mesh.draw(40.0, 20.0, camera, light, sky, solids)?
+  frame = []
+  paint.picture(inout frame, paint.solid(all, all, black), 1.0)
+  window.render(frame, 40.0, 20.0, 1.0, black)?
+  expect(near(pixel(window.pixels(), 40, 20, 10), 0, 128, 0), "fog covers a far solid")?
+
+  // A floor from behind the eye to far in front of it.
+  solids = []
+  const floor = mesh.Place { ..mesh.placed(mesh.point(0.0, -1.0, 0.0), one, 0.0), xx: 50.0, yy: 0.0, zy: -50.0 }
+  mesh.solid(inout solids, flat, floor, red, 0.0)
+  mesh.draw(40.0, 20.0, camera, mesh.Light { ..light, fog: paint.Color { ..black, a: 0.0 } }, sky, solids)?
+  window.render(frame, 40.0, 20.0, 1.0, black)?
+  image = window.pixels()
+  expect(near(pixel(image, 40, 20, 19), 255, 0, 0) && near(pixel(image, 40, 20, 2), 0, 0, 255), "a solid that goes past the eye is cut")?
+
+  mesh.draw(40.0, 20.0, camera, light, sky, [])?
+  window.render(frame, 40.0, 20.0, 1.0, black)?
+  const empty = window.pixels()
+  solids = []
+  mesh.solid(inout solids, flat, mesh.placed(mesh.point(0.0, 0.0, 0.0), one, 3.141592653589793), red, 0.0)
+  mesh.draw(40.0, 20.0, camera, light, sky, solids)?
+  window.render(frame, 40.0, 20.0, 1.0, black)?
+  expect(window.pixels() == empty, "a triangle does not show from behind")?
+
+  mesh.free(flat)?
+  match mesh.draw(40.0, 20.0, camera, light, sky, solids) {
+    Ok(_) => return Err("failed: a scene has a mesh that was freed")
+    Err(message) => expect(message == "a solid has a mesh that does not exist", "a mesh that was freed is an error")?
+  }
+  match mesh.upload([1.0]) {
+    Ok(_) => return Err("failed: a mesh has one number")
+    Err(_) => return expect(true, "a mesh without whole triangles is an error")
+  }
+}
+
+/// Draws small frames with no window and reads their pixels.
+function main() -> Result<Unit, Text>
+effects { ffi, io }
+{
+  const all = paint.rect(0.0, 0.0, 40.0, 20.0)
+  const white = paint.rgb(1.0, 1.0, 1.0)
+  const red = paint.rgb(1.0, 0.0, 0.0)
+  const blue = paint.rgb(0.0, 0.0, 1.0)
+
+  var frame: List<F64> = []
+  window.render(frame, 40.0, 20.0, 2.0, red)?
+  var image = window.pixels()
+  expect(bytes_length(image) == 80 * 40 * 4, "an image has width x scale x height x scale pixels")?
+  expect(near(pixel(image, 80, 79, 39), 255, 0, 0), "an empty frame shows the clear colour")?
+
+  paint.draw(inout frame, paint.solid(paint.rect(5.0, 5.0, 10.0, 10.0), all, red))
+  paint.draw(inout frame, paint.solid(paint.rect(10.0, 5.0, 10.0, 10.0), all, paint.Color { ..blue, a: 0.5 }))
+  window.render(frame, 40.0, 20.0, 1.0, white)?
+  image = window.pixels()
+  expect(near(pixel(image, 40, 5, 5), 255, 0, 0), "the first pixel of a sharp quad is covered")?
+  expect(near(pixel(image, 40, 4, 5), 255, 255, 255), "the pixel before a sharp quad is not")?
+  expect(near(pixel(image, 40, 12, 10), 128, 0, 128), "a later quad blends over an earlier one")?
+  expect(near(pixel(image, 40, 17, 10), 128, 128, 255), "a quad blends over the clear colour")?
+
+  frame = []
+  const clip = paint.rect(0.0, 0.0, 10.0, 20.0)
+  paint.draw(inout frame, paint.solid(paint.rect(5.0, 5.0, 10.0, 10.0), clip, red))
+  window.render(frame, 40.0, 20.0, 1.0, white)?
+  image = window.pixels()
+  expect(near(pixel(image, 40, 9, 10), 255, 0, 0), "a quad shows inside its clip")?
+  expect(near(pixel(image, 40, 10, 10), 255, 255, 255), "a quad does not show outside its clip")?
+
+  frame = []
+  paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(2.0, 2.0, 16.0, 16.0), all, red), radius: 8.0, border: blue, border_width: 2.0 })
+  window.render(frame, 40.0, 20.0, 1.0, white)?
+  image = window.pixels()
+  expect(near(pixel(image, 40, 2, 2), 255, 255, 255), "a round corner is empty")?
+  expect(near(pixel(image, 40, 3, 10), 0, 0, 255), "the border is inside the edge")?
+  expect(near(pixel(image, 40, 10, 10), 255, 0, 0), "the fill is inside the border")?
+
+  frame = []
+  paint.draw(inout frame, paint.Quad { ..paint.solid(paint.rect(10.0, 5.0, 20.0, 10.0), all, paint.rgb(0.0, 0.0, 0.0)), blur: 6.0 })
+  window.render(frame, 40.0, 20.0, 1.0, white)?
+  image = window.pixels()
+  const inside = pixel(image, 40, 20, 10).r
+  const outside = pixel(image, 40, 8, 10).r
+  // The middle of the pixel is 1.5 points outside: (1 - 1.5 / 6) squared is 0.5625.
+  expect(inside == 0 && int_abs(outside - 112) <= 2, "a shadow fades outside the edge")?
+
+  frame = []
+  paint.line(inout frame, 5.0, 10.0, 15.0, 10.0, 4.0, all, red)
+  window.render(frame, 40.0, 20.0, 1.0, white)?
+  image = window.pixels()
+  expect(near(pixel(image, 40, 10, 8), 255, 0, 0), "a line has its thickness")?
+  expect(near(pixel(image, 40, 10, 7), 255, 255, 255), "a line is not thicker")?
+
+  window.atlas_reset(16)?
+  window.atlas_write(bytes_of_list([0, 255, 128, 64]), 3, 5, 2, 2)?
+  frame = []
+  paint.glyph(inout frame, paint.rect(10.0, 10.0, 1.0, 1.0), paint.rect(3.0, 5.0, 2.0, 2.0), all, paint.rgb(0.0, 0.0, 0.0))
+  window.render(frame, 40.0, 20.0, 2.0, white)?
+  image = window.pixels()
+  expect(near(pixel(image, 80, 20, 20), 255, 255, 255) && near(pixel(image, 80, 21, 20), 0, 0, 0), "a glyph shows its first row")?
+  expect(near(pixel(image, 80, 20, 21), 127, 127, 127) && near(pixel(image, 80, 21, 21), 191, 191, 191), "a glyph shows its second row")?
+  match window.atlas_write(bytes_of_list([0, 0]), 15, 0, 2, 1) {
+    Ok(_) => return Err("failed: a glyph was written outside the atlas")
+    Err(message) => expect(message == "the glyph is outside the atlas", "a glyph outside the atlas is an error")?
+  }
+
+  meshes()?
+
+  match window.next(true, 10.0) {
+    Ok(_) => return Err("failed: a frame came with no window")
+    Err(message) => return expect(message == "no window is open", "a wait with no window is an error")
+  }
+}

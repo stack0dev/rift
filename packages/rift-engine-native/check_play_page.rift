@@ -1,0 +1,41 @@
+module check_play_page
+
+import paint
+import play_page
+import window
+
+/// Plays as `web/check.html` does and writes the pictures that Metal draws, for it to compare
+/// with WebGPU. `check_stage.rift` compares Metal with the CPU renderer. The argument is the
+/// folder of the web build.
+function main() -> Result<Unit, Text>
+effects { env, ffi, fs, io }
+{
+  const args = program_args()
+  if list_length(args) != 1 { return Err("expected the folder of the web build") }
+  var s = play_page.start()?
+  write(s, args[0] + "/start.rgba")?
+  s = play_page.key(s, 13, true)
+  s = frames(s, 0, 40)
+  write(s, args[0] + "/run.rgba")?
+  // The space bar jumps, and C shows the colliders.
+  s = play_page.key(play_page.key(play_page.key(s, 49, true), 49, false), 8, true)
+  s = frames(s, 40, 55)
+  write(s, args[0] + "/jump.rgba")?
+  print(play_page.status(s))
+  return Ok(())
+}
+
+/// Shows the frames from `first` to the one before `end`, with 100 in a second.
+function frames(s0: play_page.Kept<play_page.Session>, first: I64, end: I64) -> play_page.Kept<play_page.Session> {
+  var s = s0
+  for i in list_range(first, end) { s = play_page.advance(s, f64_of_int(i) / 100.0) }
+  return s
+}
+
+function write(s: play_page.Kept<play_page.Session>, path: Text) -> Result<Unit, Text>
+effects { ffi, fs }
+{
+  window.render(play_page.picture(s, 640.0, 360.0)?, 640.0, 360.0, 2.0, paint.rgb(0.0, 0.0, 0.0))?
+  file_write_bytes(path, window.pixels())?
+  return Ok(())
+}

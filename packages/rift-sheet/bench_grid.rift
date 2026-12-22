@@ -1,0 +1,31 @@
+module bench_grid
+
+import grid
+
+/// Times the calculation of a sheet with a column of numbers and two columns of formulas.
+function main() -> Unit
+effects { clock, io }
+{
+  for n in [1000, 10000, 40000] {
+    var changes: List<grid.Change> = []
+    for row in list_range(0, n) {
+      changes = list_push(changes, grid.Change { at: grid.key(row, 0), input: f"{row}", style: grid.no_style() })
+      changes = list_push(changes, grid.Change { at: grid.key(row, 1), input: f"=A{row + 1}*2", style: grid.no_style() })
+      // A chain from the last row to the first.
+      changes = list_push(changes, grid.Change { at: grid.key(row, 2), input: f"=C{row + 2}+B{row + 1}", style: grid.no_style() })
+    }
+    changes = list_push(changes, grid.Change { at: grid.key(0, 3), input: f"=SUM(B1:B{n})", style: grid.no_style() })
+    var start = now_ms()
+    var s = grid.apply(grid.new_sheet(1, "Test"), changes)
+    const load = now_ms() - start
+    start = now_ms()
+    s = grid.apply(s, [grid.Change { at: grid.key(n - 1, 0), input: "1", style: grid.no_style() }])
+    const whole_chain = now_ms() - start
+    start = now_ms()
+    for i in list_range(0, 100) {
+      s = grid.apply(s, [grid.Change { at: grid.key(i, 5), input: f"{i}", style: grid.no_style() }])
+    }
+    const one = now_ms() - start
+    print(f"{n * 3} cells: load {load} ms, a change that {n} formulas follow {whole_chain} ms, 100 other changes {one} ms, D1 = {grid.look(s, "D1")}")
+  }
+}

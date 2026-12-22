@@ -15,7 +15,26 @@ type Patch = union {
   PatchChild(I64, List<Patch>)
 }
 
+/// Whether two attribute lists have the same names and values in the same order.
+/// Such lists are equal after normalization too, so `attrs_equal` returns early.
+function same_attrs(a: List<node.Attr>, b: List<node.Attr>) -> Bool {
+  if list_length<node.Attr>(a) != list_length<node.Attr>(b) {
+    return false
+  }
+  var i = 0
+  for item in a {
+    if item.name != b[i].name || item.value != b[i].value {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
 function attrs_equal(raw_a: List<node.Attr>, raw_b: List<node.Attr>) -> Bool {
+  if same_attrs(raw_a, raw_b) {
+    return true
+  }
   const a = node.normalize_attrs(raw_a)
   const b = node.normalize_attrs(raw_b)
   if list_length<node.Attr>(a) != list_length<node.Attr>(b) {
@@ -74,6 +93,36 @@ function nodes_equal(a: node.Node, b: node.Node) -> Bool {
   }
 }
 
+/// The patches that turn the attributes `old` into `next`.
+function diff_attrs(old: List<node.Attr>, next: List<node.Attr>) -> List<Patch> {
+  if same_attrs(old, next) {
+    return []
+  }
+  var patches: List<Patch> = []
+  const na_old = node.normalize_attrs(old)
+  const na_new = node.normalize_attrs(next)
+  // Remove attributes no longer present.
+  for oa in na_old {
+    match node.get_attr(na_new, oa.name) {
+      Some(_) => {
+      }
+      None => patches = list_push<Patch>(patches, Patch.RemoveAttr(oa.name))
+    }
+  }
+  // Add or update changed attributes.
+  for na in na_new {
+    match node.get_attr(na_old, na.name) {
+      Some(ov) => {
+        if ov != na.value {
+          patches = list_push<Patch>(patches, Patch.SetAttr(na.name, na.value))
+        }
+      }
+      None => patches = list_push<Patch>(patches, Patch.SetAttr(na.name, na.value))
+    }
+  }
+  return patches
+}
+
 /// Computes a minimal list of `Patch` operations transforming `old` into `next`.
 function diff_nodes(old: node.Node, next: node.Node) -> List<Patch>
 example list_length<Patch>(diff_nodes(node.heading("h", 1, "Same"), node.heading("h", 1, "Same"))) == 0
@@ -102,28 +151,7 @@ example list_length<Patch>(diff_nodes(node.heading("h", 1, "Same"), node.heading
           if ta != tb || ka != kb {
             return [Patch.Replace(next)]
           }
-          const na_old = node.normalize_attrs(aa)
-          const na_new = node.normalize_attrs(ab)
-          var patches: List<Patch> = []
-          // Remove attributes no longer present.
-          for oa in na_old {
-            match node.get_attr(na_new, oa.name) {
-              Some(_) => {
-              }
-              None => patches = list_push<Patch>(patches, Patch.RemoveAttr(oa.name))
-            }
-          }
-          // Add or update changed attributes.
-          for na in na_new {
-            match node.get_attr(na_old, na.name) {
-              Some(ov) => {
-                if ov != na.value {
-                  patches = list_push<Patch>(patches, Patch.SetAttr(na.name, na.value))
-                }
-              }
-              None => patches = list_push<Patch>(patches, Patch.SetAttr(na.name, na.value))
-            }
-          }
+          var patches = diff_attrs(aa, ab)
           // Diff overlapping children.
           const old_len = list_length<node.Node>(ca)
           const new_len = list_length<node.Node>(cb)

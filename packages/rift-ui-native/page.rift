@@ -1,0 +1,288 @@
+module page
+
+import app
+import diff
+import display
+import gpu
+import layout
+import node
+import ssr
+import style
+import ttf
+import window
+
+/// A `rift-ui` app in a web page. The elements of the page show the view, and a canvas shows the
+/// content of each surface. `web/page.mjs` calls the functions of this module through an app.
+type Page<S> = record {
+  state: S
+  tree: node.Node
+  /// What the page shows: the view without the content of its surfaces.
+  shown: node.Node
+  font: ttf.Font
+  atlas: gpu.Atlas
+  dark: Bool
+  /// The number of pixels in a point.
+  scale: F64
+  sizes: Map<Text, layout.Size>
+  /// The layout of each surface that was needed since the last change.
+  laid: Map<Text, layout.LayoutTree>
+  /// The surface or the grip that the pointer drags, and the one under it.
+  drag: Text
+  hover: Text
+  /// JSON for the page after a call, or empty when the page stays as it is.
+  reply: Text
+}
+
+/// What the pointer does on a surface.
+type Phase = union {
+  Down
+  /// With the button down or up.
+  Move
+  Up
+  Leave
+}
+
+/// Starts the app. `font` is a TrueType file, which must be the font of the page too.
+function start<S>(font: Bytes, initial: S, view: fn(S) -> node.Node, dark: Bool, scale: F64) -> Result<Page<S>, Text>
+effects { ffi }
+{
+  const face = ttf.parse_font(font)?
+  const tree = view(initial)
+  return Ok(Page<S> {
+    state: initial,
+    tree: tree,
+    shown: without_content(tree),
+    font: face,
+    atlas: gpu.new_atlas()?,
+    dark: dark,
+    scale: scale,
+    sizes: map_empty(),
+    laid: map_empty(),
+    drag: "",
+    hover: "",
+    reply: "",
+  })
+}
+
+/// The elements of the page as JSON.
+function elements<S>(p: Page<S>) -> Text {
+  return json_text(ssr.node_to_json(p.shown))
+}
+
+function role_of(attrs: List<node.Attr>) -> Text {
+  return option_unwrap_or(node.get_attr(attrs, "data-role"), "")
+}
+
+function is_input(n: node.Node) -> Bool {
+  match n {
+    node.Node.Elem(tag, _, _, _) => return tag == "input"
+    _ => return false
+  }
+}
+
+/// The view with a canvas in place of the content of each surface. The text inputs of a surface
+/// stay elements, so the browser edits their text.
+function without_content(n: node.Node) -> node.Node {
+  match n {
+    node.Node.Elem(tag, key, attrs, children) => {
+      var out: List<node.Node> = []
+      if role_of(attrs) != "surface" {
+        for child in children { out = list_push(out, without_content(child)) }
+        return node.Node.Elem(tag, key, attrs, out)
+      }
+      const name = option_unwrap_or(node.get_attr(attrs, "aria-label"), "")
+      out = [
+        node.elem("canvas", "canvas", [node.attr("aria-hidden", "true")], []),
+        // A canvas gets no text from an input method, so this input has the focus of the surface.
+        node.elem("input", "typing", [
+          node.attr("type", "text"),
+          node.attr("data-role", "typing"),
+          node.attr("autocomplete", "off"),
+          node.attr("aria-label", name),
+        ], []),
+      ]
+      for child in children { if is_input(child) { out = list_push(out, child) } }
+      var kept: List<node.Attr> = []
+      for a in attrs {
+        // The scroll offset changes with each frame, and the page does not need it.
+        if a.name == "role" {
+          kept = list_push(kept, node.attr("role", "group"))
+        } else if a.name != "data-content" && a.name != "tabindex" {
+          kept = list_push(kept, a)
+        }
+      }
+      return node.Node.Elem(tag, key, kept, out)
+    }
+    _ => return n
+  }
+}
+
+function a_surface(content: List<node.Node>) -> node.Node {
+  const s = node.Surface { id: "grid", aria_label: "Grid", width: 900, height: 900, x: 0, y: 40 }
+  return node.stack("app", style.Space.None, style.Space.None, [node.surface("grid", s, content)])
+}
+
+function keeps_the_inputs_of_a_surface() -> Bool
+example keeps_the_inputs_of_a_surface()
+{
+  const cell = node.place(0, 0, 80, 26, node.cell("c", node.plain_cell("1")))
+  const input = node.place(0, 0, 80, 26, node.cell_input("e", "cell", "1", "A1", true))
+  const html = ssr.render_html(without_content(a_surface([cell, input])))
+  return text_contains(html, "<canvas") && text_contains(html, "data-input=\"cell\"") && !text_contains(html, "gridcell") && !text_contains(html, "data-content")
+}
+
+/// Gives an event to the app, and the changes of the page to `reply`.
+function event<S>(p: Page<S>, e: app.UiEvent, update: fn(S, app.UiEvent) -> app.Step<S>, view: fn(S) -> node.Node) -> Page<S> {
+  const next = update(p.state, e)
+  const tree = view(next.state)
+  const shown = without_content(tree)
+  const patches = diff.diff_nodes(p.shown, shown)
+  const reply = "{\"patches\":" + json_text(ssr.patches_to_json(patches)) + ",\"cmd\":" + json_text(ssr.command_to_json(next.cmd)) + "}"
+  return Page<S> { ..p, state: next.state, tree: tree, shown: shown, laid: map_empty(), reply: reply }
+}
+
+function quiet<S>(p: Page<S>) -> Page<S> {
+  return Page<S> { ..p, reply: "" }
+}
+
+function surface_node(n: node.Node, id: Text) -> Option<node.Node> {
+  match n {
+    node.Node.Elem(tag, key, attrs, children) => {
+      if role_of(attrs) == "surface" {
+        if node.get_attr(attrs, "data-action") != Some(id) { return None }
+        return Some(node.Node.Elem(tag, key, attrs, list_filter(children, fn(c: node.Node) -> Bool { return !is_input(c) })))
+      }
+      for child in children {
+        match surface_node(child, id) {
+          Some(found) => return Some(found)
+          None => {}
+        }
+      }
+      return None
+    }
+    _ => return None
+  }
+}
+
+/// Lays out the content of a surface that the page has given a size.
+function with_layout<S>(p: Page<S>, id: Text) -> Page<S> {
+  if map_has(p.laid, id) { return p }
+  match map_get(p.sizes, id) {
+    Some(size) => {
+      match surface_node(p.tree, id) {
+        Some(n) => {
+          const viewport = layout.card_viewport(size.w, size.h)
+          const tree = layout.compute_with_font(node.safe_area("surface", style.Space.None, [n]), viewport, Some(p.font), 0)
+          return Page<S> { ..p, laid: map_set(p.laid, id, tree) }
+        }
+        None => return p
+      }
+    }
+    None => return p
+  }
+}
+
+/// The page tells the size of a surface at first and after each change.
+function resized<S>(p: Page<S>, id: Text, w: I64, h: I64, update: fn(S, app.UiEvent) -> app.Step<S>, view: fn(S) -> node.Node) -> Page<S> {
+  const next = Page<S> { ..p, sizes: map_set(p.sizes, id, layout.Size { w: w, h: h }) }
+  return event(next, app.UiEvent.Surface(id, app.SurfaceEvent.Shown(w, h)), update, view)
+}
+
+/// Moves the content of a surface, up to its ends.
+function scroll<S>(p0: Page<S>, id: Text, dx: I64, dy: I64, update: fn(S, app.UiEvent) -> app.Step<S>, view: fn(S) -> node.Node) -> Page<S> {
+  const p = quiet(with_layout(p0, id))
+  match map_get(p.laid, id) {
+    Some(tree) => {
+      for b in tree.boxes {
+        if b.role == "surface" {
+          const limit = layout.surface_limit(b)
+          const x = int_clamp(b.content.x + dx, 0, limit.w)
+          const y = int_clamp(b.content.y + dy, 0, limit.h)
+          if x == b.content.x && y == b.content.y { return p }
+          return event(p, app.UiEvent.Surface(id, app.SurfaceEvent.Scrolled(x, y)), update, view)
+        }
+      }
+      return p
+    }
+    None => return p
+  }
+}
+
+/// Gives the pointer to the surface `id`. Points are from the top left corner of the surface.
+function pointer<S>(p0: Page<S>, id: Text, phase: Phase, at: app.Spot, update: fn(S, app.UiEvent) -> app.Step<S>, view: fn(S) -> node.Node) -> Page<S> {
+  const p = quiet(p0)
+  match phase {
+    Phase.Down => {
+      const on = option_unwrap_or(grip_at(with_layout(p, id), id, at), id)
+      return event(Page<S> { ..p, drag: on }, app.UiEvent.Surface(on, app.SurfaceEvent.Down(at)), update, view)
+    }
+    Phase.Move => {
+      if p.drag != "" { return event(p, app.UiEvent.Surface(p.drag, app.SurfaceEvent.Drag(at)), update, view) }
+      const ready = with_layout(p, id)
+      return hovered(ready, option_unwrap_or(grip_at(ready, id, at), ""))
+    }
+    Phase.Up => {
+      if p.drag == "" { return p }
+      return event(Page<S> { ..p, drag: "" }, app.UiEvent.Surface(p.drag, app.SurfaceEvent.Up(at)), update, view)
+    }
+    Phase.Leave => return hovered(p, "")
+  }
+}
+
+function hovered<S>(p: Page<S>, grip: Text) -> Page<S> {
+  if grip == p.hover { return p }
+  return Page<S> { ..p, hover: grip, reply: "{\"cursor\":\"" + (if grip == "" { "default" } else { "col-resize" }) + "\"}" }
+}
+
+/// The grip at a point of the surface `id`.
+function grip_at<S>(p: Page<S>, id: Text, at: app.Spot) -> Option<Text> {
+  match map_get(p.laid, id) {
+    Some(tree) => {
+      match layout.surface_at(tree, at.x, at.y) {
+        Some(b) => return if b.role == "grip" { Some(b.action_id) } else { None }
+        None => return None
+      }
+    }
+    None => return None
+  }
+}
+
+/// Changes the appearance or the number of pixels in a point. Draw the surfaces after it.
+function look<S>(p: Page<S>, dark: Bool, scale: F64) -> Page<S> {
+  return Page<S> { ..p, dark: dark, scale: scale, reply: "" }
+}
+
+/// Draws a surface on the canvas that the host chose.
+function draw<S>(p0: Page<S>, id: Text) -> Result<Page<S>, Text>
+effects { ffi }
+{
+  const p = quiet(with_layout(p0, id))
+  match map_get(p.laid, id) {
+    Some(tree) => {
+      const none = display.Interaction { focus: "", focus_visible: false, hover: "", pressed: "", field: None }
+      const list = display.build_with_interaction(tree, p.dark, none, false, Some(p.font))
+      var atlas = p.atlas
+      window.submit(gpu.frame_of(p.font, inout atlas, list, p.scale)?, gpu.background(list))?
+      return Ok(Page<S> { ..p, atlas: atlas })
+    }
+    None => return Ok(p)
+  }
+}
+
+/// Starts an empty atlas, for a device that replaces a lost one.
+function restart<S>(p: Page<S>) -> Result<Page<S>, Text>
+effects { ffi }
+{
+  return Ok(Page<S> { ..p, atlas: gpu.new_atlas()?, reply: "" })
+}
+
+/// Where text that the user types on a surface goes: x, y, width, and height of its outline.
+function typing_place<S>(p: Page<S>, id: Text) -> List<I64> {
+  match map_get(p.laid, id) {
+    Some(tree) => {
+      for b in tree.boxes { if b.role == "outline" { return [b.rect.x, b.rect.y, b.rect.w, b.rect.h] } }
+      return [0, 0, 1, 16]
+    }
+    None => return [0, 0, 1, 16]
+  }
+}

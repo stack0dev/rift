@@ -1,0 +1,90 @@
+module play_page
+
+import paint
+import play
+import stage
+import window
+import world
+
+// The game in a web page. `build_web.sh` builds this module, and `web/play.mjs` calls its
+// functions.
+
+/// A value that JavaScript keeps as a handle, because its type has a type parameter.
+type Kept<T> = record {
+  value: T
+}
+
+type Session = record {
+  game: play.Game
+  shapes: stage.Stage
+  /// The time of the last frame in seconds.
+  last: Option<F64>
+}
+
+function start() -> Result<Kept<Session>, Text>
+effects { ffi }
+{
+  const shapes = stage.new_stage()?
+  return Ok(Kept<Session> { value: Session { game: play.new_game(world.create_runner_world()), shapes: shapes, last: None } })
+}
+
+function handle(s: Kept<Session>, event: window.Event) -> Kept<Session> {
+  return Kept<Session> { value: Session { ..s.value, game: play.handle(s.value.game, event) } }
+}
+
+/// A key went down or up. The codes are those of a Mac keyboard, as in a window.
+function key(s: Kept<Session>, code: I64, down: Bool) -> Kept<Session> {
+  const none = window.Modifiers { shift: false, control: false, option: false, command: false }
+  const k = window.Key { code: code, text: "", modifiers: none, repeat: false }
+  return handle(s, if down { window.Event.KeyDown(k) } else { window.Event.KeyUp(k) })
+}
+
+function shift(s: Kept<Session>, down: Bool) -> Kept<Session> {
+  return handle(s, window.Event.ModifierKeys(window.Modifiers { shift: down, control: false, option: false, command: false }))
+}
+
+/// The page lost the keyboard, so every key counts as up.
+function blur(s: Kept<Session>) -> Kept<Session> {
+  return handle(s, window.Event.Focus(false))
+}
+
+/// Takes the steps up to `time`, in seconds.
+function advance(s: Kept<Session>, time: F64) -> Kept<Session> {
+  const ms = match s.value.last {
+    Some(last) => (time - last) * 1000.0
+    None => 0.0
+  }
+  return Kept<Session> { value: Session { ..s.value, game: play.advance(s.value.game, ms), last: Some(time) } }
+}
+
+/// The quads of the frame, after it gave the solids to the GPU.
+function picture(s: Kept<Session>, width: F64, height: F64) -> Result<List<F64>, Text>
+effects { ffi }
+{
+  var frame: List<F64> = []
+  const g = s.value.game
+  stage.draw(s.value.shapes, inout frame, play.shown(g), 0.0, 0.0, play.options(g, width, height))?
+  return Ok(frame)
+}
+
+function draw(s: Kept<Session>, width: F64, height: F64) -> Result<Unit, Text>
+effects { ffi }
+{
+  return window.submit(picture(s, width, height)?, paint.rgb(0.0, 0.0, 0.0))
+}
+
+/// Whether the world still moves. When it does not, a new frame is due only after a key.
+function playing(s: Kept<Session>) -> Bool {
+  return play.is_playing(s.value.game.now)
+}
+
+/// The state of the game for a screen reader.
+function status(s: Kept<Session>) -> Text {
+  const w = s.value.game.now
+  const state = match w.status {
+    world.GameStatus.Playing => "Playing"
+    world.GameStatus.Won => "You won"
+    world.GameStatus.Failed(_) => "Game over"
+  }
+  return f"{state}. Score {w.score}. Gems {w.gems_collected} of {w.gems_total}."
+}

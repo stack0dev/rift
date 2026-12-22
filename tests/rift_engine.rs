@@ -24,6 +24,28 @@ fn rift_engine_checks_cleanly_and_proves_level_beatability() {
     assert!(report.contains(", 0 fail"), "{report}");
 }
 
+/// The examples of these packages need no window and no GPU, so they run on every platform.
+#[test]
+fn the_engine_and_the_packages_that_show_it_in_a_window_check_cleanly() {
+    let packages = ["rift-engine", "rift-native", "rift-engine-native"]
+        .map(|name| format!("{}/packages/{name}", env!("CARGO_MANIFEST_DIR")));
+    let output = common::bounded("rift check rift-engine-native", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .arg("check")
+            .args(&packages)
+            .output()
+            .unwrap()
+    });
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{report}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(report.contains("0 error(s), 0 lint(s), 0 of "), "{report}");
+    assert!(report.contains(", 0 fail"), "{report}");
+}
+
 #[test]
 fn rift_engine_renders_3d_playtest_filmstrip_png() {
     let dir = TestDir::new("rift-engine-filmstrip");
@@ -111,4 +133,12 @@ fn rift_engine_m2_verifies_levels_solves_2d_astar_and_exports_png_and_wav() {
     assert!(wav.len() > 10_000, "unexpectedly small WAV: {}", wav.len());
     assert_eq!(&wav[..4], b"RIFF");
     assert_eq!(&wav[8..12], b"WAVE");
+}
+
+/// Builds the web page and plays the game in Node.js, with a limit on the memory that it
+/// keeps.
+#[test]
+fn the_web_page_of_the_game_runs_in_constant_memory() {
+    let dir = common::TestDir::new("runner-web");
+    common::check_web_page("rift-engine-native", &dir.join("web"));
 }

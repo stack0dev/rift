@@ -1,0 +1,147 @@
+module sheets
+
+import desktop
+import gpu
+import headless
+import layout
+import sample
+import sheet_app
+import sheet_file
+import sheet_view
+import ttf
+import window
+
+function file_menu() -> window.Menu {
+  return window.Menu {
+    title: "File",
+    items: [
+      window.item("new", "New Sheet", "Command+n"),
+      window.separator(),
+      window.item("delete", "Delete Sheet", ""),
+    ],
+  }
+}
+
+function edit_menu() -> window.Menu {
+  const usual = desktop.edit_menu()
+  return window.Menu {
+    ..usual,
+    items: list_concat(usual.items, [
+      window.separator(),
+      window.item("clear", "Clear Cells", ""),
+      window.item("fill_down", "Fill Down", "Command+d"),
+      window.item("sum", "Add Sum", ""),
+      window.separator(),
+      window.item("find", "Find Sheet", "Command+f"),
+    ]),
+  }
+}
+
+function format_menu(s: sheet_app.State) -> window.Menu {
+  const now = sheet_app.active_style(s)
+  const pick = fn(id: Text, title: Text, on: Bool) -> window.MenuItem {
+    return window.MenuItem { ..window.item(id, title, ""), checked: on }
+  }
+  return window.Menu {
+    title: "Format",
+    items: [
+      window.MenuItem { ..window.item("bold", "Bold", "Command+b"), checked: now.bold },
+      window.separator(),
+      pick("align:flex-start", "Align Left", now.align == "flex-start"),
+      pick("align:center", "Align Center", now.align == "center"),
+      pick("align:flex-end", "Align Right", now.align == "flex-end"),
+      window.separator(),
+      pick("format:number", "Number", now.format == "number"),
+      pick("format:percent", "Percent", now.format == "percent"),
+      window.separator(),
+      pick("tone:success", "Green Fill", now.tone == "success"),
+      pick("tone:warning", "Amber Fill", now.tone == "warning"),
+      pick("tone:danger", "Red Fill", now.tone == "danger"),
+      pick("tone:muted", "Gray Fill", now.tone == "muted"),
+    ],
+  }
+}
+
+function view_menu(s: sheet_app.State) -> window.Menu {
+  return window.Menu { title: "View", items: [window.item("sidebar", if s.sidebar { "Hide Sidebar" } else { "Show Sidebar" }, "Command+Control+s")] }
+}
+
+function menus(s: sheet_app.State) -> List<window.Menu> {
+  return [file_menu(), edit_menu(), format_menu(s), view_menu(s)]
+}
+
+/// Opens the app. The first argument is the file of the sheets. With no argument the file is
+/// `Rift Sheets/sheets.json` in the folder of application data.
+function main() -> Result<Unit, Text>
+effects { env, ffi, fs }
+{
+  const args = program_args()
+  const path = if list_length(args) > 0 { args[0] } else {
+    match env_get("HOME") {
+      Some(home) => home + "/Library/Application Support/Rift Sheets/sheets.json"
+      None => { return Err("the variable HOME has no value") }
+    }
+  }
+  // A file that cannot be read stays as it is.
+  const first = if file_exists(path) { sheet_file.state_from(file_read(path)?)? } else { sample.start() }
+  const file = desktop.File<sheet_app.State> { path: path, revision: fn(s: sheet_app.State) -> I64 { return s.revision }, text: sheet_file.text_of }
+  return desktop.run_app(desktop.Desktop<sheet_app.State> {
+    title: "Sheets",
+    width: 1080,
+    height: 680,
+    theme: desktop.Theme.System,
+    full_size_content: true,
+    file: Some(file),
+    menus: menus,
+    update: sheet_app.update,
+    view: sheet_view.view,
+  }, first)
+}
+
+type Scene = record {
+  name: Text
+  dark: Bool
+  keys: List<Text>
+}
+
+function scenes() -> List<Scene> {
+  const selected = ["ArrowDown", "ArrowRight", "ArrowRight", "Shift+ArrowDown", "Shift+ArrowDown", "Shift+ArrowRight", "Shift+ArrowRight"]
+  return [
+    Scene { name: "light", dark: false, keys: ["ArrowDown", "ArrowRight", "ArrowRight"] },
+    Scene { name: "dark", dark: true, keys: selected },
+    Scene { name: "formula", dark: false, keys: ["Command+End", "ArrowRight", "ArrowRight", "ArrowUp", "=SUM(", "ArrowLeft", "Shift+ArrowUp", "Shift+ArrowUp"] },
+    Scene { name: "closed", dark: true, keys: ["click:sidebar", "Command+a"] },
+    Scene { name: "delete", dark: false, keys: ["click:delete"] },
+  ]
+}
+
+/// The app after the keys of a scene.
+function staged(scene: Scene, font: ttf.Font) -> headless.HeadlessSession<sheet_app.State> {
+  var hs = headless.start(sample.start(), sheet_view.view, layout.card_viewport(1080, 680), scene.dark, Some(font))
+  hs = headless.settle(hs, sheet_app.update, sheet_view.view)
+  for key in scene.keys { hs = headless.settle(played(hs, key), sheet_app.update, sheet_view.view) }
+  return hs
+}
+
+/// Writes images of the app to the folder of the argument, with no window.
+function images() -> Result<Unit, Text>
+effects { env, ffi, fs }
+{
+  const args = program_args()
+  if list_length(args) != 1 { return Err("expected the folder of the images") }
+  const font = desktop.system_font()?
+  var atlas = gpu.new_atlas()?
+  for scene in scenes() {
+    const list = headless.current_display_list(staged(scene, font), false)
+    window.render(gpu.frame_of(font, inout atlas, list, 2.0)?, 1080.0, 680.0, 2.0, gpu.background(list))?
+    window.write_png(args[0] + "/" + scene.name + ".png")?
+  }
+  return Ok(())
+}
+
+/// Presses a key, types a formula, or clicks the control after `click:`.
+function played(hs: headless.HeadlessSession<sheet_app.State>, key: Text) -> headless.HeadlessSession<sheet_app.State> {
+  if text_starts_with(key, "click:") { return headless.click_id(hs, text_slice(key, 6, text_length(key)), sheet_app.update, sheet_view.view) }
+  if text_starts_with(key, "=") { return headless.insert_text(hs, key, sheet_app.update, sheet_view.view) }
+  return headless.press_key(hs, key, sheet_app.update, sheet_view.view)
+}

@@ -11,41 +11,82 @@ type Color = record {
   b: I64
 }
 
-/// Semantic color palette shared by both CPU headless rasterization and native GPU hosts.
+/// The colours of a theme. The defaults follow the neutral theme of shadcn/ui.
 type Palette = record {
   bg: Color
-  surface: Color
-  surface_alt: Color
-  shadow: Color
-  border: Color
   text: Color
+  /// The fill of cards, dialogs, and toasts.
+  surface: Color
+  border: Color
+  /// The edge of a control that takes input.
+  input_border: Color
+  /// The fill of quiet parts, such as a muted button or the group behind tabs.
+  muted: Color
   text_muted: Color
-  text_on_accent: Color
+  /// The fill of a quiet control under the pointer.
+  accent: Color
   primary: Color
-  primary_soft: Color
-  primary_text: Color
+  text_on_primary: Color
   danger: Color
-  danger_soft: Color
   success: Color
-  success_soft: Color
   warning: Color
-  warning_soft: Color
-  muted_btn: Color
-  disabled_bg: Color
-  disabled_text: Color
-  divider: Color
+  text_on_status: Color
+  /// The colours of a status as text, which need more contrast than as a fill.
+  danger_text: Color
+  success_text: Color
+  warning_text: Color
+  shadow: Color
   scrim: Color
   focus_ring: Color
+  /// The fill behind selected text.
+  selection: Color
+  /// The frame of the selected cells of a table.
+  highlight: Color
+  /// The fill of a side bar.
+  side: Color
   error_outline: Color
 }
 
+/// The control with the keyboard focus, and the controls under the pointer.
+type Interaction = record {
+  focus: Text
+  focus_visible: Bool
+  hover: Text
+  pressed: Text
+  /// The caret and the selection of the text input that has the focus. Without it the caret is
+  /// at the end of the text.
+  field: Option<Field>
+}
+
+/// Positions count the code points of the text.
+type Field = record {
+  anchor: I64
+  caret: I64
+  /// The part that an input method still composes, which has a line below it.
+  marked_start: I64
+  marked_end: I64
+  /// How far the text is moved to the left, so that the caret shows.
+  scroll: F64
+  caret_shown: Bool
+}
+
+/// What every part of a frame is drawn with.
+type Look = record {
+  colors: Palette
+  dark: Bool
+  pointer: Interaction
+  font: Option<ttf.Font>
+  viewport: layout.Viewport
+}
+
 /// Backend-agnostic 2D drawing command.
-/// Consumed identically by `preview.rift` (CPU SDF rasterizer) and native Metal/WebGPU hosts.
+/// `preview.rift` draws them on the CPU, and `packages/rift-ui-native` on the GPU.
 type DrawCmd = union {
   FillRoundedRect(F64, F64, F64, F64, F64, Color, F64)
   StrokeRoundedRect(F64, F64, F64, F64, F64, F64, Color, F64)
   DropShadow(F64, F64, F64, F64, F64, F64, F64, Color, F64)
-  DrawText(F64, F64, Text, I64, Color, F64)
+  /// The left, the top, the text, the size, the weight, the colour, and the width.
+  DrawText(F64, F64, Text, I64, I64, Color, F64)
   DrawLine(F64, F64, F64, F64, F64, Color, F64)
   ClipPush(I64, I64, I64, I64)
   ClipPop
@@ -63,264 +104,514 @@ function rgb(r: I64, g: I64, b: I64) -> Color {
   return Color { r: r, g: g, b: b }
 }
 
+/// The colour that `over` with this alpha gives on `under`.
+function mix(under: Color, over: Color, alpha: F64) -> Color
+example mix(rgb(0, 0, 0), rgb(200, 100, 50), 0.5) == rgb(100, 50, 25)
+{
+  return rgb(mix_part(under.r, over.r, alpha), mix_part(under.g, over.g, alpha), mix_part(under.b, over.b, alpha))
+}
+
+function mix_part(under: I64, over: I64, alpha: F64) -> I64 {
+  return under + int_of_f64(f64_round(f64_of_int(over - under) * f64_max(0.0, f64_min(1.0, alpha))))
+}
+
 function light_palette() -> Palette {
   return Palette {
-    bg: rgb(243, 245, 249),
+    bg: rgb(255, 255, 255),
+    text: rgb(10, 10, 10),
     surface: rgb(255, 255, 255),
-    surface_alt: rgb(248, 250, 252),
-    shadow: rgb(15, 23, 42),
-    border: rgb(220, 226, 235),
-    text: rgb(15, 23, 42),
-    text_muted: rgb(100, 116, 139),
-    text_on_accent: rgb(255, 255, 255),
-    primary: rgb(37, 99, 235),
-    primary_soft: rgb(219, 234, 254),
-    primary_text: rgb(29, 78, 216),
-    danger: rgb(220, 38, 38),
-    danger_soft: rgb(254, 226, 226),
+    border: rgb(229, 229, 229),
+    input_border: rgb(229, 229, 229),
+    muted: rgb(245, 245, 245),
+    text_muted: rgb(115, 115, 115),
+    accent: rgb(245, 245, 245),
+    primary: rgb(23, 23, 23),
+    text_on_primary: rgb(250, 250, 250),
+    danger: rgb(231, 0, 11),
     success: rgb(22, 163, 74),
-    success_soft: rgb(220, 252, 231),
     warning: rgb(217, 119, 6),
-    warning_soft: rgb(254, 243, 199),
-    muted_btn: rgb(241, 245, 249),
-    disabled_bg: rgb(226, 232, 240),
-    disabled_text: rgb(148, 163, 184),
-    divider: rgb(226, 232, 240),
-    scrim: rgb(15, 23, 42),
-    focus_ring: rgb(59, 130, 246),
-    error_outline: rgb(239, 68, 68),
+    text_on_status: rgb(255, 255, 255),
+    danger_text: rgb(193, 0, 7),
+    success_text: rgb(21, 128, 61),
+    warning_text: rgb(180, 83, 9),
+    shadow: rgb(0, 0, 0),
+    scrim: rgb(0, 0, 0),
+    focus_ring: rgb(161, 161, 161),
+    selection: rgb(179, 215, 255),
+    highlight: rgb(37, 99, 235),
+    side: rgb(250, 250, 250),
+    error_outline: rgb(231, 0, 11),
   }
 }
 
 function dark_palette() -> Palette {
   return Palette {
-    bg: rgb(10, 10, 13),
-    surface: rgb(24, 24, 28),
-    surface_alt: rgb(32, 32, 38),
+    bg: rgb(10, 10, 10),
+    text: rgb(250, 250, 250),
+    surface: rgb(23, 23, 23),
+    border: rgb(42, 42, 42),
+    input_border: rgb(56, 56, 56),
+    muted: rgb(38, 38, 38),
+    text_muted: rgb(161, 161, 161),
+    accent: rgb(44, 44, 44),
+    primary: rgb(229, 229, 229),
+    text_on_primary: rgb(23, 23, 23),
+    danger: rgb(159, 44, 46),
+    success: rgb(21, 128, 61),
+    warning: rgb(180, 83, 9),
+    text_on_status: rgb(255, 255, 255),
+    danger_text: rgb(255, 100, 103),
+    success_text: rgb(74, 222, 128),
+    warning_text: rgb(251, 191, 36),
     shadow: rgb(0, 0, 0),
-    border: rgb(52, 52, 62),
-    text: rgb(244, 244, 246),
-    text_muted: rgb(158, 160, 172),
-    text_on_accent: rgb(255, 255, 255),
-    primary: rgb(59, 130, 246),
-    primary_soft: rgb(30, 58, 138),
-    primary_text: rgb(191, 219, 254),
-    danger: rgb(220, 38, 38),
-    danger_soft: rgb(69, 10, 10),
-    success: rgb(34, 197, 94),
-    success_soft: rgb(20, 83, 45),
-    warning: rgb(245, 158, 11),
-    warning_soft: rgb(69, 26, 3),
-    muted_btn: rgb(39, 39, 47),
-    disabled_bg: rgb(36, 36, 44),
-    disabled_text: rgb(113, 113, 126),
-    divider: rgb(45, 45, 55),
     scrim: rgb(0, 0, 0),
-    focus_ring: rgb(96, 165, 250),
-    error_outline: rgb(248, 113, 113),
+    focus_ring: rgb(115, 115, 115),
+    selection: rgb(49, 79, 120),
+    highlight: rgb(96, 144, 250),
+    side: rgb(18, 18, 18),
+    error_outline: rgb(255, 100, 103),
   }
 }
 
-function tone_accent(pal: Palette, tone: Text) -> Color {
+/// The fill of a button or a bar.
+function tone_fill(pal: Palette, tone: Text) -> Color {
   if tone == "primary" { return pal.primary }
   if tone == "danger" { return pal.danger }
   if tone == "success" { return pal.success }
   if tone == "warning" { return pal.warning }
-  if tone == "muted" { return pal.muted_btn }
-  return pal.surface_alt
-}
-
-function tone_soft(pal: Palette, tone: Text) -> Color {
-  if tone == "primary" { return pal.primary_soft }
-  if tone == "danger" { return pal.danger_soft }
-  if tone == "success" { return pal.success_soft }
-  if tone == "warning" { return pal.warning_soft }
-  return pal.muted_btn
+  return pal.muted
 }
 
 function tone_text(pal: Palette, tone: Text) -> Color {
-  if tone == "primary" { return pal.primary }
-  if tone == "danger" { return pal.danger }
-  if tone == "success" { return pal.success }
-  if tone == "warning" { return pal.warning }
+  if tone == "danger" { return pal.danger_text }
+  if tone == "success" { return pal.success_text }
+  if tone == "warning" { return pal.warning_text }
   if tone == "muted" { return pal.text_muted }
   return pal.text
 }
 
-function emit_box_cmds(
-  cmds0: List<DrawCmd>,
-  b: layout.LayoutBox,
-  pal: Palette,
-  dark: Bool,
-  focus_action: Text,
-  vp_w: I64,
-  vp_h: I64,
-  font_opt: Option<ttf.Font>
-) -> List<DrawCmd> {
-  var cmds = cmds0
-  const x = f64_of_int(b.rect.x)
-  const y = f64_of_int(b.rect.y)
-  const w = f64_of_int(b.rect.w)
-  const h = f64_of_int(b.rect.h)
-  const rad = f64_of_int(b.radius)
-  const is_focused = focus_action != "" && b.action_id == focus_action
-
-  if b.role == "card" {
-    const sh_alpha = if dark { 0.36 } else { 0.11 }
-    cmds = list_push(cmds, DrawCmd.DropShadow(x, y, w, h, rad, 14.0, 5.0, pal.shadow, sh_alpha))
-    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, pal.surface, 1.0))
-    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, pal.border, 1.0))
-    return cmds
-  }
-
-  if b.is_modal {
-    cmds = list_push(cmds, DrawCmd.FillRoundedRect(0.0, 0.0, f64_of_int(vp_w), f64_of_int(vp_h), 0.0, pal.scrim, 0.42))
-    cmds = list_push(cmds, DrawCmd.DropShadow(x, y, w, h, rad, 22.0, 8.0, pal.shadow, 0.35))
-    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, pal.surface, 1.0))
-    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, pal.border, 1.0))
-    return cmds
-  }
-
-  if b.tag == "hr" || b.role == "divider" {
-    return list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, 1.0, 0.0, pal.divider, 1.0))
-  }
-
-  if b.role == "toast" {
-    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, tone_soft(pal, b.tone), 1.0))
-    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, tone_accent(pal, b.tone), 0.55))
-    const lh = f64_of_int(layout.line_height_for(b.font_px))
-    var ly = y + 9.0
-    for line in b.lines {
-      cmds = list_push(cmds, DrawCmd.DrawText(x + 14.0, ly, line, b.font_px, pal.text, w - 28.0))
-      ly += lh
-    }
-    return cmds
-  }
-
-  if b.role == "badge" {
-    const bg_col = tone_soft(pal, b.tone)
-    const fg_col = if b.tone == "primary" { pal.primary_text } else if b.tone == "muted" { pal.text_muted } else { tone_text(pal, b.tone) }
-    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, bg_col, 1.0))
-    const tw = f64_of_int(layout.measure_text_px(b.text, b.font_px, font_opt))
-    const tx = x + f64_max(8.0, (w - tw) * 0.5)
-    const ty = y + (h - f64_of_int(b.font_px)) * 0.5 - 1.0
-    return list_push(cmds, DrawCmd.DrawText(tx, ty, b.text, b.font_px, fg_col, w - 12.0))
-  }
-
-  if b.tag == "button" {
-    const bg_col = if b.disabled {
-      pal.disabled_bg
-    } else if b.tone == "muted" {
-      pal.muted_btn
-    } else {
-      tone_accent(pal, b.tone)
-    }
-    const fg_col = if b.disabled {
-      pal.disabled_text
-    } else if b.tone == "muted" || b.tone == "neutral" {
-      pal.text
-    } else {
-      pal.text_on_accent
-    }
-    if !b.disabled && b.tone != "muted" {
-      cmds = list_push(cmds, DrawCmd.DropShadow(x, y, w, h, rad, 5.0, 2.0, pal.shadow, if dark { 0.28 } else { 0.12 }))
-    }
-    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, bg_col, 1.0))
-    if b.bordered || b.disabled {
-      cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, pal.border, 1.0))
-    }
-    if is_focused {
-      cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x - 2.0, y - 2.0, w + 4.0, h + 4.0, rad + 2.0, 2.0, pal.focus_ring, 0.9))
-    }
-    const tw = f64_of_int(layout.measure_text_px(b.text, b.font_px, font_opt))
-    const tx = x + f64_max(10.0, (w - tw) * 0.5)
-    const ty = y + (h - f64_of_int(b.font_px)) * 0.5 - 1.0
-    return list_push(cmds, DrawCmd.DrawText(tx, ty, b.text, b.font_px, fg_col, w - 12.0))
-  }
-
-  if b.tag == "input" {
-    if b.rect.w == 20 && b.rect.h == 20 {
-      const bg_col = if b.checked { pal.primary } else { pal.surface_alt }
-      cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, 5.0, bg_col, 1.0))
-      if !b.checked {
-        cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, 5.0, 1.25, pal.border, 1.0))
-      } else {
-        cmds = list_push(cmds, DrawCmd.DrawLine(x + 5.0, y + 10.5, x + 8.5, y + 14.0, 2.0, pal.text_on_accent, 1.0))
-        cmds = list_push(cmds, DrawCmd.DrawLine(x + 8.5, y + 14.0, x + 15.0, y + 6.5, 2.0, pal.text_on_accent, 1.0))
-      }
-      if is_focused {
-        cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x - 2.0, y - 2.0, w + 4.0, h + 4.0, 7.0, 2.0, pal.focus_ring, 0.9))
-      }
-      return cmds
-    }
-    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, pal.surface_alt, 1.0))
-    const stroke_col = if is_focused { pal.focus_ring } else { pal.border }
-    const stroke_w = if is_focused { 1.75 } else { 1.0 }
-    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, stroke_w, stroke_col, 1.0))
-    const shown = if text_length(b.text) > 0 { b.text } else { b.placeholder }
-    const fg = if text_length(b.text) > 0 { pal.text } else { pal.text_muted }
-    const ty = y + (h - f64_of_int(b.font_px)) * 0.5 - 1.0
-    return list_push(cmds, DrawCmd.DrawText(x + 12.0, ty, shown, b.font_px, fg, w - 20.0))
-  }
-
-  if b.role == "progress" {
-    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, pal.muted_btn, 1.0))
-    const fill_w = w * f64_of_int(b.progress_pct) / 100.0
-    if fill_w > 1.0 {
-      cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, fill_w, h, rad, tone_accent(pal, b.tone), 1.0))
-    }
-    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, pal.border, 0.8))
-    const tw = f64_of_int(layout.measure_text_px(b.text, 12, font_opt))
-    const tx = x + (w - tw) * 0.5
-    const ty = y + (h - 12.0) * 0.5 - 1.0
-    const lbl_col = if b.progress_pct >= 55 { pal.text_on_accent } else { pal.text }
-    return list_push(cmds, DrawCmd.DrawText(tx, ty, b.text, 12, lbl_col, w - 8.0))
-  }
-
-  if b.tag == "h1" || b.tag == "h2" || b.tag == "h3" || b.tag == "h4" || b.tag == "h5" || b.tag == "h6" ||
-  b.tag == "p" || b.role == "paragraph" || b.tag == "span" || b.tag == "#text" {
-    const fg = if b.tag == "span" || b.tag == "p" || b.role == "paragraph" { tone_text(pal, b.tone) } else { pal.text }
-    const lh = f64_of_int(layout.line_height_for(b.font_px))
-    var ly = y + 1.0
-    for line in b.lines {
-      cmds = list_push(cmds, DrawCmd.DrawText(x, ly, line, b.font_px, fg, w + 8.0))
-      ly += lh
-    }
-    return cmds
-  }
-
-  return cmds
+/// A box in points.
+type Area = record {
+  x: F64
+  y: F64
+  w: F64
+  h: F64
+  radius: F64
 }
 
-function walk_emit(
-  tree: layout.LayoutTree,
-  box_id: I64,
-  pal: Palette,
-  dark: Bool,
-  focus_action: Text,
-  skip_modals: Bool,
-  font_opt: Option<ttf.Font>,
-  cmds0: List<DrawCmd>
-) -> List<DrawCmd> {
-  if box_id < 0 || box_id >= list_length(tree.boxes) {
-    return cmds0
+function area_of(b: layout.LayoutBox) -> Area {
+  return Area {
+    x: f64_of_int(b.rect.x),
+    y: f64_of_int(b.rect.y),
+    w: f64_of_int(b.rect.w),
+    h: f64_of_int(b.rect.h),
+    radius: f64_of_int(b.radius),
   }
+}
+
+function add(inout cmds: List<DrawCmd>, cmd: DrawCmd) -> Unit {
+  cmds = list_push(cmds, cmd)
+}
+
+function add_fill(inout cmds: List<DrawCmd>, at: Area, color: Color, alpha: F64) -> Unit {
+  add(inout cmds, DrawCmd.FillRoundedRect(at.x, at.y, at.w, at.h, at.radius, color, alpha))
+}
+
+function add_border(inout cmds: List<DrawCmd>, at: Area, width: F64, color: Color, alpha: F64) -> Unit {
+  add(inout cmds, DrawCmd.StrokeRoundedRect(at.x, at.y, at.w, at.h, at.radius, width, color, alpha))
+}
+
+function add_shadow(inout cmds: List<DrawCmd>, at: Area, blur: F64, down: F64, look: Look, alpha: F64) -> Unit {
+  // On a dark surface a shadow needs more to show.
+  const strength = if look.dark { f64_min(0.8, alpha * 3.0) } else { alpha }
+  add(inout cmds, DrawCmd.DropShadow(at.x, at.y, at.w, at.h, at.radius, blur, down, look.colors.shadow, strength))
+}
+
+/// The line that shows which control has the keyboard focus, around the control.
+function add_focus_ring(inout cmds: List<DrawCmd>, at: Area, look: Look) -> Unit {
+  const ring = Area { x: at.x - 3.0, y: at.y - 3.0, w: at.w + 6.0, h: at.h + 6.0, radius: at.radius + 3.0 }
+  add_border(inout cmds, ring, 3.0, look.colors.focus_ring, 0.5)
+  add_border(inout cmds, at, 1.0, look.colors.focus_ring, 1.0)
+}
+
+function has_focus(look: Look, b: layout.LayoutBox) -> Bool {
+  return look.pointer.focus_visible && b.action_id != "" && b.action_id == look.pointer.focus
+}
+
+/// The top at which `DrawText` puts the capitals in the middle of a line.
+function text_top(top: F64, height: F64, px: I64, font: Option<ttf.Font>) -> F64 {
+  const size = f64_of_int(px)
+  match font {
+    // The capitals of a sans-serif font are about 0.71 of its size.
+    Some(f) => return top + (height + size * 0.71) * 0.5 - ttf.ascent_px(f, size)
+    // The built-in font has capitals of 7 points, 3 points below the top of the text.
+    None => return top + height * 0.5 - 6.5
+  }
+}
+
+/// Adds the text of a control in the middle of its height, `left` from its left edge.
+function add_text(inout cmds: List<DrawCmd>, at: Area, left: F64, b: layout.LayoutBox, color: Color, look: Look) -> Unit {
+  const y = text_top(at.y, at.h, b.font_px, look.font)
+  add(inout cmds, DrawCmd.DrawText(at.x + left, y, b.text, b.font_px, b.weight, color, at.w))
+}
+
+function add_centered_text(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, color: Color, look: Look) -> Unit {
+  const width = f64_of_int(layout.measure_text_px(b.text, b.font_px, b.weight, look.font))
+  add_text(inout cmds, at, f64_max(0.0, (at.w - width) * 0.5), b, color, look)
+}
+
+/// Adds wrapped text, `left` and `top` inside the box.
+function add_lines(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, left: F64, top: F64, color: Color, look: Look) -> Unit {
+  const height = f64_of_int(layout.line_height_for(b.font_px))
+  var y = at.y + top
+  for line in b.lines {
+    const text_y = text_top(y, height, b.font_px, look.font)
+    add(inout cmds, DrawCmd.DrawText(at.x + left, text_y, line, b.font_px, b.weight, color, at.w - left + 1.0))
+    y += height
+  }
+}
+
+function add_surface(inout cmds: List<DrawCmd>, at: Area, look: Look) -> Unit {
+  add_fill(inout cmds, at, look.colors.surface, 1.0)
+  add_border(inout cmds, at, 1.0, look.colors.border, 1.0)
+}
+
+/// The shadow of a surface that floats over the page.
+function add_float_shadow(inout cmds: List<DrawCmd>, at: Area, look: Look) -> Unit {
+  add_shadow(inout cmds, at, 28.0, 10.0, look, 0.10)
+  add_shadow(inout cmds, at, 8.0, 3.0, look, 0.07)
+}
+
+function add_button(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const pal = look.colors
+  const pressed = !b.disabled && b.action_id != "" && b.action_id == look.pointer.pressed
+  const over = pressed || (!b.disabled && b.action_id != "" && b.action_id == look.pointer.hover)
+
+  if b.variant == "icon" || b.variant == "nav" {
+    const lit = over || b.selected
+    if lit { add_fill(inout cmds, at, mix(pal.bg, pal.text, if b.selected { 0.08 } else { 0.05 }), 1.0) }
+    const ink = if lit { pal.text } else { mix(pal.text, pal.bg, 0.3) }
+    const nav = b.variant == "nav"
+    if b.icon == "dot" {
+      const dot = Area { x: at.x + at.w * 0.5 - 6.5, y: at.y + at.h * 0.5 - 6.5, w: 13.0, h: 13.0, radius: 6.5 }
+      const none = b.tone == "neutral"
+      add_fill(inout cmds, dot, if none { pal.bg } else { mix(pal.bg, tone_text(pal, b.tone), if look.dark { 0.75 } else { 0.6 }) }, 1.0)
+      add_border(inout cmds, dot, 1.0, if none { pal.text_muted } else { tone_text(pal, b.tone) }, if none { 0.6 } else { 0.5 })
+    }
+    add_icon(inout cmds, b.icon, if nav { at.x + 8.0 } else { at.x + at.w * 0.5 - 8.0 }, at.y + at.h * 0.5 - 8.0, ink)
+    if nav {
+      add(inout cmds, DrawCmd.ClipPush(b.rect.x, b.rect.y, int_max(0, b.rect.w - 8), b.rect.h))
+      add_text(inout cmds, at, if b.icon == "" { 10.0 } else { 32.0 }, b, if lit { pal.text } else { mix(pal.text, pal.bg, 0.15) }, look)
+      add(inout cmds, DrawCmd.ClipPop)
+    }
+    if has_focus(look, b) { add_focus_ring(inout cmds, at, look) }
+    return ()
+  }
+  if b.variant == "plain" {
+    add_text(inout cmds, at, 0.0, b, if over { pal.text } else { tone_text(pal, b.tone) }, look)
+    if has_focus(look, b) { add_focus_ring(inout cmds, at, look) }
+    return ()
+  }
+  if layout.is_segment(b.role) {
+    const selected = b.selected || b.tone == "primary"
+    if selected {
+      add_shadow(inout cmds, at, 3.0, 1.0, look, 0.10)
+      add_fill(inout cmds, at, if look.dark { mix(pal.surface, pal.text, 0.16) } else { pal.surface }, 1.0)
+    }
+    add_centered_text(inout cmds, at, b, if selected || over { pal.text } else { pal.text_muted }, look)
+    if has_focus(look, b) { add_focus_ring(inout cmds, at, look) }
+    return ()
+  }
+  if b.variant == "ghost" {
+    const danger = b.tone == "danger"
+    if over { add_fill(inout cmds, at, if danger { mix(pal.surface, pal.danger_text, 0.10) } else { pal.accent }, 1.0) }
+    const quiet = if b.tone == "neutral" { pal.text } else { pal.text_muted }
+    add_centered_text(inout cmds, at, b, if over { tone_text(pal, if danger { "danger" } else { "neutral" }) } else { quiet }, look)
+    if has_focus(look, b) { add_focus_ring(inout cmds, at, look) }
+    return ()
+  }
+
+  const outline = b.tone == "neutral"
+  const quiet = outline || b.tone == "muted"
+  var fill = if outline { if look.dark { mix(pal.surface, pal.text, 0.05) } else { pal.surface } } else { tone_fill(pal, b.tone) }
+  if over {
+    // A quiet button gets darker, or lighter on a dark page. A strong one fades a little.
+    const amount = if pressed { 2.0 } else { 1.0 }
+    fill = if quiet { mix(fill, pal.text, 0.04 * amount) } else { mix(fill, pal.surface, 0.10 * amount) }
+  }
+  var ink = if quiet { pal.text } else if b.tone == "primary" { pal.text_on_primary } else { pal.text_on_status }
+  if b.disabled {
+    fill = mix(pal.surface, fill, 0.5)
+    ink = mix(fill, ink, if quiet { 0.5 } else { 0.9 })
+  } else if b.tone != "muted" {
+    add_shadow(inout cmds, at, 2.5, 1.0, look, 0.08)
+  }
+  add_fill(inout cmds, at, fill, 1.0)
+  if outline { add_border(inout cmds, at, 1.0, pal.input_border, 1.0) }
+  add_centered_text(inout cmds, at, b, ink, look)
+  if has_focus(look, b) { add_focus_ring(inout cmds, at, look) }
+}
+
+/// The names that `icon_lines` has.
+function icon_names() -> List<Text>
+example list_all(icon_names(), fn(name: Text) -> Bool { return list_length(icon_lines(name)) > 0 })
+{
+  return ["plus", "sidebar", "table", "bold", "left", "center", "right", "sum", "undo", "redo", "percent", "trash", "fill"]
+}
+
+/// The lines of an icon in a box of 16 points: x0, y0, x1, y1 of each. Unknown names have none.
+function icon_lines(name: Text) -> List<List<F64>> {
+  match name {
+    "plus" => return [[8.0, 3.5, 8.0, 12.5], [3.5, 8.0, 12.5, 8.0]]
+    "sidebar" => return [[2.5, 3.5, 13.5, 3.5], [13.5, 3.5, 13.5, 12.5], [13.5, 12.5, 2.5, 12.5], [2.5, 12.5, 2.5, 3.5], [6.5, 3.5, 6.5, 12.5]]
+    "table" => return [[2.5, 3.0, 13.5, 3.0], [13.5, 3.0, 13.5, 13.0], [13.5, 13.0, 2.5, 13.0], [2.5, 13.0, 2.5, 3.0], [2.5, 6.4, 13.5, 6.4], [2.5, 9.7, 13.5, 9.7], [7.0, 3.0, 7.0, 13.0]]
+    "bold" => return [[5.0, 3.0, 5.0, 13.0], [5.0, 3.0, 9.0, 3.0], [9.0, 3.0, 10.6, 4.2], [10.6, 4.2, 10.6, 6.2], [10.6, 6.2, 9.0, 7.6], [5.0, 7.6, 9.4, 7.6], [9.4, 7.6, 11.4, 9.0], [11.4, 9.0, 11.4, 11.4], [11.4, 11.4, 9.4, 13.0], [9.4, 13.0, 5.0, 13.0]]
+    "left" => return [[2.5, 4.0, 13.5, 4.0], [2.5, 8.0, 9.5, 8.0], [2.5, 12.0, 11.5, 12.0]]
+    "center" => return [[2.5, 4.0, 13.5, 4.0], [4.5, 8.0, 11.5, 8.0], [3.5, 12.0, 12.5, 12.0]]
+    "right" => return [[2.5, 4.0, 13.5, 4.0], [6.5, 8.0, 13.5, 8.0], [4.5, 12.0, 13.5, 12.0]]
+    "sum" => return [[12.0, 5.0, 12.0, 3.0], [12.0, 3.0, 4.0, 3.0], [4.0, 3.0, 8.5, 8.0], [8.5, 8.0, 4.0, 13.0], [4.0, 13.0, 12.0, 13.0], [12.0, 13.0, 12.0, 11.0]]
+    "undo" => return [[6.0, 3.0, 2.8, 6.2], [2.8, 6.2, 6.0, 9.4], [2.8, 6.2, 10.0, 6.2], [10.0, 6.2, 12.4, 7.4], [12.4, 7.4, 13.2, 9.4], [13.2, 9.4, 12.4, 11.6], [12.4, 11.6, 10.0, 12.8], [10.0, 12.8, 7.0, 12.8]]
+    "redo" => return [[10.0, 3.0, 13.2, 6.2], [13.2, 6.2, 10.0, 9.4], [13.2, 6.2, 6.0, 6.2], [6.0, 6.2, 3.6, 7.4], [3.6, 7.4, 2.8, 9.4], [2.8, 9.4, 3.6, 11.6], [3.6, 11.6, 6.0, 12.8], [6.0, 12.8, 9.0, 12.8]]
+    "percent" => return [[12.0, 3.5, 4.0, 12.5], [3.0, 4.6, 4.6, 3.0], [4.6, 3.0, 6.2, 4.6], [6.2, 4.6, 4.6, 6.2], [4.6, 6.2, 3.0, 4.6], [9.8, 11.4, 11.4, 9.8], [11.4, 9.8, 13.0, 11.4], [13.0, 11.4, 11.4, 13.0], [11.4, 13.0, 9.8, 11.4]]
+    "trash" => return [[3.0, 4.5, 13.0, 4.5], [6.2, 4.5, 6.2, 2.8], [6.2, 2.8, 9.8, 2.8], [9.8, 2.8, 9.8, 4.5], [4.2, 4.5, 4.8, 13.2], [4.8, 13.2, 11.2, 13.2], [11.2, 13.2, 11.8, 4.5]]
+    "fill" => return [[8.0, 2.8, 4.6, 7.4], [4.6, 7.4, 4.0, 9.6], [4.0, 9.6, 5.2, 12.2], [5.2, 12.2, 8.0, 13.2], [8.0, 13.2, 10.8, 12.2], [10.8, 12.2, 12.0, 9.6], [12.0, 9.6, 11.4, 7.4], [11.4, 7.4, 8.0, 2.8]]
+    _ => return []
+  }
+}
+
+function add_icon(inout cmds: List<DrawCmd>, name: Text, x: F64, y: F64, color: Color) -> Unit {
+  for l in icon_lines(name) {
+    add(inout cmds, DrawCmd.DrawLine(x + l[0], y + l[1], x + l[2], y + l[3], 1.3, color, 1.0))
+  }
+}
+
+/// A cell or a head of a table: its fill, its lines at the right and the bottom, and its text.
+function add_cell(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const pal = look.colors
+  const head = b.role == "head"
+  if head {
+    add_fill(inout cmds, at, if b.selected { mix(pal.side, pal.highlight, 0.16) } else { pal.side }, 1.0)
+  } else if b.filled {
+    add_fill(inout cmds, at, mix(pal.bg, tone_text(pal, b.tone), if look.dark { 0.20 } else { 0.12 }), 1.0)
+  }
+  const line = if head { pal.border } else { mix(pal.bg, pal.border, 0.75) }
+  add_fill(inout cmds, Area { ..at, x: at.x + at.w - 1.0, w: 1.0 }, line, 1.0)
+  add_fill(inout cmds, Area { ..at, y: at.y + at.h - 1.0, h: 1.0 }, line, 1.0)
+  if b.text == "" { return () }
+  const width = layout.text_width(b.text, b.font_px, b.weight, look.font)
+  const room = at.w - 13.0
+  const free = f64_max(0.0, room - width)
+  const left = if head || b.align == "center" { free * 0.5 } else if b.align == "flex-end" { free } else { 0.0 }
+  const cut = width > room
+  if cut { add(inout cmds, DrawCmd.ClipPush(b.rect.x, b.rect.y, int_max(0, b.rect.w - 2), b.rect.h)) }
+  const y = text_top(at.y, at.h - 1.0, b.font_px, look.font)
+  add(inout cmds, DrawCmd.DrawText(at.x + 6.0 + left, y, b.text, b.font_px, b.weight, tone_text(pal, b.tone), width + 2.0))
+  if cut { add(inout cmds, DrawCmd.ClipPop) }
+}
+
+function add_checkbox(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const pal = look.colors
+  const over = b.action_id != "" && b.action_id == look.pointer.hover
+  add_shadow(inout cmds, at, 2.0, 1.0, look, 0.06)
+  if b.checked {
+    add_fill(inout cmds, at, if over { mix(pal.primary, pal.surface, 0.10) } else { pal.primary }, 1.0)
+    add(inout cmds, DrawCmd.DrawLine(at.x + 4.3, at.y + 8.3, at.x + 6.9, at.y + 10.9, 1.6, pal.text_on_primary, 1.0))
+    add(inout cmds, DrawCmd.DrawLine(at.x + 6.9, at.y + 10.9, at.x + 11.8, at.y + 5.4, 1.6, pal.text_on_primary, 1.0))
+  } else {
+    add_fill(inout cmds, at, if look.dark { mix(pal.surface, pal.text, 0.05) } else { pal.surface }, 1.0)
+    add_border(inout cmds, at, 1.0, if over { pal.focus_ring } else { mix(pal.input_border, pal.text, 0.12) }, 1.0)
+  }
+  if has_focus(look, b) { add_focus_ring(inout cmds, at, look) }
+}
+
+function add_input(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const pal = look.colors
+  const focused = has_focus(look, b)
+  if layout.is_quiet(b) {
+    if focused && b.variant == "title" { add_fill(inout cmds, at, mix(pal.bg, pal.text, 0.06), 1.0) }
+  } else if b.variant == "cell" {
+    add_shadow(inout cmds, at, 10.0, 3.0, look, 0.12)
+    add_fill(inout cmds, at, pal.bg, 1.0)
+    add_border(inout cmds, at, 2.0, pal.highlight, 1.0)
+  } else {
+    add_shadow(inout cmds, at, 2.0, 1.0, look, 0.05)
+    add_fill(inout cmds, at, if look.dark { mix(pal.surface, pal.text, 0.05) } else { pal.surface }, 1.0)
+    add_border(inout cmds, at, 1.0, pal.input_border, 1.0)
+    if focused { add_focus_ring(inout cmds, at, look) }
+  }
+
+  add(inout cmds, DrawCmd.ClipPush(b.rect.x + layout.input_pad(b) - 1, b.rect.y, int_max(0, b.rect.w - 2 * layout.input_pad(b) + 2), b.rect.h))
+  if focused { add_edited_text(inout cmds, at, b, look) } else { add_input_text(inout cmds, at, b, 0.0, look) }
+  add(inout cmds, DrawCmd.ClipPop)
+}
+
+function add_input_text(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, scroll: F64, look: Look) -> Unit {
+  const pad = f64_of_int(layout.input_pad(b))
+  if b.text == "" {
+    add_text(inout cmds, at, pad, layout.LayoutBox { ..b, text: b.placeholder }, look.colors.text_muted, look)
+    return ()
+  }
+  const y = text_top(at.y, at.h, b.font_px, look.font)
+  const width = layout.text_width(b.text, b.font_px, b.weight, look.font)
+  add(inout cmds, DrawCmd.DrawText(at.x + pad - scroll, y, b.text, b.font_px, b.weight, look.colors.text, width + 2.0))
+}
+
+/// The text of the input that has the focus, with its selection and its caret.
+function add_edited_text(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const room = at.w - 2.0 * f64_of_int(layout.input_pad(b))
+  const n = text_length(b.text)
+  const field = match look.pointer.field {
+    Some(given) => given
+    None => {
+      // The end of a long text shows, because that is where typing goes on.
+      const width = layout.text_width(b.text, b.font_px, b.weight, look.font)
+      Field { anchor: n, caret: n, marked_start: 0, marked_end: 0, scroll: f64_max(0.0, width + 1.0 - room), caret_shown: true }
+    }
+  }
+  const left = at.x + f64_of_int(layout.input_pad(b)) - field.scroll
+  const x_of = fn(position: I64) -> F64 {
+    return left + layout.text_width(text_slice(b.text, 0, int_clamp(position, 0, n)), b.font_px, b.weight, look.font)
+  }
+  const middle = at.y + at.h * 0.5
+  const from = x_of(int_min(field.anchor, field.caret))
+  const to = x_of(int_max(field.anchor, field.caret))
+  if to > from {
+    add_fill(inout cmds, Area { x: from, y: middle - 9.0, w: to - from, h: 18.0, radius: 2.0 }, look.colors.selection, 1.0)
+  }
+  add_input_text(inout cmds, at, b, field.scroll, look)
+  if field.marked_end > field.marked_start {
+    const start = x_of(field.marked_start)
+    add_fill(inout cmds, Area { x: start, y: middle + 8.0, w: x_of(field.marked_end) - start, h: 1.0, radius: 0.0 }, look.colors.text, 1.0)
+  }
+  if field.caret_shown && field.anchor == field.caret {
+    add_fill(inout cmds, Area { x: from, y: middle - 8.0, w: 1.0, h: 16.0, radius: 0.0 }, look.colors.text, 1.0)
+  }
+}
+
+function add_badge(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const pal = look.colors
+  if b.tone == "primary" {
+    add_fill(inout cmds, at, pal.primary, 1.0)
+    add_centered_text(inout cmds, at, b, pal.text_on_primary, look)
+  } else if b.tone == "neutral" {
+    add_border(inout cmds, at, 1.0, pal.border, 1.0)
+    add_centered_text(inout cmds, at, b, pal.text, look)
+  } else if b.tone == "muted" {
+    add_fill(inout cmds, at, pal.muted, 1.0)
+    add_centered_text(inout cmds, at, b, pal.text, look)
+  } else {
+    const ink = tone_text(pal, b.tone)
+    add_fill(inout cmds, at, ink, if look.dark { 0.16 } else { 0.10 })
+    add_centered_text(inout cmds, at, b, ink, look)
+  }
+}
+
+function add_toast(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  add_float_shadow(inout cmds, at, look)
+  add_surface(inout cmds, at, look)
+  const line = f64_of_int(layout.line_height_for(b.font_px))
+  const dot = Area { x: at.x + 16.0, y: at.y + 14.0 + line * 0.5 - 4.0, w: 8.0, h: 8.0, radius: 4.0 }
+  add_fill(inout cmds, dot, if b.tone == "neutral" { look.colors.text_muted } else { tone_text(look.colors, b.tone) }, 1.0)
+  add_lines(inout cmds, at, b, 34.0, 14.0, look.colors.text, look)
+}
+
+function add_progress(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const fill = if b.tone == "neutral" || b.tone == "muted" { look.colors.primary } else { tone_fill(look.colors, b.tone) }
+  add_fill(inout cmds, at, look.colors.text, if look.dark { 0.14 } else { 0.08 })
+  const width = at.w * f64_of_int(b.progress_pct) / 100.0
+  if width > 0.0 { add_fill(inout cmds, Area { ..at, w: f64_max(at.h, width) }, fill, 1.0) }
+}
+
+function add_box(inout cmds: List<DrawCmd>, b: layout.LayoutBox, look: Look) -> Unit {
+  const at = area_of(b)
+  if b.is_modal {
+    const page = Area { x: 0.0, y: 0.0, w: f64_of_int(look.viewport.width), h: f64_of_int(look.viewport.height), radius: 0.0 }
+    add_fill(inout cmds, page, look.colors.scrim, if look.dark { 0.6 } else { 0.4 })
+    add_float_shadow(inout cmds, at, look)
+    add_surface(inout cmds, at, look)
+  } else if b.role == "card" {
+    add_shadow(inout cmds, at, 5.0, 1.0, look, 0.05)
+    add_surface(inout cmds, at, look)
+  } else if b.role == "cell" || b.role == "head" {
+    add_cell(inout cmds, at, b, look)
+  } else if b.role == "outline" {
+    if b.filled { add_fill(inout cmds, at, look.colors.highlight, 0.08) }
+    add_border(inout cmds, at, 2.0, look.colors.highlight, 1.0)
+  } else if b.role == "pane" {
+    if b.tone == "muted" {
+      add_fill(inout cmds, at, look.colors.side, 1.0)
+      add_fill(inout cmds, Area { ..at, x: at.x + at.w - 1.0, w: 1.0 }, look.colors.border, 1.0)
+    }
+  } else if b.role == "toolbar" {
+    add_fill(inout cmds, Area { ..at, y: at.y + at.h - 1.0, h: 1.0 }, look.colors.border, 1.0)
+  } else if b.tag == "hr" || b.role == "divider" {
+    add_fill(inout cmds, Area { ..at, h: 1.0, radius: 0.0 }, look.colors.border, 1.0)
+  } else if b.role == "tablist" {
+    add_fill(inout cmds, at, look.colors.muted, 1.0)
+  } else if b.role == "toast" {
+    add_toast(inout cmds, at, b, look)
+  } else if b.role == "badge" {
+    add_badge(inout cmds, at, b, look)
+  } else if b.role == "progress" {
+    add_progress(inout cmds, at, b, look)
+  } else if b.tag == "button" {
+    add_button(inout cmds, at, b, look)
+  } else if layout.is_checkbox(b) {
+    add_checkbox(inout cmds, at, b, look)
+  } else if b.tag == "input" {
+    add_input(inout cmds, at, b, look)
+  } else if list_length(b.lines) > 0 {
+    add_lines(inout cmds, at, b, 0.0, 0.0, tone_text(look.colors, b.tone), look)
+  }
+}
+
+/// Shows where a scroll view is in its content.
+function add_scroll_thumb(inout cmds: List<DrawCmd>, tree: layout.LayoutTree, b: layout.LayoutBox, look: Look) -> Unit {
+  const limit = layout.scroll_limit_of(tree, b)
+  if limit <= 0 { return () }
+  const bar = thumb(f64_of_int(b.rect.h), limit, b.scroll_offset_y)
+  const x = f64_of_int(b.rect.x + b.rect.w) - 8.0
+  add_fill(inout cmds, Area { x: x, y: f64_of_int(b.rect.y) + bar.start, w: 5.0, h: bar.length, radius: 2.5 }, look.colors.text, 0.16)
+}
+
+/// Shows where a surface is in its content, at its right and at its bottom.
+function add_surface_thumbs(inout cmds: List<DrawCmd>, b: layout.LayoutBox, look: Look) -> Unit {
+  const limit = layout.surface_limit(b)
+  const at = area_of(b)
+  if limit.h > 0 {
+    const bar = thumb(at.h, limit.h, b.content.y)
+    add_fill(inout cmds, Area { x: at.x + at.w - 8.0, y: at.y + bar.start, w: 5.0, h: bar.length, radius: 2.5 }, look.colors.text, 0.2)
+  }
+  if limit.w > 0 {
+    const bar = thumb(at.w, limit.w, b.content.x)
+    add_fill(inout cmds, Area { x: at.x + bar.start, y: at.y + at.h - 8.0, w: bar.length, h: 5.0, radius: 2.5 }, look.colors.text, 0.2)
+  }
+}
+
+type Thumb = record {
+  start: F64
+  length: F64
+}
+
+function thumb(view: F64, limit: I64, offset: I64) -> Thumb {
+  const track = view - 8.0
+  const length = f64_max(0.0, f64_min(track, f64_max(24.0, track * view / (view + f64_of_int(limit)))))
+  return Thumb { start: 4.0 + (track - length) * f64_of_int(int_clamp(offset, 0, limit)) / f64_of_int(limit), length: length }
+}
+
+function walk_emit(inout cmds: List<DrawCmd>, tree: layout.LayoutTree, box_id: I64, look: Look, skip_modals: Bool) -> Unit {
+  if box_id < 0 || box_id >= list_length(tree.boxes) { return () }
   const b = tree.boxes[box_id]
-  if skip_modals && b.is_modal {
-    return cmds0
-  }
-  var cmds = emit_box_cmds(cmds0, b, pal, dark, focus_action, tree.viewport.width, tree.viewport.height, font_opt)
-  const clips = b.scrolls_y || b.role == "safe-area"
-  if clips {
-    cmds = list_push(cmds, DrawCmd.ClipPush(b.rect.x, b.rect.y, b.rect.w, b.rect.h))
-  }
+  if skip_modals && b.is_modal { return () }
+  add_box(inout cmds, b, look)
+  const clips = layout.clips(b)
+  if clips { add(inout cmds, DrawCmd.ClipPush(b.rect.x, b.rect.y, b.rect.w, b.rect.h)) }
   for cid in b.children {
-    cmds = walk_emit(tree, cid, pal, dark, focus_action, skip_modals, font_opt, cmds)
+    walk_emit(inout cmds, tree, cid, look, skip_modals)
   }
-  if clips {
-    cmds = list_push(cmds, DrawCmd.ClipPop)
-  }
-  return cmds
+  if b.scrolls_y { add_scroll_thumb(inout cmds, tree, b, look) }
+  if b.role == "surface" { add_surface_thumbs(inout cmds, b, look) }
+  if clips { add(inout cmds, DrawCmd.ClipPop) }
 }
 
 /// Builds a backend-agnostic `DisplayList` from a computed `layout.LayoutTree` using optional real font metrics.
@@ -331,14 +622,25 @@ function build_with_font(
   highlight_issues: Bool,
   font_opt: Option<ttf.Font>
 ) -> DisplayList {
+  const pointer = Interaction { focus: focus_action, focus_visible: true, hover: "", pressed: "", field: None }
+  return build_with_interaction(tree, dark, pointer, highlight_issues, font_opt)
+}
+
+/// As `build_with_font`, with the controls under the pointer.
+function build_with_interaction(
+  tree: layout.LayoutTree,
+  dark: Bool,
+  pointer: Interaction,
+  highlight_issues: Bool,
+  font_opt: Option<ttf.Font>
+) -> DisplayList {
   const pal = if dark { dark_palette() } else { light_palette() }
+  const look = Look { colors: pal, dark: dark, pointer: pointer, font: font_opt, viewport: tree.viewport }
   var cmds: List<DrawCmd> = []
   if tree.root >= 0 {
-    cmds = walk_emit(tree, tree.root, pal, dark, focus_action, true, font_opt, cmds)
+    walk_emit(inout cmds, tree, tree.root, look, true)
     for b in tree.boxes {
-      if b.is_modal {
-        cmds = walk_emit(tree, b.id, pal, dark, focus_action, false, font_opt, cmds)
-      }
+      if b.is_modal { walk_emit(inout cmds, tree, b.id, look, false) }
     }
   }
   if highlight_issues {
@@ -414,12 +716,13 @@ function cmd_to_json(cmd: DrawCmd) -> Json {
       std_json.field("color", color_to_json(col)),
       std_json.field("alpha", Json.Float(a)),
     ])
-    DrawCmd.DrawText(x, y, txt, px, col, mw) => return std_json.object([
+    DrawCmd.DrawText(x, y, txt, px, weight, col, mw) => return std_json.object([
       std_json.field("op", Json.Text("text")),
       std_json.field("x", Json.Float(x)),
       std_json.field("y", Json.Float(y)),
       std_json.field("text", Json.Text(txt)),
       std_json.field("px", Json.Int(px)),
+      std_json.field("weight", Json.Int(weight)),
       std_json.field("color", color_to_json(col)),
       std_json.field("max_w", Json.Float(mw)),
     ])

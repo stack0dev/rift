@@ -44,52 +44,327 @@ function fabs(v: F64) -> F64 {
   return if v < 0.0 { -v } else { v }
 }
 
+// --- What a frame shows. The renderer below draws it on the CPU, and packages/rift-engine-native
+// draws it on the GPU ---
+
+/// A part of a solid. Its corners are inside the cube from -1 to 1.
+type Shape = union {
+  /// The top face of a box, and its five other faces.
+  BoxTop
+  BoxSides
+  /// The upper and the lower half of an octahedron.
+  GemTop
+  GemBottom
+}
+
+/// A shape that is scaled by `half`, turned around the y axis, then moved to `center`.
+type Solid = record {
+  shape: Shape
+  center: math3.Vec3
+  half: math3.Vec3
+  rot_y: F64
+  color: world.Rgb
+  /// The light that the solid gives itself.
+  glow: F64
+}
+
+/// The light, the fog, and the sky. The parts of a colour are 0 to 255.
+type Look = record {
+  sun: math3.Vec3
+  sun_strength: F64
+  /// The light on a face that points down, and what a face that points up gets more.
+  ground_light: F64
+  sky_light: F64
+  shine: F64
+  most_light: F64
+  fog: math3.Vec3
+  fog_most: F64
+  fog_start: F64
+  fog_length: F64
+  /// The part of the height at which the sky changes from its upper to its lower colours.
+  horizon: F64
+  sky_top: math3.Vec3
+  sky_above: math3.Vec3
+  sky_below: math3.Vec3
+  sky_bottom: math3.Vec3
+}
+
+/// A line of the collider overlay, in pixels.
+type Segment = record {
+  x0: F64
+  y0: F64
+  x1: F64
+  y1: F64
+  color: world.Rgb
+  /// 0 to 255.
+  alpha: I64
+}
+
+type HudItem = union {
+  /// A box: x, y, width, height, corner radius, colour, and opacity.
+  Panel(I64, I64, I64, I64, I64, world.Rgb, F64)
+  /// Text in the 5x7 font, with its top left corner.
+  Label(I64, I64, Text, world.Rgb)
+}
+
+function dusk() -> Look {
+  return Look {
+    sun: math3.v3_norm(math3.v3(0.48, 0.82, 0.32)),
+    sun_strength: 0.72,
+    ground_light: 0.26,
+    sky_light: 0.22,
+    shine: 0.35,
+    most_light: 1.45,
+    fog: math3.v3(28.0, 38.0, 64.0),
+    fog_most: 0.55,
+    fog_start: 18.0,
+    fog_length: 36.0,
+    horizon: 0.58,
+    sky_top: math3.v3(14.0, 18.0, 36.0),
+    sky_above: math3.v3(39.52, 51.64, 89.36),
+    sky_below: math3.v3(40.0, 52.0, 89.0),
+    sky_bottom: math3.v3(15.64, 20.08, 36.5),
+  }
+}
+
+/// The corners of the triangles of a shape, three for each, counterclockwise from outside.
+function corners(shape: Shape) -> List<math3.Vec3> {
+  const v = math3.v3
+  match shape {
+    Shape.BoxTop => return [
+      v(-1.0, 1.0, -1.0), v(1.0, 1.0, 1.0), v(1.0, 1.0, -1.0),
+      v(-1.0, 1.0, -1.0), v(-1.0, 1.0, 1.0), v(1.0, 1.0, 1.0),
+    ]
+    Shape.BoxSides => return [
+      // Bottom
+      v(-1.0, -1.0, -1.0), v(1.0, -1.0, 1.0), v(-1.0, -1.0, 1.0),
+      v(-1.0, -1.0, -1.0), v(1.0, -1.0, -1.0), v(1.0, -1.0, 1.0),
+      // +Z
+      v(-1.0, -1.0, 1.0), v(1.0, 1.0, 1.0), v(-1.0, 1.0, 1.0),
+      v(-1.0, -1.0, 1.0), v(1.0, -1.0, 1.0), v(1.0, 1.0, 1.0),
+      // -Z
+      v(1.0, -1.0, -1.0), v(-1.0, 1.0, -1.0), v(1.0, 1.0, -1.0),
+      v(1.0, -1.0, -1.0), v(-1.0, -1.0, -1.0), v(-1.0, 1.0, -1.0),
+      // -X
+      v(-1.0, -1.0, -1.0), v(-1.0, 1.0, 1.0), v(-1.0, 1.0, -1.0),
+      v(-1.0, -1.0, -1.0), v(-1.0, -1.0, 1.0), v(-1.0, 1.0, 1.0),
+      // +X
+      v(1.0, -1.0, 1.0), v(1.0, 1.0, -1.0), v(1.0, 1.0, 1.0),
+      v(1.0, -1.0, 1.0), v(1.0, -1.0, -1.0), v(1.0, 1.0, -1.0),
+    ]
+    Shape.GemTop => return [
+      v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0),
+      v(0.0, 1.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 0.0, 1.0),
+      v(0.0, 1.0, 0.0), v(0.0, 0.0, -1.0), v(-1.0, 0.0, 0.0),
+      v(0.0, 1.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 0.0, -1.0),
+    ]
+    Shape.GemBottom => return [
+      v(0.0, -1.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0),
+      v(0.0, -1.0, 0.0), v(0.0, 0.0, 1.0), v(-1.0, 0.0, 0.0),
+      v(0.0, -1.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 0.0, -1.0),
+      v(0.0, -1.0, 0.0), v(0.0, 0.0, -1.0), v(1.0, 0.0, 0.0),
+    ]
+  }
+}
+
+function add_box(
+  inout out: List<Solid>,
+  center: math3.Vec3,
+  half: math3.Vec3,
+  rot_y: F64,
+  side: world.Rgb,
+  top: world.Rgb,
+  glow: F64
+) -> Unit {
+  const box = Solid { shape: Shape.BoxTop, center: center, half: half, rot_y: rot_y, color: top, glow: glow }
+  out = list_push(out, box)
+  out = list_push(out, Solid { ..box, shape: Shape.BoxSides, color: side })
+}
+
+function add_gem(inout out: List<Solid>, center: math3.Vec3, half: math3.Vec3, rot_y: F64, color: world.Rgb, glow: F64) -> Unit {
+  const gem = Solid { shape: Shape.GemTop, center: center, half: half, rot_y: rot_y, color: color, glow: glow }
+  out = list_push(out, gem)
+  out = list_push(out, Solid { ..gem, shape: Shape.GemBottom, glow: glow * 0.6 })
+}
+
+/// Everything solid in the world.
+function solids(w: world.World) -> List<Solid> {
+  const t_sec = f64_of_int(w.time_ms) / 1000.0
+  var out: List<Solid> = []
+  for e in w.entities {
+    if !e.active {
+      continue
+    }
+    match e.kind {
+      world.EntityKind.Platform => {
+        const top = world.rgb(int_min(255, e.color.r + 34), int_min(255, e.color.g + 42), int_min(255, e.color.b + 52))
+        add_box(inout out, e.pos, e.half, 0.0, e.color, top, 0.0)
+      }
+      world.EntityKind.Pillar => add_box(inout out, e.pos, e.half, 0.0, e.color, world.rgb(148, 163, 184), 0.04)
+      world.EntityKind.Player => {
+        add_box(inout out, e.pos, e.half, e.rot_y, e.color, world.rgb(125, 211, 252), 0.14)
+        const visor = math3.v3_add(e.pos, math3.v3_rotate_y(math3.v3(0.0, 0.22, 0.38), e.rot_y))
+        add_box(inout out, visor, math3.v3(0.32, 0.14, 0.12), e.rot_y, world.rgb(255, 255, 255), world.rgb(224, 242, 254), 0.45)
+      }
+      world.EntityKind.Gem => {
+        const bob = f64_sin(t_sec * 4.0 + f64_of_int(e.id)) * 0.16
+        add_gem(inout out, math3.v3(e.pos.x, e.pos.y + bob, e.pos.z), math3.v3(0.36, 0.48, 0.36), e.rot_y, e.color, 0.38)
+      }
+      world.EntityKind.Hazard => add_box(inout out, e.pos, e.half, e.rot_y, e.color, world.rgb(252, 165, 165), 0.25)
+      world.EntityKind.Goal => {
+        const bob = f64_sin(t_sec * 2.5) * 0.12
+        add_gem(inout out, math3.v3(e.pos.x, e.pos.y + bob, e.pos.z), math3.v3(0.65, 1.05, 0.65), e.rot_y, e.color, 0.45)
+      }
+    }
+  }
+  return out
+}
+
+function camera(w: world.World, width: I64, height: I64) -> math3.Camera {
+  return math3.make_camera(w.cam_pos, w.cam_target, 54.0, width, height)
+}
+
+/// The edges of every collider, and the screen rectangle of each one that is not solid.
+function colliders(w: world.World, width: I64, height: I64) -> List<Segment> {
+  const cam = camera(w, width, height)
+  var out: List<Segment> = []
+  for e in w.entities {
+    if !e.active {
+      continue
+    }
+    const color = match e.kind {
+      world.EntityKind.Player => world.rgb(56, 189, 248)
+      world.EntityKind.Gem => world.rgb(250, 204, 21)
+      world.EntityKind.Hazard => world.rgb(248, 113, 113)
+      world.EntityKind.Goal => world.rgb(74, 222, 128)
+      _ => world.rgb(148, 163, 184)
+    }
+    const box = world.entity_aabb(e)
+    const low = box.min
+    const high = box.max
+    var pts: List<math3.ScreenPt> = []
+    for z in [low.z, high.z] {
+      pts = list_push(pts, math3.project_point(cam, math3.v3(low.x, low.y, z), width, height))
+      pts = list_push(pts, math3.project_point(cam, math3.v3(high.x, low.y, z), width, height))
+      pts = list_push(pts, math3.project_point(cam, math3.v3(high.x, high.y, z), width, height))
+      pts = list_push(pts, math3.project_point(cam, math3.v3(low.x, high.y, z), width, height))
+    }
+    const edges = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7]
+    var i = 0
+    while i < 24 {
+      const a = pts[edges[i]]
+      const b = pts[edges[i + 1]]
+      if a.visible && b.visible {
+        out = list_push(out, Segment { x0: a.x, y0: a.y, x1: b.x, y1: b.y, color: color, alpha: 220 })
+      }
+      i += 2
+    }
+    if !world.is_solid(e.kind) {
+      const r = math3.project_aabb(cam, box, width, height)
+      if r.visible {
+        const x0 = f64_of_int(r.x)
+        const y0 = f64_of_int(r.y)
+        const x1 = f64_of_int(r.x + r.w)
+        const y1 = f64_of_int(r.y + r.h)
+        const top = Segment { x0: x0, y0: y0, x1: x1, y1: y0, color: color, alpha: 180 }
+        out = list_push(out, top)
+        out = list_push(out, Segment { ..top, x0: x1, y1: y1 })
+        out = list_push(out, Segment { ..top, x0: x1, y0: y1, x1: x0, y1: y1 })
+        out = list_push(out, Segment { ..top, y0: y1, x1: x0 })
+      }
+    }
+  }
+  return out
+}
+
+/// The panel with the score, and the map from above.
+function hud(w: world.World, width: I64, draw_minimap: Bool) -> List<HudItem> {
+  const slate = world.rgb(12, 16, 28)
+  const sec_tenths = w.time_ms / 100
+  const st_txt = match w.status {
+    world.GameStatus.Playing => "PLAYING"
+    world.GameStatus.Won => "GOAL REACHED"
+    world.GameStatus.Failed(_) => "FAILED"
+  }
+  const st_col = match w.status {
+    world.GameStatus.Playing => world.rgb(56, 189, 248)
+    world.GameStatus.Won => world.rgb(74, 222, 128)
+    world.GameStatus.Failed(_) => world.rgb(248, 113, 113)
+  }
+  var out: List<HudItem> = [
+    HudItem.Panel(12, 12, 260, 58, 10, slate, 0.78),
+    HudItem.Label(24, 22, f"SCORE {w.score}   GEMS {w.gems_collected}/{w.gems_total}", world.rgb(248, 250, 252)),
+    HudItem.Label(24, 38, f"T {sec_tenths / 10}.{sec_tenths % 10}s  F{w.frame}", world.rgb(148, 163, 184)),
+    HudItem.Label(152, 38, st_txt, st_col),
+    HudItem.Panel(24, 54, 110, 6, 3, world.rgb(30, 41, 59), 0.9),
+  ]
+  const hp_w = if w.max_health > 0 { (110 * w.health) / w.max_health } else { 0 }
+  if hp_w > 0 {
+    out = list_push(out, HudItem.Panel(24, 54, hp_w, 6, 3, world.rgb(34, 197, 94), 0.95))
+  }
+
+  if draw_minimap && width >= 360 {
+    const mw = 92
+    const mh = 110
+    const mx = width - mw - 12
+    const my = 12
+    out = list_push(out, HudItem.Panel(mx, my, mw, mh, 10, slate, 0.78))
+    // Map world X in [-5..5], Z in [-12..9] into minimap interior
+    for e in w.entities {
+      if !e.active {
+        continue
+      }
+      const ex = mx + 8 + int_of_f64(((e.pos.x + 5.0) / 10.0) * f64_of_int(mw - 16))
+      const ey = my + 8 + int_of_f64(((e.pos.z + 12.0) / 21.0) * f64_of_int(mh - 16))
+      if world.is_solid(e.kind) {
+        const bw = int_max(4, int_of_f64((e.half.x * 2.0 / 10.0) * f64_of_int(mw - 16)))
+        const bh = int_max(4, int_of_f64((e.half.z * 2.0 / 21.0) * f64_of_int(mh - 16)))
+        out = list_push(out, HudItem.Panel(ex - bw / 2, ey - bh / 2, bw, bh, 2, world.rgb(71, 85, 105), 0.9))
+      } else {
+        const dot_r = if world.is_player(e.kind) { 4 } else { 3 }
+        out = list_push(out, HudItem.Panel(ex - dot_r, ey - dot_r, dot_r * 2, dot_r * 2, dot_r, e.color, 1.0))
+      }
+    }
+  }
+  return out
+}
+
+// --- The CPU renderer ---
+
 /// Creates a sky-gradient framebuffer with Z-buffer initialized to `1e9`.
-function new_sky_framebuffer(width: I64, height: I64) -> FrameBuffer
+function new_sky_framebuffer(width: I64, height: I64, look: Look) -> FrameBuffer
 requires width > 0
 requires height > 0
 {
-  var rgb_list: List<U8> = []
+  var rgb = bytes_empty()
   var zbuf: List<F64> = []
   const fh = f64_of_int(int_max(1, height - 1))
   var y = 0
   while y < height {
     const t = f64_of_int(y) / fh
-    // Deep twilight indigo top -> warm slate horizon glow -> dark abyss bottom
-    const r = if t < 0.58 {
-      int_clamp(int_of_f64(14.0 + t * 44.0), 0, 255)
+    const c = if t < look.horizon {
+      math3.v3_lerp(look.sky_top, look.sky_above, t / look.horizon)
     } else {
-      int_clamp(int_of_f64(40.0 - (t - 0.58) * 58.0), 0, 255)
+      math3.v3_lerp(look.sky_below, look.sky_bottom, (t - look.horizon) / (1.0 - look.horizon))
     }
-    const g = if t < 0.58 {
-      int_clamp(int_of_f64(18.0 + t * 58.0), 0, 255)
-    } else {
-      int_clamp(int_of_f64(52.0 - (t - 0.58) * 76.0), 0, 255)
-    }
-    const b = if t < 0.58 {
-      int_clamp(int_of_f64(36.0 + t * 92.0), 0, 255)
-    } else {
-      int_clamp(int_of_f64(89.0 - (t - 0.58) * 125.0), 0, 255)
-    }
-    const ru = u8_wrap(r)
-    const gu = u8_wrap(g)
-    const bu = u8_wrap(b)
+    const ru = color_byte(c.x)
+    const gu = color_byte(c.y)
+    const bu = color_byte(c.z)
     var x = 0
     while x < width {
-      rgb_list = list_push(rgb_list, ru)
-      rgb_list = list_push(rgb_list, gu)
-      rgb_list = list_push(rgb_list, bu)
+      rgb = bytes_push(rgb, ru)
+      rgb = bytes_push(rgb, gu)
+      rgb = bytes_push(rgb, bu)
       zbuf = list_push(zbuf, 1000000000.0)
       x += 1
     }
     y += 1
   }
-  return FrameBuffer {
-    width: width,
-    height: height,
-    rgb: bytes_of_list(rgb_list),
-    depth: zbuf,
-  }
+  return FrameBuffer { width: width, height: height, rgb: rgb, depth: zbuf }
+}
+
+function color_byte(v: F64) -> U8 {
+  return u8_wrap(int_clamp(int_of_f64(f64_round(v)), 0, 255))
 }
 
 function blend_px(buf0: Bytes, off: I64, r: I64, g: I64, b: I64, alpha_255: I64) -> Bytes {
@@ -117,65 +392,93 @@ function edge_fn(ax: F64, ay: F64, bx: F64, by: F64, cx: F64, cy: F64) -> F64 {
   return (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
 }
 
-/// Rasterizes one lit 3D triangle with backface culling, directional + hemisphere shading,
-/// distance fog, and per-pixel Z-buffering.
+/// The part of a triangle in front of the near plane: no corners, three, or four.
+function cut_at_near(cam: math3.Camera, tri: List<math3.Vec3>) -> List<math3.Vec3> {
+  // A corner on the plane itself counts as behind the camera in `project_point`.
+  const near = cam.near * 1.000001
+  const n = list_length(tri)
+  var out: List<math3.Vec3> = []
+  var i = 0
+  while i < n {
+    const a = tri[i]
+    const b = tri[(i + 1) % n]
+    const za = math3.v3_dot(math3.v3_sub(a, cam.pos), cam.forward)
+    const zb = math3.v3_dot(math3.v3_sub(b, cam.pos), cam.forward)
+    if za > near {
+      out = list_push(out, a)
+    }
+    if (za > near) != (zb > near) {
+      out = list_push(out, math3.v3_lerp(a, b, (near * 1.000001 - za) / (zb - za)))
+    }
+    i += 1
+  }
+  return out
+}
+
+/// Draws one triangle with the light of its face, if its corners go counterclockwise.
 function draw_tri_3d(
   fb: FrameBuffer,
   cam: math3.Camera,
+  look: Look,
   p0: math3.Vec3,
   p1: math3.Vec3,
   p2: math3.Vec3,
   base_col: world.Rgb,
   emissive: F64
 ) -> FrameBuffer {
-  const s0 = math3.project_point(cam, p0, fb.width, fb.height)
-  const s1 = math3.project_point(cam, p1, fb.width, fb.height)
-  const s2 = math3.project_point(cam, p2, fb.width, fb.height)
-  if !s0.visible || !s1.visible || !s2.visible {
-    return fb
-  }
-  const area = edge_fn(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y)
-  if fabs(area) < 0.25 {
-    return fb
-  }
-
-  // Face normal in world space (ensure facing toward camera for double-sided safety)
-  var n = math3.v3_norm(math3.v3_cross(math3.v3_sub(p1, p0), math3.v3_sub(p2, p0)))
+  const n = math3.v3_norm(math3.v3_cross(math3.v3_sub(p1, p0), math3.v3_sub(p2, p0)))
   const to_cam = math3.v3_norm(math3.v3_sub(cam.pos, p0))
-  if math3.v3_dot(n, to_cam) < 0.0 {
-    n = math3.v3_scale(n, -1.0)
+  if math3.v3_dot(n, to_cam) <= 0.0 {
+    return fb
   }
 
-  // Directional sun + sky/ground hemisphere ambient + crisp specular highlight
-  const sun = math3.v3_norm(math3.v3(0.48, 0.82, 0.32))
-  const ndl = f64_max(0.0, math3.v3_dot(n, sun))
-  const hemi = 0.26 + 0.22 * (n.y * 0.5 + 0.5)
-  const half_vec = math3.v3_norm(math3.v3_add(sun, to_cam))
+  const ndl = f64_max(0.0, math3.v3_dot(n, look.sun))
+  const hemi = look.ground_light + look.sky_light * (n.y * 0.5 + 0.5)
+  const half_vec = math3.v3_norm(math3.v3_add(look.sun, to_cam))
   const ndh = f64_max(0.0, math3.v3_dot(n, half_vec))
-  const spec = ndh * ndh * ndh * ndh * ndh * ndh * ndh * ndh * 0.35
-  const light = f64_min(1.45, hemi + ndl * 0.72 + emissive)
+  const spec = ndh * ndh * ndh * ndh * ndh * ndh * ndh * ndh * look.shine * 255.0
+  const light = f64_min(look.most_light, hemi + ndl * look.sun_strength + emissive)
 
-  // Subtle depth fog toward twilight slate
-  const avg_z = (s0.z_cam + s1.z_cam + s2.z_cam) / 3.0
-  const fog = clamp01((avg_z - 18.0) / 36.0) * 0.55
+  const middle = math3.v3_scale(math3.v3_add(p0, math3.v3_add(p1, p2)), 1.0 / 3.0)
+  const away = math3.v3_dot(math3.v3_sub(middle, cam.pos), cam.forward)
+  const fog = clamp01((away - look.fog_start) / look.fog_length) * look.fog_most
+  const ru = color_byte((f64_of_int(base_col.r) * light + spec) * (1.0 - fog) + look.fog.x * fog)
+  const gu = color_byte((f64_of_int(base_col.g) * light + spec) * (1.0 - fog) + look.fog.y * fog)
+  const bu = color_byte((f64_of_int(base_col.b) * light + spec) * (1.0 - fog) + look.fog.z * fog)
 
-  const sr = int_clamp(int_of_f64((f64_of_int(base_col.r) * light + spec * 255.0) * (1.0 - fog) + 28.0 * fog), 0, 255)
-  const sg = int_clamp(int_of_f64((f64_of_int(base_col.g) * light + spec * 255.0) * (1.0 - fog) + 38.0 * fog), 0, 255)
-  const sb = int_clamp(int_of_f64((f64_of_int(base_col.b) * light + spec * 255.0) * (1.0 - fog) + 64.0 * fog), 0, 255)
-  const ru = u8_wrap(sr)
-  const gu = u8_wrap(sg)
-  const bu = u8_wrap(sb)
+  const part = cut_at_near(cam, [p0, p1, p2])
+  var out = fb
+  var i = 2
+  while i < list_length(part) {
+    const s0 = math3.project_point(cam, part[0], fb.width, fb.height)
+    const s1 = math3.project_point(cam, part[i - 1], fb.width, fb.height)
+    const s2 = math3.project_point(cam, part[i], fb.width, fb.height)
+    out = fill_tri(out, s0, s1, s2, ru, gu, bu)
+    i += 1
+  }
+  return out
+}
 
-  const min_x = int_max(0, int_of_f64(f64_floor(f64_min(s0.x, f64_min(s1.x, s2.x)))))
-  const max_x = int_min(fb.width - 1, int_of_f64(f64_ceil(f64_max(s0.x, f64_max(s1.x, s2.x)))))
-  const min_y = int_max(0, int_of_f64(f64_floor(f64_min(s0.y, f64_min(s1.y, s2.y)))))
-  const max_y = int_min(fb.height - 1, int_of_f64(f64_ceil(f64_max(s0.y, f64_max(s1.y, s2.y)))))
+/// Fills a triangle on the screen where it is nearer than what is there.
+function fill_tri(fb: FrameBuffer, s0: math3.ScreenPt, s1: math3.ScreenPt, s2: math3.ScreenPt, ru: U8, gu: U8, bu: U8) -> FrameBuffer {
+  const area = edge_fn(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y)
+  if area == 0.0 || !s0.visible || !s1.visible || !s2.visible {
+    return fb
+  }
+  const min_x = int_max(0, int_of_f64(f64_floor(f64_max(0.0, f64_min(s0.x, f64_min(s1.x, s2.x))))))
+  const max_x = int_of_f64(f64_ceil(f64_min(f64_of_int(fb.width - 1), f64_max(-1.0, f64_max(s0.x, f64_max(s1.x, s2.x))))))
+  const min_y = int_max(0, int_of_f64(f64_floor(f64_max(0.0, f64_min(s0.y, f64_min(s1.y, s2.y))))))
+  const max_y = int_of_f64(f64_ceil(f64_min(f64_of_int(fb.height - 1), f64_max(-1.0, f64_max(s0.y, f64_max(s1.y, s2.y))))))
   if min_x > max_x || min_y > max_y {
     return fb
   }
 
   const inv_area = 1.0 / area
   const flip = area < 0.0
+  // The inverse of the distance changes evenly over the screen. The distance does not.
+  const near0 = inv_area / s0.z_cam
+  const near1 = inv_area / s1.z_cam
+  const near2 = inv_area / s2.z_cam
   var rgb = fb.rgb
   var zbuf = fb.depth
   var py = min_y
@@ -194,10 +497,7 @@ function draw_tri_3d(
         w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0
       }
       if inside {
-        const b0 = w0 * inv_area
-        const b1 = w1 * inv_area
-        const b2 = w2 * inv_area
-        const z = b0 * s0.z_cam + b1 * s1.z_cam + b2 * s2.z_cam
+        const z = 1.0 / (w0 * near0 + w1 * near1 + w2 * near2)
         const pidx = row_base + px
         if z < zbuf[pidx] {
           zbuf = list_set(zbuf, pidx, z)
@@ -214,84 +514,22 @@ function draw_tri_3d(
   return FrameBuffer { ..fb, rgb: rgb, depth: zbuf }
 }
 
-function draw_quad_3d(
-  fb: FrameBuffer,
-  cam: math3.Camera,
-  p0: math3.Vec3,
-  p1: math3.Vec3,
-  p2: math3.Vec3,
-  p3: math3.Vec3,
-  col: world.Rgb,
-  emissive: F64
-) -> FrameBuffer {
-  const f1 = draw_tri_3d(fb, cam, p0, p1, p2, col, emissive)
-  return draw_tri_3d(f1, cam, p0, p2, p3, col, emissive)
-}
-
-/// Renders an oriented 3D box with optional brighter top tint (gives platforms crisp visual readability).
-function draw_box_3d(
-  fb0: FrameBuffer,
-  cam: math3.Camera,
-  center: math3.Vec3,
-  half: math3.Vec3,
-  rot_y: F64,
-  side_col: world.Rgb,
-  top_col: world.Rgb,
-  emissive: F64
-) -> FrameBuffer {
-  const lx = half.x
-  const ly = half.y
-  const lz = half.z
-  const c0 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-lx, -ly, -lz), rot_y))
-  const c1 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(lx, -ly, -lz), rot_y))
-  const c2 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(lx, ly, -lz), rot_y))
-  const c3 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-lx, ly, -lz), rot_y))
-  const c4 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-lx, -ly, lz), rot_y))
-  const c5 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(lx, -ly, lz), rot_y))
-  const c6 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(lx, ly, lz), rot_y))
-  const c7 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-lx, ly, lz), rot_y))
-
+function draw_solid(fb0: FrameBuffer, cam: math3.Camera, look: Look, s: Solid) -> FrameBuffer {
   var fb = fb0
-  fb = draw_quad_3d(fb, cam, c3, c2, c6, c7, top_col, emissive) // Top
-  fb = draw_quad_3d(fb, cam, c0, c4, c5, c1, side_col, emissive) // Bottom
-  fb = draw_quad_3d(fb, cam, c4, c7, c6, c5, side_col, emissive) // Front (+Z)
-  fb = draw_quad_3d(fb, cam, c1, c2, c3, c0, side_col, emissive) // Back (-Z)
-  fb = draw_quad_3d(fb, cam, c0, c3, c7, c4, side_col, emissive) // Left (-X)
-  fb = draw_quad_3d(fb, cam, c5, c6, c2, c1, side_col, emissive) // Right (+X)
+  var at: List<math3.Vec3> = []
+  for p in corners(s.shape) {
+    const scaled = math3.v3(p.x * s.half.x, p.y * s.half.y, p.z * s.half.z)
+    at = list_push(at, math3.v3_add(s.center, math3.v3_rotate_y(scaled, s.rot_y)))
+  }
+  var i = 0
+  while i + 2 < list_length(at) {
+    fb = draw_tri_3d(fb, cam, look, at[i], at[i + 1], at[i + 2], s.color, s.glow)
+    i += 3
+  }
   return fb
 }
 
-/// Renders a rotated glowing 3D octahedron (used for collectible gems and the summit goal beacon).
-function draw_octahedron_3d(
-  fb0: FrameBuffer,
-  cam: math3.Camera,
-  center: math3.Vec3,
-  rx: F64,
-  ry: F64,
-  rot_y: F64,
-  col: world.Rgb,
-  emissive: F64
-) -> FrameBuffer {
-  const top = math3.v3_add(center, math3.v3(0.0, ry, 0.0))
-  const bot = math3.v3_add(center, math3.v3(0.0, -ry, 0.0))
-  const e0 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(rx, 0.0, 0.0), rot_y))
-  const e1 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(0.0, 0.0, rx), rot_y))
-  const e2 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-rx, 0.0, 0.0), rot_y))
-  const e3 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(0.0, 0.0, -rx), rot_y))
-
-  var fb = fb0
-  fb = draw_tri_3d(fb, cam, top, e0, e1, col, emissive)
-  fb = draw_tri_3d(fb, cam, top, e1, e2, col, emissive)
-  fb = draw_tri_3d(fb, cam, top, e2, e3, col, emissive)
-  fb = draw_tri_3d(fb, cam, top, e3, e0, col, emissive)
-  fb = draw_tri_3d(fb, cam, bot, e1, e0, col, emissive * 0.6)
-  fb = draw_tri_3d(fb, cam, bot, e2, e1, col, emissive * 0.6)
-  fb = draw_tri_3d(fb, cam, bot, e3, e2, col, emissive * 0.6)
-  fb = draw_tri_3d(fb, cam, bot, e0, e3, col, emissive * 0.6)
-  return fb
-}
-
-/// Draws a 2D line directly onto `fb.rgb` (used for collider wireframes and screen-box overlays).
+/// Draws a line of the collider overlay.
 function draw_line_2d(
   fb: FrameBuffer,
   x0: I64,
@@ -330,49 +568,6 @@ function draw_line_2d(
     steps += 1
   }
   return FrameBuffer { ..fb, rgb: buf }
-}
-
-function draw_seg_3d(fb: FrameBuffer, cam: math3.Camera, a: math3.Vec3, b: math3.Vec3, col: world.Rgb) -> FrameBuffer {
-  const sa = math3.project_point(cam, a, fb.width, fb.height)
-  const sb = math3.project_point(cam, b, fb.width, fb.height)
-  if !sa.visible || !sb.visible {
-    return fb
-  }
-  return draw_line_2d(
-    fb,
-    int_of_f64(f64_round(sa.x)),
-    int_of_f64(f64_round(sa.y)),
-    int_of_f64(f64_round(sb.x)),
-    int_of_f64(f64_round(sb.y)),
-    col,
-    220
-  )
-}
-
-/// Draws a 3D AABB wireframe collider overlay.
-function draw_aabb_wireframe(fb0: FrameBuffer, cam: math3.Camera, box: math3.Aabb, col: world.Rgb) -> FrameBuffer {
-  const c0 = math3.v3(box.min.x, box.min.y, box.min.z)
-  const c1 = math3.v3(box.max.x, box.min.y, box.min.z)
-  const c2 = math3.v3(box.max.x, box.max.y, box.min.z)
-  const c3 = math3.v3(box.min.x, box.max.y, box.min.z)
-  const c4 = math3.v3(box.min.x, box.min.y, box.max.z)
-  const c5 = math3.v3(box.max.x, box.min.y, box.max.z)
-  const c6 = math3.v3(box.max.x, box.max.y, box.max.z)
-  const c7 = math3.v3(box.min.x, box.max.y, box.max.z)
-  var fb = fb0
-  fb = draw_seg_3d(fb, cam, c0, c1, col)
-  fb = draw_seg_3d(fb, cam, c1, c2, col)
-  fb = draw_seg_3d(fb, cam, c2, c3, col)
-  fb = draw_seg_3d(fb, cam, c3, c0, col)
-  fb = draw_seg_3d(fb, cam, c4, c5, col)
-  fb = draw_seg_3d(fb, cam, c5, c6, col)
-  fb = draw_seg_3d(fb, cam, c6, c7, col)
-  fb = draw_seg_3d(fb, cam, c7, c4, col)
-  fb = draw_seg_3d(fb, cam, c0, c4, col)
-  fb = draw_seg_3d(fb, cam, c1, c5, col)
-  fb = draw_seg_3d(fb, cam, c2, c6, col)
-  fb = draw_seg_3d(fb, cam, c3, c7, col)
-  return fb
 }
 
 // --- SDF Glassmorphic HUD & Crisp 5x7 HUD Typography ---
@@ -550,154 +745,44 @@ function draw_hud_text(fb: FrameBuffer, x: I64, y: I64, txt: Text, scale: I64, c
   return FrameBuffer { ..fb, rgb: buf }
 }
 
-/// Renders a translucent HUD panel + live 2D minimap directly over the 3D viewport.
-function draw_hud_overlay(fb0: FrameBuffer, w: world.World, draw_minimap: Bool) -> FrameBuffer {
+/// Draws the colliders and the panels over a frame, as `opts` asks.
+function draw_overlay(fb0: FrameBuffer, w: world.World, opts: RenderOptions) -> FrameBuffer {
   var fb = fb0
-  // Top-left status bar (Score, Gems, Frame, Status)
-  fb = draw_hud_rrect(fb, 12, 12, 260, 58, 10, world.rgb(12, 16, 28), 0.78)
-  fb = draw_hud_text(fb, 24, 22, f"SCORE {w.score}   GEMS {w.gems_collected}/{w.gems_total}", 1, world.rgb(248, 250, 252))
-  const sec_tenths = w.time_ms / 100
-  const sec_whole = sec_tenths / 10
-  const sec_frac = sec_tenths % 10
-  const st_txt = match w.status {
-    world.GameStatus.Playing => "PLAYING"
-    world.GameStatus.Won => "GOAL REACHED"
-    world.GameStatus.Failed(_) => "FAILED"
+  if opts.draw_colliders {
+    for l in colliders(w, fb0.width, fb0.height) {
+      fb = draw_line_2d(
+        fb,
+        int_of_f64(f64_floor(l.x0)),
+        int_of_f64(f64_floor(l.y0)),
+        int_of_f64(f64_floor(l.x1)),
+        int_of_f64(f64_floor(l.y1)),
+        l.color,
+        l.alpha
+      )
+    }
   }
-  const st_col = match w.status {
-    world.GameStatus.Playing => world.rgb(56, 189, 248)
-    world.GameStatus.Won => world.rgb(74, 222, 128)
-    world.GameStatus.Failed(_) => world.rgb(248, 113, 113)
-  }
-  fb = draw_hud_text(fb, 24, 38, f"T {sec_whole}.{sec_frac}s  F{w.frame}", 1, world.rgb(148, 163, 184))
-  fb = draw_hud_text(fb, 152, 38, st_txt, 1, st_col)
-
-  // Health bar strip
-  fb = draw_hud_rrect(fb, 24, 54, 110, 6, 3, world.rgb(30, 41, 59), 0.9)
-  const hp_w = if w.max_health > 0 { (110 * w.health) / w.max_health } else { 0 }
-  if hp_w > 0 {
-    fb = draw_hud_rrect(fb, 24, 54, hp_w, 6, 3, world.rgb(34, 197, 94), 0.95)
-  }
-
-  // Top-right 2D Minimap showing XZ arena, platforms, gems, hazard, goal, and player
-  if draw_minimap && fb.width >= 360 {
-    const mw = 92
-    const mh = 110
-    const mx = fb.width - mw - 12
-    const my = 12
-    fb = draw_hud_rrect(fb, mx, my, mw, mh, 10, world.rgb(12, 16, 28), 0.78)
-    // Map world X in [-5..5], Z in [-12..9] into minimap interior
-    for e in w.entities {
-      if !e.active {
-        continue
-      }
-      const ex = mx + 8 + int_of_f64(((e.pos.x + 5.0) / 10.0) * f64_of_int(mw - 16))
-      const ey = my + 8 + int_of_f64(((e.pos.z + 12.0) / 21.0) * f64_of_int(mh - 16))
-      if world.is_solid(e.kind) {
-        const bw = int_max(4, int_of_f64((e.half.x * 2.0 / 10.0) * f64_of_int(mw - 16)))
-        const bh = int_max(4, int_of_f64((e.half.z * 2.0 / 21.0) * f64_of_int(mh - 16)))
-        fb = draw_hud_rrect(fb, ex - bw / 2, ey - bh / 2, bw, bh, 2, world.rgb(71, 85, 105), 0.9)
-      } else {
-        const dot_r = if world.is_player(e.kind) { 4 } else { 3 }
-        fb = draw_hud_rrect(fb, ex - dot_r, ey - dot_r, dot_r * 2, dot_r * 2, dot_r, e.color, 1.0)
+  if opts.draw_hud {
+    for item in hud(w, fb0.width, opts.draw_minimap) {
+      match item {
+        HudItem.Panel(x, y, pw, ph, r, color, alpha) => fb = draw_hud_rrect(fb, x, y, pw, ph, r, color, alpha)
+        HudItem.Label(x, y, text, color) => fb = draw_hud_text(fb, x, y, text, 1, color)
       }
     }
   }
   return fb
 }
 
-/// Renders the entire 3D `world.World` + lighting + contact shadows + optional collider wireframes + HUD.
+/// Draws a frame of the world.
 function render_world(w: world.World, opts: RenderOptions) -> Image {
   const width = int_max(64, opts.width)
   const height = int_max(64, opts.height)
-  const cam = math3.make_camera(w.cam_pos, w.cam_target, 54.0, width, height)
-  var fb = new_sky_framebuffer(width, height)
-  const t_sec = f64_of_int(w.time_ms) / 1000.0
-
-  // 1. Render all solid platforms & pillars first
-  for e in w.entities {
-    if !e.active {
-      continue
-    }
-    match e.kind {
-      world.EntityKind.Platform => {
-        const top_c = world.rgb(
-          int_min(255, e.color.r + 34),
-          int_min(255, e.color.g + 42),
-          int_min(255, e.color.b + 52)
-        )
-        fb = draw_box_3d(fb, cam, e.pos, e.half, 0.0, e.color, top_c, 0.0)
-      }
-      world.EntityKind.Pillar => {
-        const top_c = world.rgb(148, 163, 184)
-        fb = draw_box_3d(fb, cam, e.pos, e.half, 0.0, e.color, top_c, 0.04)
-      }
-      _ => {}
-    }
+  const cam = camera(w, width, height)
+  const look = dusk()
+  var fb = new_sky_framebuffer(width, height, look)
+  for s in solids(w) {
+    fb = draw_solid(fb, cam, look, s)
   }
-
-  // 2. Render dynamic actors (Hero, bobbing Gems, Sentinel Hazard, Goal Beacon)
-  for e in w.entities {
-    if !e.active {
-      continue
-    }
-    match e.kind {
-      world.EntityKind.Player => {
-        // Stylized body + glowing visor
-        const body_c = e.color
-        const top_c = world.rgb(125, 211, 252)
-        fb = draw_box_3d(fb, cam, e.pos, e.half, e.rot_y, body_c, top_c, 0.14)
-        const visor_pos = math3.v3_add(e.pos, math3.v3_rotate_y(math3.v3(0.0, 0.22, 0.38), e.rot_y))
-        fb = draw_box_3d(fb, cam, visor_pos, math3.v3(0.32, 0.14, 0.12), e.rot_y, world.rgb(255, 255, 255), world.rgb(224, 242, 254), 0.45)
-      }
-      world.EntityKind.Gem => {
-        const bob = f64_sin(t_sec * 4.0 + f64_of_int(e.id)) * 0.16
-        const gpos = math3.v3(e.pos.x, e.pos.y + bob, e.pos.z)
-        fb = draw_octahedron_3d(fb, cam, gpos, 0.36, 0.48, e.rot_y, e.color, 0.38)
-      }
-      world.EntityKind.Hazard => {
-        fb = draw_box_3d(fb, cam, e.pos, e.half, e.rot_y, e.color, world.rgb(252, 165, 165), 0.25)
-      }
-      world.EntityKind.Goal => {
-        const bob = f64_sin(t_sec * 2.5) * 0.12
-        const gpos = math3.v3(e.pos.x, e.pos.y + bob, e.pos.z)
-        fb = draw_octahedron_3d(fb, cam, gpos, 0.65, 1.05, e.rot_y, e.color, 0.45)
-      }
-      _ => {}
-    }
-  }
-
-  // 3. Optional 3D collider wireframes & 2D projected screen-rect debug boxes
-  if opts.draw_colliders {
-    for e in w.entities {
-      if !e.active {
-        continue
-      }
-      const wcol = match e.kind {
-        world.EntityKind.Player => world.rgb(56, 189, 248)
-        world.EntityKind.Gem => world.rgb(250, 204, 21)
-        world.EntityKind.Hazard => world.rgb(248, 113, 113)
-        world.EntityKind.Goal => world.rgb(74, 222, 128)
-        _ => world.rgb(148, 163, 184)
-      }
-      fb = draw_aabb_wireframe(fb, cam, world.entity_aabb(e), wcol)
-      if !world.is_solid(e.kind) {
-        const sr = math3.project_aabb(cam, world.entity_aabb(e), fb.width, fb.height)
-        if sr.visible {
-          fb = draw_line_2d(fb, sr.x, sr.y, sr.x + sr.w, sr.y, wcol, 180)
-          fb = draw_line_2d(fb, sr.x + sr.w, sr.y, sr.x + sr.w, sr.y + sr.h, wcol, 180)
-          fb = draw_line_2d(fb, sr.x + sr.w, sr.y + sr.h, sr.x, sr.y + sr.h, wcol, 180)
-          fb = draw_line_2d(fb, sr.x, sr.y + sr.h, sr.x, sr.y, wcol, 180)
-        }
-      }
-    }
-  }
-
-  // 4. Composite SDF HUD + Minimap
-  if opts.draw_hud {
-    fb = draw_hud_overlay(fb, w, opts.draw_minimap)
-  }
-
+  fb = draw_overlay(fb, w, opts)
   return Image { width: fb.width, height: fb.height, rgb: fb.rgb }
 }
 

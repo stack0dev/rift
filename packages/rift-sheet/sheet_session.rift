@@ -1,0 +1,213 @@
+module sheet_session
+
+import app
+import grid
+import headless
+import layout
+import node
+import sheet_app
+import sheet_file
+import sheet_view
+
+// Sessions of a user, on the same path as in the window but with no window.
+
+function opened(s: sheet_app.State) -> headless.HeadlessSession<sheet_app.State> {
+  const hs = headless.start(s, sheet_view.view, layout.card_viewport(720, 420), false, None)
+  return headless.settle(hs, sheet_app.update, sheet_view.view)
+}
+
+function empty() -> headless.HeadlessSession<sheet_app.State> {
+  return opened(sheet_app.state_of([], 0))
+}
+
+/// Presses keys. A step with `>` before it is text that the user types, and a step with `@` is a
+/// click on the control with that id.
+function keys(start: headless.HeadlessSession<sheet_app.State>, steps: List<Text>) -> headless.HeadlessSession<sheet_app.State> {
+  var hs = start
+  for step in steps {
+    const rest = text_slice(step, 1, text_length(step))
+    hs = if text_starts_with(step, ">") {
+      headless.insert_text(hs, rest, sheet_app.update, sheet_view.view)
+    } else if text_starts_with(step, "@") {
+      headless.click_id(hs, rest, sheet_app.update, sheet_view.view)
+    } else {
+      headless.press_key(hs, step, sheet_app.update, sheet_view.view)
+    }
+  }
+  return headless.settle(hs, sheet_app.update, sheet_view.view)
+}
+
+/// A click at a point of the grid.
+function click(hs: headless.HeadlessSession<sheet_app.State>, x: I64, y: I64) -> headless.HeadlessSession<sheet_app.State> {
+  match headless.surface_of(headless.current_layout(hs), "grid") {
+    Some(b) => return headless.click_xy(hs, b.rect.x + x, b.rect.y + y, sheet_app.update, sheet_view.view)
+    None => return hs
+  }
+}
+
+function state(hs: headless.HeadlessSession<sheet_app.State>) -> sheet_app.State {
+  return hs.app_session.state
+}
+
+function shows(hs: headless.HeadlessSession<sheet_app.State>, name: Text) -> Text {
+  return grid.look(sheet_app.sheet(state(hs)), name)
+}
+
+function place(hs: headless.HeadlessSession<sheet_app.State>) -> Text {
+  return sheet_app.selection_name(state(hs))
+}
+
+function typing_fills_cells() -> Bool
+example typing_fills_cells()
+{
+  var hs = keys(empty(), [">2", "Enter", ">3", "Enter", ">=A1*A2", "Tab", ">done", "ArrowDown"])
+  if shows(hs, "A3") != "6" || shows(hs, "B3") != "done" || place(hs) != "B4" { return false }
+  // Escape leaves the cell as it was.
+  hs = keys(hs, ["ArrowUp", ">x", "Escape"])
+  if shows(hs, "B3") != "done" || hs.focus_action != "grid" { return false }
+  // Enter edits the text of the cell.
+  hs = keys(hs, ["Enter", ">!", "Enter"])
+  return shows(hs, "B3") == "done!" && place(hs) == "B4"
+}
+
+function a_formula_takes_references() -> Bool
+example a_formula_takes_references()
+{
+  var hs = keys(empty(), [">1", "Enter", ">2", "Enter", ">4", "Enter"])
+  hs = keys(hs, [">=SUM(", "ArrowUp", "Shift+ArrowUp", "Shift+ArrowUp"])
+  match state(hs).editing {
+    Some(e) => { if e.text != "=SUM(A1:A3" { return false } }
+    None => { return false }
+  }
+  hs = keys(hs, ["Enter"])
+  if shows(hs, "A4") != "7" { return false }
+  // A click on a cell gives its reference too.
+  hs = keys(hs, ["ArrowRight", ">="])
+  hs = click(hs, 44 + 10, 28 + 10)
+  hs = keys(hs, [">+1", "Enter"])
+  return shows(hs, "B5") == "2" && place(hs) == "B6"
+}
+
+function changes_are_undone() -> Bool
+example changes_are_undone()
+{
+  var hs = keys(empty(), [">1", "Enter", ">=A1+1", "Enter", "ArrowUp", "ArrowUp", ">5", "Enter"])
+  if shows(hs, "A2") != "6" { return false }
+  hs = keys(hs, ["Command+z"])
+  if shows(hs, "A2") != "2" || place(hs) != "A1" { return false }
+  hs = keys(hs, ["Command+z", "Command+z", "Command+z"])
+  if map_size(sheet_app.sheet(state(hs)).cells) != 0 { return false }
+  hs = keys(hs, ["Command+Shift+z", "Command+Shift+z", "Command+Shift+z"])
+  return shows(hs, "A2") == "6"
+}
+
+function copies_move_their_references() -> Bool
+example copies_move_their_references()
+{
+  var hs = keys(empty(), [">1", "Tab", ">=A1*10", "Enter", "ArrowLeft", ">2", "Enter"])
+  // B1 is copied to B2, and then to B3:B4 at once.
+  hs = keys(hs, ["Command+Home", "ArrowRight", "Command+c", "ArrowDown", "Command+v"])
+  if shows(hs, "B2") != "20" || hs.clipboard != "10" { return false }
+  hs = keys(hs, ["ArrowDown", "Shift+ArrowDown", "Command+v"])
+  if shows(hs, "B4") != "0" || place(hs) != "B3:B4" { return false }
+  // Cut cells keep their references.
+  hs = keys(hs, ["Command+Home", "ArrowRight", "Command+x", "ArrowRight", "Command+v"])
+  if shows(hs, "B1") != "" || shows(hs, "C1") != "10" { return false }
+  // Text from another app fills more cells.
+  hs = keys(headless.HeadlessSession<sheet_app.State> { ..hs, clipboard: "a\tb\nc\td" }, ["ArrowDown", "ArrowDown", "Command+v"])
+  return shows(hs, "D4") == "d" && place(hs) == "C3:D4"
+}
+
+function styles_follow_the_selection() -> Bool
+example styles_follow_the_selection()
+{
+  var hs = keys(empty(), [">0.5", "Enter", ">1", "Enter", "Command+Home", "Shift+ArrowDown", "@bold", "@tone:success", "@format:percent"])
+  if shows(hs, "A2") != "100%" || hs.focus_action != "grid" { return false }
+  const style = grid.cell_at(sheet_app.sheet(state(hs)), grid.key(1, 0)).style
+  if !style.bold || style.tone != "success" { return false }
+  // A second click takes the style away, and Delete takes only the content away.
+  hs = keys(hs, ["@tone:success", "Backspace"])
+  const cell = grid.cell_at(sheet_app.sheet(state(hs)), grid.key(1, 0))
+  return cell.input == "" && cell.style.bold && cell.style.tone == ""
+}
+
+function the_keys_move_and_scroll() -> Bool
+example the_keys_move_and_scroll()
+{
+  var hs = keys(empty(), [">1", "Enter", ">2", "Enter", ">3", "Enter", "Command+Home", "Command+ArrowDown"])
+  if place(hs) != "A3" { return false }
+  hs = keys(hs, ["Command+Shift+ArrowUp"])
+  if place(hs) != "A1:A3" || state(hs).totals == None { return false }
+  hs = keys(hs, ["PageDown", "PageDown", "PageDown"])
+  const moved = state(hs)
+  // The active cell shows between the heads and the bottom.
+  const top = moved.anchor.row * 28 - moved.y
+  if moved.y == 0 || top < 0 || top + 28 > moved.h - 28 { return false }
+  // Only the rows that show have cells.
+  return node.node_count(hs.app_session.tree) < 700
+}
+
+function sheets_are_found_and_deleted() -> Bool
+example sheets_are_found_and_deleted()
+{
+  var hs = keys(empty(), [">apple", "Enter", "@new"])
+  if hs.focus_action != "title" { return false }
+  hs = keys(hs, [">Second", "Enter", ">pear", "Enter"])
+  if sheet_app.sheet(state(hs)).name != "Second" || shows(hs, "A1") != "pear" { return false }
+  hs = headless.type_text(hs, "search", "APP", sheet_app.update, sheet_view.view)
+  if list_length(state(hs).found) != 1 { return false }
+  hs = keys(hs, [f"@sheet:{state(hs).found[0]}"])
+  if shows(hs, "A1") != "apple" { return false }
+  hs = keys(hs, ["@delete", "@delete:yes"])
+  if list_length(state(hs).sheets) != 1 || shows(hs, "A1") != "pear" { return false }
+  // The last sheet leaves an empty one.
+  hs = keys(hs, ["@delete", "@delete:yes"])
+  return list_length(state(hs).sheets) == 1 && shows(hs, "A1") == ""
+}
+
+function a_column_gets_a_new_width() -> Bool
+example a_column_gets_a_new_width()
+{
+  const at = fn(x: I64, clicks: I64) -> app.Spot { return app.Spot { x: x, y: 5, clicks: clicks, shift: false, command: false } }
+  var hs = keys(empty(), [">a long text in a cell", "Enter"])
+  for event in [app.SurfaceEvent.Down(at(156, 1)), app.SurfaceEvent.Drag(at(206, 1)), app.SurfaceEvent.Up(at(206, 1))] {
+    hs = headless.dispatch(hs, app.UiEvent.Surface("width:0", event), sheet_app.update, sheet_view.view)
+  }
+  const width = fn(s: sheet_app.State) -> I64 { return map_get_or(sheet_app.sheet(s).widths, 0, 0) }
+  if width(state(hs)) != 162 { return false }
+  return width(state(keys(hs, ["Command+z"]))) == 0
+}
+
+/// An input method starts to compose in the cell when the grid has the focus.
+function an_input_method_edits_the_cell() -> Bool
+example an_input_method_edits_the_cell()
+{
+  var hs = headless.compose_text(empty(), "に", 1, 1, sheet_app.update, sheet_view.view)
+  hs = headless.compose_text(hs, "日本", 2, 2, sheet_app.update, sheet_view.view)
+  if hs.focus_action != "cell" { return false }
+  hs = keys(hs, [">日本", "Enter"])
+  return shows(hs, "A1") == "日本"
+}
+
+function the_file_keeps_the_sheets() -> Bool
+example the_file_keeps_the_sheets()
+{
+  const hs = keys(empty(), [">3", "Enter", ">=A1*2", "Enter", "ArrowUp", "@tone:danger", "@bold"])
+  const s = state(hs)
+  match sheet_file.state_from(sheet_file.text_of(s)) {
+    Ok(again) => return again.sheets == s.sheets && sheet_file.text_of(again) == sheet_file.text_of(s)
+    Err(_) => return false
+  }
+}
+
+function a_wrong_file_is_an_error() -> Bool
+example a_wrong_file_is_an_error()
+{
+  for text in ["", "[]", "{\"version\":2}", "{\"version\":1,\"current\":0,\"sheets\":[{\"id\":1,\"name\":\"a\",\"widths\":[],\"cells\":[[-1,0,\"x\"]]}]}"] {
+    match sheet_file.state_from(text) {
+      Ok(_) => { return false }
+      Err(_) => {}
+    }
+  }
+  return true
+}

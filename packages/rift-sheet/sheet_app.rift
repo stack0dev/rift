@@ -1,0 +1,882 @@
+module sheet_app
+
+import app
+import formula
+import geometry
+import grid
+
+type Place = record {
+  row: I64
+  col: I64
+}
+
+/// The reference that the arrow keys or the pointer put in a formula.
+type Pointed = record {
+  /// The length of the text before the reference.
+  from: I64
+  anchor: Place
+  head: Place
+}
+
+/// A cell while the user edits it.
+type Editing = record {
+  at: Place
+  text: Text
+  /// Whether typing started the edit, so that an arrow key ends it.
+  quick: Bool
+  pointed: Option<Pointed>
+}
+
+/// What the pointer drags.
+type Drag = union {
+  Nothing
+  Cells
+  Columns
+  Rows
+  /// The other end of the reference in a formula.
+  Reference
+  /// The edge of a column: the column, the point of the press, and the width before.
+  Width(I64, I64, I64)
+}
+
+/// A change that can be undone, with the id of its sheet.
+type Step = union {
+  /// The cells before and after.
+  Cells(I64, List<grid.Change>, List<grid.Change>)
+  /// A column, and its width before and after.
+  Width(I64, I64, I64, I64)
+}
+
+type Copied = record {
+  from: grid.Sheet
+  span: formula.Span
+  /// The text on the clipboard. With another text there, the user copied in another app.
+  text: Text
+  /// Cut cells keep the references of their formulas.
+  cut: Bool
+}
+
+type State = record {
+  /// Never empty.
+  sheets: List<grid.Sheet>
+  /// The index of the sheet that shows.
+  current: I64
+  next_id: I64
+  /// The first corner of the selection, which is the active cell, and the other corner.
+  anchor: Place
+  head: Place
+  editing: Option<Editing>
+  /// The scroll offset and the size of the grid.
+  x: I64
+  y: I64
+  w: I64
+  h: I64
+  sidebar: Bool
+  search: Text
+  /// The ids of the sheets that match the search.
+  found: List<I64>
+  undo: List<Step>
+  redo: List<Step>
+  copied: Option<Copied>
+  drag: Drag
+  /// Whether the dialog that deletes a sheet shows.
+  asks: Bool
+  /// The sum and the count of the selected cells, or None when one of them has an error.
+  totals: Option<formula.Totals>
+  /// Goes up with each change to save.
+  revision: I64
+}
+
+function origin() -> Place {
+  return Place { row: 0, col: 0 }
+}
+
+function state_of(sheets: List<grid.Sheet>, current: I64) -> State {
+  var next_id = 1
+  for s in sheets { next_id = int_max(next_id, s.id + 1) }
+  const all = if list_length(sheets) == 0 { [grid.new_sheet(next_id, "")] } else { sheets }
+  return counted(State {
+    sheets: all,
+    current: int_clamp(current, 0, list_length(all) - 1),
+    next_id: next_id + 1,
+    anchor: origin(),
+    head: origin(),
+    editing: None,
+    x: 0,
+    y: 0,
+    w: 0,
+    h: 0,
+    sidebar: true,
+    search: "",
+    found: list_map(all, fn(s: grid.Sheet) -> I64 { return s.id }),
+    undo: [],
+    redo: [],
+    copied: None,
+    drag: Drag.Nothing,
+    asks: false,
+    totals: None,
+    revision: 0,
+  })
+}
+
+function sheet(s: State) -> grid.Sheet {
+  return s.sheets[s.current]
+}
+
+function with_sheet(s: State, next: grid.Sheet) -> State {
+  return State { ..s, sheets: list_set(s.sheets, s.current, next), revision: s.revision + 1 }
+}
+
+function key_of(p: Place) -> I64 {
+  return grid.key(p.row, p.col)
+}
+
+// --- The selection ---
+
+function selection(s: State) -> formula.Span {
+  return formula.span_of(formula.cell_ref(s.anchor.row, s.anchor.col), formula.cell_ref(s.head.row, s.head.col))
+}
+
+function is_whole_columns(span: formula.Span) -> Bool {
+  return span.top == 0 && span.bottom == formula.max_rows() - 1
+}
+
+function is_whole_rows(span: formula.Span) -> Bool {
+  return span.left == 0 && span.right == formula.max_cols() - 1
+}
+
+/// Adds up the selected cells.
+function counted(s: State) -> State {
+  const shown = sheet(s)
+  var t = formula.no_totals()
+  for at in grid.filled_in(shown, selection(s)) {
+    match formula.with_value(t, grid.value_at(shown, at)) {
+      Ok(next) => t = next
+      Err(_) => return State { ..s, totals: None }
+    }
+  }
+  return State { ..s, totals: Some(t) }
+}
+
+function rows_shown(s: State) -> I64 {
+  const far = if is_whole_columns(selection(s)) { 0 } else { s.head.row + 20 }
+  return int_min(formula.max_rows(), int_max(1000, int_max(sheet(s).rows + 100, far)))
+}
+
+function cols_shown(s: State) -> I64 {
+  const far = if is_whole_rows(selection(s)) { 0 } else { s.head.col + 3 }
+  return int_min(formula.max_cols(), int_max(int_max(26, s.w / geometry.default_width() + 2), int_max(sheet(s).cols + 5, far)))
+}
+
+/// The scroll offset that shows a part of the content, moved as little as needed.
+function shows(offset: I64, from: I64, size: I64, room: I64) -> I64
+example shows(0, 90, 20, 100) == 10
+example shows(50, 20, 20, 100) == 20
+example shows(50, 60, 20, 100) == 50
+example shows(0, 90, 200, 100) == 90
+{
+  return int_max(0, int_min(from, int_max(offset, from + size - room)))
+}
+
+function scrolled_to(s: State, p: Place) -> State {
+  if s.w == 0 || s.h == 0 { return s }
+  const widths = sheet(s).widths
+  const x = shows(s.x, geometry.left_of(widths, p.col), geometry.width_of(widths, p.col), s.w - geometry.head_width())
+  const y = shows(s.y, p.row * geometry.row_height(), geometry.row_height(), s.h - geometry.head_height())
+  return State { ..s, x: x, y: y }
+}
+
+function inside(row: I64, col: I64) -> Place {
+  return Place { row: int_clamp(row, 0, formula.max_rows() - 1), col: int_clamp(col, 0, formula.max_cols() - 1) }
+}
+
+function select_cell(s: State, p: Place) -> State {
+  return counted(scrolled_to(State { ..s, anchor: p, head: p }, p))
+}
+
+function select_to(s: State, p: Place) -> State {
+  return counted(scrolled_to(State { ..s, head: p }, p))
+}
+
+function select_span(s: State, span: formula.Span) -> State {
+  const first = Place { row: span.top, col: span.left }
+  return counted(scrolled_to(State { ..s, anchor: first, head: Place { row: span.bottom, col: span.right } }, first))
+}
+
+function select_all(s: State) -> State {
+  const last = Place { row: formula.max_rows() - 1, col: formula.max_cols() - 1 }
+  return counted(State { ..s, anchor: origin(), head: last })
+}
+
+/// The name of the selection, such as B2 or B2:C8.
+function selection_name(s: State) -> Text {
+  const span = selection(s)
+  const first = formula.ref_name(formula.cell_ref(span.top, span.left))
+  if span.top == span.bottom && span.left == span.right { return first }
+  if is_whole_columns(span) && is_whole_rows(span) { return "All" }
+  if is_whole_columns(span) { return formula.column_name(span.left) + ":" + formula.column_name(span.right) }
+  if is_whole_rows(span) { return f"{span.top + 1}:{span.bottom + 1}" }
+  return first + ":" + formula.ref_name(formula.cell_ref(span.bottom, span.right))
+}
+
+/// The number of cells that a change of a selection fills. In a larger selection it changes only
+/// the cells with content.
+function most_filled() -> I64 {
+  return 20000
+}
+
+function selected_cells(s: State) -> List<I64> {
+  const span = selection(s)
+  const count = (span.bottom - span.top + 1) * (span.right - span.left + 1)
+  if count > most_filled() { return grid.filled_in(sheet(s), span) }
+  var out: List<I64> = []
+  for row in list_range(span.top, span.bottom + 1) {
+    for col in list_range(span.left, span.right + 1) { out = list_push(out, grid.key(row, col)) }
+  }
+  return out
+}
+
+// --- Changes and undo ---
+
+function most_undo() -> I64 {
+  return 200
+}
+
+function remembered(steps: List<Step>, step: Step) -> List<Step> {
+  const kept = if list_length(steps) >= most_undo() { list_remove(steps, 0) } else { steps }
+  return list_push(kept, step)
+}
+
+/// Changes cells of the sheet that shows. Changes that leave everything as it is do nothing.
+function change(s: State, changes: List<grid.Change>) -> State {
+  const before = sheet(s)
+  const real = list_filter(changes, fn(c: grid.Change) -> Bool { return grid.change_of(before, c.at) != c })
+  if list_length(real) == 0 { return s }
+  const step = Step.Cells(before.id, grid.undo_of(before, real), real)
+  const next = with_sheet(s, grid.apply(before, real))
+  return counted(State { ..next, undo: remembered(s.undo, step), redo: [] })
+}
+
+function index_of(s: State, id: I64) -> Option<I64> {
+  return list_index_by(s.sheets, fn(each: grid.Sheet) -> Bool { return each.id == id })
+}
+
+/// The span around all changed cells.
+function span_of_changes(changes: List<grid.Change>) -> formula.Span {
+  var span = formula.Span { top: formula.max_rows(), left: formula.max_cols(), bottom: 0, right: 0 }
+  for c in changes {
+    const row = grid.row_of(c.at)
+    const col = grid.col_of(c.at)
+    span = formula.Span { top: int_min(span.top, row), left: int_min(span.left, col), bottom: int_max(span.bottom, row), right: int_max(span.right, col) }
+  }
+  return span
+}
+
+function apply_step(s: State, step: Step, forward: Bool) -> State {
+  match step {
+    Step.Cells(id, before, after) => {
+      match index_of(s, id) {
+        Some(i) => {
+          const at = State { ..s, current: i }
+          const changes = if forward { after } else { before }
+          return select_span(with_sheet(at, grid.apply(sheet(at), changes)), span_of_changes(changes))
+        }
+        None => return s
+      }
+    }
+    Step.Width(id, col, before, after) => {
+      match index_of(s, id) {
+        Some(i) => return with_width(State { ..s, current: i }, col, if forward { after } else { before })
+        None => return s
+      }
+    }
+  }
+}
+
+function undo(s: State) -> State {
+  const n = list_length(s.undo)
+  if n == 0 { return s }
+  const step = s.undo[n - 1]
+  return apply_step(State { ..s, undo: list_remove(s.undo, n - 1), redo: list_push(s.redo, step) }, step, false)
+}
+
+function redo(s: State) -> State {
+  const n = list_length(s.redo)
+  if n == 0 { return s }
+  const step = s.redo[n - 1]
+  return apply_step(State { ..s, redo: list_remove(s.redo, n - 1), undo: list_push(s.undo, step) }, step, true)
+}
+
+function with_width(s: State, col: I64, width: I64) -> State {
+  const shown = sheet(s)
+  const widths = if width == geometry.default_width() { map_remove(shown.widths, col) } else { map_set(shown.widths, col, width) }
+  return with_sheet(s, grid.Sheet { ..shown, widths: widths })
+}
+
+function restyle(s: State, f: fn(grid.Style) -> grid.Style) -> State {
+  const shown = sheet(s)
+  return change(s, list_map(selected_cells(s), fn(at: I64) -> grid.Change {
+    const now = grid.change_of(shown, at)
+    return grid.Change { ..now, style: f(now.style) }
+  }))
+}
+
+function active_style(s: State) -> grid.Style {
+  return grid.cell_at(sheet(s), key_of(s.anchor)).style
+}
+
+function clear(s: State) -> State {
+  const shown = sheet(s)
+  return change(s, list_map(grid.filled_in(shown, selection(s)), fn(at: I64) -> grid.Change {
+    return grid.Change { ..grid.change_of(shown, at), input: "" }
+  }))
+}
+
+/// Copies the first row of the selection to the rows below it, or the cell above to one cell.
+function fill_down(s: State) -> State {
+  const span = selection(s)
+  if is_whole_columns(span) { return s }
+  const one = span.top == span.bottom
+  if one && span.top == 0 { return s }
+  const from = if one { span.top - 1 } else { span.top }
+  var changes: List<grid.Change> = []
+  for row in list_range(from + 1, span.bottom + 1) {
+    changes = list_concat(changes, grid.changes_of_copy(sheet(s), formula.Span { ..span, top: from, bottom: from }, row, span.left))
+  }
+  return change(s, changes)
+}
+
+// --- Copy and paste ---
+
+function copied(s: State, cut: Bool) -> app.Step<State> {
+  const shown = sheet(s)
+  const all = selection(s)
+  // The part of whole rows and columns that has content.
+  const span = formula.Span {
+    ..all,
+    bottom: int_max(all.top, int_min(all.bottom, shown.rows - 1)),
+    right: int_max(all.left, int_min(all.right, shown.cols - 1)),
+  }
+  const small = all.bottom - all.top < 1000 && all.right - all.left < 100
+  const part = if small { all } else { span }
+  const text = grid.text_of_span(shown, part)
+  const next = State { ..s, copied: Some(Copied { from: shown, span: part, text: text, cut: cut }) }
+  return app.step_with(if cut { clear(next) } else { next }, app.Command.Copy(text))
+}
+
+function pasted_cut(c: Copied, at: Place) -> List<grid.Change> {
+  var out: List<grid.Change> = []
+  for row in list_range(c.span.top, c.span.bottom + 1) {
+    for col in list_range(c.span.left, c.span.right + 1) {
+      const to_row = at.row + row - c.span.top
+      const to_col = at.col + col - c.span.left
+      if to_row < formula.max_rows() && to_col < formula.max_cols() {
+        out = list_push(out, grid.Change { ..grid.change_of(c.from, grid.key(row, col)), at: grid.key(to_row, to_col) })
+      }
+    }
+  }
+  return out
+}
+
+function paste(s: State, text: Text) -> State {
+  const span = selection(s)
+  const at = Place { row: span.top, col: span.left }
+  match s.copied {
+    Some(c) => {
+      if c.text == text {
+        if c.cut { return after_paste(State { ..change(s, pasted_cut(c, at)), copied: None }, at, c.span) }
+        const one = c.span.top == c.span.bottom && c.span.left == c.span.right
+        if one {
+          // One cell fills the whole selection.
+          var changes: List<grid.Change> = []
+          for to in selected_cells(s) { changes = list_concat(changes, grid.changes_of_copy(c.from, c.span, grid.row_of(to), grid.col_of(to))) }
+          return change(s, changes)
+        }
+        return after_paste(change(s, grid.changes_of_copy(c.from, c.span, at.row, at.col)), at, c.span)
+      }
+    }
+    None => {}
+  }
+  const changes = grid.changes_of_text(sheet(s), text, at.row, at.col)
+  if list_length(changes) == 0 { return s }
+  return select_span(change(s, changes), span_of_changes(changes))
+}
+
+function after_paste(s: State, at: Place, span: formula.Span) -> State {
+  const last = inside(at.row + span.bottom - span.top, at.col + span.right - span.left)
+  return select_span(s, formula.Span { top: at.row, left: at.col, bottom: last.row, right: last.col })
+}
+
+// --- Editing a cell ---
+
+function focus(s: State, id: Text) -> app.Step<State> {
+  return app.step_with(s, app.Command.Focus(id))
+}
+
+function active_input(s: State) -> Text {
+  match s.editing {
+    Some(e) => return e.text
+    None => return grid.cell_at(sheet(s), key_of(s.anchor)).input
+  }
+}
+
+function start_edit(s: State, text: Text, quick: Bool) -> State {
+  return scrolled_to(State { ..s, editing: Some(Editing { at: s.anchor, text: text, quick: quick, pointed: None }), head: s.anchor }, s.anchor)
+}
+
+/// Closes the parentheses that a formula leaves open.
+function closed(text: Text) -> Text
+example closed("=SUM(A1:A3") == "=SUM(A1:A3)"
+example closed("=LEN(\"(\")") == "=LEN(\"(\")"
+example closed("(a") == "(a"
+{
+  if !text_starts_with(text, "=") { return text }
+  var open = 0
+  var quoted = false
+  for code in text_codes(text) {
+    if code == 34 { quoted = !quoted }
+    if !quoted && code == 40 { open += 1 }
+    if !quoted && code == 41 { open -= 1 }
+  }
+  var out = text
+  if !quoted {
+    for _ in list_range(0, int_max(0, open)) { out += ")" }
+  }
+  return out
+}
+
+/// Puts the edited text into its cell.
+function commit(s: State) -> State {
+  match s.editing {
+    Some(e) => {
+      const at = key_of(e.at)
+      const next = State { ..s, editing: None }
+      return change(next, [grid.Change { ..grid.change_of(sheet(s), at), input: closed(e.text) }])
+    }
+    None => return s
+  }
+}
+
+/// Whether a formula is at a place where a reference can go.
+function wants_ref(text: Text) -> Bool
+example wants_ref("=")
+example wants_ref("=SUM(A1, ")
+example wants_ref("=A1+")
+example !wants_ref("=A1")
+example !wants_ref("a+")
+{
+  const end = text_trim(text)
+  if !text_starts_with(end, "=") { return false }
+  return text_contains("=+-*/^&(,:<>", text_slice(end, text_length(end) - 1, text_length(end)))
+}
+
+function can_point(e: Editing) -> Bool {
+  return e.pointed != None || wants_ref(e.text)
+}
+
+/// Puts the reference to the cells from `anchor` to `head` at the end of the formula.
+function point(s: State, e: Editing, anchor: Place, head: Place) -> State {
+  const from = match e.pointed {
+    Some(p) => p.from
+    None => text_length(e.text)
+  }
+  const span = formula.span_of(formula.cell_ref(anchor.row, anchor.col), formula.cell_ref(head.row, head.col))
+  const first = formula.ref_name(formula.cell_ref(span.top, span.left))
+  const name = if anchor == head { first } else { first + ":" + formula.ref_name(formula.cell_ref(span.bottom, span.right)) }
+  const next = Editing { ..e, text: text_slice(e.text, 0, from) + name, pointed: Some(Pointed { from: from, anchor: anchor, head: head }) }
+  return scrolled_to(State { ..s, editing: Some(next) }, head)
+}
+
+/// The place one step from `p`, for a key such as ArrowUp.
+function moved(p: Place, arrow: Text) -> Place {
+  if arrow == "ArrowUp" { return inside(p.row - 1, p.col) }
+  if arrow == "ArrowDown" { return inside(p.row + 1, p.col) }
+  if arrow == "ArrowLeft" { return inside(p.row, p.col - 1) }
+  return inside(p.row, p.col + 1)
+}
+
+function is_arrow(key: Text) -> Bool {
+  return text_starts_with(key, "Arrow")
+}
+
+function edit_key(s: State, e: Editing, id: Text, key: Text) -> app.Step<State> {
+  if key == "Escape" { return focus(counted(State { ..s, editing: None }), "grid") }
+  if key == "Enter" { return focus(select_cell(commit(s), inside(e.at.row + 1, e.at.col)), "grid") }
+  if key == "Shift+Enter" { return focus(select_cell(commit(s), inside(e.at.row - 1, e.at.col)), "grid") }
+  if key == "Tab" { return focus(select_cell(commit(s), inside(e.at.row, e.at.col + 1)), "grid") }
+  if key == "Shift+Tab" { return focus(select_cell(commit(s), inside(e.at.row, e.at.col - 1)), "grid") }
+  const plain = if text_starts_with(key, "Shift+") { text_slice(key, 6, text_length(key)) } else { key }
+  if id == "cell" && is_arrow(plain) {
+    if can_point(e) {
+      match e.pointed {
+        Some(p) => {
+          const head = moved(p.head, plain)
+          return app.pure_step(point(s, e, if plain == key { head } else { p.anchor }, head))
+        }
+        None => {
+          const to = moved(e.at, plain)
+          return app.pure_step(point(s, e, to, to))
+        }
+      }
+    }
+    if plain == key { return focus(select_cell(commit(s), moved(e.at, plain)), "grid") }
+  }
+  return app.pure_step(s)
+}
+
+// --- Keys of the grid ---
+
+function is_filled(s: grid.Sheet, p: Place) -> Bool {
+  return grid.value_at(s, key_of(p)) != formula.Value.Blank
+}
+
+/// Where Command and an arrow key go: the end of the filled cells, or the next filled cell, or
+/// the edge of the sheet.
+function jump(s: grid.Sheet, from: Place, arrow: Text) -> Place {
+  var at = from
+  const run = is_filled(s, from) && is_filled(s, moved(from, arrow))
+  while true {
+    const next = moved(at, arrow)
+    if next == at { return at }
+    const past = arrow == "ArrowDown" && next.row >= s.rows || arrow == "ArrowRight" && next.col >= s.cols
+    if past { return at }
+    if run && !is_filled(s, next) { return at }
+    at = next
+    if !run && is_filled(s, at) { return at }
+  }
+  return at
+}
+
+function grid_key(s: State, key: Text) -> app.Step<State> {
+  const extends = text_contains(key, "Shift+")
+  const command = text_starts_with(key, "Command+")
+  const plain = text_replace(text_replace(key, "Command+", ""), "Shift+", "")
+  const page = int_max(1, (s.h - geometry.head_height()) / geometry.row_height() - 1)
+  if key == "Enter" { return focus(start_edit(s, active_input(s), false), "cell") }
+  if key == "Tab" { return app.pure_step(select_cell(s, moved(s.anchor, "ArrowRight"))) }
+  if key == "Shift+Tab" { return app.pure_step(select_cell(s, moved(s.anchor, "ArrowLeft"))) }
+  if key == "Shift+Enter" { return app.pure_step(select_cell(s, moved(s.anchor, "ArrowUp"))) }
+  if key == "Escape" { return app.pure_step(select_cell(State { ..s, copied: None }, s.anchor)) }
+  if key == "Backspace" || key == "Delete" { return app.pure_step(clear(s)) }
+  if key == "Command+a" { return app.pure_step(select_all(s)) }
+  if key == "Command+c" { return copied(s, false) }
+  if key == "Command+x" { return copied(s, true) }
+  if key == "Command+z" { return app.pure_step(undo(s)) }
+  if key == "Command+Shift+z" { return app.pure_step(redo(s)) }
+  const from = if extends { s.head } else { s.anchor }
+  const shown = sheet(s)
+  var to = from
+  if is_arrow(plain) {
+    to = if command { jump(shown, from, plain) } else { moved(from, plain) }
+  } else if plain == "PageDown" {
+    to = inside(from.row + page, from.col)
+  } else if plain == "PageUp" {
+    to = inside(from.row - page, from.col)
+  } else if plain == "Home" {
+    to = if command { origin() } else { Place { ..from, col: 0 } }
+  } else if plain == "End" {
+    to = inside(if command { shown.rows - 1 } else { from.row }, shown.cols - 1)
+  } else {
+    return app.pure_step(s)
+  }
+  return app.pure_step(if extends { select_to(s, to) } else { select_cell(s, to) })
+}
+
+// --- The pointer ---
+
+function place_at(s: State, spot: app.Spot) -> Place {
+  const col = geometry.col_at(sheet(s).widths, spot.x - geometry.head_width() + s.x)
+  // A drag above or left of the cells goes one row or column further than what shows.
+  return inside(geometry.row_at(spot.y - geometry.head_height() + s.y), col)
+}
+
+function pointer_down(s: State, spot: app.Spot) -> app.Step<State> {
+  const at = place_at(s, spot)
+  const in_heads = spot.y < geometry.head_height()
+  const in_numbers = spot.x < geometry.head_width()
+  match s.editing {
+    Some(e) => {
+      if !in_heads && !in_numbers && can_point(e) {
+        const next = point(s, e, at, at)
+        return focus(State { ..next, drag: Drag.Reference }, "cell")
+      }
+    }
+    None => {}
+  }
+  const ready = commit(s)
+  if in_heads && in_numbers { return app.pure_step(select_all(ready)) }
+  if in_heads {
+    const first = if spot.shift { ready.anchor.col } else { at.col }
+    const next = State { ..ready, anchor: Place { row: 0, col: first }, head: Place { row: formula.max_rows() - 1, col: at.col }, drag: Drag.Columns }
+    return app.pure_step(counted(next))
+  }
+  if in_numbers {
+    const first = if spot.shift { ready.anchor.row } else { at.row }
+    const next = State { ..ready, anchor: Place { row: first, col: 0 }, head: Place { row: at.row, col: formula.max_cols() - 1 }, drag: Drag.Rows }
+    return app.pure_step(counted(next))
+  }
+  if spot.clicks == 2 && at == ready.anchor { return focus(start_edit(ready, active_input(ready), false), "cell") }
+  const dragging = State { ..ready, drag: Drag.Cells }
+  return app.pure_step(if spot.shift { select_to(dragging, at) } else { select_cell(dragging, at) })
+}
+
+function pointer_drag(s: State, spot: app.Spot) -> State {
+  const at = place_at(s, spot)
+  match s.drag {
+    Drag.Cells => return if at == s.head { s } else { select_to(s, at) }
+    Drag.Columns => return counted(State { ..s, head: Place { ..s.head, col: at.col } })
+    Drag.Rows => return counted(State { ..s, head: Place { ..s.head, row: at.row } })
+    Drag.Reference => {
+      match s.editing {
+        Some(e) => {
+          match e.pointed {
+            Some(p) => return point(s, e, p.anchor, at)
+            None => return s
+          }
+        }
+        None => return s
+      }
+    }
+    _ => return s
+  }
+}
+
+function surface_event(s: State, event: app.SurfaceEvent) -> app.Step<State> {
+  match event {
+    app.SurfaceEvent.Shown(w, h) => {
+      const first = s.w == 0
+      const next = State { ..s, w: w, h: h }
+      return if first { focus(next, "grid") } else { app.pure_step(next) }
+    }
+    app.SurfaceEvent.Scrolled(x, y) => return app.pure_step(State { ..s, x: x, y: y })
+    app.SurfaceEvent.Down(spot) => return pointer_down(s, spot)
+    app.SurfaceEvent.Drag(spot) => return app.pure_step(pointer_drag(s, spot))
+    app.SurfaceEvent.Up(_) => return app.pure_step(State { ..s, drag: Drag.Nothing })
+  }
+}
+
+/// An event of the edge of a column. A double click fits the column to its content.
+function width_event(s: State, col: I64, event: app.SurfaceEvent) -> State {
+  match event {
+    app.SurfaceEvent.Down(spot) => {
+      const now = geometry.width_of(sheet(s).widths, col)
+      if spot.clicks == 2 { return remember_width(with_width(s, col, geometry.fitting_width(sheet(s), col)), col, now) }
+      return State { ..s, drag: Drag.Width(col, spot.x, now) }
+    }
+    app.SurfaceEvent.Drag(spot) => {
+      match s.drag {
+        Drag.Width(_, from, before) => {
+          return with_width(s, col, int_clamp(before + spot.x - from, geometry.least_width(), geometry.most_width()))
+        }
+        _ => return s
+      }
+    }
+    app.SurfaceEvent.Up(_) => {
+      const next = State { ..s, drag: Drag.Nothing }
+      match s.drag {
+        Drag.Width(_, _, before) => return remember_width(next, col, before)
+        _ => return next
+      }
+    }
+    _ => return s
+  }
+}
+
+function remember_width(s: State, col: I64, before: I64) -> State {
+  const now = geometry.width_of(sheet(s).widths, col)
+  if now == before { return s }
+  return State { ..s, undo: remembered(s.undo, Step.Width(sheet(s).id, col, before, now)), redo: [] }
+}
+
+// --- Sheets ---
+
+function title(s: grid.Sheet) -> Text {
+  return if text_trim(s.name) == "" { "Untitled" } else { s.name }
+}
+
+function matches(s: grid.Sheet, search: Text) -> Bool {
+  const wanted = text_lower(text_trim(search))
+  if wanted == "" || text_contains(text_lower(title(s)), wanted) { return true }
+  for c in map_values(s.cells) {
+    if text_contains(text_lower(grid.shown(c)), wanted) { return true }
+  }
+  return false
+}
+
+function searched(s: State, search: Text) -> State {
+  const found = list_filter(s.sheets, fn(each: grid.Sheet) -> Bool { return matches(each, search) })
+  return State { ..s, search: search, found: list_map(found, fn(each: grid.Sheet) -> I64 { return each.id }) }
+}
+
+function show_sheet(s: State, index: I64) -> State {
+  if index == s.current { return s }
+  return counted(State { ..s, current: index, anchor: origin(), head: origin(), x: 0, y: 0, editing: None, revision: s.revision + 1 })
+}
+
+function add_sheet(s: State) -> State {
+  const sheets = list_insert(s.sheets, 0, grid.new_sheet(s.next_id, ""))
+  const next = State { ..s, sheets: sheets, next_id: s.next_id + 1, current: -1 }
+  return searched(show_sheet(next, 0), "")
+}
+
+function delete_sheet(s: State) -> State {
+  const id = sheet(s).id
+  var sheets = list_remove(s.sheets, s.current)
+  var next_id = s.next_id
+  if list_length(sheets) == 0 {
+    sheets = [grid.new_sheet(next_id, "")]
+    next_id += 1
+  }
+  const steps = fn(all: List<Step>) -> List<Step> {
+    return list_filter(all, fn(step: Step) -> Bool {
+      return match step {
+        Step.Cells(of, _, _) => of != id
+        Step.Width(of, _, _, _) => of != id
+      }
+    })
+  }
+  const index = int_min(s.current, list_length(sheets) - 1)
+  const next = State { ..s, sheets: sheets, next_id: next_id, current: -1, undo: steps(s.undo), redo: steps(s.redo), asks: false }
+  return searched(show_sheet(next, index), s.search)
+}
+
+/// Adds up the numbers above the active cell, or left of it. For a selection of more rows, puts
+/// the sum of each column below it.
+function add_sum(s: State) -> app.Step<State> {
+  const span = selection(s)
+  const shown = sheet(s)
+  if span.bottom > span.top {
+    const bottom = int_min(span.bottom, shown.rows - 1)
+    if bottom < span.top || bottom + 1 >= formula.max_rows() { return focus(s, "grid") }
+    var changes: List<grid.Change> = []
+    for col in list_range(span.left, int_min(span.right, int_max(span.left, shown.cols - 1)) + 1) {
+      const at = grid.key(bottom + 1, col)
+      const first = formula.ref_name(formula.cell_ref(span.top, col))
+      const last = formula.ref_name(formula.cell_ref(bottom, col))
+      changes = list_push(changes, grid.Change { ..grid.change_of(shown, at), input: f"=SUM({first}:{last})" })
+    }
+    return focus(select_span(change(s, changes), span_of_changes(changes)), "grid")
+  }
+  const at = s.anchor
+  for arrow in ["ArrowUp", "ArrowLeft"] {
+    var last = at
+    while true {
+      const next = moved(last, arrow)
+      if next == last || !is_number(shown, next) { break }
+      last = next
+    }
+    if last != at {
+      const near = moved(at, arrow)
+      const text = f"=SUM({formula.ref_name(formula.cell_ref(last.row, last.col))}:{formula.ref_name(formula.cell_ref(near.row, near.col))})"
+      return focus(start_edit(s, text, true), "cell")
+    }
+  }
+  return focus(start_edit(s, "=SUM(", true), "cell")
+}
+
+function is_number(s: grid.Sheet, p: Place) -> Bool {
+  return match grid.value_at(s, key_of(p)) {
+    formula.Value.Number(_) => true
+    _ => false
+  }
+}
+
+// --- Events ---
+
+/// The part of an id after its prefix.
+function after(id: Text, prefix: Text) -> Option<Text> {
+  return if text_starts_with(id, prefix) { Some(text_slice(id, text_length(prefix), text_length(id))) } else { None }
+}
+
+/// The value, or empty when it is the value now, so that a second click takes a style away.
+function toggled(now: Text, value: Text) -> Text {
+  return if now == value { "" } else { value }
+}
+
+function clicked(before: State, id: Text) -> app.Step<State> {
+  const s = commit(before)
+  const now = active_style(s)
+  if id == "undo" { return focus(undo(s), "grid") }
+  if id == "redo" { return focus(redo(s), "grid") }
+  if id == "bold" { return focus(restyle(s, fn(each: grid.Style) -> grid.Style { return grid.Style { ..each, bold: !now.bold } }), "grid") }
+  if id == "sum" { return add_sum(s) }
+  if id == "fill_down" { return focus(fill_down(s), "grid") }
+  if id == "clear" { return focus(clear(s), "grid") }
+  if id == "sidebar" { return focus(State { ..s, sidebar: !s.sidebar }, "grid") }
+  if id == "find" { return focus(State { ..s, sidebar: true }, "search") }
+  if id == "new" { return focus(add_sheet(s), "title") }
+  if id == "delete" { return focus(State { ..s, asks: true }, "delete:no") }
+  if id == "delete:no" { return focus(State { ..s, asks: false }, "grid") }
+  if id == "delete:yes" { return focus(delete_sheet(s), "grid") }
+  match after(id, "align:") {
+    Some(value) => {
+      const align = toggled(now.align, value)
+      return focus(restyle(s, fn(each: grid.Style) -> grid.Style { return grid.Style { ..each, align: align } }), "grid")
+    }
+    None => {}
+  }
+  match after(id, "tone:") {
+    Some(value) => {
+      const tone = toggled(now.tone, value)
+      return focus(restyle(s, fn(each: grid.Style) -> grid.Style { return grid.Style { ..each, tone: tone } }), "grid")
+    }
+    None => {}
+  }
+  match after(id, "format:") {
+    Some(value) => {
+      const format = toggled(now.format, value)
+      return focus(restyle(s, fn(each: grid.Style) -> grid.Style { return grid.Style { ..each, format: format } }), "grid")
+    }
+    None => {}
+  }
+  match int_of_text(option_unwrap_or(after(id, "sheet:"), "")) {
+    Some(sheet_id) => {
+      match index_of(s, sheet_id) {
+        Some(i) => return focus(show_sheet(s, i), "grid")
+        None => {}
+      }
+    }
+    None => {}
+  }
+  return app.pure_step(s)
+}
+
+function typed(s: State, id: Text, text: Text) -> app.Step<State> {
+  if id == "grid" { return focus(start_edit(s, text, true), "cell") }
+  if id == "cell" || id == "bar" {
+    const e = match s.editing {
+      Some(known) => known
+      None => Editing { at: s.anchor, text: "", quick: false, pointed: None }
+    }
+    return app.pure_step(State { ..s, editing: Some(Editing { ..e, text: text, quick: e.quick && id == "cell", pointed: None }) })
+  }
+  const ready = commit(s)
+  if id == "title" { return app.pure_step(with_sheet(ready, grid.Sheet { ..sheet(ready), name: text })) }
+  if id == "search" { return app.pure_step(searched(ready, text)) }
+  return app.pure_step(s)
+}
+
+function update(s: State, event: app.UiEvent) -> app.Step<State> {
+  match event {
+    app.UiEvent.Click(id) => return clicked(s, id)
+    app.UiEvent.Input(id, text) => return typed(s, id, text)
+    app.UiEvent.Paste("grid", text) => return app.pure_step(paste(s, text))
+    app.UiEvent.KeyDown("grid", key) => return grid_key(s, key)
+    app.UiEvent.KeyDown(id, key) => {
+      if id == "cell" || id == "bar" {
+        const e = option_unwrap_or(s.editing, Editing { at: s.anchor, text: active_input(s), quick: false, pointed: None })
+        return edit_key(s, e, id, key)
+      }
+      if key == "Enter" || key == "Escape" || key == "Tab" { return focus(s, "grid") }
+      return app.pure_step(s)
+    }
+    app.UiEvent.Surface("grid", e) => return surface_event(s, e)
+    app.UiEvent.Surface(id, e) => {
+      match int_of_text(option_unwrap_or(after(id, "width:"), "")) {
+        Some(col) => return app.pure_step(width_event(s, col, e))
+        None => return app.pure_step(s)
+      }
+    }
+    _ => return app.pure_step(s)
+  }
+}

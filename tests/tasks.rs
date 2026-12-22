@@ -769,7 +769,12 @@ effects { io }
 /// The task and the printed text of each line of `trace`.
 fn tasks_and_texts(trace: &Trace) -> Vec<(String, String)> {
     (trace.entries.iter())
-        .map(|e| (e.task.to_string(), e.args[0].as_text().to_string()))
+        .map(|e| {
+            (
+                e.task.to_string(),
+                e.args[0].value().unwrap().as_text().to_string(),
+            )
+        })
         .collect()
 }
 

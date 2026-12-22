@@ -4881,3 +4881,29 @@ lists compare
 -2147483648
 ";
 }
+
+/// Builds the web page of a package in `out` with its `build_web.sh`, and uses it with its
+/// `web/check.mjs`, when Node.js is there.
+pub fn check_web_page(package: &str, out: &std::path::Path) {
+    use std::process::Command;
+    if Command::new("node").arg("--version").output().is_err() {
+        return;
+    }
+    let folder = format!("{}/packages/{package}", env!("CARGO_MANIFEST_DIR"));
+    for (program, script) in [("sh", "build_web.sh"), ("node", "web/check.mjs")] {
+        let output = bounded(script, || {
+            Command::new(program)
+                .arg(format!("{folder}/{script}"))
+                .arg(out)
+                .env("RIFT", env!("CARGO_BIN_EXE_rift"))
+                .output()
+                .unwrap()
+        });
+        assert!(
+            output.status.success(),
+            "{script}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

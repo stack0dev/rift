@@ -1,0 +1,20 @@
+module check_sheet
+
+import check_gpu
+import desktop
+import gpu
+import headless
+import sheets
+
+/// Draws the scenes of `sheets.images` on the GPU and on the CPU, and compares every pixel.
+function main() -> Result<Unit, Text>
+effects { ffi, fs, io }
+{
+  const font = desktop.system_font()?
+  var atlas = gpu.new_atlas()?
+  for scene in sheets.scenes() {
+    const list = headless.current_display_list(sheets.staged(scene, font), false)
+    check_gpu.compare("sheets, " + scene.name + ", 2x", font, inout atlas, list, 2)?
+  }
+  return Ok(())
+}

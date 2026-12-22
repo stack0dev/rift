@@ -39,6 +39,14 @@ zero-dependency WebAssembly deployment:
   `HeadlessSession<S>` and newline-delimited JSON stdio server (`headless.serve_demo`)
   supporting `snapshot`, `click`, `click_xy`, `type`, `key` (`Tab`/`Enter`/`Escape`),
   `scroll`, `advance_ms`, `resize`, `theme`, `display_list`, and `screenshot`.
+  `insert` types at the caret of the input that has the focus, and `scroll` with an `id` scrolls
+  a surface.
+- **Text editing (`edit.rift`)**: A caret, a selection, words, undo, and composed text for each
+  text input of a headless session or a macOS window.
+- **Large content (`node.surface`)**: The app keeps the scroll offset and gives only the elements
+  that show, each at a point (`node.place`). Headless sessions and macOS windows have surfaces.
+  `runtime/dom.mjs` and `runtime/expo.mjs` draw them but do not scroll them. In the browser,
+  `packages/rift-ui-native/web/page.mjs` draws them with WebGPU and scrolls them.
 - **Automatic state-space crawler (`explore.rift`)**: `explore_app` automatically
   discovers every enabled action/input/toggle from rendered trees and BFS-explores
   reachable states, verifying `audit_tree`, VDOM patch soundness, and multi-viewport
@@ -55,14 +63,14 @@ zero-dependency WebAssembly deployment:
   `rift run packages/rift-ui --entry mcp.run_demo_mcp` to expose `ui_inspect`,
   `ui_click`, `ui_type`, `ui_key`, `ui_explore`, `ui_render`, and `ui_diff` to
   coding agents over stdio.
-- **Native macOS Metal / AppKit desktop window host (`native/host.m`,
-  `native_host.rift`)**: Builds `target/rift-ui/librift_ui_host.dylib` with
-  `sh packages/rift-ui/native/build.sh` and presents the exact same `DisplayList`
-  Retina framebuffer onto a native macOS `NSWindow` + `CAMetalLayer` via Rift FFI
-  (`rift run packages/rift-ui --entry native_host.run_demo_window`).
+- **macOS window**: `packages/rift-ui-native` draws the same `DisplayList` on the GPU and runs
+  an app in a window.
 - **Zero-dependency Wasm DOM reconciler (`runtime/dom.mjs`)**: Compiles any
   `rift-ui` app with `rift build --wasm --js` and mounts it onto the browser DOM
   (or a test DOM in Node) in constant memory.
+- **Styles for the browser (`web_style.rift`, `runtime/ui.css`)**: `rift run --entry
+  web_style.print_styles packages/rift-ui > ui.css` and then `cat packages/rift-ui/runtime/ui.css >>
+  ui.css` give one stylesheet with the colors and the icons of the native look.
 - **Zero-dependency Expo / React Native host runtime (`runtime/expo.mjs`)**:
   Renders the exact same compiled `rift-ui` Wasm app natively onto React Native
   primitives (`SafeAreaView`, `ScrollView`, `View`, `Text`, `Pressable`,

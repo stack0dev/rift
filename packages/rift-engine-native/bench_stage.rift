@@ -1,0 +1,78 @@
+module bench_stage
+
+import bench
+import paint
+import play
+import playtest
+import render3d
+import stage
+import window
+import world
+
+/// Prints the time that Rift takes for a frame, and the time of the CPU renderer for the same
+/// picture. Opens no window.
+function main() -> Result<Unit, Text>
+effects { clock, ffi, io }
+{
+  const shapes = stage.new_stage()?
+  const w = playtest.run_playtest(world.create_runner_world(), playtest.runner_bot_policy, 300, 16).keyframes[1]
+  const opts = render3d.default_options(1120, 630)
+  var frame: List<F64> = []
+  const runs = 500
+  var start = now_ms()
+  var i = 0
+  while i < runs {
+    frame = []
+    stage.draw(shapes, inout frame, w, 0.0, 0.0, opts)?
+    i += 1
+  }
+  print(f"a frame for the GPU: {text_of_f64_fixed(f64_of_int(now_ms() - start) / f64_of_int(runs), 3)} ms, {list_length(render3d.solids(w))} solids and {list_length(frame) / 20} quads")
+  start = now_ms()
+  i = 0
+  while i < 10 {
+    const _ = render3d.render_world(w, render3d.RenderOptions { ..opts, width: 2240, height: 1260 })
+    i += 1
+  }
+  print(f"the CPU renderer, 2240 x 1260 pixels: {(now_ms() - start) / 10} ms")
+  return Ok(())
+}
+
+/// Plays the game with the bot of `playtest` in a window, and prints the times of its frames.
+function live() -> Result<Unit, Text>
+effects { ffi, io }
+{
+  window.open("Rift Runner 3D benchmark", 1120.0, 630.0, false)?
+  const shapes = stage.new_stage()?
+  var g = play.new_game(world.create_runner_world())
+  var shown = 0
+  while shown < 600 {
+    const tick = window.next(true, 2000.0)?
+    if tick.reason != window.Reason.Frame { return Err("the window closed, or the display is asleep") }
+    const input = playtest.runner_bot_policy(g.now)
+    g = play.Game {
+      ..g,
+      controls: play.Controls {
+        ..play.no_controls(),
+        left: input.move_x < -0.5,
+        right: input.move_x > 0.5,
+        forward: input.move_z < -0.5,
+        back: input.move_z > 0.5,
+        jump: input.jump,
+        dash: input.dash,
+      },
+    }
+    g = play.advance(g, 1000.0 / 60.0)
+    if !play.is_playing(g.now) { g = play.new_game(g.start) }
+    var frame: List<F64> = []
+    stage.draw(shapes, inout frame, play.shown(g), 0.0, 0.0, play.options(g, tick.width, tick.height))?
+    window.submit(frame, paint.rgb(0.0, 0.0, 0.0))?
+    shown += 1
+  }
+  const times = window.stats()?
+  window.close()
+  bench.report("cpu     ", bench.numbers(window.field(times, "cpu")?)?)
+  bench.report("wait    ", bench.numbers(window.field(times, "wait")?)?)
+  bench.report("gpu     ", bench.numbers(window.field(times, "gpu")?)?)
+  bench.report("interval", bench.numbers(window.field(times, "interval")?)?)
+  return Ok(())
+}

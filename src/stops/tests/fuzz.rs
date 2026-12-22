@@ -39,7 +39,7 @@
 //!   RIFT_STOPS_FUZZ=20000 cargo test --release --lib stops::tests::fuzz -- --nocapture
 
 use super::*;
-use crate::host::{Host, ReplayHost, Trace, TraceEntry};
+use crate::host::{Host, ReplayHost, Trace, TraceArg, TraceEntry};
 use crate::items::{Bytes, Items};
 use crate::tasks::TaskId;
 
@@ -1057,7 +1057,7 @@ impl Host for Recording {
         self.entries.push(TraceEntry {
             task: task.clone(),
             effect: name.to_string(),
-            args: args.to_vec(),
+            args: args.iter().map(TraceArg::from).collect(),
             result: result.clone(),
             channel: None,
         });
@@ -1075,7 +1075,7 @@ fn edited(entries: &[TraceEntry], rng: &mut Rng) -> Trace {
             if e.effect != "random_below" {
                 return e.clone();
             }
-            let limit = e.args.first().map_or(1, Value::as_int);
+            let limit = (e.args.first().and_then(TraceArg::value)).map_or(1, Value::as_int);
             let result = match (&e.result, rng.below(6)) {
                 (Err(_), _) => 0,
                 (Ok(v), 0) => v.as_int(),

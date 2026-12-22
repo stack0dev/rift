@@ -1,0 +1,25 @@
+module check_window
+
+import play
+import world
+
+/// Runs the game in a window with the player of window_user.m, and looks at how it ended.
+function main() -> Result<Unit, Text>
+effects { ffi, io }
+{
+  const end = play.run("Rift Runner 3D", world.create_runner_world())?
+  const z = play.player(end).z
+  expect(end.quit, "Escape ends the game")?
+  expect(end.now.frame > 20, f"the game took {end.now.frame} steps")?
+  expect(end.colliders, "C shows the colliders")?
+  expect(end.controls.dash, "Shift alone reaches the game")?
+  return expect(end.controls.forward && z < 5.5, f"W moves the player, from 6 to {text_of_f64_fixed(z, 2)}")
+}
+
+function expect(ok: Bool, claim: Text) -> Result<Unit, Text>
+effects { io }
+{
+  if !ok { return Err("failed: " + claim) }
+  print("ok: " + claim)
+  return Ok(())
+}

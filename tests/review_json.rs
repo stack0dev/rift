@@ -8,7 +8,7 @@ mod common;
 mod counting;
 
 use common::*;
-use rift::host::{LiveHost, Trace, TraceEntry, read_trace, write_trace};
+use rift::host::{LiveHost, Trace, TraceArg, TraceEntry, read_trace, write_trace};
 use rift::json;
 use rift::json_value;
 use rift::tasks::TaskId;
@@ -179,7 +179,9 @@ fn strict_reader_accepts_written_traces() {
                 channel: None,
                 task: TaskId::root(),
                 effect: "sample".into(),
-                args: vec![Value::F64(f), Value::text("\0\n\té😀")],
+                args: [Value::F64(f), Value::text("\0\n\té😀")]
+                    .map(TraceArg::Value)
+                    .into(),
                 result: Ok(Value::Int(i64::MIN)),
             })
             .collect(),
@@ -187,8 +189,8 @@ fn strict_reader_accepts_written_traces() {
     let back = read_trace(&write_trace(&trace)).unwrap();
     for (before, after) in trace.entries.iter().zip(&back.entries) {
         assert_eq!(
-            before.args[0].as_f64().to_bits(),
-            after.args[0].as_f64().to_bits()
+            before.args[0].value().unwrap().as_f64().to_bits(),
+            after.args[0].value().unwrap().as_f64().to_bits()
         );
         assert_eq!(before.args[1], after.args[1]);
         assert_eq!(before.result, after.result);

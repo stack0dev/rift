@@ -1,0 +1,153 @@
+module sheet_file
+
+import formula
+import geometry
+import grid
+import sheet_app
+
+// The sheets as JSON:
+//   {"version":1,"current":0,"sheets":[{"id":1,"name":"Budget","widths":[[col,width]],
+//    "cells":[[row,col,"input"],[row,col,"input",{"bold":true,"tone":"success"}]]}]}
+// The values are not in the file, because the inputs give them.
+
+function style_json(s: grid.Style) -> Json {
+  var fields = map_empty<Text, Json>()
+  if s.bold { fields = map_set(fields, "bold", Json.Bool(true)) }
+  if s.align != "" { fields = map_set(fields, "align", Json.Text(s.align)) }
+  if s.tone != "" { fields = map_set(fields, "tone", Json.Text(s.tone)) }
+  if s.format != "" { fields = map_set(fields, "format", Json.Text(s.format)) }
+  return Json.Object(fields)
+}
+
+function sheet_json(s: grid.Sheet) -> Json {
+  var cells: List<Json> = []
+  for at in map_keys(s.cells) {
+    const c = grid.cell_at(s, at)
+    const parts = [Json.Int(grid.row_of(at)), Json.Int(grid.col_of(at)), Json.Text(c.input)]
+    cells = list_push(cells, Json.Array(if c.style == grid.no_style() { parts } else { list_push(parts, style_json(c.style)) }))
+  }
+  var widths: List<Json> = []
+  for col in map_keys(s.widths) { widths = list_push(widths, Json.Array([Json.Int(col), Json.Int(map_get_or(s.widths, col, 0))])) }
+  var fields = map_empty<Text, Json>()
+  fields = map_set(fields, "id", Json.Int(s.id))
+  fields = map_set(fields, "name", Json.Text(s.name))
+  fields = map_set(fields, "widths", Json.Array(widths))
+  fields = map_set(fields, "cells", Json.Array(cells))
+  return Json.Object(fields)
+}
+
+function text_of(s: sheet_app.State) -> Text {
+  var fields = map_empty<Text, Json>()
+  fields = map_set(fields, "version", Json.Int(1))
+  fields = map_set(fields, "current", Json.Int(s.current))
+  fields = map_set(fields, "sheets", Json.Array(list_map(s.sheets, sheet_json)))
+  return json_text(Json.Object(fields))
+}
+
+function wrong(part: Text) -> Text {
+  return "the file is not a file of sheets: " + part
+}
+
+function object(j: Json, part: Text) -> Result<Map<Text, Json>, Text> {
+  match j {
+    Json.Object(m) => return Ok(m)
+    _ => return Err(wrong(part))
+  }
+}
+
+function array(m: Map<Text, Json>, name: Text) -> Result<List<Json>, Text> {
+  match map_get(m, name) {
+    Some(Json.Array(items)) => return Ok(items)
+    _ => return Err(wrong(name))
+  }
+}
+
+function int(m: Map<Text, Json>, name: Text) -> Result<I64, Text> {
+  match map_get(m, name) {
+    Some(Json.Int(n)) => return Ok(n)
+    _ => return Err(wrong(name))
+  }
+}
+
+function word(m: Map<Text, Json>, name: Text) -> Text {
+  match map_get(m, name) {
+    Some(Json.Text(t)) => return t
+    _ => return ""
+  }
+}
+
+function read_style(j: Json) -> Result<grid.Style, Text> {
+  const m = object(j, "a style")?
+  return Ok(grid.Style { bold: map_get(m, "bold") == Some(Json.Bool(true)), align: word(m, "align"), tone: word(m, "tone"), format: word(m, "format") })
+}
+
+function read_cell(j: Json) -> Result<grid.Change, Text> {
+  match j {
+    Json.Array(p) => {
+      const n = list_length(p)
+      if n == 3 || n == 4 {
+        match p[0] {
+          Json.Int(row) => {
+            match p[1] {
+              Json.Int(col) => {
+                match p[2] {
+                  Json.Text(input) => {
+                    if row >= 0 && row < formula.max_rows() && col >= 0 && col < formula.max_cols() {
+                      const look = if n == 4 { read_style(p[3])? } else { grid.no_style() }
+                      return Ok(grid.Change { at: grid.key(row, col), input: input, style: look })
+                    }
+                  }
+                  _ => {}
+                }
+              }
+              _ => {}
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+    _ => {}
+  }
+  return Err(wrong("a cell"))
+}
+
+/// The whole numbers of an array, or an empty list for anything else.
+function numbers(j: Json) -> List<I64> {
+  var out: List<I64> = []
+  match j {
+    Json.Array(items) => {
+      for item in items {
+        match item {
+          Json.Int(n) => out = list_push(out, n)
+          _ => return []
+        }
+      }
+    }
+    _ => {}
+  }
+  return out
+}
+
+function read_sheet(j: Json) -> Result<grid.Sheet, Text> {
+  const m = object(j, "a sheet")?
+  var widths = map_empty<I64, I64>()
+  for each in array(m, "widths")? {
+    const pair = numbers(each)
+    if list_length(pair) != 2 { return Err(wrong("a width")) }
+    widths = map_set(widths, pair[0], int_clamp(pair[1], geometry.least_width(), geometry.most_width()))
+  }
+  var changes: List<grid.Change> = []
+  for each in array(m, "cells")? { changes = list_push(changes, read_cell(each)?) }
+  const s = grid.new_sheet(int(m, "id")?, word(m, "name"))
+  return Ok(grid.Sheet { ..grid.apply(s, changes), widths: widths })
+}
+
+function state_from(text: Text) -> Result<sheet_app.State, Text> {
+  const m = object(json_parse(text)?, "the file")?
+  const version = int(m, "version")?
+  if version != 1 { return Err(f"the file has version {version}, and this app reads version 1") }
+  var sheets: List<grid.Sheet> = []
+  for each in array(m, "sheets")? { sheets = list_push(sheets, read_sheet(each)?) }
+  return Ok(sheet_app.state_of(sheets, int(m, "current")?))
+}

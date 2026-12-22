@@ -33,7 +33,7 @@ use std::io::Write;
 use crate::channel::{ChannelId, Kind as OpKind, Turn};
 use crate::check::{Iface, SymbolId, Ty};
 use crate::host::{
-    Begun, Host, ReplayHost, Sockets, TimedReceive, Trace, TraceEntry, encode_value,
+    Begun, Host, ReplayHost, Sockets, TimedReceive, Trace, TraceArg, TraceEntry, encode_value,
 };
 use crate::json::Json;
 use crate::span::Span;
@@ -186,6 +186,9 @@ struct Log {
     events: Vec<Event>,
 }
 
+/// `Observer::long_args`.
+type LongArgs = HashMap<(usize, usize), (Json, bool)>;
+
 /// The host of `rift trace`: a replay that keeps what each task does.
 pub struct Observer<'w, W: Write> {
     ws: &'w Workspace,
@@ -200,6 +203,9 @@ pub struct Observer<'w, W: Write> {
     at: HashMap<TaskId, (SymbolId, Span)>,
     /// The element type of the channel at each channel operation, found once.
     elements: HashMap<(SymbolId, Span), Option<Ty>>,
+    /// The arguments that the trace has only a digest of (`cut_json`), by the line and the
+    /// argument's place. The replay runs the program, which makes them again.
+    long_args: LongArgs,
 }
 
 impl<'w, W: Write> Observer<'w, W> {
@@ -227,6 +233,7 @@ impl<'w, W: Write> Observer<'w, W> {
             ids: HashMap::new(),
             at: HashMap::new(),
             elements: HashMap::new(),
+            long_args: HashMap::new(),
         }
     }
 
@@ -245,6 +252,24 @@ impl<'w, W: Write> Observer<'w, W> {
             e.at = self.at.remove(task);
         }
         self.log(task).events.push(e);
+    }
+
+    /// The event of the effect `args` was passed to, when the call matched a line.
+    fn matched_effect(&mut self, task: &TaskId, before: usize, args: &[Value]) {
+        if self.replay.matched() == before {
+            return;
+        }
+        let line = self.replay.last_matched();
+        for (i, recorded) in self.replay.entries()[line].args.iter().enumerate() {
+            if let (TraceArg::Digest { .. }, Some(Value::Bytes(b))) = (recorded, args.get(i)) {
+                // A byte is at least one byte of JSON, so the bytes past the cut are not seen.
+                let seen = b.as_slice().len().min(self.value_bytes);
+                let seen = crate::value::Bytes::from_slice(&b.as_slice()[..seen]);
+                let shown = cut_json(encode_value(&Value::Bytes(seen)), self.value_bytes);
+                self.long_args.insert((line, i), shown);
+            }
+        }
+        self.matched_line(task, before);
     }
 
     /// The event of the line matched last, when the call before matched one.
@@ -331,6 +356,7 @@ impl<'w, W: Write> Observer<'w, W> {
         Run {
             entries: self.replay.into_entries(),
             logs: self.logs,
+            long_args: self.long_args,
         }
     }
 }
@@ -428,6 +454,24 @@ fn untyped(v: &Value, bytes: usize) -> Shown {
     cut_text(text, bytes)
 }
 
+/// A trace value as JSON, replaced by a text of its first bytes when its JSON is longer
+/// than `bytes`, and whether it was cut.
+fn cut_json(j: Json, bytes: usize) -> (Json, bool) {
+    let shown = cut_text(j.to_string(), bytes);
+    match shown.cut {
+        true => (Json::Str(shown.text), true),
+        false => (j, false),
+    }
+}
+
+/// What `cut_json` gives, in a line of text.
+fn cut_json_text((j, cut): (Json, bool)) -> String {
+    match (j, cut) {
+        (Json::Str(text), true) => format!("{text}..."),
+        (j, _) => j.to_string(),
+    }
+}
+
 /// `text` cut to at most `bytes` bytes at a character boundary.
 fn cut_text(mut text: String, bytes: usize) -> Shown {
     if text.len() <= bytes {
@@ -445,14 +489,14 @@ impl<W: Write + Send> Host for Observer<'_, W> {
     fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String> {
         let before = self.replay.matched();
         let r = self.replay.effect(task, name, args);
-        self.matched_line(task, before);
+        self.matched_effect(task, before, args);
         r
     }
 
     fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
         let before = self.replay.matched();
         let b = self.replay.begin(task, name, args);
-        self.matched_line(task, before);
+        self.matched_effect(task, before, args);
         b
     }
 
@@ -714,6 +758,7 @@ fn plain(v: &Value) -> bool {
 struct Run {
     entries: Vec<TraceEntry>,
     logs: HashMap<TaskId, Log>,
+    long_args: LongArgs,
 }
 
 /// One event of the run, in the run's order.
@@ -750,6 +795,7 @@ pub struct Listing<'w> {
     tasks: BTreeMap<TaskId, (SymbolId, Vec<Option<String>>)>,
     pub items: Vec<Item>,
     value_bytes: usize,
+    long_args: LongArgs,
 }
 
 /// Replays `trace` of `entry` with an observer, which prints nothing of the program's
@@ -795,7 +841,11 @@ pub fn replay(
 
 /// Puts the events of every task in the run's order (see the module's comment).
 fn order(ws: &Workspace, run: Run, value_bytes: usize) -> Listing<'_> {
-    let Run { entries, logs } = run;
+    let Run {
+        entries,
+        logs,
+        long_args,
+    } = run;
     let mut ids: Vec<TaskId> = logs.keys().cloned().collect();
     ids.sort();
     let index: HashMap<TaskId, usize> = ids
@@ -893,6 +943,7 @@ fn order(ws: &Workspace, run: Run, value_bytes: usize) -> Listing<'_> {
         tasks,
         items,
         value_bytes,
+        long_args,
     }
 }
 
@@ -1116,15 +1167,13 @@ impl<'w> Listing<'w> {
         format!("{name}({})", args.join(", "))
     }
 
-    /// A trace value as JSON, replaced by a text of its first bytes when its JSON is longer
-    /// than the cut, and whether it was cut.
-    fn cut_json(&self, j: Json) -> (Json, bool) {
-        let text = j.to_string();
-        if text.len() <= self.value_bytes {
-            return (j, false);
-        }
-        let shown = cut_text(text, self.value_bytes);
-        (Json::Str(shown.text), true)
+    /// The arguments of the effect on line `line` as `cut_json` gives them.
+    fn args(&self, line: usize) -> impl Iterator<Item = (Json, bool)> {
+        let args = self.entries[line].args.iter().enumerate();
+        args.map(move |(i, a)| match self.long_args.get(&(line, i)) {
+            Some(shown) => shown.clone(),
+            None => cut_json(a.to_json(), self.value_bytes),
+        })
     }
 
     /// An event as one JSON object.
@@ -1156,9 +1205,8 @@ impl<'w> Listing<'w> {
                 if let Some(line) = it.line {
                     let e = &self.entries[line];
                     f.push(("effect".into(), s(&e.effect)));
-                    let args = (e.args.iter())
-                        .map(|a| {
-                            let (j, c) = self.cut_json(encode_value(a));
+                    let args = (self.args(line))
+                        .map(|(j, c)| {
                             cut |= c;
                             j
                         })
@@ -1166,7 +1214,7 @@ impl<'w> Listing<'w> {
                     f.push(("args".into(), Json::Array(args)));
                     match &e.result {
                         Ok(v) => {
-                            let (j, c) = self.cut_json(encode_value(v));
+                            let (j, c) = cut_json(encode_value(v), self.value_bytes);
                             cut |= c;
                             f.push(("result".into(), j));
                         }
@@ -1276,11 +1324,9 @@ impl<'w> Listing<'w> {
             EventKind::Effect => match it.line {
                 Some(line) => {
                     let e = &self.entries[line];
-                    let args: Vec<String> = (e.args.iter())
-                        .map(|a| self.cut_text_json(encode_value(a)))
-                        .collect();
+                    let args: Vec<String> = self.args(line).map(cut_json_text).collect();
                     let result = match &e.result {
-                        Ok(v) => self.cut_text_json(encode_value(v)),
+                        Ok(v) => cut_json_text(cut_json(encode_value(v), self.value_bytes)),
                         Err(m) => format!("error {m:?}"),
                     };
                     format!("{}({}) -> {result}", e.effect, args.join(", "))
@@ -1372,15 +1418,6 @@ impl<'w> Listing<'w> {
             crate::host::Took::After => Some("after"),
             crate::host::Took::Otherwise => Some("otherwise"),
             crate::host::Took::Wait(_) => None,
-        }
-    }
-
-    /// A trace value as text, its JSON cut to the length of a value.
-    fn cut_text_json(&self, j: Json) -> String {
-        let shown = cut_text(j.to_string(), self.value_bytes);
-        match shown.cut {
-            true => format!("{}...", shown.text),
-            false => shown.text,
         }
     }
 
