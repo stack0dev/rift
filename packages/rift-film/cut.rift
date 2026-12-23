@@ -126,6 +126,14 @@ function between(a: film.Frame, b: film.Frame, enter: Enter, x: F64, stage: film
   }
 }
 
+/// The time since the start of a scene, without the last bits, so that a scene has the same frames
+/// at another place in a film.
+function since(time: F64, start: F64) -> F64
+example since(10.3, 10.0) == since(0.3, 0.0)
+{
+  return f64_round((time - start) * 1048576.0) / 1048576.0
+}
+
 /// The frame of a list of scenes at a time.
 function draw(scenes: List<Scene>, from: List<F64>, stage: film.Point, time: F64) -> film.Frame {
   const count = list_length(scenes)
@@ -133,11 +141,11 @@ function draw(scenes: List<Scene>, from: List<F64>, stage: film.Point, time: F64
   var i = count - 1
   while i > 0 && time < from[i] { i -= 1 }
   const s = scenes[i]
-  const at = time - from[i]
+  const at = since(time, from[i])
   const now = s.draw(at)
   const change = seconds_of(s.enter)
   if i == 0 || at >= change { return now }
-  return between(scenes[i - 1].draw(time - from[i - 1]), now, s.enter, at / change, stage)
+  return between(scenes[i - 1].draw(since(time, from[i - 1])), now, s.enter, at / change, stage)
 }
 
 /// The noises of all the scenes, at their times in the film.
@@ -148,10 +156,11 @@ function cues(scenes: List<Scene>) -> List<film.Cue> {
   })
 }
 
-/// A film of scenes, one after the other. The noises of the scenes go into the sound.
+/// A film of scenes, one after the other. Each one starts with a frame. The noises of the scenes go
+/// into the sound.
 function film_of(width: I64, height: I64, rate: I64, scenes: List<Scene>, sound: film.Sound) -> film.Film {
-  const from = starts(scenes)
+  const from = list_map(starts(scenes), fn(at: F64) -> F64 { return f64_round(at * f64_of_int(rate)) / f64_of_int(rate) })
   const stage = film.stage(width, height)
   const all = film.Sound { ..sound, cues: list_concat(sound.cues, cues(scenes)) }
-  return film.Film { width: width, height: height, rate: rate, seconds: seconds(scenes), sound: all, draw: fn(t: F64) -> film.Frame { return draw(scenes, from, stage, t) } }
+  return film.Film { width: width, height: height, rate: rate, seconds: seconds(scenes), sound: all, marks: from, draw: fn(t: F64) -> film.Frame { return draw(scenes, from, stage, t) } }
 }

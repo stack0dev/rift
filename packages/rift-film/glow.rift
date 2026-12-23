@@ -246,7 +246,7 @@ function inside(theme: scene.Theme, seconds: F64, text: Text, picture: Text, wid
     const place = film.places([film.move(0.0, 60.0 * back, 0.0), film.scale(by, by, 1.0), film.move(0.0 - stem * (1.0 - back), 0.0, 0.0)])
     const mask = film.moved(word, place)
     const size = 1.0 - 0.25 * back
-    const shot = film.moved([film.layer(film.Shape.Picture(picture, 0.0, 1960.0, 1960.0 * high / wide, 0.0), film.move(0.0, 0.0, 0.0), film.gray(1.0))], film.places([film.move(0.0, 60.0 * back, 0.0), film.scale(size, size, 1.0)]))
+    const shot = film.moved([film.shown(film.picture(picture, 0.0, 1960.0, 1960.0 * high / wide))], film.places([film.move(0.0, 60.0 * back, 0.0), film.scale(size, size, 1.0)]))
     // The picture gives way to the light of the letters.
     const hot = motion.part(t, 2.1, 0.7)
     const lines = film.faded([words.around(mask, theme.heavy, 3.0, theme.accent)], 1.0 - hot)

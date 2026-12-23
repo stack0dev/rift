@@ -107,6 +107,35 @@ type Group = record {
   /// It shows only where they are not.
   outside: Bool
   warp: Warp
+  /// How far the edges of what is in the group fade. The edges of the mask stay sharp.
+  blur: F64
+}
+
+/// The colours of a picture: 1 for the saturation, the contrast, and the brightness leaves them as
+/// they are. The warmth is from -1 for blue to 1 for orange.
+type Grade = record {
+  saturation: F64
+  contrast: F64
+  brightness: F64
+  warmth: F64
+}
+
+/// A picture or a video. It fills its box and keeps its form, so what does not fit is not seen.
+type Picture = record {
+  path: Text
+  /// The time in a video, in seconds.
+  time: F64
+  wide: F64
+  high: F64
+  /// The radius of the corners.
+  round: F64
+  /// The place in the picture that stays in view, from 0 at the left to 1 at the right, and from 0
+  /// at the top to 1 at the bottom.
+  focus_x: F64
+  focus_y: F64
+  /// How much larger the picture is than its box needs, around that place. 1 is the least.
+  zoom: F64
+  grade: Grade
 }
 
 /// What a layer shows. The middle of a box or a picture is at the origin of its place, and a
@@ -116,8 +145,7 @@ type Shape = union {
   Letter(I64, I64)
   /// The width, the height, and the radius of the corners.
   Box(F64, F64, F64)
-  /// The path of a picture or a video, the time in it in seconds, then as for `Box`.
-  Picture(Text, F64, F64, F64, F64)
+  Picture(Picture)
   /// The picture of the solids of the frame.
   World
   /// The inside of a path.
@@ -242,6 +270,18 @@ type Voice = record {
   level: F64
 }
 
+/// Music or another sound from a file, or the sound of a video.
+type Track = record {
+  path: Text
+  /// When it starts in the film, and where in the file.
+  at: F64
+  from: F64
+  /// The most seconds that it lasts.
+  seconds: F64
+  /// How loud it is at a time of the film. 1 is as in the file.
+  level: fn(F64) -> F64
+}
+
 /// A sound that this package makes. `score.rift` has the sound of each one.
 type Noise = union {
   Kick
@@ -269,8 +309,10 @@ type Cue = record {
 type Sound = record {
   /// Makes the music: two channels, 48000 a second, one after the other.
   music: fn() -> List<F64>
-  /// The music is less loud under a voice.
+  tracks: List<Track>
   voices: List<Voice>
+  /// How loud the music and the tracks are under a voice, as a part of their level.
+  under: F64
   cues: List<Cue>
 }
 
@@ -283,6 +325,9 @@ type Film = record {
   /// The frame at a time in seconds. It must depend on the time alone.
   draw: fn(F64) -> Frame
   sound: Sound
+  /// The times at which another picture starts, such as the scenes. After an edit, `studio.render`
+  /// uses again the parts between them that show the same.
+  marks: List<F64>
 }
 
 // --- Colours ---
@@ -449,6 +494,20 @@ function stroke(path: Path, to: F64, line: F64, color: Color) -> Layer {
   return Layer { ..layer(Shape.Stroke(path, 0.0, to, 0.0, 0.0), move(0.0, 0.0, 0.0), color), line: line }
 }
 
+/// The colours of a picture as they are.
+function plain_grade() -> Grade {
+  return Grade { saturation: 1.0, contrast: 1.0, brightness: 1.0, warmth: 0.0 }
+}
+
+/// A picture or a video, with its middle in view.
+function picture(path: Text, time: F64, wide: F64, high: F64) -> Picture {
+  return Picture { path: path, time: time, wide: wide, high: high, round: 0.0, focus_x: 0.5, focus_y: 0.5, zoom: 1.0, grade: plain_grade() }
+}
+
+function shown(p: Picture) -> Layer {
+  return layer(Shape.Picture(Picture { ..p, zoom: f64_max(1.0, p.zoom) }), move(0.0, 0.0, 0.0), gray(1.0))
+}
+
 /// Glowing sparks that burst from the origin.
 function burst(count: I64, speed: F64, seed: I64) -> Sparks {
   return Sparks {
@@ -471,7 +530,7 @@ function sparks(s: Sparks, time: F64, place: Place, color: Color, color_to: Colo
 }
 
 function group(layers: List<Layer>) -> Group {
-  return Group { layers: layers, mask: [], outside: false, warp: Warp.Still }
+  return Group { layers: layers, mask: [], outside: false, warp: Warp.Still, blur: 0.0 }
 }
 
 function grouped(g: Group) -> Layer {
@@ -485,6 +544,15 @@ function masked(layers: List<Layer>, mask: List<Layer>) -> Layer {
 
 function warped(layers: List<Layer>, warp: Warp) -> Layer {
   return grouped(Group { ..group(layers), warp: warp })
+}
+
+function blurred(layers: List<Layer>, blur: F64) -> Layer {
+  return grouped(Group { ..group(layers), blur: blur })
+}
+
+/// The soft shadow of layers, `down` units below them.
+function shadow(layers: List<Layer>, down: F64, blur: F64, alpha: F64) -> Layer {
+  return Layer { ..blurred(moved(layers, move(0.0, 0.0 - down, 0.0)), blur), color: fade(gray(0.0), alpha), color_to: fade(gray(0.0), alpha) }
 }
 
 /// The layers without the picture of the solids.
@@ -567,7 +635,12 @@ function frame(back: Color, layers: List<Layer>) -> Frame {
 }
 
 function silence() -> Sound {
-  return Sound { music: fn() -> List<F64> { return [] }, voices: [], cues: [] }
+  return Sound { music: fn() -> List<F64> { return [] }, tracks: [], voices: [], under: 0.28, cues: [] }
+}
+
+/// A whole sound file, or the sound of a whole video, that starts at a time.
+function track(path: Text, at: F64, level: F64) -> Track {
+  return Track { path: path, at: at, from: 0.0, seconds: 1000000.0, level: fn(t: F64) -> F64 { return level } }
 }
 
 function cue(noise: Noise, at: F64, level: F64) -> Cue {

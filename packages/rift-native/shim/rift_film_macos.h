@@ -2,7 +2,11 @@
 // rift_native_apple.h, whose device, queue, picture, and pixels it uses.
 #pragma once
 #import <AVFoundation/AVFoundation.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <CoreVideo/CoreVideo.h>
+#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
+#import <dlfcn.h>
+#import <mach-o/loader.h>
 #import "film_shader.h"
 #import "rift_film.h"
 
@@ -16,23 +20,42 @@ typedef struct {
 @interface FilmShape : NSObject
 @property id<MTLBuffer> corners;
 @property id<MTLAccelerationStructure> tree; // nil until a solid needs it
+@property NSData *content; // a hash of the numbers
 @end
 @implementation FilmShape
 @end
 
-// A picture, or a video that gives the picture of a time.
-@interface FilmMedia : NSObject
+// The picture of a time of a video, and the reader that has the ones after it.
+@interface FilmView : NSObject
 @property id<MTLTexture> texture;
-@property AVURLAsset *video;
 @property AVAssetReader *reader;
 @property AVAssetReaderTrackOutput *output;
 @property double shown, next_at; // the times of the picture in the texture and of the one after it
 @property CMSampleBufferRef next; // owned
+@property double used; // the time that the frame asks for, or NAN
 @end
-@implementation FilmMedia
+@implementation FilmView
 - (void)dealloc {
     if (_next) CFRelease(_next);
 }
+@end
+
+// A picture, which has one view, or a video. A frame can show a video at more than one time.
+@interface FilmMedia : NSObject
+@property AVURLAsset *video;
+@property NSMutableArray<FilmView *> *views;
+@property uint32_t turns; // quarter turns to the right
+@property NSData *content; // a hash of the file
+@end
+@implementation FilmMedia
+@end
+
+// A frame that waits for rn_film_draw_held.
+@interface FilmHeld : NSObject
+@property NSData *look;
+@property NSMutableArray *steps;
+@end
+@implementation FilmHeld
 @end
 
 // One step that waits for rn_film_end.
@@ -61,7 +84,24 @@ static id<MTLTexture> g_film_light[2], g_film_guide, g_film_paint;
 static id<MTLTexture> g_film_glows[FILM_GLOWS];
 static NSMutableArray<id<MTLTexture>> *g_film_groups; // one for each group and mask of a step
 
+static NSMutableArray<FilmHeld *> *g_film_held;
+static CC_SHA256_CTX g_film_key; // of the held frames
+
 static NSMutableData *g_film_sound;
+
+static NSData *hash_of(NSData *bytes) {
+    NSMutableData *out = [NSMutableData dataWithLength:CC_SHA256_DIGEST_LENGTH];
+    __block CC_SHA256_CTX state;
+    CC_SHA256_Init(&state);
+    // A length of CommonCrypto has 32 bits.
+    [bytes enumerateByteRangesUsingBlock:^(const void *part, NSRange range, BOOL *stop) {
+        (void)stop;
+        for (NSUInteger at = 0; at < range.length; at += 1 << 30)
+            CC_SHA256_Update(&state, (const uint8_t *)part + at, (CC_LONG)MIN(range.length - at, (NSUInteger)1 << 30));
+    }];
+    CC_SHA256_Final(out.mutableBytes, &state);
+    return out;
+}
 
 static id<MTLRenderPipelineState> film_pipeline(id<MTLLibrary> library, NSString *vertex, NSString *fragment, NSUInteger samples,
                                                 MTLPixelFormat format, NSError **error) {
@@ -183,13 +223,14 @@ int64_t rn_film_mesh(const uint8_t *points, int64_t length) {
             fail(@"cannot allocate the shape");
             return 0;
         }
+        shape.content = hash_of([NSData dataWithBytesNoCopy:(void *)points length:(NSUInteger)length freeWhenDone:NO]);
         g_film_shapes[@(++g_film_last_id)] = shape;
         return g_film_last_id;
     }
 }
 
 void rn_film_forget(void) {
-    if (!g_film_steps) [g_film_shapes removeAllObjects];
+    if (!g_film_steps && g_film_held.count == 0) [g_film_shapes removeAllObjects];
 }
 
 static id<MTLTexture> media_texture(NSUInteger wide, NSUInteger high) {
@@ -241,55 +282,137 @@ static double seconds_of(AVURLAsset *asset) {
 }
 
 // Starts to read a video a little before `time`.
-static bool seek_media(FilmMedia *media, double time) {
-    AVAssetTrack *track = first_track(media.video, AVMediaTypeVideo);
+static bool seek_view(AVURLAsset *video, FilmView *view, double time) {
+    AVAssetTrack *track = first_track(video, AVMediaTypeVideo);
     NSError *error = nil;
-    [media.reader cancelReading];
-    media.reader = [AVAssetReader assetReaderWithAsset:media.video error:&error];
-    if (!track || !media.reader) return fail(error ? error.localizedDescription : @"the file has no video");
-    media.output = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track
+    [view.reader cancelReading];
+    view.reader = [AVAssetReader assetReaderWithAsset:video error:&error];
+    if (!track || !view.reader) return fail(error ? error.localizedDescription : @"the file has no video");
+    view.output = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track
                                                               outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)}];
-    media.output.alwaysCopiesSampleData = NO;
-    media.reader.timeRange = CMTimeRangeMake(CMTimeMakeWithSeconds(MAX(time - 0.1, 0), 90000), kCMTimePositiveInfinity);
-    [media.reader addOutput:media.output];
-    if (![media.reader startReading]) return fail(media.reader.error.localizedDescription);
-    if (media.next) CFRelease(media.next);
-    media.next = [media.output copyNextSampleBuffer];
-    media.next_at = media.next ? CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(media.next)) : INFINITY;
-    media.shown = -1;
+    view.output.alwaysCopiesSampleData = NO;
+    view.reader.timeRange = CMTimeRangeMake(CMTimeMakeWithSeconds(MAX(time - 0.1, 0), 90000), kCMTimePositiveInfinity);
+    [view.reader addOutput:view.output];
+    if (![view.reader startReading]) return fail(view.reader.error.localizedDescription);
+    if (view.next) CFRelease(view.next);
+    view.next = [view.output copyNextSampleBuffer];
+    view.next_at = view.next ? CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(view.next)) : INFINITY;
+    view.shown = -1;
     return true;
 }
 
-// Puts the picture of `time` in the texture of a video. After the end it keeps the last one.
-static bool show_media(FilmMedia *media, double time) {
-    if (!media.video) return true;
-    if (!media.reader || time < media.shown || (media.next && time > media.next_at + 2)) {
-        if (!seek_media(media, time)) return false;
+// Puts the picture of `time` in the texture of a view. After the end it keeps the last one.
+static bool show_view(AVURLAsset *video, FilmView *view, double time) {
+    if (!view.reader || time < view.shown || (view.next && time > view.next_at + 2)) {
+        if (!seek_view(video, view, time)) return false;
     }
     CVPixelBufferRef newest = NULL;
-    while (media.next && (media.next_at <= time + 1e-4 || media.shown < 0)) {
-        CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(media.next);
+    while (view.next && (view.next_at <= time + 1e-4 || view.shown < 0)) {
+        CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(view.next);
         if (pixels) {
             CVPixelBufferRelease(newest);
             newest = CVPixelBufferRetain(pixels);
-            media.shown = MIN(media.next_at, time);
+            view.shown = MIN(view.next_at, time);
         }
-        CFRelease(media.next);
-        media.next = [media.output copyNextSampleBuffer];
-        media.next_at = media.next ? CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(media.next)) : INFINITY;
+        CFRelease(view.next);
+        view.next = [view.output copyNextSampleBuffer];
+        view.next_at = view.next ? CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(view.next)) : INFINITY;
     }
-    if (media.reader.status == AVAssetReaderStatusFailed) {
+    if (view.reader.status == AVAssetReaderStatusFailed) {
         CVPixelBufferRelease(newest);
-        return fail(media.reader.error.localizedDescription);
+        return fail(view.reader.error.localizedDescription);
     }
     if (!newest) return true;
     CVPixelBufferLockBaseAddress(newest, kCVPixelBufferLock_ReadOnly);
-    bool same = CVPixelBufferGetWidth(newest) == media.texture.width && CVPixelBufferGetHeight(newest) == media.texture.height;
-    bool filled = same ? fill_media(media.texture, CVPixelBufferGetBaseAddress(newest), CVPixelBufferGetBytesPerRow(newest))
+    bool same = CVPixelBufferGetWidth(newest) == view.texture.width && CVPixelBufferGetHeight(newest) == view.texture.height;
+    bool filled = same ? fill_media(view.texture, CVPixelBufferGetBaseAddress(newest), CVPixelBufferGetBytesPerRow(newest))
                        : fail(@"the size of the video changes");
     CVPixelBufferUnlockBaseAddress(newest, kCVPixelBufferLock_ReadOnly);
     CVPixelBufferRelease(newest);
     return filled;
+}
+
+// The view that a frame uses for the time that is closest to `time`, or nil.
+static FilmView *used_view(FilmMedia *media, double time) {
+    if (!media.video) return media.views[0];
+    FilmView *best = nil;
+    for (FilmView *v in media.views)
+        if (!isnan(v.used) && (!best || fabs(v.used - time) < fabs(best.used - time))) best = v;
+    return best;
+}
+
+// Gets the picture of `time` ready for the frame. The steps of a frame are at nearly the same time
+// and share one picture.
+static bool use_media(FilmMedia *media, double time) {
+    FilmView *used = used_view(media, time);
+    if (!media.video || (used && fabs(used.used - time) < 0.05)) return true;
+    // The view that has the fewest pictures to go. One that must go back starts again.
+    FilmView *best = nil;
+    double least = INFINITY;
+    for (FilmView *v in media.views) {
+        double far = time >= v.shown ? time - v.shown : 1e6 + v.shown - time;
+        if (isnan(v.used) && far < least) {
+            best = v;
+            least = far;
+        }
+    }
+    if (!best) {
+        best = [FilmView new];
+        best.texture = media_texture(media.views[0].texture.width, media.views[0].texture.height);
+        if (!best.texture) return fail(@"cannot allocate the picture of a video");
+        [media.views addObject:best];
+    }
+    best.used = time;
+    return show_view(media.video, best, time);
+}
+
+// The quarter turns that a camera noted in a video.
+static uint32_t turns_of(AVURLAsset *asset) {
+    AVAssetTrack *track = first_track(asset, AVMediaTypeVideo);
+    __block CGAffineTransform t = CGAffineTransformIdentity;
+    if (!track) return 0;
+    wait_for(^(dispatch_block_t done) {
+        [track loadValuesAsynchronouslyForKeys:@[ @"preferredTransform" ] completionHandler:^{
+            if ([track statusOfValueForKey:@"preferredTransform" error:nil] == AVKeyValueStatusLoaded) t = track.preferredTransform;
+            done();
+        }];
+    });
+    return (uint32_t)((int)lround(atan2(t.b, t.a) / M_PI_2) + 4) % 4;
+}
+
+// The first picture of a file, turned as its camera noted it, or NULL.
+static CGImageRef image_of(NSURL *url) {
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+    if (!source) return NULL;
+    NSDictionary *notes = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    CGImageRef image = NULL;
+    if ([notes[(id)kCGImagePropertyOrientation] intValue] > 1) {
+        NSNumber *longest = @(MAX([notes[(id)kCGImagePropertyPixelWidth] intValue], [notes[(id)kCGImagePropertyPixelHeight] intValue]));
+        image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{
+            (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES, (id)kCGImageSourceCreateThumbnailWithTransform : @YES,
+            (id)kCGImageSourceThumbnailMaxPixelSize : longest,
+        });
+    } else {
+        image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+    }
+    CFRelease(source);
+    return image;
+}
+
+// Core Graphics multiplies the colours that a screen gets by the alpha. The GPU needs the light
+// multiplied by it, or the edges of a picture get dark.
+static void multiply_light(uint8_t *pixels, size_t count) {
+    static float light[256];
+    if (light[255] == 0)
+        for (int i = 0; i < 256; i++) light[i] = i <= 10 ? (float)i / 255 / 12.92f : powf(((float)i / 255 + 0.055f) / 1.055f, 2.4f);
+    for (size_t i = 0; i < count; i++) {
+        uint8_t *p = pixels + i * 4;
+        if (p[3] == 0 || p[3] == 255) continue;
+        for (int c = 0; c < 3; c++) {
+            float l = light[MIN(((int)p[c] * 255 + p[3] / 2) / p[3], 255)] * (float)p[3] / 255;
+            p[c] = (uint8_t)lroundf((l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1 / 2.4f) - 0.055f) * 255);
+        }
+    }
 }
 
 int64_t rn_film_media(const char *path) {
@@ -302,9 +425,16 @@ int64_t rn_film_media(const char *path) {
         }
         FilmMedia *media = [FilmMedia new];
         g_film_media_seconds = 0;
-        CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
-        CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
-        if (source) CFRelease(source);
+        NSData *bytes = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
+        media.content = bytes ? hash_of(bytes) : nil;
+        if (!media.content) {
+            fail([NSString stringWithFormat:@"cannot read %@", url.path]);
+            return 0;
+        }
+        FilmView *view = [FilmView new];
+        view.used = NAN;
+        media.views = [NSMutableArray arrayWithObject:view];
+        CGImageRef image = image_of(url);
         if (image) {
             size_t wide = CGImageGetWidth(image), high = CGImageGetHeight(image);
             NSMutableData *pixels = [NSMutableData dataWithLength:wide * high * 4];
@@ -315,24 +445,27 @@ int64_t rn_film_media(const char *path) {
             if (context) CGContextDrawImage(context, CGRectMake(0, 0, wide, high), image);
             CGContextRelease(context);
             CGImageRelease(image);
-            media.texture = context && wide <= 16384 && high <= 16384 ? media_texture(wide, high) : nil;
-            if (!media.texture) {
+            view.texture = context && wide <= 16384 && high <= 16384 ? media_texture(wide, high) : nil;
+            if (!view.texture) {
                 fail([NSString stringWithFormat:@"cannot read the picture %@", url.path]);
                 return 0;
             }
-            if (!fill_media(media.texture, pixels.bytes, wide * 4)) return 0;
+            multiply_light(pixels.mutableBytes, wide * high);
+            if (!fill_media(view.texture, pixels.bytes, wide * 4)) return 0;
         } else {
             media.video = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey : @YES}];
             g_film_media_seconds = seconds_of(media.video);
-            if (!seek_media(media, 0)) return 0;
-            CVPixelBufferRef first = media.next ? CMSampleBufferGetImageBuffer(media.next) : NULL;
-            media.texture = first ? media_texture(CVPixelBufferGetWidth(first), CVPixelBufferGetHeight(first)) : nil;
-            if (!media.texture) {
+            media.turns = turns_of(media.video);
+            if (!seek_view(media.video, view, 0)) return 0;
+            CVPixelBufferRef first = view.next ? CMSampleBufferGetImageBuffer(view.next) : NULL;
+            view.texture = first ? media_texture(CVPixelBufferGetWidth(first), CVPixelBufferGetHeight(first)) : nil;
+            if (!view.texture) {
                 fail([NSString stringWithFormat:@"%@ is not a picture or a video", url.path]);
                 return 0;
             }
         }
-        g_film_media_size = CGSizeMake(media.texture.width, media.texture.height);
+        CGSize size = CGSizeMake(view.texture.width, view.texture.height);
+        g_film_media_size = media.turns & 1 ? CGSizeMake(size.height, size.width) : size;
         g_film_media[@(++g_film_last_id)] = media;
         return g_film_last_id;
     }
@@ -525,6 +658,39 @@ static bool groups_fit(const RFFlat *flats, NSUInteger from, NSUInteger to, int 
 
 static id<MTLTexture> draw_group(FilmLayers *all, NSUInteger from, NSUInteger to);
 
+// The next picture for a group, a mask, or a blur.
+static id<MTLTexture> group_picture(FilmLayers *all) {
+    if (all->groups == FILM_MOST_GROUPS) {
+        fail(@"a frame has at most 64 groups, masks, and blurs");
+        return nil;
+    }
+    if (all->groups == g_film_groups.count) {
+        id<MTLTexture> made = film_texture(MTLPixelFormatRGBA16Float, g_film_wide, g_film_high, 1,
+                                           MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+        if (!made) {
+            fail(@"cannot allocate the picture of a group");
+            return nil;
+        }
+        [g_film_groups addObject:made];
+    }
+    return g_film_groups[all->groups++];
+}
+
+// The picture of a group with the blur of the group.
+static id<MTLTexture> blur_group(FilmLayers *all, const RFFlat *f, id<MTLTexture> picture) {
+    const float *stage = ((const RFStep *)all->step.bytes)->stage;
+    float unit = hypotf(f->place[0][1], f->place[1][1]) * fabsf(stage[5] / stage[15]) * (float)g_film_high * 0.5f;
+    // The blur is two standard deviations, as in design tools.
+    float sigma = f->view[0] * unit * 0.5f;
+    if (!(sigma >= 0.3f)) return picture;
+    id<MTLTexture> out = group_picture(all);
+    if (!out) return nil;
+    MPSImageGaussianBlur *blur = [[MPSImageGaussianBlur alloc] initWithDevice:g_device sigma:MIN(sigma, 400)];
+    blur.edgeMode = MPSImageEdgeModeZero;
+    [blur encodeToCommandBuffer:all->commands sourceTexture:picture destinationTexture:out];
+    return out;
+}
+
 // Draws layers into a picture. The backdrop is only under those of the whole frame.
 static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLTexture> picture, bool back) {
     // The pictures of the groups come first, because a pass draws into one picture.
@@ -534,6 +700,7 @@ static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLT
         if ((int)f->kind != RF_GROUP) continue;
         NSUInteger middle = k + 1 + (NSUInteger)f->mesh, end = middle + mask_count(f);
         id<MTLTexture> shown = draw_group(all, k + 1, middle), mask = shown && f->line != 0 ? draw_group(all, middle, end) : shown;
+        if (shown) shown = blur_group(all, f, shown);
         if (!shown || !mask) return false;
         [inner addObject:shown];
         [inner addObject:mask];
@@ -617,10 +784,12 @@ static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLT
             break;
         default: {
             FilmMedia *media = kind == RF_PICTURE ? g_film_media[@(f->mesh)] : nil;
+            uint32_t turns = media.turns;
             good = kind != RF_PICTURE || media || fail(@"a layer has a picture that does not exist");
             if (!good) break;
             [e setRenderPipelineState:g_film_box];
-            [e setFragmentTexture:media ? media.texture : g_film_glows[0] atIndex:0];
+            [e setFragmentBytes:&turns length:sizeof turns atIndex:5];
+            [e setFragmentTexture:media ? used_view(media, f->time).texture : g_film_glows[0] atIndex:0];
             [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         }
         }
@@ -630,27 +799,15 @@ static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLT
 }
 
 static id<MTLTexture> draw_group(FilmLayers *all, NSUInteger from, NSUInteger to) {
-    if (all->groups == FILM_MOST_GROUPS) {
-        fail(@"a frame has at most 64 groups and masks");
-        return nil;
-    }
-    if (all->groups == g_film_groups.count) {
-        id<MTLTexture> made = film_texture(MTLPixelFormatRGBA16Float, g_film_wide, g_film_high, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
-        if (!made) {
-            fail(@"cannot allocate the picture of a group");
-            return nil;
-        }
-        [g_film_groups addObject:made];
-    }
-    id<MTLTexture> picture = g_film_groups[all->groups++];
-    return draw_layers(all, from, to, picture, false) ? picture : nil;
+    id<MTLTexture> picture = group_picture(all);
+    return picture && draw_layers(all, from, to, picture, false) ? picture : nil;
 }
 
 static bool draw_step(id<MTLCommandBuffer> commands, NSUInteger i) {
     FilmStep *s = g_film_steps[i];
     NSUInteger count = s.flats.length / sizeof(RFFlat);
     FilmPass pass = {(uint32_t)i, (uint32_t)g_film_steps.count, 0, 0, {spread(i, 0.7548776662466927), spread(i, 0.5698402909980532)}};
-    id<MTLBuffer> buffer = [g_device newBufferWithBytes:count ? s.flats.bytes : (float[36]){0}
+    id<MTLBuffer> buffer = [g_device newBufferWithBytes:count ? s.flats.bytes : &(RFFlat){0}
                                                  length:MAX(s.flats.length, sizeof(RFFlat))
                                                 options:MTLResourceStorageModeShared];
     if (!buffer) return fail(@"cannot allocate the layers");
@@ -698,17 +855,15 @@ bool rn_film_end(void) {
         NSArray<FilmStep *> *steps = g_film_steps;
         if (steps.count == 0) return fail(@"a frame has at least one step");
         if (!start_film() || !size_film((NSUInteger)g_film_look.size[0], (NSUInteger)g_film_look.size[1])) return false;
-        // A video shows one picture for the whole frame: that of the first step.
+        for (FilmMedia *media in g_film_media.allValues)
+            for (FilmView *v in media.views) v.used = NAN;
         bool traced = false;
-        NSMutableSet<NSNumber *> *shown = [NSMutableSet set];
         for (FilmStep *s in steps) {
             const RFFlat *flats = s.flats.bytes;
             for (NSUInteger k = 0; k < s.flats.length / sizeof(RFFlat); k++) {
                 traced = traced || (int)flats[k].kind == RF_WORLD;
-                NSNumber *number = @(flats[k].mesh);
-                if ((int)flats[k].kind != RF_PICTURE || [shown containsObject:number]) continue;
-                [shown addObject:number];
-                if (g_film_media[number] && !show_media(g_film_media[number], flats[k].time)) return false;
+                FilmMedia *media = (int)flats[k].kind == RF_PICTURE ? g_film_media[@(flats[k].mesh)] : nil;
+                if (media && !use_media(media, flats[k].time)) return false;
             }
         }
         id<MTLCommandBuffer> commands = [g_queue commandBuffer];
@@ -721,6 +876,94 @@ bool rn_film_end(void) {
         g_film_steps = nil;
         return !commands.error || fail(commands.error.localizedDescription);
     }
+}
+
+// Bytes that change with the code of this library, with the system, and with the GPU.
+static NSData *library_hash(void) {
+    static NSData *made;
+    if (made) return made;
+    NSMutableData *all = [NSMutableData data];
+    Dl_info info;
+    if (dladdr((const void *)&library_hash, &info)) {
+        const struct mach_header_64 *header = info.dli_fbase;
+        const struct load_command *command = (const void *)(header + 1);
+        for (uint32_t i = 0; i < header->ncmds; i++) {
+            // The linker makes this number from the content of the library.
+            if (command->cmd == LC_UUID) [all appendBytes:((const struct uuid_command *)command)->uuid length:16];
+            command = (const void *)((const uint8_t *)command + command->cmdsize);
+        }
+    }
+    if (all.length == 0) return nil;
+    NSString *machine = [NSString stringWithFormat:@"%@ %@", NSProcessInfo.processInfo.operatingSystemVersionString, g_device.name];
+    [all appendData:[machine dataUsingEncoding:NSUTF8StringEncoding]];
+    made = hash_of(all);
+    return made;
+}
+
+static void add_to_key(const void *bytes, NSUInteger length) {
+    uint64_t count = length;
+    CC_SHA256_Update(&g_film_key, &count, sizeof count);
+    CC_SHA256_Update(&g_film_key, bytes, (CC_LONG)length);
+}
+
+void rn_film_drop(void) { [g_film_held removeAllObjects]; }
+
+bool rn_film_hold(void) {
+    @autoreleasepool {
+        if (g_film_steps.count == 0) return fail(@"a frame has at least one step");
+        if (!start_film()) return false;
+        if (!library_hash()) return fail(@"the library has no number of its content");
+        if (!g_film_held) g_film_held = [NSMutableArray array];
+        if (g_film_held.count == 0) {
+            CC_SHA256_Init(&g_film_key);
+            add_to_key(library_hash().bytes, library_hash().length);
+        }
+        add_to_key(&g_film_look, sizeof g_film_look);
+        for (FilmStep *s in g_film_steps) {
+            // The numbers of shapes and media differ from run to run, so their content stands in for them.
+            NSMutableData *flats = [s.flats mutableCopy], *solids = [s.solids mutableCopy];
+            NSMutableData *content = [NSMutableData data];
+            RFFlat *flat = flats.mutableBytes;
+            for (NSUInteger k = 0; k < flats.length / sizeof(RFFlat); k++) {
+                int kind = (int)flat[k].kind;
+                NSNumber *number = @(flat[k].mesh);
+                NSData *hash = nil;
+                if (kind == RF_PICTURE) {
+                    hash = g_film_media[number].content;
+                    if (!g_film_media[number].video) flat[k].time = 0;
+                } else if (kind == RF_MESH || kind == RF_STROKE || kind == RF_SPARKS) {
+                    hash = g_film_shapes[number].content;
+                } else {
+                    continue;
+                }
+                if (!hash) return fail(@"a layer has a shape or a picture that does not exist");
+                flat[k].mesh = 0;
+                [content appendData:hash];
+            }
+            RFSolid *solid = solids.mutableBytes;
+            for (NSUInteger k = 0; k < solids.length / sizeof(RFSolid); k++) {
+                NSData *hash = g_film_shapes[@(solid[k].mesh)].content;
+                if (!hash) return fail(@"a solid has a shape that does not exist");
+                solid[k].mesh = 0;
+                [content appendData:hash];
+            }
+            for (NSData *part in @[ s.step, flats, solids, s.lamps, content ]) add_to_key(part.bytes, part.length);
+        }
+        FilmHeld *held = [FilmHeld new];
+        held.look = [NSData dataWithBytes:&g_film_look length:sizeof g_film_look];
+        held.steps = g_film_steps;
+        [g_film_held addObject:held];
+        g_film_steps = nil;
+        return true;
+    }
+}
+
+bool rn_film_draw_held(int64_t number) {
+    if (number < 0 || number >= (int64_t)g_film_held.count) return fail(@"there is no such frame");
+    FilmHeld *held = g_film_held[(NSUInteger)number];
+    [held.look getBytes:&g_film_look length:sizeof g_film_look];
+    g_film_steps = held.steps;
+    return rn_film_end();
 }
 
 bool rn_film_show(void) {
@@ -872,6 +1115,7 @@ static NSUInteger g_writer_sound_at; // in bytes
 static NSString *g_writer_path;
 static NSURL *g_writer_folder;
 static int64_t g_writer_rate, g_writer_count, g_writer_bits;
+static CMFormatDescriptionRef g_writer_format; // of the pieces of a joined video, owned
 
 static void remove_writer_folder(void) {
     if (g_writer_folder) [NSFileManager.defaultManager removeItemAtURL:g_writer_folder error:nil];
@@ -896,12 +1140,21 @@ static bool writer_failed(void) {
 
 void rn_film_bits(int64_t bits) { g_writer_bits = MAX(bits, 0); }
 
-bool rn_film_open(const char *path, int64_t width, int64_t height, int64_t rate, const uint8_t *sound, int64_t length) {
+uint64_t rn_film_held(int64_t rate) {
+    static uint8_t key[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_CTX all = g_film_key;
+    int64_t form[2] = {rate, g_writer_bits};
+    CC_SHA256_Update(&all, form, sizeof form);
+    CC_SHA256_Final(key, &all);
+    return (uint64_t)key;
+}
+
+int64_t rn_film_count(void) { return g_writer_count; }
+
+// Starts a file with the pictures that `video` takes, and with sound.
+static bool open_writer(const char *path, AVAssetWriterInput *video, int64_t rate, const uint8_t *sound, int64_t length) {
     @autoreleasepool {
-        if (!start_film()) return false;
         if (g_writer) return fail(@"close the other video first");
-        if (width < 16 || height < 16 || width > 8192 || height > 8192 || width % 2 || height % 2)
-            return fail(@"the sides of a video are even, and 16 to 8192 pixels");
         if (rate < 1 || rate > 240 || length < 0 || length % 8 != 0) return fail(@"a video has 1 to 240 frames a second");
         g_writer_path = @(path);
         NSError *error = nil;
@@ -920,7 +1173,33 @@ bool rn_film_open(const char *path, int64_t width, int64_t height, int64_t rate,
             return fail(error.localizedDescription);
         }
         g_writer.shouldOptimizeForNetworkUse = YES;
-        g_writer_video = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:@{
+        g_writer_video = video;
+        [g_writer addInput:g_writer_video];
+        g_writer_audio = nil;
+        g_writer_sound = [NSData dataWithBytes:sound length:(NSUInteger)length];
+        g_writer_sound_at = 0;
+        if (length > 0) {
+            g_writer_audio = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:@{
+                AVFormatIDKey : @(kAudioFormatMPEG4AAC), AVSampleRateKey : @(FILM_RATE), AVNumberOfChannelsKey : @2, AVEncoderBitRateKey : @256000,
+            }];
+            [g_writer addInput:g_writer_audio];
+        }
+        g_writer_rate = rate;
+        g_writer_count = 0;
+        if (![g_writer startWriting]) return writer_failed();
+        [g_writer startSessionAtSourceTime:kCMTimeZero];
+        return true;
+    }
+}
+
+bool rn_film_open(const char *path, int64_t width, int64_t height, int64_t rate, const uint8_t *sound, int64_t length) {
+    @autoreleasepool {
+        if (!start_film()) return false;
+        if (width < 16 || height < 16 || width > 8192 || height > 8192 || width % 2 || height % 2)
+            return fail(@"the sides of a video are even, and 16 to 8192 pixels");
+        if (!g_writer_textures && CVMetalTextureCacheCreate(NULL, NULL, g_device, NULL, &g_writer_textures) != kCVReturnSuccess)
+            return fail(@"cannot allocate the frames of the video");
+        AVAssetWriterInput *video = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:@{
             AVVideoCodecKey : AVVideoCodecTypeH264, AVVideoWidthKey : @(width), AVVideoHeightKey : @(height),
             AVVideoColorPropertiesKey : @{
                 AVVideoColorPrimariesKey : AVVideoColorPrimaries_ITU_R_709_2,
@@ -932,30 +1211,18 @@ bool rn_film_open(const char *path, int64_t width, int64_t height, int64_t rate,
                 AVVideoProfileLevelKey : AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoExpectedSourceFrameRateKey : @(rate),
                 AVVideoMaxKeyFrameIntervalKey : @(rate * 2),
+                // Frames in the order of their times let rn_film_add_piece join files.
+                AVVideoAllowFrameReorderingKey : @NO,
             },
         }];
-        g_writer_frames = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:g_writer_video
+        AVAssetWriterInputPixelBufferAdaptor *frames = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:video
             sourcePixelBufferAttributes:@{
                 (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA), (id)kCVPixelBufferWidthKey : @(width),
                 (id)kCVPixelBufferHeightKey : @(height), (id)kCVPixelBufferMetalCompatibilityKey : @YES,
                 (id)kCVPixelBufferIOSurfacePropertiesKey : @{},
             }];
-        [g_writer addInput:g_writer_video];
-        g_writer_audio = nil;
-        g_writer_sound = [NSData dataWithBytes:sound length:(NSUInteger)length];
-        g_writer_sound_at = 0;
-        if (length > 0) {
-            g_writer_audio = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:@{
-                AVFormatIDKey : @(kAudioFormatMPEG4AAC), AVSampleRateKey : @(FILM_RATE), AVNumberOfChannelsKey : @2, AVEncoderBitRateKey : @256000,
-            }];
-            [g_writer addInput:g_writer_audio];
-        }
-        if (!g_writer_textures && CVMetalTextureCacheCreate(NULL, NULL, g_device, NULL, &g_writer_textures) != kCVReturnSuccess)
-            return writer_failed();
-        g_writer_rate = rate;
-        g_writer_count = 0;
-        if (![g_writer startWriting]) return writer_failed();
-        [g_writer startSessionAtSourceTime:kCMTimeZero];
+        if (!open_writer(path, video, rate, sound, length)) return false;
+        g_writer_frames = frames;
         return true;
     }
 }
@@ -993,7 +1260,7 @@ static bool writer_waits(int *turns) {
 
 bool rn_film_add(void) {
     @autoreleasepool {
-        if (!g_writer) return fail(@"open a video first");
+        if (!g_writer_frames) return fail(@"open a video first");
         if (!g_film_picture) return fail(@"there is no frame");
         int turns = 0;
         if (!add_sound()) return writer_failed();
@@ -1022,6 +1289,85 @@ bool rn_film_add(void) {
     }
 }
 
+// The form of the encoded pictures of a file, which the caller owns, or NULL.
+static CMFormatDescriptionRef copy_format(AVAssetTrack *track) {
+    __block CMFormatDescriptionRef format = NULL;
+    if (!track) return NULL;
+    wait_for(^(dispatch_block_t done) {
+        [track loadValuesAsynchronouslyForKeys:@[ @"formatDescriptions" ] completionHandler:^{
+            if ([track statusOfValueForKey:@"formatDescriptions" error:nil] == AVKeyValueStatusLoaded && track.formatDescriptions.count == 1)
+                format = (CMFormatDescriptionRef)CFRetain((__bridge CFTypeRef)track.formatDescriptions[0]);
+            done();
+        }];
+    });
+    return format;
+}
+
+bool rn_film_open_joined(const char *path, const char *first, int64_t rate, const uint8_t *sound, int64_t length) {
+    @autoreleasepool {
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(first)] options:nil];
+        CMFormatDescriptionRef format = copy_format(first_track(asset, AVMediaTypeVideo));
+        if (!format) return fail([NSString stringWithFormat:@"%s has no video", first]);
+        AVAssetWriterInput *video = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:nil sourceFormatHint:format];
+        if (!open_writer(path, video, rate, sound, length)) {
+            CFRelease(format);
+            return false;
+        }
+        if (g_writer_format) CFRelease(g_writer_format);
+        g_writer_format = format;
+        return true;
+    }
+}
+
+// Gives the writer some frames of a piece, at the times after those that it has.
+static bool add_encoded(CMSampleBufferRef part) {
+    CMItemCount count = CMSampleBufferGetNumSamples(part);
+    if (count == 0) return true;
+    int turns = 0;
+    if (!add_sound()) return false;
+    while (!g_writer_video.readyForMoreMediaData)
+        if (g_writer.status != AVAssetWriterStatusWriting || !writer_waits(&turns) || !add_sound()) return false;
+    NSMutableData *times = [NSMutableData dataWithLength:(NSUInteger)count * sizeof(CMSampleTimingInfo)];
+    CMSampleTimingInfo *time = times.mutableBytes;
+    for (CMItemCount i = 0; i < count; i++)
+        time[i] = (CMSampleTimingInfo){CMTimeMake(1, (int32_t)g_writer_rate), CMTimeMake(g_writer_count + i, (int32_t)g_writer_rate), kCMTimeInvalid};
+    CMSampleBufferRef moved = NULL;
+    bool added = CMSampleBufferCreateCopyWithNewTiming(NULL, part, count, time, &moved) == noErr && [g_writer_video appendSampleBuffer:moved];
+    if (moved) CFRelease(moved);
+    if (added) g_writer_count += count;
+    return added;
+}
+
+bool rn_film_add_piece(const char *piece) {
+    @autoreleasepool {
+        if (!g_writer || g_writer_frames) return fail(@"open a joined video first");
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(piece)] options:nil];
+        AVAssetTrack *track = first_track(asset, AVMediaTypeVideo);
+        CMFormatDescriptionRef format = copy_format(track);
+        bool same = format && CMFormatDescriptionEqual(format, g_writer_format);
+        if (format) CFRelease(format);
+        NSError *error = nil;
+        AVAssetReader *reader = same ? [AVAssetReader assetReaderWithAsset:asset error:&error] : nil;
+        if (!reader) {
+            rn_film_cancel();
+            return fail(error ? error.localizedDescription : [NSString stringWithFormat:@"%s does not fit the other pieces of the video", piece]);
+        }
+        AVAssetReaderTrackOutput *output = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:nil];
+        output.alwaysCopiesSampleData = NO;
+        [reader addOutput:output];
+        bool good = [reader startReading];
+        for (CMSampleBufferRef part; good && (part = [output copyNextSampleBuffer]);) {
+            good = add_encoded(part);
+            CFRelease(part);
+        }
+        if (reader.status == AVAssetReaderStatusFailed) {
+            rn_film_cancel();
+            return fail(reader.error.localizedDescription);
+        }
+        return good || writer_failed();
+    }
+}
+
 bool rn_film_close(void) {
     @autoreleasepool {
         if (!g_writer) return fail(@"open a video first");
@@ -1034,6 +1380,7 @@ bool rn_film_close(void) {
         if (g_writer.status != AVAssetWriterStatusCompleted) return writer_failed();
         NSString *made = g_writer.outputURL.path;
         g_writer = nil;
+        g_writer_frames = nil;
         bool moved = rename(made.fileSystemRepresentation, g_writer_path.fileSystemRepresentation) == 0;
         NSString *reason = moved ? nil : [NSString stringWithFormat:@"%@: %s", g_writer_path, strerror(errno)];
         remove_writer_folder();

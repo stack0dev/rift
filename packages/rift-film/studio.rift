@@ -25,6 +25,18 @@ effects { ffi }
 extern "C" "librift_native" function rn_film_end() -> Bool
 effects { ffi }
 
+extern "C" "librift_native" function rn_film_hold() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_held(rate: I64) -> U64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_draw_held(number: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_drop() -> Unit
+effects { ffi }
+
 extern "C" "librift_native" function rn_film_show() -> Bool
 effects { ffi }
 
@@ -59,6 +71,15 @@ extern "C" "librift_native" function rn_film_bits(bits: I64) -> Unit
 effects { ffi }
 
 extern "C" "librift_native" function rn_film_add() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_open_joined(path: Text, first: Text, rate: I64, sound: Bytes, length: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_add_piece(piece: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_count() -> I64
 effects { ffi }
 
 extern "C" "librift_native" function rn_film_close() -> Bool
@@ -255,8 +276,13 @@ effects { ffi }
   }
 }
 
-/// Adds the numbers of layers: 36 for each one. Those of a group come after the group, and those
-/// of its mask after them. `outer` moves all of them.
+/// How many numbers a layer has.
+function flat_length() -> I64 {
+  return 44
+}
+
+/// Adds the numbers of layers, `flat_length` for each one. Those of a group come after the group,
+/// and those of its mask after them. `outer` moves all of them.
 function flats(inout s: Stock, inout out: List<F64>, layers: List<film.Layer>, outer: film.Place) -> Result<Unit, Text>
 effects { ffi }
 {
@@ -271,6 +297,9 @@ effects { ffi }
       var last = l.blur
       var line = l.line
       var time = 0.0
+      // The part of a picture that shows, or the blur of a group, and the colours.
+      var view = [0.0, 0.0, 0.0, 0.0]
+      var grade = film.plain_grade()
       // What is inside a group.
       var inner: List<F64> = []
       match l.shape {
@@ -283,13 +312,15 @@ effects { ffi }
           h = high
           radius = round
         }
-        film.Shape.Picture(path, at, wide, high, round) => {
-          id = media_id(inout s, path)?
+        film.Shape.Picture(p) => {
+          id = media_id(inout s, p.path)?
           kind = 2.0
-          time = at
-          w = wide
-          h = high
-          radius = round
+          time = p.time
+          w = p.wide
+          h = p.high
+          radius = p.round
+          view = [p.focus_x, p.focus_y, p.zoom, 0.0]
+          grade = p.grade
         }
         film.Shape.World => { kind = 3.0 }
         film.Shape.Fill(path) => {
@@ -313,10 +344,11 @@ effects { ffi }
         }
         film.Shape.Group(g) => {
           flats(inout s, inout inner, g.layers, place)?
-          id = list_length(inner) / 36
+          id = list_length(inner) / flat_length()
           flats(inout s, inout inner, g.mask, place)?
-          const masks = list_length(inner) / 36 - id
+          const masks = list_length(inner) / flat_length() - id
           kind = 6.0
+          view = [g.blur, 0.0, 0.0, 0.0]
           // A mask that shows nothing still hides the group.
           line = if g.mask == [] { 0.0 } else { (f64_of_int(masks) + 1.0) * (if g.outside { -1.0 } else { 1.0 }) }
           match g.warp {
@@ -350,6 +382,8 @@ effects { ffi }
         four(inout out, l.clip.left, l.clip.low, l.clip.right, l.clip.high)
         four(inout out, w * 0.5, h * 0.5, radius, last)
         four(inout out, f64_of_int(id), kind, line, time)
+        four(inout out, view[0], view[1], view[2], view[3])
+        four(inout out, grade.saturation, grade.contrast, grade.brightness, grade.warmth)
         out = list_concat(out, inner)
       }
     }
@@ -435,11 +469,26 @@ effects { ffi }
 function draw_at(inout s: Stock, f: film.Film, time: F64, seed: I64, quality: Quality, scale: F64) -> Result<Unit, Text>
 effects { ffi }
 {
-  // Paths and sparks that change in every frame would fill the memory.
+  tidy(inout s)
+  prepare(inout s, f, time, seed, quality, scale)?
+  return window.done(rn_film_end())
+}
+
+/// Lets go of the shapes when there are many. Paths and sparks that change in every frame would
+/// fill the memory.
+function tidy(inout s: Stock) -> Unit
+effects { ffi }
+{
   if map_size(s.shapes) > 4000 {
     rn_film_forget()
     s = Stock { ..s, shapes: map_empty() }
   }
+}
+
+/// Gives the GPU library all that a frame needs. `rn_film_end` or `rn_film_hold` comes next.
+function prepare(inout s: Stock, f: film.Film, time: F64, seed: I64, quality: Quality, scale: F64) -> Result<Unit, Text>
+effects { ffi }
+{
   const first = f.draw(time)
   const wide = f64_of_int(scaled(f.width, scale))
   const high = f64_of_int(scaled(f.height, scale))
@@ -470,9 +519,9 @@ effects { ffi }
     }
     const step = bytes_pack_f32_le(list_concat(list_concat(list_concat(step_numbers(now, size), flat), solid), lamp))
     // The numbers of a layer, a solid, and a lamp.
-    window.done(rn_film_step(step, bytes_length(step), list_length(flat) / 36, list_length(solid) / 24, list_length(lamp) / 16))?
+    window.done(rn_film_step(step, bytes_length(step), list_length(flat) / flat_length(), list_length(solid) / 24, list_length(lamp) / 16))?
   }
-  return window.done(rn_film_end())
+  return Ok(())
 }
 
 /// Writes the frame at a time as a PNG file.
@@ -512,7 +561,12 @@ effects { ffi }
   }
 }
 
-/// The sound of a film: its voices, and its music and noises under them.
+/// The place of a time in a sound with two channels.
+function place_of(time: F64) -> I64 {
+  return int_of_f64(time * score.rate()) * 2
+}
+
+/// The sound of a film: its voices, and its music, tracks, and noises under them.
 function mixed(f: film.Film) -> Result<Bytes, Text>
 effects { ffi }
 {
@@ -521,10 +575,16 @@ effects { ffi }
   var out = score.sized(music(), length)
   var voices = score.silence(length)
   for v in f.sound.voices {
-    voices = score.add(voices, sound(v.path)?, int_of_f64(v.at * 48000.0) * 2, v.level)
+    voices = score.add(voices, sound(v.path)?, place_of(v.at), v.level)
+  }
+  for t in f.sound.tracks {
+    const part = sound(t.path)?
+    // The limit keeps the place in the range of an I64.
+    const from = place_of(t.from)
+    out = score.add_track(out, part, place_of(t.at), from, from + place_of(f64_min(t.seconds, 100000.0)), t.level)
   }
   for c in f.sound.cues { score.cue(inout out, c) }
-  if list_length(f.sound.voices) > 0 { out = score.add(score.under(out, voices), voices, 0, 1.0) }
+  if list_length(f.sound.voices) > 0 { out = score.add(score.under(out, voices, f.sound.under), voices, 0, 1.0) }
   return Ok(bytes_pack_f32_le(score.limited(out)))
 }
 
@@ -532,14 +592,38 @@ function frames(f: film.Film) -> I64 {
   return int_max(1, int_of_f64(f64_round(f.seconds * f64_of_int(f.rate))))
 }
 
-/// Writes the film as an MP4 file. `progress` gets the number of frames that are done.
-function render(inout s: Stock, f: film.Film, output: Output, sound: Bytes, path: Text, progress: fn(I64) -> Unit effects { io }) -> Result<Unit, Text>
-effects { ffi, io }
+/// Some frames of a film that go into one file. `mark` is the frame at which their scene starts.
+type Piece = record {
+  mark: I64
+  first: I64
+  count: I64
+}
+
+/// The pieces of a film. They start at the marks of the film, and after each second from there.
+function pieces(f: film.Film) -> List<Piece> {
+  const all = frames(f)
+  const marks = list_filter(list_map(f.marks, fn(at: F64) -> I64 { return int_of_f64(f64_round(at * f64_of_int(f.rate))) }), fn(n: I64) -> Bool { return n > 0 && n < all })
+  const edges = list_concat(list_concat([0], list_sort(marks)), [all])
+  var out: List<Piece> = []
+  for i in list_range(0, list_length(edges) - 1) {
+    var at = edges[i]
+    while at < edges[i + 1] {
+      const count = int_min(f.rate, edges[i + 1] - at)
+      out = list_push(out, Piece { mark: edges[i], first: at, count: count })
+      at += count
+    }
+  }
+  return out
+}
+
+/// Draws the frames that the GPU library holds into a file.
+function render_piece(f: film.Film, output: Output, count: I64, path: Text) -> Result<Unit, Text>
+effects { ffi }
 {
-  rn_film_bits(output.bits)
-  window.done(rn_film_open(path, scaled(f.width, output.scale), scaled(f.height, output.scale), f.rate, sound, bytes_length(sound)))?
-  for i in list_range(0, frames(f)) {
-    const drawn = draw(inout s, f, i, output.quality, output.scale)
+  const none = bytes_pack_f32_le([])
+  window.done(rn_film_open(path, scaled(f.width, output.scale), scaled(f.height, output.scale), f.rate, none, 0))?
+  for i in list_range(0, count) {
+    const drawn = window.done(rn_film_draw_held(i))
     match drawn {
       Ok(_) => {}
       Err(problem) => {
@@ -548,7 +632,71 @@ effects { ffi, io }
       }
     }
     window.done(rn_film_add())?
-    progress(i + 1)
   }
   return window.done(rn_film_close())
+}
+
+/// Whether a file has the name of a piece: 64 digits of a hash, and `.mp4`.
+function is_piece(name: Text) -> Bool
+example !is_piece("film.mp4")
+{
+  if text_length(name) != 68 || !text_ends_with(name, ".mp4") { return false }
+  return bytes_of_hex(text_slice(name, 0, 64)) != None
+}
+
+/// The directory that a file is in.
+function directory(path: Text) -> Text
+example directory("a/b/c.mp4") == "a/b"
+example directory("/c.mp4") == "/"
+example directory("c.mp4") == "."
+{
+  const parts = text_split(path, "/")
+  if list_length(parts) == 1 { return "." }
+  const above = text_join(list_slice(parts, 0, list_length(parts) - 1), "/")
+  return if above == "" { "/" } else { above }
+}
+
+/// Writes the film as an MP4 file, and gives the number of frames that it drew. The folder
+/// `{path}.pieces` keeps the parts of the film. A part that shows the same as one in the folder is
+/// used again, and the folder loses the parts that the film has no more. `progress` gets the number
+/// of frames that are drawn.
+function render(inout s: Stock, f: film.Film, output: Output, sound: Bytes, path: Text, progress: fn(I64) -> Unit effects { io }) -> Result<I64, Text>
+effects { ffi, fs, io }
+{
+  const folder = f"{path}.pieces"
+  // This makes the folder of the film too, so a wrong path must fail first.
+  const _ = dir_list(directory(path))?
+  dir_create(folder)?
+  rn_film_bits(output.bits)
+  rn_film_drop()
+  var names: List<Text> = []
+  var drawn = 0
+  for p in pieces(f) {
+    tidy(inout s)
+    for i in list_range(p.first, p.first + p.count) {
+      // The number for chance counts from the start of the scene, so that a scene that moves in the
+      // film keeps its frames.
+      prepare(inout s, f, f64_of_int(i) / f64_of_int(f.rate), i - p.mark, output.quality, output.scale)?
+      window.done(rn_film_hold())?
+    }
+    const name = hex_of_bytes(c_read_bytes(rn_film_held(f.rate), 32)) + ".mp4"
+    names = list_push(names, name)
+    if !file_exists(f"{folder}/{name}") {
+      render_piece(f, output, p.count, f"{folder}/{name}")?
+      for i in list_range(0, p.count) { progress(drawn + i + 1) }
+      drawn += p.count
+    }
+    rn_film_drop()
+  }
+  window.done(rn_film_open_joined(path, f"{folder}/{names[0]}", f.rate, sound, bytes_length(sound)))?
+  for name in names { window.done(rn_film_add_piece(f"{folder}/{name}"))? }
+  if rn_film_count() != frames(f) {
+    rn_film_cancel()
+    return Err(f"a file in {folder} is not complete; remove the folder")
+  }
+  window.done(rn_film_close())?
+  for name in dir_list(folder)? {
+    if is_piece(name) && !list_contains(names, name) { file_remove(f"{folder}/{name}")? }
+  }
+  return Ok(drawn)
 }

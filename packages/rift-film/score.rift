@@ -39,15 +39,33 @@ example add([1.0, 1.0, 1.0], [2.0, 4.0], 2, 0.5) == [1.0, 1.0, 2.0]
   return out
 }
 
-/// The music with less level where the voices speak.
-function under(music: List<F64>, voices: List<F64>) -> List<F64> {
+/// Adds the samples of `part` from `from` up to `to`, with a level that can change. `level` gives it
+/// for each hundredth of a second of `sound`, and it goes evenly from one to the next.
+function add_track(sound: List<F64>, part: List<F64>, at: I64, from: I64, to: I64, level: fn(F64) -> F64) -> List<F64> {
+  var out = sound
+  const count = int_min(int_min(list_length(part), to) - from, list_length(sound) - at)
+  const each = 960
+  var i = int_max(0, 0 - at)
+  while i < count {
+    const time = f64_of_int((at + i) / 2) / rate()
+    const now = level(time)
+    const step = (level(time + 0.01) - now) / f64_of_int(each)
+    const end = int_min(count, i + each)
+    for k in list_range(i, end) { out = list_set(out, at + k, out[at + k] + part[from + k] * (now + step * f64_of_int(k - i))) }
+    i = end
+  }
+  return out
+}
+
+/// The music with the part `to` of its level where the voices speak.
+function under(music: List<F64>, voices: List<F64>, to: F64) -> List<F64> {
   var out = music
   var heard = 0.0
   for i in list_range(0, int_min(list_length(music), list_length(voices))) {
     const now = f64_min(1.0, f64_abs(voices[i]) * 8.0)
     // Goes down in some 30 ms, and comes back in some 400 ms.
     heard += (now - heard) * (if now > heard { 0.0004 } else { 0.000026 })
-    out = list_set(out, i, out[i] * (1.0 - 0.72 * f64_min(1.0, heard * 2.0)))
+    out = list_set(out, i, out[i] * (1.0 - (1.0 - to) * f64_min(1.0, heard * 2.0)))
   }
   return out
 }

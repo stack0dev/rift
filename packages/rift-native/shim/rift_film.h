@@ -62,6 +62,10 @@ typedef struct {
                         // their number. For a group: 0 without a mask, or the number of layers in the
                         // mask and 1, which is negative when the group shows outside the mask
     float time;         // in seconds, of a video or of sparks. For a group: its RF_WARP
+    float view[4];      // for a picture, which always fills its box: the place in it that stays in
+                        // view, 0 to 1 from the left and from the top, and the zoom. For a group:
+                        // its blur
+    float grade[4];     // of a picture: the saturation, the contrast, the brightness, and the warmth
 } RFFlat;
 
 enum {
@@ -108,7 +112,7 @@ typedef struct {
 int64_t rn_film_mesh(const uint8_t *points, int64_t length);
 // Lets go of all shapes, but not between rn_film_begin and rn_film_end.
 void rn_film_forget(void);
-// Opens a picture or a video. rn_film_media_width and rn_film_media_height give the size of the
+// Opens a picture or a video, turned as its camera noted it. rn_film_media_width and rn_film_media_height give the size of the
 // last one, and rn_film_media_seconds its length, 0 for a picture.
 int64_t rn_film_media(const char *path);
 double rn_film_media_width(void);
@@ -120,6 +124,15 @@ bool rn_film_begin(const uint8_t *look, int64_t length);
 // A step is an RFStep, then its layers, its solids, and its lamps.
 bool rn_film_step(const uint8_t *step, int64_t length, int64_t flats, int64_t solids, int64_t lamps);
 bool rn_film_end(void);
+// Keeps the frame in place of drawing it, so that a program can find out first whether it drew the
+// same frames before.
+bool rn_film_hold(void);
+// The address of 32 bytes that belong to what the held frames show, and to how a video of `rate`
+// frames a second has them. They change with the content of a picture, a video, or a shape, and
+// with this library, but not with the numbers and the paths that a program uses for them.
+uint64_t rn_film_held(int64_t rate);
+bool rn_film_draw_held(int64_t number);
+void rn_film_drop(void);
 // Shows the frame in the RN_PICTURE quads of rn_submit.
 bool rn_film_show(void);
 // Reads the frame, so that rn_pixels and rn_write_png give it.
@@ -144,5 +157,12 @@ void rn_film_bits(int64_t bits);
 // path only after rn_film_close.
 bool rn_film_open(const char *path, int64_t width, int64_t height, int64_t rate, const uint8_t *sound, int64_t length);
 bool rn_film_add(void); // the last frame
+// Writes a video from the pictures of other videos, without a new encoding. They must come from
+// rn_film_open with one size, rate, and number of bits. `first` is one of them. Call
+// rn_film_add_piece for each one, then rn_film_close.
+bool rn_film_open_joined(const char *path, const char *first, int64_t rate, const uint8_t *sound, int64_t length);
+bool rn_film_add_piece(const char *piece);
+// The number of frames in the last video.
+int64_t rn_film_count(void);
 bool rn_film_close(void);
 void rn_film_cancel(void);

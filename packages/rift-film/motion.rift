@@ -55,6 +55,14 @@ example spring(0.0, 1.0, 2.0) == 0.0
   return 1.0 - f64_exp(-6.0 * t) * f64_cos(t * swings * 6.283185307179586)
 }
 
+/// Moves fast from 0 to 1, goes a little past it, and rests after half a second.
+function land(time: F64) -> F64
+example land(0.0) == 0.0
+{
+  if time <= 0.0 { return 0.0 }
+  return 1.0 - f64_exp(-13.3 * time) * (f64_cos(13.7 * time) + 0.97 * f64_sin(13.7 * time))
+}
+
 /// The number between -1 and 1 that belongs to `seed`. It looks random and is always the same.
 function chance(seed: F64) -> F64 {
   const s = f64_sin(seed * 127.1 + 11.7) * 43758.5453

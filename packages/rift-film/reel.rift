@@ -1,0 +1,139 @@
+module reel
+
+import film
+import letters
+import motion
+import words
+
+// Parts for films of footage, such as ads: clips and photos that fill the stage, dark sides under
+// text, large lines that land one after the other, and a button.
+
+/// A clip or a photo over the whole stage, with a slow zoom from `from` to `to` during `seconds`.
+/// It comes in a little larger, which gives a cut some force. `focus_x` and `focus_y` are as in
+/// `film.Picture`.
+type Shot = record {
+  path: Text
+  /// The time in the clip at which the shot starts.
+  start: F64
+  seconds: F64
+  from: F64
+  to: F64
+  focus_x: F64
+  focus_y: F64
+  grade: film.Grade
+}
+
+function shot(path: Text, seconds: F64) -> Shot {
+  return Shot { path: path, start: 0.0, seconds: seconds, from: 1.0, to: 1.06, focus_x: 0.5, focus_y: 0.45, grade: film.plain_grade() }
+}
+
+function footage(stage: film.Point, s: Shot, time: F64) -> film.Layer {
+  const kick = 1.045 - 0.045 * motion.arrive(motion.part(time, 0.0, 0.25))
+  const zoom = motion.mix(s.from, s.to, motion.part(time, 0.0, s.seconds)) * kick
+  return film.shown(film.Picture {
+    ..film.picture(s.path, s.start + time, stage.x, stage.y),
+    focus_x: s.focus_x, focus_y: s.focus_y, zoom: zoom, grade: s.grade,
+  })
+}
+
+/// The alpha with which a dark colour covers a picture as much as `alpha` does in design tools.
+/// They mix the numbers of the screen, and a film mixes light.
+function dark(alpha: F64) -> F64
+example dark(1.0) == 1.0
+example dark(0.0) == 0.0
+{
+  return 1.0 - f64_pow(1.0 - alpha, 2.2)
+}
+
+/// Makes the top of the stage darker, for light text on it. `reach` is the part of the height at
+/// which it ends. Two layers that let light through one after the other make it as dark on its way
+/// as in design tools.
+function shade_top(stage: film.Point, color: film.Color, alpha: F64, reach: F64) -> List<film.Layer> {
+  const high = stage.y * reach
+  const one = film.Layer {
+    ..film.box(0.0, (stage.y - high) * 0.5, stage.x + 4.0, high + 4.0, 0.0, film.fade(color, alpha)),
+    color_to: film.fade(color, 0.0), from: film.point(0.0, high * 0.5, 0.0), along: film.point(0.0, 0.0 - high, 0.0),
+  }
+  return [one, one]
+}
+
+/// The same from the bottom.
+function shade_low(stage: film.Point, color: film.Color, alpha: F64, reach: F64) -> List<film.Layer> {
+  return film.moved(shade_top(stage, color, alpha, reach), film.turn_z(180.0))
+}
+
+/// One line of a block of text.
+type Line = record {
+  text: Text
+  /// The size, which gets smaller for a text that is too wide.
+  size: F64
+  color: film.Color
+  tracking: F64
+  /// When it lands, in seconds.
+  at: F64
+  /// The space above it.
+  gap: F64
+}
+
+function line(text: Text, size: F64, color: film.Color, at: F64) -> Line {
+  return Line { text: text, size: size, color: color, tracking: 0.02, at: at, gap: 0.0 }
+}
+
+/// Layers, and the height at which they end.
+type Block = record {
+  layers: List<film.Layer>
+  low: F64
+}
+
+/// Brings layers in with some force: they come up, get smaller around `y`, and rest.
+function punch(layers: List<film.Layer>, y: F64, time: F64) -> List<film.Layer> {
+  if time <= 0.0 { return [] }
+  const done = motion.land(time)
+  const by = 1.12 - 0.12 * done
+  const place = film.places([film.move(0.0, y - (1.0 - done) * 40.0, 0.0), film.scale(by, by, 1.0), film.move(0.0, 0.0 - y, 0.0)])
+  return film.moved(film.faded(layers, motion.part(time, 0.0, 0.17)), place)
+}
+
+/// Lines of text in the middle of the stage, from `top` down, with a soft shadow. No line is wider
+/// than `wide`.
+function block(face: letters.Face, lines: List<Line>, wide: F64, top: F64, time: F64) -> Block {
+  var out: List<film.Layer> = []
+  var y = top
+  for l in lines {
+    const s = words.fit(words.Style { face: face, size: l.size, tracking: l.tracking, color: l.color }, l.text, wide)
+    y -= l.gap
+    // The letters stand here, and the middle of the line is above.
+    const base = y - s.size * 0.87
+    out = list_concat(out, punch(words.line(s, l.text, 0.0, base, 0.5), y - s.size * 0.51, time - l.at))
+    y -= s.size * 1.02
+  }
+  const shadows: List<film.Layer> = if out == [] { [] } else { [film.shadow(out, 6.0, 30.0, dark(0.55)), film.shadow(out, 2.0, 6.0, dark(0.5))] }
+  return Block { layers: list_concat(shadows, out), low: y }
+}
+
+/// A short bar that grows from its middle, with its top at `top`.
+function bar(top: F64, wide: F64, color: film.Color, time: F64) -> film.Layer {
+  return film.box(0.0, top - 5.0, wide * motion.arrive(motion.part(time, 0.1, 0.4)), 10.0, 5.0, color)
+}
+
+/// A button whose light goes up and down `beats` times a second.
+function button(face: letters.Face, text: Text, size: F64, top: F64, color: film.Color, ink: film.Color, beats: F64, time: F64) -> Block {
+  const s = words.Style { face: face, size: size, tracking: 0.01, color: ink }
+  const high = size + 60.0
+  const y = top - high * 0.5
+  const wide = words.width(s, text) + 112.0
+  const light = 0.5 + 0.5 * f64_sin(time * beats * 6.283185307179586)
+  const base = y - letters.cap_height(face) * size * 0.5
+  return Block {
+    layers: punch(list_concat([
+      film.soft(0.0, y, wide, high, high * 0.5, 40.0 + light * 30.0, film.fade(color, 0.3 + light * 0.25)),
+      film.box(0.0, y, wide, high, high * 0.5, color),
+    ], words.line(s, text, 0.0, base, 0.5)), y, time),
+    low: top - high,
+  }
+}
+
+/// Lists of layers, one over the other.
+function over(all: List<List<film.Layer>>) -> List<film.Layer> {
+  return list_flat_map(all, fn(l: List<film.Layer>) -> List<film.Layer> { return l })
+}

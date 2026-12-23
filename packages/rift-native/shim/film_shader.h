@@ -9,7 +9,7 @@ using namespace metal::raytracing;
 struct Look { float2 size; float samples, bounces; float4 back_top, back_low;
               float glow, glow_from, vignette, grain, split, exposure, seed, smoothing; };
 struct Step { float4 stage[4]; float4 eye, right, up, forward, sky, horizon, ground; };
-struct Flat { float4 place[3]; float4 color, color_to, axis, clip, box; float mesh, kind, line, time; };
+struct Flat { float4 place[3]; float4 color, color_to, axis, clip, box; float mesh, kind, line, time; float4 view, grade; };
 struct Solid { float4 place[3]; float4 color, light; float clear, index, spread, mesh; };
 struct Lamp { float4 center, u, v, color; };
 struct Corner { packed_float3 at, normal; };
@@ -80,7 +80,30 @@ fragment float4 mesh_fragment(Vary in [[stage_in]], constant Flat &f [[buffer(1)
     return colored(f, in.local) * clipped(f, in.stage);
 }
 
-fragment float4 box_fragment(Vary in [[stage_in]], constant Flat &f [[buffer(1)]], texture2d<float> picture [[texture(0)]]) {
+static float3 to_screen(float3 c) { return select(1.055 * pow(max(c, 1e-6), 1 / 2.4) - 0.055, 12.92 * c, c <= 0.0031308); }
+static float3 to_light(float3 c) { return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045); }
+
+// Changes the colours of a picture as photo programs do: with the numbers that a screen gets.
+// `grade` has the saturation, the contrast, the brightness, and the warmth.
+static float4 graded(float4 c, float4 grade) {
+    if (all(grade == float4(1, 1, 1, 0)) || c.a <= 0) return c;
+    float3 s = to_screen(saturate(c.rgb / c.a));
+    s = mix(float3(dot(s, float3(0.2126, 0.7152, 0.0722))), s, grade.x);
+    s = ((s - 0.5) * grade.y + 0.5) * grade.z * float3(1 + 0.15 * grade.w, 1, 1 - 0.15 * grade.w);
+    return float4(to_light(saturate(s)) * c.a, c.a);
+}
+
+// Where a box has the picture that fills it. The picture keeps its form, so a part of it is outside
+// the box. `view` has the place in the picture that stays in view, and the zoom.
+static float2 covered(float2 uv, float2 half_size, float2 size, float4 view) {
+    float box = half_size.x / max(half_size.y, 1e-6), form = size.x / size.y;
+    float2 part = min(float2(box / form, form / box), 1.0) / max(view.z, 1e-3);
+    return view.xy + (uv - view.xy) * part;
+}
+
+// `turns` is how many quarter turns to the right the picture needs.
+fragment float4 box_fragment(Vary in [[stage_in]], constant Flat &f [[buffer(1)]], constant uint &turns [[buffer(5)]],
+                             texture2d<float> picture [[texture(0)]]) {
     float d = box_distance(in.local, f.box.xy, min(f.box.z, min(f.box.x, f.box.y)));
     float cover;
     if (f.box.w > 0) {
@@ -93,8 +116,14 @@ fragment float4 box_fragment(Vary in [[stage_in]], constant Flat &f [[buffer(1)]
     float4 c = colored(f, in.local);
     if (f.kind == PICTURE) {
         constexpr sampler smooth_sampler(filter::linear, mip_filter::linear, max_anisotropy(8), address::clamp_to_edge);
-        float2 uv = in.local / f.box.xy * float2(0.5, -0.5) + 0.5;
-        c *= picture.sample(smooth_sampler, uv);
+        float2 size = float2(picture.get_width(), picture.get_height());
+        float2 uv = covered(in.local / f.box.xy * float2(0.5, -0.5) + 0.5, f.box.xy, turns & 1 ? size.yx : size, f.view);
+        switch (turns) {
+        case 1: uv = float2(uv.y, 1 - uv.x); break;
+        case 2: uv = 1 - uv; break;
+        case 3: uv = float2(1 - uv.y, uv.x); break;
+        }
+        c *= graded(picture.sample(smooth_sampler, uv), f.grade);
     }
     return c * cover * clipped(f, in.stage);
 }
@@ -600,7 +629,7 @@ fragment float4 film_fragment(Whole in [[stage_in]], constant Look &look [[buffe
     float2 corner = (in.uv - 0.5) * 2;
     c *= 1 - look.vignette * smoothstep(0.3, 2.0, dot(corner, corner));
     c = shoulder(c);
-    c = select(1.055 * pow(max(c, 1e-6), 1 / 2.4) - 0.055, 12.92 * c, c <= 0.0031308);
+    c = to_screen(c);
     // The noise also hides the steps between dark colours.
     Random random(uint2(in.position.xy), uint(look.seed), 7);
     float noise = random.one() + random.one() - 1;

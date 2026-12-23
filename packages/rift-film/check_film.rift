@@ -4,6 +4,7 @@ import cut
 import fall
 import film
 import pen
+import reel
 import scene
 import score
 import studio
@@ -29,6 +30,11 @@ function near(a: I64, b: I64) -> Bool {
   return int_abs(a - b) <= 6
 }
 
+/// The bytes of a film without sound.
+function none_at_all() -> Bytes {
+  return bytes_pack_f32_le([])
+}
+
 /// Whether the pixel at `x`, `y` of a picture has a colour, but for the noise.
 function has(pixels: Bytes, wide: I64, x: I64, y: I64, r: I64, g: I64, b: I64) -> Bool {
   const at = (y * wide + x) * 4
@@ -36,7 +42,7 @@ function has(pixels: Bytes, wide: I64, x: I64, y: I64, r: I64, g: I64, b: I64) -
 }
 
 function film_of(width: I64, height: I64, draw: fn(F64) -> film.Frame) -> film.Film {
-  return film.Film { width: width, height: height, rate: 30, seconds: 1.0, sound: film.silence(), draw: draw }
+  return film.Film { width: width, height: height, rate: 30, seconds: 1.0, sound: film.silence(), marks: [], draw: draw }
 }
 
 function pixels(inout s: studio.Stock, f: film.Film, time: F64, quality: studio.Quality) -> Result<Bytes, Text>
@@ -61,10 +67,37 @@ effects { ffi }
   return Ok(one == pixels(inout s, f, time, studio.good())?)
 }
 
-function write(inout s: studio.Stock, f: film.Film, sound: Bytes, path: Text) -> Result<Unit, Text>
-effects { ffi, io }
+function write(inout s: studio.Stock, f: film.Film, sound: Bytes, path: Text) -> Result<I64, Text>
+effects { ffi, fs, io }
 {
   return studio.render(inout s, f, studio.full(studio.draft()), sound, path, fn(done: I64) -> Unit {})
+}
+
+/// A film of three scenes. `middle` is the colour of the second one, and `long` the length of the
+/// first.
+function three(middle: film.Color, long: F64) -> film.Film {
+  const shown = fn(color: film.Color) -> fn(F64) -> film.Frame {
+    return fn(t: F64) -> film.Frame {
+      const f = plain_frame([film.box(t * 300.0 - 400.0, 0.0, 500.0, 500.0, 40.0, color)])
+      return film.Frame { ..f, look: film.Look { ..f.look, grain: 0.04 } }
+    }
+  }
+  const all = [cut.scene(long, shown(film.rgb(255, 0, 0))), cut.scene(1.0, shown(middle)), cut.scene(1.3, shown(film.rgb(0, 0, 255)))]
+  return cut.film_of(192, 108, 30, list_map(all, fn(s: cut.Scene) -> cut.Scene { return cut.entering(s, cut.Enter.Cut) }), film.silence())
+}
+
+/// Whether two videos of `count` frames have the same pictures.
+function alike(inout s: studio.Stock, a: Text, b: Text, count: I64) -> Result<Bool, Text>
+effects { ffi }
+{
+  const video = fn(path: Text) -> film.Film {
+    return film_of(192, 108, fn(t: F64) -> film.Frame { return plain_frame([film.shown(film.picture(path, t, 1920.0, 1080.0))]) })
+  }
+  for i in list_range(0, count) {
+    const at = f64_of_int(i) / 30.0
+    if pixels(inout s, video(a), at, studio.draft())? != pixels(inout s, video(b), at, studio.draft())? { return Ok(false) }
+  }
+  return Ok(true)
 }
 
 /// The argument is a folder for the files that this check writes.
@@ -173,9 +206,9 @@ effects { ffi, fs, io, env }
     return out
   }
   const whole = film.Film { ..flat, sound: film.Sound { ..film.silence(), music: tone } }
-  write(inout s, whole, studio.mixed(whole)?, path)?
+  const _ = write(inout s, whole, studio.mixed(whole)?, path)?
   const back = film_of(192, 108, fn(t: F64) -> film.Frame {
-    return plain_frame([film.layer(film.Shape.Picture(path, t, 1920.0, 1080.0, 0.0), film.move(0.0, 0.0, 0.0), film.gray(1.0))])
+    return plain_frame([film.shown(film.picture(path, t, 1920.0, 1080.0))])
   })
   const read = pixels(inout s, back, 0.5, studio.draft())?
   const middle = (54 * 192 + 96) * 4
@@ -186,6 +219,101 @@ effects { ffi, fs, io, env }
   const spoken = film.Film { ..whole, sound: film.Sound { ..film.silence(), music: tone, voices: [film.Voice { path: path, at: 0.0, level: 1.0 }] } }
   ok(bytes_length(studio.mixed(spoken)?) == 96000 * 4, "a voice goes into the sound")?
 
+  // The parts of a sound file, with a level that changes.
+  const part = film.Track { ..film.track(path, 0.25, 1.0), from: 0.5, seconds: 0.25, level: fn(t: F64) -> F64 { return if t < 0.4 { 1.0 } else { 0.0 } } }
+  const placed = studio.mixed(film.Film { ..flat, sound: film.Sound { ..film.silence(), tracks: [part] } })?
+  const loudest = fn(from: F64, to: F64) -> F64 {
+    const samples = option_unwrap_or(bytes_unpack_f32_le(placed), [])
+    return list_fold(list_slice(samples, studio.place_of(from), studio.place_of(to)), 0.0, fn(m: F64, x: F64) -> F64 { return f64_max(m, f64_abs(x)) })
+  }
+  ok(loudest(0.0, 0.24) == 0.0 && loudest(0.26, 0.38) > 0.2 && loudest(0.42, 1.0) == 0.0, "a part of a sound file has its place and its level")?
+
+  // A video with red on its left side, then green, and blue on its right side.
+  const sides = film_of(192, 108, fn(t: F64) -> film.Frame {
+    return plain_frame([film.box(-480.0, 0.0, 960.0, 1080.0, 0.0, if t < 0.5 { red } else { film.rgb(0, 255, 0) }), film.box(480.0, 0.0, 960.0, 1080.0, 0.0, blue)])
+  })
+  const two_sides = f"{folder}/sides.mp4"
+  const _ = write(inout s, sides, none_at_all(), two_sides)?
+  const near_color = fn(p: Bytes, x: I64, y: I64, channel: I64) -> Bool {
+    const at = (y * 192 + x) * 4
+    return list_all([0, 1, 2], fn(c: I64) -> Bool { return if c == channel { int_of_u8(p[at + c]) > 200 } else { int_of_u8(p[at + c]) < 60 } })
+  }
+  const square = film.picture(two_sides, 0.2, 540.0, 540.0)
+  const filled = film_of(192, 108, fn(t: F64) -> film.Frame {
+    return plain_frame([
+      film.placed(film.shown(film.Picture { ..square, focus_x: 0.0 }), film.move(-600.0, 0.0, 0.0)),
+      film.shown(film.Picture { ..square, focus_x: 1.0, time: 0.8 }),
+      film.placed(film.shown(film.Picture { ..square, focus_x: 0.0, time: 0.8, zoom: 2.0 }), film.move(600.0, 0.0, 0.0)),
+    ])
+  })
+  const crops = pixels(inout s, filled, 0.0, studio.good())?
+  ok(near_color(crops, 12, 54, 0) && near_color(crops, 46, 54, 0) && near_color(crops, 100, 54, 2), "a picture fills its box from the side that it keeps")?
+  ok(near_color(crops, 71, 54, 1) && near_color(crops, 132, 54, 1) && near_color(crops, 180, 54, 1), "a video shows at two times in one frame")?
+  const gray_one = film_of(192, 108, fn(t: F64) -> film.Frame {
+    return plain_frame([film.shown(film.Picture { ..film.picture(two_sides, 0.2, 1920.0, 1080.0), grade: film.Grade { ..film.plain_grade(), saturation: 0.0, brightness: 1.5 } })])
+  })
+  const colorless = pixels(inout s, gray_one, 0.0, studio.draft())?
+  const level = int_of_u8(colorless[(54 * 192 + 40) * 4])
+  ok(level > 60 && level < 110 && has(colorless, 192, 40, 54, level, level, level), "a picture without saturation is gray")?
+
+  // The shadow of a box, 100 units below it.
+  const shaded = film_of(192, 108, fn(t: F64) -> film.Frame {
+    const square_box = [film.box(0.0, 0.0, 300.0, 300.0, 0.0, red)]
+    return film.Frame { ..plain_frame(list_push([film.shadow(square_box, 100.0, 100.0, 1.0)], square_box[0])), back_top: film.gray(1.0), back_low: film.gray(1.0) }
+  })
+  const under = pixels(inout s, shaded, 0.0, studio.draft())?
+  const shade_at = fn(y: I64) -> I64 { return int_of_u8(under[(y * 192 + 96) * 4 + 1]) }
+  ok(shade_at(54) < 6 && shade_at(72) < shade_at(79) && shade_at(79) < shade_at(86) && shade_at(105) > 249, "a shadow gets soft at its edge")?
+
+  // Parts for footage. Black with an alpha of 0.5 over white is 128 in a design tool.
+  const wide_stage = film.stage(192, 108)
+  const fades = film_of(192, 108, fn(t: F64) -> film.Frame {
+    return film.Frame { ..plain_frame(reel.shade_top(wide_stage, film.gray(0.0), 0.5, 1.0)), back_top: film.gray(1.0), back_low: film.gray(1.0) }
+  })
+  const fading = pixels(inout s, fades, 0.0, studio.draft())?
+  const gray_at = fn(y: I64) -> I64 { return int_of_u8(fading[(y * 192 + 96) * 4]) }
+  ok(int_abs(gray_at(0) - 128) < 12 && int_abs(gray_at(54) - 191) < 12 && gray_at(107) > 249, "a dark side is as dark as in a design tool")?
+  const long_line = reel.block(faces[0], [reel.line("A LINE THAT IS TOO WIDE FOR IT", 200.0, red, 0.0), reel.line("LATER", 100.0, red, 5.0)], 900.0, 400.0, 2.0)
+  const landed = film_of(192, 108, fn(t: F64) -> film.Frame { return plain_frame(long_line.layers) })
+  const text_pixels = pixels(inout s, landed, 0.0, studio.draft())?
+  const columns = list_filter(list_range(0, 192), fn(x: I64) -> Bool { return list_any(list_range(0, 108), fn(y: I64) -> Bool { return int_of_u8(text_pixels[(y * 192 + x) * 4]) > 128 }) })
+  ok(columns[0] >= 50 && columns[0] <= 53 && columns[list_length(columns) - 1] <= 142, "a line of a block gets the width that it may have")?
+
+  // A render after an edit draws only what changed, and gives the film that a new render gives.
+  const edited = f"{folder}/edited.mp4"
+  const again = f"{folder}/again.mp4"
+  const green = film.rgb(0, 255, 0)
+  const quiet_sound = none_at_all()
+  ok(write(inout s, three(green, 1.5), quiet_sound, edited)? == 114, "a new film draws every frame")?
+  ok(write(inout s, three(green, 1.5), quiet_sound, edited)? == 0, "the same film draws nothing")?
+  ok(write(inout s, three(film.gray(1.0), 1.5), quiet_sound, edited)? == 30, "a film with another scene draws that scene")?
+  var other = studio.stock(faces)
+  ok(write(inout other, three(film.gray(1.0), 2.0), quiet_sound, edited)? == 30, "scenes that move in a film are not drawn again")?
+  const _ = write(inout s, three(film.gray(1.0), 2.0), quiet_sound, again)?
+  var reader = studio.stock(faces)
+  ok(alike(inout reader, edited, again, 129)?, "an edited film has the frames of a new one")?
+  ok(list_length(dir_list(f"{edited}.pieces")?) == 5, "the pieces that a film has no more are gone")?
+
+  // What a shape or a file has counts, and not only its name.
+  const showing = fn(layers: List<film.Layer>) -> film.Film { return film_of(192, 108, fn(t: F64) -> film.Frame { return plain_frame(layers) }) }
+  const large_text = words.style(faces[0], 600.0, red)
+  const spoken_as = fn(text: Text) -> film.Film {
+    // The letters have one place, whatever their width is.
+    return showing(list_flat_map(words.line(large_text, text, 0.0, 0.0, 0.5), fn(l: film.Layer) -> List<film.Layer> { return [film.Layer { ..l, place: film.scale(600.0, 600.0, 1.0) }] }))
+  }
+  const _ = write(inout s, spoken_as("A"), quiet_sound, edited)?
+  ok(write(inout s, spoken_as("B"), quiet_sound, edited)? == 30, "another letter in the same place is drawn")?
+  const clip = f"{folder}/clip.mp4"
+  file_write_bytes(clip, file_read_bytes(two_sides)?)?
+  const with_clip = fn(name: Text) -> film.Film { return showing([film.shown(film.picture(name, 0.2, 1920.0, 1080.0))]) }
+  const _ = write(inout s, with_clip(clip), quiet_sound, edited)?
+  ok(write(inout s, with_clip(two_sides), quiet_sound, edited)? == 0, "a file with the same content and another name is not drawn again")?
+  ok(write(inout s, with_clip(again), quiet_sound, edited)? == 30, "another clip in the same place is drawn")?
+  file_write_bytes(clip, file_read_bytes(again)?)?
+  var third = studio.stock(faces)
+  ok(write(inout third, with_clip(clip), quiet_sound, edited)? == 0, "a file that changed counts as what it has now")?
+  file_remove(clip)?
+
   // Four columns and two rows of 96 by 54 pixels.
   studio.sheet(inout s, flat, 6, 96, f"{folder}/check.png")?
   ok(bytes_length(window.pixels()) == 384 * 108 * 4, "a sheet has its frames in columns and rows")?
@@ -195,8 +323,8 @@ effects { ffi, fs, io, env }
   const small = studio.small(large, studio.draft())
   ok(studio.scaled(1920, small.scale) == 1280 && studio.scaled(1080, small.scale) == 720, "a small video has 1280 by 720 pixels")?
   ok(studio.small(flat, studio.draft()).scale == 1.0, "a small film does not get larger")?
-  const none = bytes_pack_f32_le([])
-  studio.render(inout s, large, small, none, path, fn(done: I64) -> Unit {})?
+  const none = none_at_all()
+  const _ = studio.render(inout s, large, small, none, path, fn(done: I64) -> Unit {})?
   // The first stock has the video that was in this file before.
   var fresh = studio.stock(faces)
   const tiny = pixels(inout fresh, back, 0.1, studio.draft())?

@@ -39,11 +39,21 @@ $RIFT $film render /tmp/tall.mp4 tall  # `launch.rift` also makes a film for pho
 sh packages/rift-film/test.sh          # opens no window
 ```
 
+`render` keeps the parts of a film in `film.mp4.pieces`, next to the film. After an edit it draws
+only the parts that changed, and joins them with the others without a new encoding. A part is some
+frames, up to one second, from the start of a scene. It is used again when its layers, its files,
+and its fonts have the same content, also when its scene moves in the film. A change of the sound
+draws nothing. An ad of 20 seconds with 1080 by 1920 pixels takes 8.4 seconds on an M3 Ultra,
+1.9 seconds after another clip in a scene of one second, and 2.5 seconds after another line in a
+scene of three. The folder can be removed at any time.
+
 ## Modules
 
 - `scene.rift` has ready-made scenes, which fit wide, square, and tall films: `title`, `say`,
   `stat`, `points`, `bars`, `shot` (a picture or a screen recording in a window), `phones`, `code`,
   and `solid_word`. `scene.dark` and `scene.light` set the colours.
+- `reel.rift` has parts for films of footage, such as ads: clips and photos over the whole stage with
+  a slow zoom, dark sides under text, large lines that land one after the other, and a button.
 - `cut.rift` puts scenes one after the other. A scene comes in with `Cut`, `Fade`, `Push`, `Lift`,
   or `Dive`.
 - `words.rift` sets lines of text and brings them in by letter or by word. `motion.rift` has the
@@ -53,10 +63,25 @@ sh packages/rift-film/test.sh          # opens no window
 - `pen.rift` makes paths: lines, arcs, curves, letters, and the `d` of an SVG path. `svg.rift` reads
   whole SVG files, such as icons.
 - `fall.rift` works out how things fall, bounce, and push each other.
-- `score.rift` makes the music from the times of the cuts. A `film.Voice` is a sound file with a
-  start time, and the music is less loud under it.
+- `score.rift` makes the music from the times of the cuts. A `film.Track` is music or another sound
+  from a file, or the sound of a video, with a level that can change. A `film.Voice` is a sound file
+  with a start time, and the rest is less loud under it.
 - `studio.rift` draws frames and writes files. `letters.rift` and `form.rift` read the fonts and
   make the solid letters.
+
+## Footage
+
+A picture or a video fills its box and keeps its form. A frame can show one video at more than one
+time, and a video or a photo that a phone took on its side stands upright.
+
+```rift
+const clip = film.Picture { ..film.picture("walk.mp4", t, 1080.0, 1920.0), focus_x: 0.2, zoom: 1.0 + t * 0.02 }
+film.shown(film.Picture { ..clip, grade: film.Grade { saturation: 0.8, contrast: 1.1, brightness: 1.0, warmth: 0.2 } })
+film.blurred(layers, 20.0)                                        // out of focus
+film.shadow(letters, 6.0, 30.0, 0.8)                              // under the letters
+reel.footage(stage, reel.shot("walk.mp4", 3.0), t)                // the whole stage, with a slow zoom
+reel.block(face, [reel.line("SLEEP", 140.0, white, 0.1), reel.line("BETTER", 140.0, blue, 0.4)], 800.0, 700.0, t).layers
+```
 
 ## Drawing
 
@@ -86,8 +111,9 @@ cut.sounding(shown, [film.cue(film.Noise.Whoosh(0.5), 0.8, 0.5), film.cue(film.N
 cut.sounding(shown, fall.sounds(track, 0.0, 0.9))
 ```
 
-A frame can have 64 groups (`masked`, `warped`, `around`, or `grouped`), and the mask of a group counts
-as one more. A layer can have 1,000,000 sparks. The SVG reader has no text, gradients, clips, or `use`. A file with one of them is an error.
+A frame can have 64 groups (`masked`, `warped`, `around`, `blurred`, `shadow`, or `grouped`). The
+mask of a group counts as one more, and so does its blur. A layer can have 1,000,000 sparks. The SVG
+reader has no text, gradients, clips, or `use`. A file with one of them is an error.
 
 A frame of full quality is the mean of 16 moments, which gives the motion blur. Solids are lit with
 128 paths of light for each pixel, then a filter removes the noise that is left.

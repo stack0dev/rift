@@ -13,14 +13,15 @@ function usage() -> Text {
     "  still SECONDS FILE.png    write one frame",
     "  sheet FILE.png [COUNT]    write many frames in one picture",
     "  render FILE.mp4 [draft] [small]",
-    "                            write the video; draft is quick, small is for a phone",
+    "                            write the video; draft is quick, small is for a phone. After an edit,",
+    "                            only the parts that changed are drawn again, from FILE.mp4.pieces",
     "  sound FILE.mp4            write a small video with empty frames, to hear the sound",
   ], "\n")
 }
 
 /// Runs a film as a program. `args` is `program_args()`.
 function run(args: List<Text>, f: film.Film, faces: List<letters.Face>) -> Result<Unit, Text>
-effects { ffi, io, clock }
+effects { ffi, fs, io, clock }
 {
   var s = studio.stock(faces)
   const word = fn(i: I64) -> Text { return if i < list_length(args) { args[i] } else { "" } }
@@ -48,15 +49,15 @@ effects { ffi, io, clock }
 }
 
 function render(inout s: studio.Stock, f: film.Film, output: studio.Output, path: Text) -> Result<Unit, Text>
-effects { ffi, io, clock }
+effects { ffi, fs, io, clock }
 {
   const start = now_ms()
   const sound = studio.mixed(f)?
   const all = studio.frames(f)
-  studio.render(inout s, f, output, sound, path, fn(done: I64) -> Unit effects { io } {
-    if done % 100 == 0 { print(f"{done} of {all} frames") }
+  const drawn = studio.render(inout s, f, output, sound, path, fn(done: I64) -> Unit effects { io } {
+    if done % 100 == 0 { print(f"{done} frames drawn") }
   })?
-  print(f"{path}: {all} frames, {text_of_f64_fixed(f64_of_int(now_ms() - start) / 1000.0, 1)} s")
+  print(f"{path}: {all} frames, {drawn} drawn, {text_of_f64_fixed(f64_of_int(now_ms() - start) / 1000.0, 1)} s")
   return Ok(())
 }
 

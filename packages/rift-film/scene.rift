@@ -283,7 +283,7 @@ function shot(theme: Theme, seconds: F64, head: Text, name: Text, path: Text, wi
   const w = wide * by
   const h = high * by + 54.0
   return cut.scene(seconds, fn(t: F64) -> film.Frame {
-    const picture = film.layer(film.Shape.Picture(path, t, w - 3.0, h - 56.0, 18.0), film.move(0.0, -27.0, 0.0), film.gray(1.0))
+    const picture = film.placed(film.shown(film.Picture { ..film.picture(path, t, w - 3.0, h - 56.0), round: 18.0 }), film.move(0.0, -27.0, 0.0))
     // The box covers the round corners at the top of the picture, which are under the bar.
     const window = list_push(pane(theme, w, h, name), picture)
     return headed(theme, t, seconds, head, h, window)
@@ -309,7 +309,7 @@ function phones(theme: Theme, seconds: F64, head: Text, paths: List<Text>, wide:
         film.soft(0.0, -40.0, w, h, round, 80.0, film.fade(film.gray(0.0), if is_light(theme) { 0.25 } else { 0.65 })),
         film.box(0.0, 0.0, w + edge * 2.0, h + edge * 2.0, round + edge, film.hex("08080a")),
         film.outline(0.0, 0.0, w + edge * 2.0, h + edge * 2.0, round + edge, 3.0, film.hex("55575f")),
-        film.layer(film.Shape.Picture(paths[i], t, w, h, round), film.move(0.0, 0.0, 0.0), film.gray(1.0)),
+        film.shown(film.Picture { ..film.picture(paths[i], t, w, h), round: round }),
       ]
       all = list_concat(all, film.moved(phone, film.move(x, (later - 1.0) * 240.0, 0.0)))
     }

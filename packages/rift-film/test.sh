@@ -8,9 +8,13 @@ sh packages/rift-native/build.sh
 export DYLD_LIBRARY_PATH="$PWD/target/rift-native"
 "$rift" check $packages
 folder=$(mktemp -d "$PWD/target/rift-native/film.XXXXXXXX")
-trap 'for f in check.mp4 check.png launch.png; do test ! -e "$folder/$f" || unlink "$folder/$f"; done; rmdir "$folder"' EXIT
+clean() {
+  for f in "$folder"/*.mp4 "$folder"/*.png "$folder"/*.pieces/*.mp4; do test ! -f "$f" || unlink "$f"; done
+  for d in "$folder"/*.pieces "$folder"; do test ! -d "$d" || rmdir "$d"; done
+}
+trap clean EXIT
 MTL_DEBUG_LAYER=1 "$rift" run --entry check_film.main $packages -- "$folder"
-test "$(ls -A "$folder" | tr '\n' ' ')" = "check.mp4 check.png " || { echo "failed: files are left"; ls -A "$folder"; exit 1; }
+test "$(ls -A "$folder" | tr '\n' ' ')" = "again.mp4 again.mp4.pieces check.mp4 check.mp4.pieces check.png edited.mp4 edited.mp4.pieces odd.mp4.pieces sides.mp4 sides.mp4.pieces " || { echo "failed: files are left"; ls -A "$folder"; exit 1; }
 echo "ok: no other file is left"
 # Every scene of the launch film, wide and tall.
 "$rift" run --entry launch.main $packages -- sheet "$folder/launch.png" 22
