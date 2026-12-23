@@ -3192,6 +3192,11 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Step, None, span);
                 Some(self.value(Op::ListLen { list }, i64, span))
             }
+            ("bytes_length", [bytes]) => {
+                let bytes = self.expr(*bytes);
+                self.emit(Op::Step, None, span);
+                Some(self.value(Op::BytesLen { bytes }, i64, span))
+            }
             ("list_set", [items, index, item]) => {
                 let flat = flat();
                 let list = self.expr(*items);

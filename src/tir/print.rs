@@ -239,6 +239,7 @@ impl Func {
             Op::MakeList { items } => format!("list [{}]", list(items)),
             Op::Index { list, index } => format!("index {list}, {index}"),
             Op::ListLen { list } => format!("len {list}"),
+            Op::BytesLen { bytes } => format!("bytes_len {bytes}"),
             Op::BytesGet { bytes, index } => format!("byte {bytes}[{index}]"),
             Op::BytesRead {
                 bytes,

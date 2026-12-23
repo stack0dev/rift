@@ -13,6 +13,10 @@ use rift::par::default_threads;
 use rift::store::{FileKind, Located, Workspace};
 use rift::vm::{self, ErrorPath, Limits, Native, Trap};
 
+/// Small blocks come from pages that Rift keeps (`rift::pool`).
+#[global_allocator]
+static ALLOCATOR: rift::pool::Pool = rift::pool::Pool;
+
 /// Writes a line to standard output, or returns from the enclosing function with an
 /// error when standard output is closed.
 macro_rules! say {

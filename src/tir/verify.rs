@@ -1132,8 +1132,8 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*byte, Kind::Int(IntKind::U8))?;
             Some(Kind::Value)
         }
-        Op::ListLen { list } => {
-            expect(*list, Kind::Value)?;
+        Op::ListLen { list: a } | Op::BytesLen { bytes: a } => {
+            expect(*a, Kind::Value)?;
             Some(Kind::Int(IntKind::I64))
         }
         Op::ListGet { list, index } => {

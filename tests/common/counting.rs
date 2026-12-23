@@ -11,7 +11,8 @@
 
 #![allow(dead_code)]
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use rift::pool::Pool;
+use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
@@ -59,16 +60,16 @@ fn count_size(size: usize, old: usize) {
     }
 }
 
-/// The system allocator, with the counts of this module.
+/// The allocator of the `rift` program, with the counts of this module.
 pub struct Counting;
 
-// SAFETY: every method passes its arguments to `System` unchanged and returns its result,
-// so `System`'s guarantees hold; the counts are thread-local `Cell`s and atomics that
+// SAFETY: every method passes its arguments to `Pool` unchanged and returns its result,
+// so `Pool`'s guarantees hold; the counts are thread-local `Cell`s and atomics that
 // need no allocation.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract, which is `System`'s.
-        let p = unsafe { System.alloc(layout) };
+        // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract, which is `Pool`'s.
+        let p = unsafe { Pool.alloc(layout) };
         if !p.is_null() {
             count(1);
             count_size(layout.size(), 0);
@@ -78,7 +79,7 @@ unsafe impl GlobalAlloc for Counting {
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: as in `alloc`.
-        let p = unsafe { System.alloc_zeroed(layout) };
+        let p = unsafe { Pool.alloc_zeroed(layout) };
         if !p.is_null() {
             count(1);
             count_size(layout.size(), 0);
@@ -87,15 +88,15 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: the caller passes memory this allocator gave, which `System` gave.
-        unsafe { System.dealloc(ptr, layout) };
+        // SAFETY: the caller passes memory this allocator gave, which `Pool` gave.
+        unsafe { Pool.dealloc(ptr, layout) };
         count(-1);
         ALL_LIVE_BYTES.fetch_sub(layout.size() as i64, Ordering::Relaxed);
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // SAFETY: as in `dealloc`; a reallocation keeps the count of live allocations.
-        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        let p = unsafe { Pool.realloc(ptr, layout, new_size) };
         if !p.is_null() {
             count_size(new_size, layout.size());
         }
