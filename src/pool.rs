@@ -32,8 +32,8 @@
 //! one stays valid for the whole process.
 //!
 //! No address of the thread's variable, and no base of its slots, may be kept across a
-//! switch of stacks (`tasks::StackRun`): every function that reads one is reached through
-//! the global allocator's symbols or is `inline(never)`, and reads it once.
+//! switch of stacks (`tasks::StackRun`): every function that reads one is `inline(never)`,
+//! or is inline only in functions of this module that are, and reads it once.
 //!
 //! On macOS a read of a thread's variable is a call, twice for each block. The heap is
 //! also the value of the pthread key, so on arm64 `heap_in_slot` reads it from where
@@ -92,7 +92,11 @@ unsafe fn system_alloc(layout: Layout) -> *mut u8 {
 // SAFETY: `alloc` gives a block of at least `layout.size()` bytes at a multiple of 16, or
 // one of `System`, or null. `small` gives one answer for one layout, so each block goes
 // back to the allocator that gave it. No method unwinds: a failed check aborts.
+//
+// Every method is `inline(never)`: each reads the heap of its thread, and a caller may
+// continue on another thread after a switch of stacks.
 unsafe impl GlobalAlloc for Pool {
+    #[inline(never)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if small(layout) {
             return blocks::alloc(layout.size());
@@ -101,6 +105,7 @@ unsafe impl GlobalAlloc for Pool {
         unsafe { system_alloc(layout) }
     }
 
+    #[inline(never)]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if small(layout) {
             let block = blocks::alloc(layout.size());
@@ -114,6 +119,7 @@ unsafe impl GlobalAlloc for Pool {
         unsafe { System.alloc_zeroed(layout) }
     }
 
+    #[inline(never)]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if small(layout) {
             // SAFETY: the caller gives up a block that `alloc` gave for a layout for
@@ -125,6 +131,7 @@ unsafe impl GlobalAlloc for Pool {
         unsafe { System.dealloc(ptr, layout) }
     }
 
+    #[inline(never)]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // SAFETY: the caller promises that `new_size`, rounded up to the alignment, does
         // not overflow `isize`, and that the alignment is that of a layout.
@@ -421,6 +428,10 @@ mod blocks {
         /// The heap this thread owns, or null when it has none or its slot is not known.
         #[inline(always)]
         pub fn heap_in_slot() -> *mut Heap {
+            #[cfg(test)]
+            if super::UNKNOWN.get() {
+                return null_mut();
+            }
             let offset = OFFSET.load(Ordering::Relaxed);
             if offset == 0 {
                 return null_mut();
@@ -450,6 +461,10 @@ mod blocks {
 
         #[inline(always)]
         pub fn heap_in_slot() -> *mut Heap {
+            #[cfg(test)]
+            if super::UNKNOWN.get() {
+                return std::ptr::null_mut();
+            }
             HEAP.get()
         }
 
@@ -457,7 +472,7 @@ mod blocks {
     }
 
     /// A block of at least `size` bytes, which is 1 to `LARGEST`, at a multiple of 16, or
-    /// null when the system has no memory. Inline in the global allocator's `alloc` alone.
+    /// null when the system has no memory. Inline in the methods of `Pool` alone.
     #[inline(always)]
     pub fn alloc(size: usize) -> *mut u8 {
         let class = class_of(size);
@@ -472,7 +487,7 @@ mod blocks {
     /// `alloc` on a thread that has no heap, or whose slot is not known.
     #[cold]
     #[inline(never)]
-    pub(super) fn alloc_first(class: usize) -> *mut u8 {
+    fn alloc_first(class: usize) -> *mut u8 {
         let mut heap = HEAP.get();
         if heap.is_null() {
             heap = heap_of_thread();
@@ -590,7 +605,7 @@ mod blocks {
     /// # Safety
     /// `block` is of `page`, a page of `heap`, and nobody's.
     #[inline(never)]
-    pub(super) unsafe fn free_elsewhere(heap: &Heap, page: &Page, block: *mut u8) {
+    unsafe fn free_elsewhere(heap: &Heap, page: &Page, block: *mut u8) {
         // SAFETY: the contract of this function. This thread owns the heap in `HEAP`.
         unsafe {
             if ptr::eq(heap, HEAP.get()) {
@@ -1023,6 +1038,8 @@ mod blocks {
     thread_local! {
         /// Whether `give_back_at_end` fails on this thread.
         pub static REFUSED: Cell<bool> = const { Cell::new(false) };
+        /// Whether `slot::heap_in_slot` does not know the slot of this thread.
+        pub static UNKNOWN: Cell<bool> = const { Cell::new(false) };
     }
 
     /// The destructor of the key: the heap of a thread that ends becomes idle. An
@@ -1109,38 +1126,41 @@ mod tests {
 
     #[test]
     fn each_thread_reads_its_own_heap_where_the_system_keeps_it() {
-        let own = || {
+        fn own() -> usize {
             let p = make(24, 1);
             let heap = blocks::HEAP.get();
             assert!(!heap.is_null());
             assert_eq!(blocks::slot::heap_in_slot(), heap);
             check_and_free(p, 24, 1);
             heap.addr()
-        };
+        }
         let here = own();
-        let there = std::thread::scope(|s| s.spawn(own).join().unwrap());
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || send.send(own()));
+        let there = receive
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the other thread did not allocate and free a block");
         assert_ne!(here, there);
         assert_eq!(own(), here);
     }
 
     #[test]
     fn a_thread_whose_slot_is_not_known_allocates_and_frees_in_its_own_heap() {
-        let p = make(40, 1);
+        let first = make(40, 1);
         let heap = blocks::HEAP.get();
-        // What `alloc` and `free` call when `heap_in_slot` is null.
-        let q = blocks::alloc_first(blocks::class_of(40));
+        blocks::UNKNOWN.set(true);
+        assert!(blocks::slot::heap_in_slot().is_null());
+        let p = make(40, 2);
         assert_eq!(blocks::HEAP.get(), heap);
-        // SAFETY: the block is this thread's heap's, in use, and nobody's after the call.
-        unsafe {
-            q.write_bytes(2, 40);
-            let page = blocks::page_of(q);
-            assert_eq!((*page).heap.load(Ordering::Relaxed), heap);
-            let used = (*page).used.get();
-            blocks::free_elsewhere(&*heap, &*page, q);
-            // Back on the page at once, not on the list of blocks other threads freed.
-            assert_eq!((*page).used.get(), used - 1);
-        }
-        check_and_free(p, 40, 1);
+        // SAFETY: the block is in use, and headers of pages live as long as the process.
+        let page = unsafe { &*blocks::page_of(p) };
+        assert_eq!(page.heap.load(Ordering::Relaxed), heap);
+        let used = page.used.get();
+        check_and_free(p, 40, 2);
+        // Back on the page at once, not on the list of blocks that other threads freed.
+        assert_eq!(page.used.get(), used - 1);
+        blocks::UNKNOWN.set(false);
+        check_and_free(first, 40, 1);
     }
 
     #[test]
