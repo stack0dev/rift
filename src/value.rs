@@ -16,7 +16,7 @@ use crate::handle::{Handle, Held};
 use crate::items::View as Elements;
 pub use crate::items::{Bytes, Items};
 pub use crate::map::MapData;
-use crate::thin::{Fill, Grow, Thin};
+use crate::thin::{Fill, Grow, Last, Thin};
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
@@ -1349,9 +1349,17 @@ impl Drop for Fields {
     fn drop(&mut self) {
         // SAFETY: `drop` runs once, and `self.0` is not used after it.
         let thin = unsafe { ManuallyDrop::take(&mut self.0) };
-        let this = Fields(ManuallyDrop::new(thin));
-        drop_contents(|below| this.release_each(|v| below.drop(v)));
+        // Most drops give up one reference of several, and need no work list.
+        if let Some(last) = thin.give_up() {
+            free_fields(last);
+        }
     }
+}
+
+/// Frees fields whose last reference `Fields::drop` gave up.
+#[inline(never)]
+fn free_fields(last: Last<Value>) {
+    drop_contents(|below| last.free_each(|v| below.drop(v)));
 }
 
 /// How many containers deep a drop frees by recursion. A record, a case with values, a

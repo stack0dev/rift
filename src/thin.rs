@@ -479,15 +479,23 @@ impl<T> Thin<T> {
     /// the memory is freed, as in `release_with`.
     #[inline]
     pub fn release_each(self, each: impl FnMut(T)) {
+        if let Some(last) = self.give_up() {
+            last.free_each(each);
+        }
+    }
+
+    /// Gives up this handle. When it was the last, gives the allocation, which the caller
+    /// must free.
+    #[inline]
+    pub fn give_up(self) -> Option<Last<T>> {
         let this = ManuallyDrop::new(self);
         if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
-            return;
+            return None;
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the elements are moved out and the memory is freed.
         atomic::fence(Ordering::Acquire);
-        // SAFETY: this was the last handle, and `this` is never used or dropped again.
-        unsafe { this.free_each(each) };
+        Some(Last(this))
     }
 
     /// Moves each element out, first to last, into `each`, and frees the memory, also
@@ -544,6 +552,21 @@ impl<T> Thin<T> {
         let elements = Elements(std::ptr::slice_from_raw_parts_mut(self.data(), len));
         // SAFETY: the elements are initialized, and no other handle exists to read them.
         last(unsafe { &mut *elements.0 });
+    }
+}
+
+/// An allocation whose last handle was given up (`Thin::give_up`). Dropping it leaks the
+/// elements and their memory.
+#[must_use = "the memory is leaked unless it is freed"]
+pub struct Last<T>(ManuallyDrop<Thin<T>>);
+
+impl<T> Last<T> {
+    /// Moves each element out into `each` and frees the memory, as `Thin::release_each`.
+    #[inline]
+    pub fn free_each(self, each: impl FnMut(T)) {
+        // SAFETY: `give_up` gave up the last handle, after an Acquire fence, and `self`,
+        // the only way to the allocation, ends here.
+        unsafe { self.0.free_each(each) };
     }
 }
 
