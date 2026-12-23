@@ -1,0 +1,502 @@
+module scene
+
+import cut
+import film
+import letters
+import motion
+import words
+
+// Ready-made scenes. Each one fits a wide, a square, and a tall film, and takes the seconds that
+// it lasts first.
+
+/// The colours and the fonts of a film.
+type Theme = record {
+  stage: film.Point
+  back: film.Color
+  back_low: film.Color
+  ink: film.Color
+  /// For text that counts less.
+  quiet: film.Color
+  accent: film.Color
+  /// The second light behind the scenes.
+  second: film.Color
+  /// For windows and cards.
+  panel: film.Color
+  heavy: letters.Face
+  text: letters.Face
+  code: letters.Face
+}
+
+/// The fonts of this package. `folder` is its directory `fonts`.
+function faces(folder: Text) -> Result<List<letters.Face>, Text>
+effects { fs }
+{
+  const inter = file_read_bytes(f"{folder}/Inter.ttf")?
+  const mono = file_read_bytes(f"{folder}/JetBrainsMono.ttf")?
+  return Ok([letters.face(inter, 740.0, 32.0, 1)?, letters.face(inter, 500.0, 24.0, 2)?, letters.face(mono, 450.0, 14.0, 3)?])
+}
+
+/// Light text on a dark ground, with one strong colour.
+function dark(width: I64, height: I64, faces: List<letters.Face>, accent: film.Color) -> Theme {
+  return Theme {
+    stage: film.stage(width, height),
+    back: film.hex("0b0c10"), back_low: film.hex("050507"),
+    ink: film.hex("f5f3ef"), quiet: film.hex("9a9ba3"),
+    accent: accent, second: film.hex("5a6072"), panel: film.hex("14151b"),
+    heavy: faces[0], text: faces[1], code: faces[2],
+  }
+}
+
+/// Dark text on a light ground.
+function light(width: I64, height: I64, faces: List<letters.Face>, accent: film.Color) -> Theme {
+  return Theme {
+    ..dark(width, height, faces, accent),
+    back: film.hex("f6f4f0"), back_low: film.hex("e9e5de"),
+    ink: film.hex("15161a"), quiet: film.hex("6d6e76"), second: film.hex("ffc27a"), panel: film.hex("ffffff"),
+  }
+}
+
+/// The width that text may take.
+function room(theme: Theme) -> F64 {
+  return theme.stage.x * (if tall(theme) { 0.86 } else { 0.78 })
+}
+
+function tall(theme: Theme) -> Bool {
+  return theme.stage.y > theme.stage.x
+}
+
+function is_light(theme: Theme) -> Bool {
+  return theme.back.g > 0.4
+}
+
+function heading(theme: Theme, size: F64) -> words.Style {
+  return words.style(theme.heavy, size, theme.ink)
+}
+
+function plain(theme: Theme, size: F64) -> words.Style {
+  return words.style(theme.text, size, theme.quiet)
+}
+
+/// The ground of a scene, with two soft lights that move slowly, under `layers`.
+function ground(theme: Theme, time: F64, layers: List<film.Layer>) -> film.Frame {
+  const strong = if is_light(theme) { 0.14 } else { 0.06 }
+  const far = theme.stage.x * 0.62
+  const lights = [
+    film.soft(-0.34 * theme.stage.x + motion.drift(time * 0.5, 1.0) * 160.0, 0.42 * theme.stage.y, 2.0, 2.0, 1.0, far, film.fade(theme.accent, strong)),
+    film.soft(0.38 * theme.stage.x + motion.drift(time * 0.5, 2.0) * 160.0, -0.46 * theme.stage.y, 2.0, 2.0, 1.0, far, film.fade(theme.second, strong)),
+  ]
+  const look = film.Look { ..film.clean_look(), vignette: if is_light(theme) { 0.08 } else { 0.28 }, grain: 0.018, glow: 0.1 }
+  return film.Frame { ..film.frame(theme.back, list_concat(lights, layers)), back_low: theme.back_low, look: look }
+}
+
+/// A slow move of the camera to the front during a whole scene.
+function push(time: F64, seconds: F64, layers: List<film.Layer>) -> List<film.Layer> {
+  const by = 1.0 + 0.045 * time / seconds
+  return film.moved(layers, film.scale(by, by, 1.0))
+}
+
+// --- Scenes with text ---
+
+/// One big line that comes up, and a sentence under it. The sentence can be empty.
+function title(theme: Theme, seconds: F64, text: Text, under: Text) -> cut.Scene {
+  const big = words.fit(heading(theme, if tall(theme) { 190.0 } else { 230.0 }), text, room(theme))
+  const small = plain(theme, if tall(theme) { 50.0 } else { 46.0 })
+  const lines: List<Text> = if under == "" { [] } else { words.wrap(small, under, room(theme)) }
+  const cap = letters.cap_height(theme.heavy) * big.size
+  const below = f64_of_int(list_length(lines)) * small.size * 1.35
+  const y = below * 0.5 - cap * 0.5 + (if under == "" { 0.0 } else { 30.0 })
+  return cut.scene(seconds, fn(t: F64) -> film.Frame {
+    var all = words.rise(big, text, 0.0, y, 0.5, t - 0.15, 0.035)
+    if list_length(lines) > 0 {
+      all = list_concat(all, words.speak(small, theme.ink, lines, 0.0, y - 60.0 - below * 0.5, 0.5, 1.35, t - 0.7, 0.04))
+    }
+    return ground(theme, t, push(t, seconds, all))
+  })
+}
+
+/// A sentence in large letters, word by word. Words between `*` have the accent colour, and `|`
+/// starts a new line.
+function say(theme: Theme, seconds: F64, text: Text) -> cut.Scene {
+  const s = heading(theme, if tall(theme) { 124.0 } else { 150.0 })
+  const lines = words.wrap(s, text, room(theme))
+  const each = f64_min(0.13, seconds * 0.45 / f64_of_int(words.count(lines)))
+  return cut.scene(seconds, fn(t: F64) -> film.Frame {
+    return ground(theme, t, push(t, seconds, words.speak(s, theme.accent, lines, 0.0, 0.0, 0.5, 1.14, t - 0.1, each)))
+  })
+}
+
+/// A number that counts up, with a sentence under it. `before` and `after` stand next to the
+/// number, such as `$` and `%`.
+function stat(theme: Theme, seconds: F64, before: Text, value: F64, decimals: I64, after: Text, label: Text) -> cut.Scene {
+  const end = before + text_of_f64_fixed(value, decimals) + after
+  const big = words.fit(words.Style { ..heading(theme, 380.0), color: theme.accent }, end, room(theme))
+  const small = words.Style { ..plain(theme, if tall(theme) { 58.0 } else { 54.0 }), color: theme.ink }
+  const lines = words.wrap(small, label, room(theme) * 0.9)
+  const cap = letters.cap_height(theme.heavy) * big.size
+  // Letters such as `µ` and `g` go below the line.
+  const hangs = list_any(text_chars("µgjpqy,"), fn(c: Text) -> Bool { return text_contains(before + after, c) })
+  const gap = if hangs { big.size * 0.2 } else { 0.0 }
+  return cut.scene(seconds, fn(t: F64) -> film.Frame {
+    const done = motion.arrive(motion.part(t, 0.1, f64_min(1.8, seconds * 0.5)))
+    const now = before + text_of_f64_fixed(value * done, decimals) + after
+    const by = 0.86 + 0.14 * motion.arrive(motion.part(t, 0.0, 0.9))
+    const number = film.faded(words.line(big, now, 0.0, 0.0 - cap * 0.5, 0.5), motion.part(t, 0.0, 0.3))
+    const raised = film.moved(number, film.places([film.move(0.0, 70.0, 0.0), film.scale(by, by, 1.0)]))
+    const said = words.speak(small, theme.accent, lines, 0.0, 20.0 - gap - cap * 0.5 - f64_of_int(list_length(lines)) * 36.0, 0.5, 1.3, t - 0.6, 0.05)
+    return ground(theme, t, push(t, seconds, list_concat(raised, said)))
+  })
+}
+
+/// Short lines, one under the other, that come in one by one.
+function points(theme: Theme, seconds: F64, head: Text, items: List<Text>) -> cut.Scene {
+  const big = words.fit(heading(theme, 96.0), head, room(theme))
+  const count = f64_of_int(list_length(items))
+  const step = f64_min(130.0, (theme.stage.y - 420.0) / count)
+  const s = words.Style { ..plain(theme, f64_min(58.0, step * 0.5)), color: theme.ink }
+  const left = 0.0 - room(theme) * 0.5
+  const top = (count * step + 150.0) * 0.5
+  const each = f64_min(0.5, (seconds - 1.4) / count)
+  return cut.scene(seconds, fn(t: F64) -> film.Frame {
+    var all = words.rise(big, head, left, top - 80.0, 0.0, t - 0.1, 0.02)
+    for i in list_range(0, list_length(items)) {
+      const x = motion.arrive(motion.part(t, 0.55 + f64_of_int(i) * each, 0.7))
+      const y = top - 190.0 - f64_of_int(i) * step
+      const row = list_concat(
+        [film.box(left + 11.0, y + s.size * 0.36, 22.0 * x, 22.0 * x, 11.0, theme.accent)],
+        words.line(words.fit(s, items[i], room(theme) - 60.0), items[i], left + 60.0, y, 0.0),
+      )
+      all = list_concat(all, film.moved(film.faded(row, x), film.move((1.0 - x) * 90.0, 0.0, 0.0)))
+    }
+    return ground(theme, t, push(t, seconds, all))
+  })
+}
+
+// --- Bars ---
+
+type Bar = record {
+  name: Text
+  value: F64
+  /// What stands at the end of the bar.
+  shown: Text
+  /// The bar that the film is about has the accent colour.
+  strong: Bool
+}
+
+/// Compares numbers. The longest bar takes the whole width.
+function bars(theme: Theme, seconds: F64, head: Text, items: List<Bar>) -> cut.Scene {
+  const wide = room(theme)
+  const left = 0.0 - wide * 0.5
+  const big = words.fit(heading(theme, 84.0), head, wide)
+  const count = f64_of_int(list_length(items))
+  const step = f64_min(170.0, (theme.stage.y - 380.0) / count)
+  const thick = step * 0.36
+  const s = words.Style { ..plain(theme, step * 0.25), color: theme.ink }
+  const most = list_fold(items, 0.000001, fn(m: F64, b: Bar) -> F64 { return f64_max(m, b.value) })
+  const ends = list_fold(items, 0.0, fn(m: F64, b: Bar) -> F64 { return f64_max(m, words.width(s, b.shown)) })
+  const top = (count * step + 170.0) * 0.5
+  return cut.scene(seconds, fn(t: F64) -> film.Frame {
+    var all = words.rise(big, head, left, top - 70.0, 0.0, t - 0.1, 0.02)
+    for i in list_range(0, list_length(items)) {
+      const b = items[i]
+      const y = top - 200.0 - f64_of_int(i) * step
+      const seen = motion.arrive(motion.part(t, 0.4 + f64_of_int(i) * 0.12, 0.6))
+      const grown = motion.travel(motion.part(t, 0.6 + f64_of_int(i) * 0.12, 1.2))
+      const long = f64_max(thick * 0.5, (wide - ends - 30.0) * b.value / most * grown)
+      const color = if b.strong { theme.accent } else { film.mixed(theme.quiet, theme.back, 0.45) }
+      const base = y - thick - 14.0
+      const shape = film.Layer {
+        ..film.box(left + long * 0.5, base + thick * 0.5, long, thick, thick * 0.28, color),
+        color_to: if b.strong { film.brighter(color, 1.35) } else { color },
+        from: film.point(0.0 - long * 0.5, 0.0, 0.0),
+        along: film.point(long, 0.0, 0.0),
+      }
+      const name = words.line(if b.strong { s } else { words.Style { ..s, color: theme.quiet } }, b.name, left, y, 0.0)
+      const end = film.faded(words.line(s, b.shown, left + long + 24.0, base + thick * 0.5 - s.size * 0.36, 0.0), motion.part(t, 1.3 + f64_of_int(i) * 0.12, 0.4))
+      all = list_concat(all, film.faded(list_concat(list_push(name, shape), end), seen))
+    }
+    return ground(theme, t, push(t, seconds, all))
+  })
+}
+
+// --- Windows ---
+
+/// A window with its middle at the origin, without what it shows.
+function pane(theme: Theme, w: F64, h: F64, name: Text) -> List<film.Layer> {
+  const top = h * 0.5
+  const bar = 54.0
+  const left = 0.0 - w * 0.5
+  const dot = fn(i: F64, c: Text) -> film.Layer { return film.box(left + 34.0 + i * 26.0, top - bar * 0.5, 15.0, 15.0, 7.5, film.hex(c)) }
+  const small = words.Style { ..plain(theme, 22.0), color: film.fade(theme.quiet, 0.9) }
+  return list_concat([
+    film.soft(0.0, -46.0, w * 0.96, h * 0.96, 40.0, 90.0, film.fade(film.gray(0.0), if is_light(theme) { 0.22 } else { 0.6 })),
+    film.box(0.0, 0.0, w, h, 20.0, theme.panel),
+    film.box(0.0, top - bar, w, 1.5, 0.0, film.fade(theme.quiet, 0.16)),
+    film.outline(0.0, 0.0, w, h, 20.0, 1.5, film.fade(theme.quiet, 0.28)),
+    dot(0.0, "ff5f57"), dot(1.0, "febc2e"), dot(2.0, "28c840"),
+  ], words.line(small, name, 0.0, top - bar * 0.5 - 8.0, 0.5))
+}
+
+/// Shows layers as a thing in space that comes from the front and turns slowly.
+function floating(time: F64, seconds: F64, layers: List<film.Layer>, y: F64) -> List<film.Layer> {
+  const x = motion.arrive(motion.part(time, 0.0, 1.3))
+  const go = time / seconds
+  const place = film.places([
+    film.move(0.0, y - (1.0 - x) * 260.0, (1.0 - x) * -700.0 + go * 90.0),
+    film.turn_y(motion.mix(-17.0, 9.0, go)),
+    film.turn_x(motion.mix(-34.0, -4.0, x)),
+  ])
+  return film.faded(film.moved(layers, place), motion.part(time, 0.0, 0.4))
+}
+
+/// How a heading above a window breaks into lines. A tall film has room for two large ones.
+function head_lines(theme: Theme, head: Text) -> List<Text> {
+  if head == "" { return [] }
+  return if tall(theme) { words.wrap(heading(theme, 96.0), head, room(theme)) } else { [head] }
+}
+
+/// The height that a heading takes above a window.
+function head_height(theme: Theme, head: Text) -> F64 {
+  const lines = f64_of_int(list_length(head_lines(theme, head)))
+  return if head == "" { 0.0 } else if tall(theme) { lines * 108.0 + 70.0 } else { 170.0 }
+}
+
+/// A thing of the height `high` that floats, with a heading above it. In a tall film the two stand
+/// together in the middle.
+function headed(theme: Theme, time: F64, seconds: F64, head: Text, high: F64, layers: List<film.Layer>) -> film.Frame {
+  const over = head_height(theme, head)
+  const y = if tall(theme) { 0.0 - over * 0.5 } else { over * -0.41 }
+  var all = floating(time, seconds, layers, y)
+  const lines = head_lines(theme, head)
+  for i in list_range(0, list_length(lines)) {
+    const s = words.fit(heading(theme, if tall(theme) { 96.0 } else { 80.0 }), lines[i], room(theme))
+    const base = if tall(theme) { y + high * 0.5 + over - 80.0 - f64_of_int(i) * 108.0 } else { theme.stage.y * 0.5 - 150.0 }
+    all = list_concat(all, words.rise(s, lines[i], 0.0, base, 0.5, time - 0.2 - f64_of_int(i) * 0.2, 0.018))
+  }
+  return ground(theme, time, all)
+}
+
+/// A picture or a video in a window. `wide` and `high` are its size in pixels, and `head` can be
+/// empty.
+function shot(theme: Theme, seconds: F64, head: Text, name: Text, path: Text, wide: F64, high: F64) -> cut.Scene {
+  const space = theme.stage.y - 160.0 - head_height(theme, head)
+  const by = f64_min(theme.stage.x * 0.88 / wide, (space - 54.0) / high)
+  const w = wide * by
+  const h = high * by + 54.0
+  return cut.scene(seconds, fn(t: F64) -> film.Frame {
+    const picture = film.layer(film.Shape.Picture(path, t, w - 3.0, h - 56.0, 18.0), film.move(0.0, -27.0, 0.0), film.gray(1.0))
+    // The box covers the round corners at the top of the picture, which are under the bar.
+    const window = list_push(pane(theme, w, h, name), picture)
+    return headed(theme, t, seconds, head, h, window)
+  })
+}
+
+/// Pictures or videos on phones, next to each other. The pictures have the size `wide` x `high` in
+/// pixels.
+function phones(theme: Theme, seconds: F64, head: Text, paths: List<Text>, wide: F64, high: F64) -> cut.Scene {
+  const count = f64_of_int(list_length(paths))
+  const space = theme.stage.y - (if tall(theme) { 420.0 } else { 160.0 }) - head_height(theme, head)
+  const edge = 14.0
+  const gap = 70.0
+  const h = f64_min(space - edge * 2.0, (room(theme) / count - gap - edge * 2.0) * high / wide)
+  const w = h * wide / high
+  const round = w * 0.13
+  return cut.scene(seconds, fn(t: F64) -> film.Frame {
+    var all: List<film.Layer> = []
+    for i in list_range(0, list_length(paths)) {
+      const later = motion.arrive(motion.part(t, f64_of_int(i) * 0.15, 0.9))
+      const x = (f64_of_int(i) - (count - 1.0) * 0.5) * (w + gap + edge * 2.0)
+      const phone = [
+        film.soft(0.0, -40.0, w, h, round, 80.0, film.fade(film.gray(0.0), if is_light(theme) { 0.25 } else { 0.65 })),
+        film.box(0.0, 0.0, w + edge * 2.0, h + edge * 2.0, round + edge, film.hex("08080a")),
+        film.outline(0.0, 0.0, w + edge * 2.0, h + edge * 2.0, round + edge, 3.0, film.hex("55575f")),
+        film.layer(film.Shape.Picture(paths[i], t, w, h, round), film.move(0.0, 0.0, 0.0), film.gray(1.0)),
+      ]
+      all = list_concat(all, film.moved(phone, film.move(x, (later - 1.0) * 240.0, 0.0)))
+    }
+    return headed(theme, t, seconds, head, h + edge * 2.0, all)
+  })
+}
+
+// --- Code ---
+
+type Ink = union {
+  Word
+  Name
+  Number
+  Quote
+  Remark
+  Sign
+}
+
+type Token = record {
+  text: Text
+  ink: Ink
+}
+
+function is_letter(code: I64) -> Bool {
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || code == 95
+}
+
+function is_digit(code: I64) -> Bool {
+  return code >= 48 && code <= 57
+}
+
+function keywords() -> List<Text> {
+  return text_split("function fn const let var if else for while in match return import from export type record union class struct enum module effects requires ensures example law spawn select async await def use pub impl true false null None Some Ok Err True False self this new", " ")
+}
+
+/// The parts of a line of code that have one colour each. It knows the forms that most languages
+/// share.
+function tokens(line: Text) -> List<Token>
+example list_map(tokens("const x = 12 // y"), fn(t: Token) -> Text { return t.text }) == ["const", " ", "x", " ", "=", " ", "12", " ", "// y"]
+{
+  const codes = text_codes(line)
+  const count = list_length(codes)
+  var out: List<Token> = []
+  var i = 0
+  while i < count {
+    const c = codes[i]
+    var end = i + 1
+    var ink = Ink.Sign
+    if is_letter(c) {
+      while end < count && (is_letter(codes[end]) || is_digit(codes[end])) { end += 1 }
+      ink = if list_contains(keywords(), text_slice(line, i, end)) { Ink.Word } else { Ink.Name }
+    } else if is_digit(c) {
+      while end < count && (is_letter(codes[end]) || is_digit(codes[end]) || codes[end] == 46) { end += 1 }
+      ink = Ink.Number
+    } else if c == 34 || c == 39 || c == 96 {
+      while end < count && codes[end] != c { end += 1 }
+      end = int_min(count, end + 1)
+      ink = Ink.Quote
+    } else if c == 35 || (c == 47 && i + 1 < count && codes[i + 1] == 47) {
+      end = count
+      ink = Ink.Remark
+    }
+    out = list_push(out, Token { text: text_slice(line, i, end), ink: ink })
+    i = end
+  }
+  return out
+}
+
+function ink_color(theme: Theme, ink: Ink) -> film.Color {
+  const soft = is_light(theme)
+  return match ink {
+    Ink.Word => theme.accent
+    Ink.Name => theme.ink
+    Ink.Number => film.hex(if soft { "b25a00" } else { "ffc27a" })
+    Ink.Quote => film.hex(if soft { "1c7c46" } else { "9be3a8" })
+    Ink.Remark => theme.quiet
+    Ink.Sign => film.mixed(theme.ink, theme.quiet, 0.6)
+  }
+}
+
+/// The lines of a code, of which the first `shown` characters are typed, and the caret. The top
+/// left corner is at `x`, `y`.
+function typed(theme: Theme, lines: List<Text>, size: F64, x: F64, y: F64, shown: I64, blink: Bool) -> List<film.Layer> {
+  const s = words.Style { face: theme.code, size: size, tracking: 0.0, color: theme.ink }
+  const cell = words.width(s, "0")
+  var left = shown
+  var out: List<film.Layer> = []
+  for i in list_range(0, list_length(lines)) {
+    const base = y - size * (1.1 + f64_of_int(i) * 1.55)
+    var column = 0
+    for token in tokens(lines[i]) {
+      if left > 0 {
+        const part = text_slice(token.text, 0, int_min(left, text_length(token.text)))
+        const color = ink_color(theme, token.ink)
+        out = list_concat(out, words.line(words.Style { ..s, color: color }, part, x + f64_of_int(column) * cell, base, 0.0))
+        column += text_length(part)
+        left -= text_length(part)
+        if left == 0 && blink { out = list_push(out, film.box(x + (f64_of_int(column) + 0.6) * cell, base + size * 0.3, cell * 0.95, size * 1.15, 2.0, theme.accent)) }
+      }
+    }
+  }
+  return out
+}
+
+/// A strip at the bottom of a window of code, with a mark and one line.
+function reply(theme: Theme, w: F64, size: F64, h: F64, answer: Text) -> List<film.Layer> {
+  const good = film.hex(if is_light(theme) { "1c7c46" } else { "7fdc97" })
+  const high = size * 2.0
+  const y = high * 0.5 + 26.0 - h * 0.5
+  const left = 50.0 - w * 0.5
+  const s = words.Style { face: theme.code, size: size, tracking: 0.0, color: good }
+  return list_concat(
+    [film.box(0.0, y, w - 52.0, high, 12.0, film.fade(good, 0.13)), film.box(left + size * 0.3, y, size * 0.55, size * 0.55, size * 0.3, good)],
+    words.line(s, answer, left + size * 1.2, y - size * 0.34, 0.0),
+  )
+}
+
+function widest(lines: List<Text>) -> I64 {
+  return list_fold(lines, 1, fn(n: I64, l: Text) -> I64 { return int_max(n, text_length(l)) })
+}
+
+/// Code that types itself in a window, and then what the compiler answers. `head` and `answer` can
+/// be empty.
+function code(theme: Theme, seconds: F64, head: Text, name: Text, source: Text, answer: Text) -> cut.Scene {
+  const lines = text_split(source, "\n")
+  const rows = f64_of_int(list_length(lines)) + (if answer == "" { 0.0 } else { 2.2 })
+  const columns = f64_of_int(int_max(widest(lines), text_length(answer) + 3))
+  const space = theme.stage.y - 190.0 - head_height(theme, head)
+  const size = f64_min(46.0, f64_min((theme.stage.x * 0.9 - 100.0) / (columns * 0.6), (space - 130.0) / (rows * 1.55)))
+  const w = f64_max(columns * size * 0.6 + 100.0, theme.stage.x * 0.5)
+  const h = rows * size * 1.55 + 130.0
+  const all = list_fold(lines, 0, fn(n: I64, l: Text) -> I64 { return n + text_length(l) })
+  return cut.scene(seconds, fn(t: F64) -> film.Frame {
+    // The text grows 30 times a second, so the motion blur does not show two carets.
+    const now = f64_floor(t * 30.0 + 0.001) / 30.0
+    const shown = int_of_f64(motion.part(now, 0.7, seconds * 0.55) * f64_of_int(all))
+    const x = motion.arrive(motion.part(t, 0.9 + seconds * 0.55, 0.6))
+    const text = list_concat(typed(theme, lines, size, 50.0 - w * 0.5, h * 0.5 - 80.0, shown, x == 0.0), if answer == "" { [] } else { film.faded(reply(theme, w, size, h, answer), x) })
+    return headed(theme, t, seconds, head, h, list_concat(pane(theme, w, h, name), text))
+  })
+}
+
+// --- Solids ---
+
+/// The lamps of a studio: a large soft one from the left, one from above, a narrow one from the
+/// right, and a coloured one from behind.
+function studio_lamps(accent: film.Color) -> List<film.Lamp> {
+  const middle = film.point(0.0, 0.0, 0.0)
+  return [
+    film.lamp(film.point(-3.2, 2.6, 3.4), middle, 2.4, 2.4, film.gray(5.0)),
+    film.lamp(film.point(0.3, 3.4, 0.6), film.point(0.0, 0.0, 0.2), 5.0, 1.2, film.gray(4.0)),
+    film.lamp(film.point(3.6, 0.9, 1.6), middle, 0.5, 2.6, film.gray(6.0)),
+    film.lamp(film.point(2.4, 1.6, -3.4), film.point(0.0, 0.2, 0.0), 3.0, 0.7, film.brighter(accent, 13.0)),
+  ]
+}
+
+/// A word in solid letters that stand on a floor. The camera moves around them. `materials` go
+/// around when the word has more letters.
+function solid_word(theme: Theme, seconds: F64, word: Text, under: Text, materials: List<film.Material>) -> cut.Scene {
+  const placed = letters.line(theme.heavy, word, 0.0)
+  const wide = letters.width(placed, 0.0)
+  const floor = film.solid(film.Body.Ground, film.places([film.move(0.0, -0.36, 0.0), film.scale(60.0, 1.0, 60.0)]), film.plastic(film.gray(0.03), 0.32))
+  const small = words.Style { ..plain(theme, if tall(theme) { 54.0 } else { 48.0 }), color: theme.ink }
+  // The distance at which the word takes some 60 percent of the width.
+  const angle = 24.0
+  const far = wide / (if tall(theme) { 0.8 } else { 0.56 }) * theme.stage.y / theme.stage.x / (2.0 * 0.2126)
+  return cut.scene(seconds, fn(t: F64) -> film.Frame {
+    var solids = [floor]
+    for i in list_range(0, list_length(placed)) {
+      const p = placed[i]
+      const x = motion.spring(t, 0.05 + f64_of_int(i) * 0.09, 1.1)
+      const place = film.places([
+        film.move(p.x - wide * 0.5 + p.advance * 0.5, -0.36 + (1.0 - x) * 1.7, 0.0),
+        film.turn_y((1.0 - x) * 60.0),
+        film.move(0.0 - p.advance * 0.5, 0.0, 0.0),
+      ])
+      solids = list_push(solids, film.solid(film.Body.Letter(theme.heavy.id, p.glyph, 0.26, 0.045), place, materials[i % list_length(materials)]))
+    }
+    const go = motion.mix(-0.34, 0.2, motion.arrive(motion.part(t, 0.0, seconds * 1.1)))
+    const world = film.World {
+      camera: film.Camera { eye: film.point(f64_sin(go) * far, 0.34 + 0.1 * (1.0 - t / seconds), f64_cos(go) * far), to: film.point(0.0, if under == "" { 0.0 } else { -0.05 }, 0.1), angle: angle, lens: 0.02 },
+      solids: solids,
+      lamps: studio_lamps(theme.accent),
+      sky: film.gray(0.01), horizon: film.brighter(theme.accent, 0.03), ground: film.gray(0.01), backdrop: true,
+    }
+    const said: List<film.Layer> = if under == "" { [] } else { words.speak(small, theme.accent, words.wrap(small, under, room(theme)), 0.0, 0.0 - theme.stage.y * 0.33, 0.5, 1.3, t - 0.9, 0.06) }
+    const look = film.Look { ..film.clean_look(), vignette: 0.3, grain: 0.018, glow: 0.16 }
+    return film.Frame { ..film.frame(theme.back_low, list_concat([film.world_layer(1.0)], said)), world: Some(world), look: look }
+  })
+}

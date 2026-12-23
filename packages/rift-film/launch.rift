@@ -1,0 +1,49 @@
+module launch
+
+import cut
+import desk
+import film
+import scene
+import score
+
+/// The short lines of this file that make a scene.
+function short_lines(source: Text) -> Text {
+  const lines = list_map(text_split(source, "\n"), text_trim)
+  return text_join(list_filter(lines, fn(l: Text) -> Bool { return text_starts_with(l, "scene.") && text_length(l) < 76 }), "\n")
+}
+
+/// The scenes of the launch film of Rift. The numbers are those of README.md. `this` is the code
+/// that the film shows of itself.
+function scenes(theme: scene.Theme, this: Text) -> List<cut.Scene> {
+  const pictures = "packages/rift-film/pictures"
+  const hot = film.plastic(theme.accent, 0.16)
+  const chrome = film.metal(film.gray(0.92), 0.04)
+  const source = "function average(total: I64, count: I64) -> I64\nrequires count > 0\n{\n  return total / count\n}"
+  return [
+    scene.say(theme, 3.0, "Agents write|*the code now.*"),
+    scene.solid_word(theme, 4.5, "RIFT", "A programming language for AI agents", [hot, chrome]),
+    scene.code(theme, 5.5, "It proves the contract before the code runs", "average.rift", source, "zero_division `/` proved"),
+    scene.stat(theme, 3.0, "", 85.0, 0, " ms", "to check 100,000 definitions"),
+    scene.stat(theme, 3.0, "", 10.0, 0, " µs", "to check again after an edit"),
+    scene.say(theme, 3.5, "Record a failure.|*Replay it exactly.*"),
+    scene.shot(theme, 4.0, "Apps with their own GPU renderer", "Sheets", f"{pictures}/sheets.png", 2160.0, 1360.0),
+    scene.shot(theme, 3.5, "One program for Mac", "Chat", f"{pictures}/chat.png", 2080.0, 1520.0),
+    scene.phones(theme, 3.5, "And for iPhone", [f"{pictures}/phone.png"], 786.0, 1520.0),
+    scene.code(theme, 5.5, "This film is a Rift program too", "launch.rift", this, ""),
+    scene.solid_word(theme, 5.0, "RIFT", "*rift.stack0.app*", [chrome, hot]),
+  ]
+}
+
+function main() -> Result<Unit, Text>
+effects { ffi, fs, clock, io, env }
+{
+  const faces = scene.faces("packages/rift-film/fonts")?
+  const args = program_args()
+  // The film for phones has the same scenes.
+  const tall = list_contains(args, "tall")
+  const wide = if tall { 1080 } else { 1920 }
+  const high = if tall { 1920 } else { 1080 }
+  const all = scenes(scene.dark(wide, high, faces, film.hex("ff5a36")), short_lines(file_read("packages/rift-film/launch.rift")?))
+  const music = fn() -> List<F64> { return score.theme(cut.seconds(all), 120.0, cut.cuts(all)) }
+  return desk.run(list_filter(args, fn(a: Text) -> Bool { return a != "tall" }), cut.film_of(wide, high, 30, all, film.Sound { ..film.silence(), music: music }), faces)
+}

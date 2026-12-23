@@ -1,0 +1,135 @@
+module check_film
+
+import cut
+import film
+import scene
+import score
+import studio
+import window
+
+function ok(good: Bool, what: Text) -> Result<Unit, Text>
+effects { io }
+{
+  if !good { return Err(f"failed: {what}") }
+  print(f"ok: {what}")
+  return Ok(())
+}
+
+function refused<T>(r: Result<T, Text>) -> Bool {
+  return match r {
+    Ok(_) => false
+    Err(_) => true
+  }
+}
+
+function near(a: I64, b: I64) -> Bool {
+  return int_abs(a - b) <= 6
+}
+
+/// Whether the pixel at `x`, `y` of a picture has a colour, but for the noise.
+function has(pixels: Bytes, wide: I64, x: I64, y: I64, r: I64, g: I64, b: I64) -> Bool {
+  const at = (y * wide + x) * 4
+  return near(int_of_u8(pixels[at]), r) && near(int_of_u8(pixels[at + 1]), g) && near(int_of_u8(pixels[at + 2]), b)
+}
+
+function film_of(width: I64, height: I64, draw: fn(F64) -> film.Frame) -> film.Film {
+  return film.Film { width: width, height: height, rate: 30, seconds: 1.0, sound: film.silence(), draw: draw }
+}
+
+function pixels(inout s: studio.Stock, f: film.Film, time: F64, quality: studio.Quality) -> Result<Bytes, Text>
+effects { ffi }
+{
+  studio.draw_at(inout s, f, time, 0, quality, 1.0)?
+  window.done(studio.rn_film_read())?
+  return Ok(window.pixels())
+}
+
+function plain_frame(layers: List<film.Layer>) -> film.Frame {
+  return film.Frame { ..film.frame(film.gray(0.0), layers), look: film.Look { ..film.clean_look(), glow: 0.0 } }
+}
+
+/// Whether a moment of a scene has the same bytes when it is drawn again after another one.
+function same(inout s: studio.Stock, scene: cut.Scene, time: F64) -> Result<Bool, Text>
+effects { ffi }
+{
+  const f = film_of(480, 270, scene.draw)
+  const one = pixels(inout s, f, time, studio.good())?
+  const _ = pixels(inout s, f, time * 0.5, studio.draft())?
+  return Ok(one == pixels(inout s, f, time, studio.good())?)
+}
+
+function write(inout s: studio.Stock, f: film.Film, sound: Bytes, path: Text) -> Result<Unit, Text>
+effects { ffi, io }
+{
+  return studio.render(inout s, f, studio.full(studio.draft()), sound, path, fn(done: I64) -> Unit {})
+}
+
+/// The argument is a folder for the files that this check writes.
+function main() -> Result<Unit, Text>
+effects { ffi, fs, io, env }
+{
+  const folder = program_args()[0]
+  const faces = scene.faces("packages/rift-film/fonts")?
+  var s = studio.stock(faces)
+
+  // A stage of 1920 by 1080 on 192 by 108 pixels, so a pixel is 10 units.
+  const flat = film_of(192, 108, fn(t: F64) -> film.Frame {
+    const red = film.box(0.0, 0.0, 400.0, 400.0, 0.0, film.rgb(255, 0, 0))
+    const moving = film.box(-600.0 + t * 1200.0, 300.0, 200.0, 200.0, 0.0, film.rgb(0, 0, 255))
+    const half = film.clipped([film.box(0.0, -400.0, 1000.0, 100.0, 0.0, film.rgb(0, 200, 0))], film.Area { ..film.everywhere(), left: 0.0 })
+    return plain_frame(list_concat([red, moving], half))
+  })
+  const first = pixels(inout s, flat, 0.0, studio.draft())?
+  ok(has(first, 192, 96, 54, 255, 0, 0), "a box has its colour in the middle of the stage")?
+  ok(has(first, 192, 60, 54, 0, 0, 0), "the ground shows next to it")?
+  ok(has(first, 192, 36, 24, 0, 0, 255), "y goes up")?
+  ok(has(first, 192, 120, 94, 0, 200, 0) && has(first, 192, 70, 94, 0, 0, 0), "a clip hides what is outside it")?
+  const later = pixels(inout s, flat, 1.0, studio.draft())?
+  ok(has(later, 192, 36, 24, 0, 0, 0) && has(later, 192, 156, 24, 0, 0, 255), "a frame depends on its time")?
+
+  const theme = scene.dark(480, 270, faces, film.hex("ff5a36"))
+  ok(same(inout s, scene.say(theme, 2.0, "The same *frame*"), 1.0)?, "text gives the same bytes twice")?
+  ok(same(inout s, scene.solid_word(theme, 2.0, "Ag", "", [film.glass(film.gray(1.0), 0.1, 0.03), film.metal(film.gray(0.9), 0.2)]), 1.0)?, "solids give the same bytes twice")?
+
+  // A film goes to a file and comes back.
+  const path = f"{folder}/check.mp4"
+  const tone = fn() -> List<F64> {
+    var out = score.silence(96000)
+    score.bass(inout out, 0.1, 0.8, 57.0, 0.5)
+    return out
+  }
+  const whole = film.Film { ..flat, sound: film.Sound { music: tone, voices: [] } }
+  write(inout s, whole, studio.mixed(whole)?, path)?
+  const back = film_of(192, 108, fn(t: F64) -> film.Frame {
+    return plain_frame([film.layer(film.Shape.Picture(path, t, 1920.0, 1080.0, 0.0), film.move(0.0, 0.0, 0.0), film.gray(1.0))])
+  })
+  const read = pixels(inout s, back, 0.5, studio.draft())?
+  const middle = (54 * 192 + 96) * 4
+  ok(int_of_u8(read[middle]) > 230 && int_of_u8(read[middle + 1]) < 30, "a video shows in a film")?
+  const heard = studio.sound(path)?
+  const loud = list_fold(heard, 0.0, fn(m: F64, x: F64) -> F64 { return f64_max(m, f64_abs(x)) })
+  ok(int_abs(list_length(heard) - 96000) < 6000 && loud > 0.3 && loud < 0.8, "its sound has the same length and level")?
+  const spoken = film.Film { ..whole, sound: film.Sound { music: tone, voices: [film.Voice { path: path, at: 0.0, level: 1.0 }] } }
+  ok(bytes_length(studio.mixed(spoken)?) == 96000 * 4, "a voice goes into the sound")?
+
+  // Four columns and two rows of 96 by 54 pixels.
+  studio.sheet(inout s, flat, 6, 96, f"{folder}/check.png")?
+  ok(bytes_length(window.pixels()) == 384 * 108 * 4, "a sheet has its frames in columns and rows")?
+
+  // A small file has a short side of 720 pixels.
+  const large = film.Film { ..flat, width: 1920, height: 1080, seconds: 0.2 }
+  const small = studio.small(large, studio.draft())
+  ok(studio.scaled(1920, small.scale) == 1280 && studio.scaled(1080, small.scale) == 720, "a small video has 1280 by 720 pixels")?
+  ok(studio.small(flat, studio.draft()).scale == 1.0, "a small film does not get larger")?
+  const none = bytes_pack_f32_le([])
+  studio.render(inout s, large, small, none, path, fn(done: I64) -> Unit {})?
+  // The first stock has the video that was in this file before.
+  var fresh = studio.stock(faces)
+  const tiny = pixels(inout fresh, back, 0.1, studio.draft())?
+  ok(int_of_u8(tiny[middle]) > 230 && int_of_u8(tiny[middle + 1]) < 30, "a small video shows in a film")?
+
+  ok(refused(studio.sound(f"{folder}/nothing.wav")), "a sound that is not there is an error")?
+  ok(refused(write(inout s, film.Film { ..flat, width: 193 }, none, f"{folder}/odd.mp4")), "an odd width is an error")?
+  ok(refused(write(inout s, flat, none, f"{folder}/no folder/a.mp4")), "a folder that is not there is an error")?
+  return Ok(())
+}

@@ -1,0 +1,67 @@
+module motion
+
+/// How much of a movement is done, from 0 to 1, when it starts at `start` and takes `length`.
+function part(time: F64, start: F64, length: F64) -> F64
+example part(1.0, 2.0, 1.0) == 0.0
+example part(2.5, 2.0, 1.0) == 0.5
+example part(9.0, 2.0, 1.0) == 1.0
+{
+  return f64_max(0.0, f64_min(1.0, (time - start) / f64_max(length, 0.000001)))
+}
+
+function mix(a: F64, b: F64, x: F64) -> F64
+example mix(2.0, 4.0, 0.5) == 3.0
+{
+  return a + (b - a) * x
+}
+
+/// Starts fast and comes to rest slowly, for what comes into view.
+function arrive(x: F64) -> F64
+example arrive(0.0) == 0.0
+example arrive(1.0) == 1.0
+{
+  const left = 1.0 - x
+  return 1.0 - left * left * left * left * left
+}
+
+/// Starts slowly, for what goes out of view.
+function leave(x: F64) -> F64 {
+  return x * x * x
+}
+
+/// Starts and ends slowly, for what moves from one place to another.
+function travel(x: F64) -> F64
+example travel(0.5) == 0.5
+{
+  if x < 0.5 { return 8.0 * x * x * x * x }
+  const left = 1.0 - x
+  return 1.0 - 8.0 * left * left * left * left
+}
+
+/// Goes a little past its end and comes back.
+function pop(x: F64) -> F64
+example pop(1.0) == 1.0
+{
+  const left = x - 1.0
+  return 1.0 + 2.2 * left * left * left + 1.2 * left * left
+}
+
+/// Moves as if on a spring that starts at `start`: `swings` times past the end in a second.
+function spring(time: F64, start: F64, swings: F64) -> F64
+example spring(0.0, 1.0, 2.0) == 0.0
+{
+  const t = time - start
+  if t <= 0.0 { return 0.0 }
+  return 1.0 - f64_exp(-6.0 * t) * f64_cos(t * swings * 6.283185307179586)
+}
+
+/// The number between -1 and 1 that belongs to `seed`. It looks random and is always the same.
+function chance(seed: F64) -> F64 {
+  const s = f64_sin(seed * 127.1 + 11.7) * 43758.5453
+  return (s - f64_floor(s)) * 2.0 - 1.0
+}
+
+/// A slow and uneven movement between -1 and 1, such as that of a camera in a hand.
+function drift(time: F64, seed: F64) -> F64 {
+  return f64_sin(time * 0.61 + seed * 4.1) * 0.5 + f64_sin(time * 1.07 + seed * 7.3) * 0.32 + f64_sin(time * 1.83 + seed * 2.9) * 0.18
+}

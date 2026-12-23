@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import "rift_native_apple.h"
+#import "rift_film_macos.h"
 
 // ---- The window ----
 

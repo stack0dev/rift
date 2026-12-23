@@ -1,0 +1,324 @@
+module score
+
+import motion
+
+// Sound is a list with two channels, 48000 a second, one after the other.
+
+function rate() -> F64 {
+  return 48000.0
+}
+
+function tau() -> F64 {
+  return 6.283185307179586
+}
+
+function silence(length: I64) -> List<F64> {
+  var out: List<F64> = []
+  for _ in list_range(0, length) { out = list_push(out, 0.0) }
+  return out
+}
+
+/// Cuts a sound at a length, or adds silence.
+function sized(sound: List<F64>, length: I64) -> List<F64>
+example sized([1.0], 2) == [1.0, 0.0]
+example sized([1.0, 2.0], 1) == [1.0]
+{
+  const have = list_length(sound)
+  if have >= length { return list_slice(sound, 0, length) }
+  return list_concat(sound, silence(length - have))
+}
+
+/// Adds `part` to `sound` from the place `at` on. What comes after the end is left out.
+function add(sound: List<F64>, part: List<F64>, at: I64, level: F64) -> List<F64>
+example add([1.0, 1.0, 1.0], [2.0, 4.0], 2, 0.5) == [1.0, 1.0, 2.0]
+{
+  var out = sound
+  const count = int_min(list_length(part), list_length(sound) - at)
+  for i in list_range(int_max(0, 0 - at), count) { out = list_set(out, at + i, out[at + i] + part[i] * level) }
+  return out
+}
+
+/// The music with less level where the voices speak.
+function under(music: List<F64>, voices: List<F64>) -> List<F64> {
+  var out = music
+  var heard = 0.0
+  for i in list_range(0, int_min(list_length(music), list_length(voices))) {
+    const now = f64_min(1.0, f64_abs(voices[i]) * 8.0)
+    // Goes down in some 30 ms, and comes back in some 400 ms.
+    heard += (now - heard) * (if now > heard { 0.0004 } else { 0.000026 })
+    out = list_set(out, i, out[i] * (1.0 - 0.72 * f64_min(1.0, heard * 2.0)))
+  }
+  return out
+}
+
+/// Keeps every part of a sound below 1, softly.
+function limited(sound: List<F64>) -> List<F64> {
+  var most = 0.0
+  for x in sound { most = f64_max(most, f64_abs(x)) }
+  if most < 0.89 { return sound }
+  return list_map(sound, fn(x: F64) -> F64 { return f64_tanh(x * 1.1) * 0.94 })
+}
+
+/// The number of times a second that a note moves. 69 is the A of 440.
+function hertz(note: F64) -> F64
+example hertz(69.0) == 440.0
+{
+  return 440.0 * f64_pow(2.0, (note - 69.0) / 12.0)
+}
+
+/// Adds one moment to both channels. `side` is -1 for the left, and 1 for the right.
+function put(inout out: List<F64>, at: I64, x: F64, side: F64) -> Unit {
+  const i = at * 2
+  if i >= 0 && i + 1 < list_length(out) {
+    out = list_set(out, i, out[i] + x * (1.0 - f64_max(0.0, side)))
+    out = list_set(out, i + 1, out[i + 1] + x * (1.0 + f64_min(0.0, side)))
+  }
+}
+
+function place(time: F64) -> I64 {
+  return int_of_f64(time * rate())
+}
+
+/// The next number of a series that looks random, below 2147483648.
+function shaken(seed: I64) -> I64 {
+  return (seed * 1103515245 + 12345) & 2147483647
+}
+
+function noise(seed: I64) -> F64 {
+  return f64_of_int(seed) / 1073741824.0 - 1.0
+}
+
+function kick(inout out: List<F64>, time: F64, level: F64) -> Unit {
+  const from = place(time)
+  var turn = 0.0
+  for i in list_range(0, 16800) {
+    const t = f64_of_int(i) / rate()
+    turn += (46.0 + 130.0 * f64_exp(-34.0 * t)) / rate()
+    const click = f64_exp(-900.0 * t) * 0.35
+    put(inout out, from + i, (f64_tanh(f64_sin(turn * tau()) * 1.6) * f64_exp(-9.0 * t) + click) * level, 0.0)
+  }
+}
+
+/// Noise that a filter lets through above `low`: a hat, or with a longer `length` an open one.
+function hat(inout out: List<F64>, time: F64, length: F64, level: F64, side: F64) -> Unit {
+  const from = place(time)
+  var seed = from + 77
+  var last = 0.0
+  var held = 0.0
+  for i in list_range(0, place(length * 4.0)) {
+    const t = f64_of_int(i) / rate()
+    seed = shaken(seed)
+    const x = noise(seed)
+    held = 0.72 * (held + x - last)
+    last = x
+    put(inout out, from + i, held * f64_exp(0.0 - t / length) * level, side)
+  }
+}
+
+function clap(inout out: List<F64>, time: F64, level: F64) -> Unit {
+  const from = place(time)
+  var seed = from + 13
+  var low = 0.0
+  var band = 0.0
+  for i in list_range(0, 14400) {
+    const t = f64_of_int(i) / rate()
+    seed = shaken(seed)
+    low += 0.17 * band
+    band += 0.17 * (noise(seed) - low - 0.6 * band)
+    const hands = if t < 0.03 { 1.0 - (t * 100.0 - f64_floor(t * 100.0)) } else { f64_exp(-16.0 * (t - 0.03)) }
+    put(inout out, from + i, band * hands * level, 0.0)
+  }
+}
+
+/// Air that comes closer and ends at `time`.
+function whoosh(inout out: List<F64>, time: F64, length: F64, level: F64) -> Unit {
+  const from = place(time - length)
+  const count = place(length * 1.35)
+  var seed = 991
+  var low = 0.0
+  var band = 0.0
+  for i in list_range(0, count) {
+    const t = f64_of_int(i) / rate() / length
+    const near = if t < 1.0 { t * t * t } else { f64_exp(-14.0 * (t - 1.0)) }
+    seed = shaken(seed)
+    const reach = 0.015 + 0.25 * f64_min(1.0, t) * t
+    low += reach * band
+    band += reach * (noise(seed) - low - 0.7 * band)
+    put(inout out, from + i, band * near * level, motion.mix(-0.7, 0.7, f64_min(1.0, t)))
+  }
+}
+
+/// A deep hit that lasts, for a new scene.
+function boom(inout out: List<F64>, time: F64, level: F64) -> Unit {
+  const from = place(time)
+  var turn = 0.0
+  var seed = 5
+  var low = 0.0
+  for i in list_range(0, 96000) {
+    const t = f64_of_int(i) / rate()
+    turn += (34.0 + 40.0 * f64_exp(-7.0 * t)) / rate()
+    seed = shaken(seed)
+    low += 0.05 * (noise(seed) - low)
+    const x = f64_tanh(f64_sin(turn * tau()) * 1.8) * f64_exp(-2.6 * t) + low * f64_exp(-6.0 * t) * 1.4
+    put(inout out, from + i, x * level, 0.0)
+  }
+}
+
+/// A short and high sound, for something that appears.
+function tick(inout out: List<F64>, time: F64, level: F64) -> Unit {
+  const from = place(time)
+  for i in list_range(0, 2400) {
+    const t = f64_of_int(i) / rate()
+    put(inout out, from + i, f64_sin(t * 2300.0 * tau()) * f64_exp(-130.0 * t) * level, 0.0)
+  }
+}
+
+/// A plucked note whose sound gets darker as it ends.
+function pluck(inout out: List<F64>, time: F64, note: F64, level: F64, side: F64) -> Unit {
+  const from = place(time)
+  const step = hertz(note) / rate() * tau()
+  for i in list_range(0, 26400) {
+    const t = f64_of_int(i) / rate()
+    const turn = f64_of_int(i) * step
+    const x = f64_sin(turn + 1.9 * f64_exp(-13.0 * t) * f64_sin(turn * 2.0)) * f64_exp(-6.5 * t)
+    put(inout out, from + i, x * f64_min(1.0, t * 800.0) * level, side)
+  }
+}
+
+/// A low note.
+function bass(inout out: List<F64>, time: F64, length: F64, note: F64, level: F64) -> Unit {
+  const from = place(time)
+  const count = place(length)
+  const step = hertz(note) / rate() * tau()
+  for i in list_range(0, count) {
+    const t = f64_of_int(i) / rate()
+    const turn = f64_of_int(i) * step
+    const shape = f64_min(1.0, t * 200.0) * f64_min(1.0, (length - t) * 60.0)
+    put(inout out, from + i, f64_tanh((f64_sin(turn) + 0.35 * f64_sin(turn * 2.0)) * 1.5) * shape * level, 0.0)
+  }
+}
+
+/// Some notes held together, wide and soft. `open` from 0 to 1 is how bright they are.
+function pad(inout out: List<F64>, time: F64, length: F64, notes: List<F64>, open: F64, level: F64) -> Unit {
+  const from = place(time)
+  const soft = 0.35
+  const count = place(length + soft)
+  const reach = 0.02 + open * open * 0.22
+  for k in list_range(0, list_length(notes) * 2) {
+    const side = if k % 2 == 0 { -0.8 } else { 0.8 }
+    const step = hertz(notes[k / 2] + side * 0.09) / rate()
+    var turn = f64_abs(motion.chance(f64_of_int(k)))
+    var one = 0.0
+    var two = 0.0
+    for i in list_range(0, count) {
+      const t = f64_of_int(i) / rate()
+      turn += step
+      if turn >= 1.0 { turn -= 1.0 }
+      one += reach * (turn * 2.0 - 1.0 - one)
+      two += reach * (one - two)
+      const shape = f64_min(1.0, t / soft) * f64_min(1.0, (length + soft - t) / soft)
+      put(inout out, from + i, two * shape * level, side)
+    }
+  }
+}
+
+/// Adds the sound of a large room.
+function room(sound: List<F64>, level: F64) -> List<F64> {
+  var out = sound
+  const count = list_length(sound) / 2
+  for channel in list_range(0, 2) {
+    var wet = silence(count)
+    for size in [1687, 1601, 2053, 2251] {
+      const length = size + channel * 23
+      var held = silence(length)
+      var dull = 0.0
+      var k = 0
+      for i in list_range(0, count) {
+        const back = held[k]
+        dull += 0.55 * (back - dull)
+        held = list_set(held, k, sound[i * 2 + channel] + dull * 0.84)
+        wet = list_set(wet, i, wet[i] + back)
+        k = if k + 1 == length { 0 } else { k + 1 }
+      }
+    }
+    for length in [347, 113] {
+      var held = silence(length)
+      var k = 0
+      for i in list_range(0, count) {
+        const back = held[k]
+        const x = wet[i]
+        held = list_set(held, k, x + back * 0.5)
+        wet = list_set(wet, i, back - x * 0.5)
+        k = if k + 1 == length { 0 } else { k + 1 }
+      }
+    }
+    for i in list_range(0, count) { out = list_set(out, i * 2 + channel, out[i * 2 + channel] + wet[i] * level * 0.25) }
+  }
+  return out
+}
+
+/// Makes a sound less loud at each beat, as if the kick pushes it away.
+function pumped(sound: List<F64>, beat: F64, from: F64, to: F64) -> List<F64> {
+  var out = sound
+  for i in list_range(place(from), int_min(place(to), list_length(sound) / 2)) {
+    const t = f64_of_int(i) / rate() / beat
+    const x = t - f64_floor(t)
+    const level = 0.35 + 0.65 * f64_min(1.0, x * 2.2)
+    out = list_set(out, i * 2, out[i * 2] * level)
+    out = list_set(out, i * 2 + 1, out[i * 2 + 1] * level)
+  }
+  return out
+}
+
+/// Music for a film: a quiet start, drums from the first cut on, a hit at each cut, and a long
+/// last chord. `tempo` is in beats a minute, and `cuts` has the times at which scenes change.
+function theme(seconds: F64, tempo: F64, cuts: List<F64>) -> List<F64> {
+  const beat = 60.0 / tempo
+  const bar = beat * 4.0
+  const length = place(seconds) * 2
+  const count = list_length(cuts)
+  // The drums play from the first cut to the last one.
+  const first = if count > 0 { cuts[0] } else { bar }
+  const last = if count > 1 { cuts[count - 1] } else { seconds - bar }
+  const chords = [[50.0, 57.0, 62.0, 65.0, 69.0], [46.0, 58.0, 62.0, 65.0, 69.0], [53.0, 57.0, 60.0, 65.0, 72.0], [48.0, 55.0, 60.0, 64.0, 67.0]]
+  var tones = silence(length)
+  var drums = silence(length)
+  const bars = int_of_f64(f64_ceil(seconds / bar))
+  for b in list_range(0, bars) {
+    const at = f64_of_int(b) * bar
+    const chord = chords[b % 4]
+    const open = 0.25 + 0.65 * f64_min(1.0, at / f64_max(last, 0.1))
+    pad(inout tones, at, f64_min(bar, seconds - at), chord, open, 0.05)
+    for i in list_range(0, 16) {
+      const now = at + f64_of_int(i) * beat * 0.25
+      if now >= first && now < last {
+        if i % 4 == 0 { kick(inout drums, now, 0.62) }
+        if i % 4 == 2 { hat(inout drums, now, 0.028, 0.15, 0.2) }
+        if i % 2 == 1 { hat(inout drums, now, 0.012, 0.055, -0.4) }
+        if i % 8 == 4 { clap(inout drums, now, 0.3) }
+        if i % 2 == 0 { bass(inout tones, now, beat * 0.44, chord[0] - 12.0 + (if i % 8 == 6 { 12.0 } else { 0.0 }), 0.2) }
+      }
+      if now < last && now + beat < seconds {
+        const note = chord[1 + (i * 3) % 4] + (if i % 3 == 0 { 12.0 } else { 0.0 })
+        const side = if i % 2 == 0 { -0.5 } else { 0.5 }
+        const level = 0.045 + 0.06 * f64_min(1.0, now / f64_max(first, 0.1))
+        pluck(inout tones, now, note, level, side)
+        pluck(inout tones, now + beat * 0.75, note, level * 0.4, 0.0 - side)
+      }
+    }
+  }
+  tones = room(pumped(tones, beat, first, last), 0.32)
+  for at in cuts {
+    whoosh(inout drums, at, 0.7, 0.34)
+    boom(inout drums, at, 0.5)
+  }
+  const out = add(tones, drums, 0, 1.0)
+  const ending = f64_min(2.5, seconds * 0.3)
+  var faded = out
+  for i in list_range(place(seconds - ending), length / 2) {
+    const left = f64_max(0.0, (seconds - f64_of_int(i) / rate()) / ending)
+    faded = list_set(faded, i * 2, faded[i * 2] * left)
+    faded = list_set(faded, i * 2 + 1, faded[i * 2 + 1] * left)
+  }
+  return faded
+}
