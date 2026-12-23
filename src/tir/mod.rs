@@ -415,6 +415,11 @@ pub enum Op {
         bytes: Val,
         byte: Val,
     },
+    /// Defines the number of bytes in `bytes`, an `I64`: `bytes_length`. A `Step` comes
+    /// before it, as before the call it stands for.
+    BytesLen {
+        bytes: Val,
+    },
     /// Defines the length of `list`, an `I64`: `list_length` of a list of any element
     /// type, and the bound of a `for` loop.
     ListLen {
@@ -1084,6 +1089,7 @@ impl Op {
                 f(*index, Borrow);
             }
             Op::ListLen { list } => f(*list, Borrow),
+            Op::BytesLen { bytes } => f(*bytes, Borrow),
             Op::BytesGet { bytes, index } => {
                 f(*bytes, Borrow);
                 f(*index, Borrow);
@@ -1229,6 +1235,7 @@ impl Op {
             | Op::TakeField { record: a, .. }
             | Op::Check { cond: a, .. }
             | Op::ListLen { list: a }
+            | Op::BytesLen { bytes: a }
             | Op::Drop { a }
             | Op::Unbox { a, .. }
             | Op::Wait { task: a }
@@ -1319,6 +1326,7 @@ impl Op {
                 | Op::CallExtern { .. }
                 | Op::Index { .. }
                 | Op::ListLen { .. }
+                | Op::BytesLen { .. }
                 | Op::ListGet { .. }
                 | Op::BytesGet { .. }
                 | Op::BytesRead { .. }

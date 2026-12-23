@@ -8960,6 +8960,14 @@ fn emit_inst(
             let _ = writeln!(out, "  {} = {expr};", vname(dst.unwrap()));
         }
         Op::MakeList { items } => emit_list(out, f, dst.unwrap(), items),
+        Op::BytesLen { bytes } => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_bytes_len({});",
+                vname(dst.unwrap()),
+                vname(*bytes)
+            );
+        }
         Op::ListLen { list } => {
             let _ = writeln!(
                 out,

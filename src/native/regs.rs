@@ -4,8 +4,11 @@
 //! Values get registers by one linear pass in block order. Each value's interval runs
 //! from its first to its last position where it is defined, used, or live
 //! (`tir::liveness`). A value whose interval holds a call gets a callee-saved register,
-//! which the call keeps; any other value gets a caller-saved register. A value gets a
-//! frame slot when no register of its sort is free. An owned value never gets a
+//! which the call keeps; any other value gets a caller-saved register, or a
+//! callee-saved one when every caller-saved one is taken (`pools`). When no register is
+//! free, the value that is read and written least, counted with the loops around each
+//! read and write (`weights`), gives up its register and gets a frame slot, whether that
+//! is the new value or one that holds a register. An owned value never gets a
 //! register: it lives in a 16-byte slot of its own (`Loc::Owned`), and the code moves it
 //! with loads and stores and calls into the runtime. A borrowed value (`Op::Borrow`, or a
 //! parameter the function borrows) gets a 16-byte slot of another kind
@@ -33,17 +36,20 @@
 //!
 //! A loop keeps the address of the elements and the length of a list in registers
 //! (plan 103, `keep_lists`), by the rule of the constants, for each list that
-//! `facts::Wish` names. A `ListGet` and a `ListSet` whose only test left is that of the
-//! index call the runtime with every register kept, and are no calls here
-//! (`Facts::keeps_registers`).
+//! `facts::Wish` names.
+//!
+//! The runtime call of an instruction whose inline code nearly always applies, such as
+//! the read of a number in a list, keeps every register (`keeps_registers`), so the
+//! instruction is no call here, and a function that reads and writes lists and records
+//! in place keeps its values in caller-saved registers.
 
 use std::collections::HashMap;
 
 use super::args;
 use super::arm64::{Asm, D, SP, X};
 use super::consts::Uses;
-use super::facts::{Facts, Wish};
-use crate::tir::{Const, End, Func, Kind, Liveness, Op, Target, Val, liveness};
+use super::facts::{self, Facts, Known, Wish};
+use crate::tir::{Const, End, Func, Kind, Liveness, Op, Part, Target, Val, liveness};
 
 /// Where a value lives: a general register, a floating-point register, a frame slot,
 /// counted in 8-byte words from `sp`, the owned slot of an owned value, counted in owned
@@ -84,17 +90,19 @@ pub struct Assignment {
     /// moves of its jump to the loop, and one of the values that are the constant. The
     /// others of the same loop share its register.
     pub builds: Vec<(u32, Val)>,
-    /// What machine code knows about the lists in the owned slots (`facts.rs`).
+    /// What machine code knows about the lists in the owned slots and about the borrowed
+    /// lists (`facts.rs`).
     pub facts: Facts,
     /// The lists kept in registers across loops (`keep_lists`).
     pub lists: Vec<KeptList>,
 }
 
 /// A list that a loop keeps in registers (plan 103, `keep_lists`): the list in the owned
-/// slot `slot`, in the blocks after `header` up to `last`. `base` holds the address of
-/// its first element and `len` its length. The code loads them on the way into the
-/// loop, after the test at its top, and again after each runtime call that can have
-/// written the slot (`typed::FnGen::reloads`).
+/// slot `slot`, or the borrowed one with that number (`facts::lent_slot`), in the blocks
+/// after `header` up to `last`. `base` holds the address of its first element and `len`
+/// its length. The code loads them on the way into the loop, after the test at its top,
+/// and again after each runtime call that can have written the slot
+/// (`typed::FnGen::reloads`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeptList {
     pub header: usize,
@@ -116,7 +124,7 @@ impl KeptList {
 /// (`facts::Wish`), the widest loop first, a register for the address of the elements
 /// and one for the length, each when a register holds no value from the end of the
 /// block before the loop to the end of the loop's last block, by the rule of
-/// `keep_constants`: callee-saved when the loop holds a call, else caller-saved. A
+/// `keep_constants`: callee-saved when the loop holds a call, else of either sort. A
 /// loop inside one that already keeps the same word of the same list takes none: the
 /// outer loop's register holds it there too. No other value changes its place.
 fn keep_lists(
@@ -133,20 +141,19 @@ fn keep_lists(
         let len = w.len && !out.iter().filter(around).any(|k| k.len.is_some());
         let (from, to) = (scan.ends[l.before], scan.ends[l.last]);
         let crossing = (scan.call_positions.iter()).any(|&c| from < c && c < to);
-        let pool: &[u8] = if crossing { &CALLEE_X } else { &CALLER_X };
         let mut take = |wanted: bool| -> Option<u8> {
             if !wanted {
                 return None;
             }
-            let free = |&r: &u8| {
-                !(held.iter()).any(|&(at, lo, hi, _)| at == Loc::X(r) && hi > from && lo <= to)
-            };
-            let r = pool.iter().copied().find(free)?;
-            held.push((Loc::X(r), from, to, usize::MAX));
-            if CALLEE_X.contains(&r) && !used_x.contains(&r) {
-                used_x.push(r);
+            let free =
+                |&r: &Loc| !(held.iter()).any(|&(at, lo, hi, _)| at == r && hi > from && lo <= to);
+            let r = pools(false, crossing).find(free)?;
+            held.push((r, from, to, usize::MAX));
+            note_used(r, used_x, &mut Vec::new());
+            match r {
+                Loc::X(x) => Some(x),
+                other => unreachable!("a word of a list in {other:?}"),
             }
-            Some(r)
         };
         let (base, len) = (take(base), take(len));
         if base.is_some() || len.is_some() {
@@ -315,9 +322,9 @@ struct Scan<'a> {
 /// The register is safe by the rules of every value: a loop that holds a call takes a
 /// callee-saved register, which the prologue saves, a callee keeps, and the epilogue
 /// restores on a return and on a stop alike; a loop without a call takes a caller-saved
-/// one, which nothing else writes (`calls`). Constants of the same bits in the same loop
-/// share one register. The widest loop that has a free register is taken, and constants
-/// in more loops are placed first.
+/// one, which nothing else writes (`calls`), or a callee-saved one when it finds none.
+/// Constants of the same bits in the same loop share one register. The widest loop that
+/// has a free register is taken, and constants in more loops are placed first.
 #[allow(clippy::too_many_arguments)]
 fn keep_constants(
     func: &Func,
@@ -373,26 +380,15 @@ fn keep_constants(
             }
             let (from, to) = (scan.ends[l.before], scan.ends[l.last]);
             let crossing = (scan.call_positions.iter()).any(|&c| from < c && c < to);
-            let pool: &[u8] = match (float, crossing) {
-                (false, false) => &CALLER_X,
-                (false, true) => &CALLEE_X,
-                (true, false) => &CALLER_D,
-                (true, true) => &CALLEE_D,
-            };
-            let reg = |r: u8| if float { Loc::D(r) } else { Loc::X(r) };
             // A value read last by the jump of `before` is read before the constant is
             // built; any other value that lives in the range needs its register.
-            let free = pool.iter().map(|&r| reg(r)).find(|&r| {
+            let free = pools(float, crossing).find(|&r| {
                 !(held.iter()).any(|&(at, lo, hi, v)| at == r && v != i && hi > from && lo <= to)
             });
             let Some(r) = free else { continue };
             held.retain(|h| h.3 != i);
             held.push((r, from, to, i));
-            match r {
-                Loc::X(x) if CALLEE_X.contains(&x) && !used_x.contains(&x) => used_x.push(x),
-                Loc::D(d) if CALLEE_D.contains(&d) && !used_d.contains(&d) => used_d.push(d),
-                _ => {}
-            }
+            note_used(r, used_x, used_d);
             locs[i] = Some(r);
             kept[i] = true;
             groups.insert((li, float, bits), i);
@@ -432,6 +428,94 @@ const CALLER_D: [u8; 21] = [
 /// keeps their low 64 bits, which is all a value uses.
 const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 
+/// The registers a value may take, in the order they are tried: for a value that lives
+/// across a call (`crossing`) the callee-saved ones, and for any other the caller-saved
+/// ones, which cost the prologue nothing, and then the callee-saved ones.
+fn pools(float: bool, crossing: bool) -> impl Iterator<Item = Loc> {
+    let (caller, callee): (&[u8], &[u8]) = match float {
+        false => (&CALLER_X, &CALLEE_X),
+        true => (&CALLER_D, &CALLEE_D),
+    };
+    let caller = if crossing { &[] } else { caller };
+    let reg = move |&r: &u8| if float { Loc::D(r) } else { Loc::X(r) };
+    caller.iter().chain(callee).map(reg)
+}
+
+/// Whether `r` is a callee-saved register.
+fn callee_saved(r: Loc) -> bool {
+    match r {
+        Loc::X(x) => CALLEE_X.contains(&x),
+        Loc::D(d) => CALLEE_D.contains(&d),
+        _ => false,
+    }
+}
+
+/// Notes that the function uses `r`, which the prologue saves when it is callee-saved.
+fn note_used(r: Loc, used_x: &mut Vec<u8>, used_d: &mut Vec<u8>) {
+    match r {
+        Loc::X(x) if callee_saved(r) && !used_x.contains(&x) => used_x.push(x),
+        Loc::D(d) if callee_saved(r) && !used_d.contains(&d) => used_d.push(d),
+        _ => {}
+    }
+}
+
+/// How often a pass of a loop is taken to run for each time the loop is entered, for
+/// `weights`.
+const PASSES: u64 = 8;
+/// The most loops around a block that `weights` counts.
+const MOST_DEPTH: u32 = 6;
+/// The least weight of a value for which a callee-saved register that nothing else uses
+/// costs no more than a frame slot: the prologue stores the register and the epilogue
+/// loads it, as one write and one read of the slot would, and later values can use the
+/// register too.
+const WORTH_SAVING: u64 = 2;
+
+/// By `Val`, how many times the code reads and writes each value, with each read and
+/// write in a loop counted `PASSES` times for each loop around it: what a frame slot
+/// costs in place of a register. A constant that no instruction reads from a register
+/// (`Uses::needed`) weighs nothing.
+fn weights(func: &Func, uses: &Uses) -> Vec<u64> {
+    // The loops around each block: a jump back from `from` to `to` closes one that holds
+    // the blocks between, and the jumps back to one block close one loop.
+    let mut last: Vec<Option<usize>> = vec![None; func.blocks.len()];
+    for (from, b) in func.blocks.iter().enumerate() {
+        for t in b.end.each_target() {
+            let to = t.block.0 as usize;
+            if to <= from {
+                last[to] = Some(from);
+            }
+        }
+    }
+    let mut out = vec![0u64; func.kinds.len()];
+    // The ends of the loops that hold the block.
+    let mut open: Vec<usize> = Vec::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        open.extend(last[bi]);
+        let one = PASSES.pow((open.len() as u32).min(MOST_DEPTH));
+        let mut count = |v: Val| out[v.0 as usize] += one;
+        for &v in &b.params {
+            count(v);
+        }
+        for inst in &b.insts {
+            inst.op.each_operand(|v, _| count(v));
+            inst.dst.into_iter().for_each(&mut count);
+        }
+        b.end.each_operand(|v, _| count(v));
+        open.retain(|&end| end > bi);
+    }
+    for &v in &func.params {
+        out[v.0 as usize] += 1;
+    }
+    for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+        if let (Op::Const(_), Some(d)) = (&inst.op, inst.dst)
+            && !uses.needed[d.0 as usize]
+        {
+            out[d.0 as usize] = 0;
+        }
+    }
+    out
+}
+
 /// Whether `op` calls another function, which may change every caller-saved register.
 /// `Dup` and `Drop` call the runtime for a value that holds a pointer, `ListGet`,
 /// `ListSet`, `ListPush`, `Index`, `ListTakeAt`, `ListPutAt`, and a `Borrow` of an element
@@ -443,7 +527,7 @@ const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 /// values and tasks, and the take and put instructions of `map_update`, call the
 /// runtime, and `Spawn` calls the task's function.
 fn calls(op: &Op) -> bool {
-    if let Op::ListLen { .. } = op {
+    if let Op::ListLen { .. } | Op::BytesLen { .. } = op {
         return cfg!(debug_assertions);
     }
     if let Op::MakeVariant { values, .. } = op {
@@ -501,6 +585,38 @@ fn calls(op: &Op) -> bool {
     )
 }
 
+/// Whether the runtime call of `op`, an instruction of `func` with the facts `known`, is
+/// made through `typed::kept_call`, which keeps every register, so that the instruction
+/// is not a call for the registers:
+///
+/// - a `ListGet`, a `BytesPush`, and a `ListSet` or a `ListPush` of a number or a `Bool`;
+/// - a `Borrow` of an element and a `ListTakeAt`;
+/// - a `ListPutAt` where the element is known to be `Unit`: any other drops the element
+///   that was there, which can free it;
+/// - an `UpdateRecord` of number fields only, for the same reason.
+///
+/// The inline code of each does its work but for an index outside the list, a shared
+/// list or record, a list that is full or empty, and a list of another kind, so the call,
+/// which costs about 30 instructions more this way, is rare, and the values live across
+/// the instruction need no callee-saved register. `Index` is not one of them: a generic
+/// function, such as `list_map`, reads each element of a list of numbers in its call.
+pub fn keeps_registers(func: &Func, op: &Op, known: Option<&Known>) -> bool {
+    let number = |v: &Val| func.kind(*v) != Kind::Value;
+    match op {
+        Op::ListGet { .. }
+        | Op::BytesPush { .. }
+        | Op::ListTakeAt { .. }
+        | Op::Borrow {
+            part: Part::Element(_),
+            ..
+        } => true,
+        Op::ListSet { value, .. } | Op::ListPush { value, .. } => number(value),
+        Op::ListPutAt { .. } => known.is_some_and(|k| k.taken),
+        Op::UpdateRecord { values, .. } => values.iter().all(number),
+        _ => false,
+    }
+}
+
 /// What the uses of a borrowed value read of it, from least to most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Need {
@@ -537,6 +653,7 @@ pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
                 Op::FieldNumber { .. }
                 | Op::PayloadNumber { .. }
                 | Op::ListLen { .. }
+                | Op::BytesLen { .. }
                 | Op::ListGet { .. }
                 | Op::BytesGet { .. }
                 | Op::BytesRead { .. }
@@ -557,7 +674,10 @@ pub fn assign(func: &Func) -> Assignment {
     let live = liveness(func);
     let needs = borrowed_needs(func);
     let (owned_slot, owned) = owned_slots(func, &live, &needs);
-    let slot_of = |v: Val| Some(owned_slot[v.0 as usize]).filter(|&s| s != NO_SLOT);
+    let slot_of = |v: Val| match owned_slot[v.0 as usize] {
+        NO_SLOT => needs[v.0 as usize].map(|_| facts::lent_slot(v)),
+        slot => Some(slot),
+    };
     let mut facts = Facts::of(func, &slot_of, &live);
     // The positions: each block's start, each instruction, and each block's end, in
     // block order. A value's interval covers every position where it is defined, used,
@@ -596,9 +716,7 @@ pub fn assign(func: &Func) -> Assignment {
                 by_inst[d.0 as usize] = true;
                 defined_at[d.0 as usize] = (bi, k);
             }
-            // A list instruction whose runtime call keeps every register is no call
-            // here (`Facts::keeps_registers`).
-            if calls(&inst.op) && !facts.keeps_registers(bi, k) {
+            if calls(&inst.op) && !keeps_registers(func, &inst.op, facts.known(bi, k)) {
                 call_positions.push(p);
             }
         }
@@ -648,6 +766,10 @@ pub fn assign(func: &Func) -> Assignment {
     let mut active: Vec<(usize, Loc)> = Vec::new();
     // Every register given, with the interval and the value it is given for.
     let mut given: Vec<(Loc, u32, u32, usize)> = Vec::new();
+    // Which values gave up the registers they were given.
+    let mut given_up = vec![false; n];
+    let uses = Uses::of(func);
+    let weight = weights(func, &uses);
     let mut used_x = Vec::new();
     let mut used_d = Vec::new();
     let passed_to = passed_to(func, &live, &by_inst);
@@ -674,14 +796,9 @@ pub fn assign(func: &Func) -> Assignment {
             && let q = passed_to[i] as usize
             && let Some(r @ (Loc::X(_) | Loc::D(_))) = locs[q]
         {
-            let callee_saved = match r {
-                Loc::X(x) => CALLEE_X.contains(&x),
-                Loc::D(d) => CALLEE_D.contains(&d),
-                _ => false,
-            };
             let others = active.iter().any(|&(a, at)| at == r && a != q);
             let dead = || dead_after(func, &live, Val(q as u32), defined_at[i]);
-            if (callee_saved || !crosses(i)) && !others && dead() {
+            if (callee_saved(r) || !crosses(i)) && !others && dead() {
                 locs[i] = Some(r);
                 active.push((i, r));
                 given.push((r, lo[i], hi[i], i));
@@ -689,22 +806,58 @@ pub fn assign(func: &Func) -> Assignment {
             }
         }
         let float = func.kinds[i] == Kind::F64;
-        let pool: &[u8] = match (float, crosses(i)) {
-            (false, false) => &CALLER_X,
-            (false, true) => &CALLEE_X,
-            (true, false) => &CALLER_D,
-            (true, true) => &CALLEE_D,
-        };
-        let reg = |r: u8| if float { Loc::D(r) } else { Loc::X(r) };
-        // The first free registers of the pool, as many as the value takes.
+        let crossing = crosses(i);
+        // The first free registers of the pools, as many as the value takes. A value of
+        // little weight takes no callee-saved register that the prologue would save for
+        // it alone.
         let (mut free, mut found, want) = ([Loc::X(0); 2], 0, words(i));
-        for l in pool.iter().map(|&r| reg(r)) {
+        for l in pools(float, crossing) {
             if found == want {
                 break;
             }
-            if !active.iter().any(|&(_, t)| t == l) {
+            let saved_for_it = || {
+                let saved = match l {
+                    Loc::X(r) => used_x.contains(&r),
+                    Loc::D(r) => used_d.contains(&r),
+                    _ => false,
+                };
+                !crossing && callee_saved(l) && !saved && weight[i] < WORTH_SAVING
+            };
+            if !active.iter().any(|&(_, t)| t == l) && !saved_for_it() {
                 free[found] = l;
                 found += 1;
+            }
+        }
+        // With no register free for a value of one word, the register whose values weigh
+        // least goes to it when they weigh less than it does. They get frame slots, or are
+        // read from their own when they are borrowed. More than one value holds a register
+        // when a jump passes one to the other in it.
+        if found == 0 && want == 1 {
+            let held_by = |l: Loc| {
+                let of = |&&(_, at): &&(usize, Loc)| at == l;
+                (active.iter().filter(of))
+                    .map(|&(a, _)| weight[a])
+                    .sum::<u64>()
+            };
+            let least = pools(float, crossing)
+                .map(|l| (held_by(l), l))
+                .min_by_key(|&(w, _)| w);
+            if let Some((w, l)) = least
+                && w < weight[i]
+                && active.iter().any(|&(_, at)| at == l)
+            {
+                let out: Vec<usize> = (active.iter().filter(|a| a.1 == l)).map(|a| a.0).collect();
+                active.retain(|a| !out.contains(&a.0));
+                for a in out {
+                    given_up[a] = true;
+                    held[a] = None;
+                    if func.kinds[a] != Kind::Value {
+                        locs[a] = Some(Loc::Slot(slots));
+                        slots += 1;
+                    }
+                }
+                free[0] = l;
+                found = 1;
             }
         }
         let free = &free[..found];
@@ -717,11 +870,7 @@ pub fn assign(func: &Func) -> Assignment {
             continue;
         }
         for &l in free {
-            match l {
-                Loc::X(r) if CALLEE_X.contains(&r) && !used_x.contains(&r) => used_x.push(r),
-                Loc::D(r) if CALLEE_D.contains(&r) && !used_d.contains(&r) => used_d.push(r),
-                _ => {}
-            }
+            note_used(l, &mut used_x, &mut used_d);
             active.push((i, l));
             given.push((l, lo[i], hi[i], i));
         }
@@ -745,7 +894,7 @@ pub fn assign(func: &Func) -> Assignment {
         ends: &ends,
         call_positions: &call_positions,
     };
-    let uses = Uses::of(func);
+    given.retain(|&(_, _, _, v)| !given_up[v]);
     let (kept, builds) = keep_constants(
         func,
         &uses,
@@ -1393,6 +1542,60 @@ mod assign_tests {
     }
 
     #[test]
+    fn a_function_without_calls_uses_the_callee_saved_registers_before_frame_slots() {
+        // Fourteen values that live to the end, each read twice, and nothing that
+        // calls: more than the 12 caller-saved registers, and fewer than all 18.
+        let values = |n: usize| {
+            let mut src = String::from("module t\n\nfunction f(n: I64) -> I64 {\n");
+            for k in 0..n {
+                src += &format!("  const v{k} = n ^ {}\n", k + 3);
+            }
+            src += "  var t = 0\n";
+            for k in (0..n).rev() {
+                src += &format!("  t = (t ^ v{k}) + (n & v{k})\n");
+            }
+            src + "  return t\n}\n"
+        };
+        let (a, _) = assigned(&values(14), "f");
+        assert_eq!(a.slots, 0, "{:?}", a.locs);
+        assert!(!a.saved_x.is_empty());
+        let (a, _) = assigned(&values(6), "f");
+        assert!(a.saved_x.is_empty(), "{:?}", a.locs);
+    }
+
+    #[test]
+    fn the_values_of_a_loop_keep_registers_that_values_read_once_give_up() {
+        let mut src = String::from("module t\n\nfunction f(n: I64) -> I64 {\n");
+        for k in 0..30 {
+            src += &format!("  const v{k} = n ^ {}\n", k + 3);
+        }
+        src +=
+            "  var t = 0\n  var i = 0\n  while i < n {\n    t = t ^ (i & n)\n    i = i + 1\n  }\n";
+        for k in 0..30 {
+            src += &format!("  t = t ^ v{k}\n");
+        }
+        src += "  return t\n}\n";
+        let f = form(&src, "f");
+        let a = assign(&f);
+        assert!(a.slots >= 30 - 18, "{}", a.slots);
+        let header = (f.blocks.iter().enumerate())
+            .find(|(bi, _)| {
+                f.blocks[*bi..]
+                    .iter()
+                    .any(|b| b.end.each_target().any(|t| t.block.0 as usize == *bi))
+            })
+            .expect("the function has a loop");
+        for v in &header.1.params {
+            assert!(
+                matches!(a.locs[v.0 as usize], Some(Loc::X(_))),
+                "{v}: {:?}",
+                a.locs
+            );
+        }
+        assert!(matches!(a.locs[0], Some(Loc::X(_))), "{:?}", a.locs);
+    }
+
+    #[test]
     fn parameters_that_are_never_read_keep_registers_of_their_own() {
         let src = "module t
 
@@ -1550,8 +1753,8 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
         for loc in &a.locs[1..5] {
             assert!(*loc != Some(Loc::X(base)) && *loc != Some(Loc::X(len)));
         }
-        // A loop of pushes: no length, since each pass changes it, and a callee-saved
-        // register, since a push that grows the list calls the runtime and comes back.
+        // A loop of pushes: no length, since each pass changes it, and a caller-saved
+        // register, since a push that grows the list keeps every register.
         let pushes = "function f(xs0: List<I64>, n: I64) -> List<I64> {
   var xs = xs0
   var m = 0
@@ -1567,8 +1770,8 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
             panic!("{:?}", a.lists);
         };
         assert_eq!(k.len, None);
-        assert!(CALLEE_X.contains(&k.base.unwrap()));
-        assert!(a.saved_x.contains(&k.base.unwrap()));
+        assert!(CALLER_X.contains(&k.base.unwrap()));
+        assert!(a.saved_x.is_empty());
         // A loop that pushes to its list and sets an element keeps no length either.
         let both = pushes.replace(
             "    xs = list_push<I64>(xs, m)",
@@ -1605,12 +1808,20 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
             "f",
         );
         assert_eq!(a.lists, []);
-        // A loop of pushes with six numbers live across the push, which take the six
-        // callee-saved registers: `n`, `a`, `b`, `c`, `t`, and `m`.
-        let (a, _) = assigned(
-            &list_loop("    xs = list_push<I64>(xs, t)\n    t = t + a + b + c"),
-            "f",
+        // A loop of pushes that reads as many numbers in each pass as there are
+        // registers.
+        let mut src = String::from(
+            "function f(xs0: List<I64>, n: I64) -> List<I64> {\n  var xs = xs0\n  var t = 0\n  var m = 0\n",
         );
+        for k in 0..CALLER_X.len() + CALLEE_X.len() {
+            src += &format!("  const v{k} = n ^ {}\n", k + 3);
+        }
+        src += "  while m < n {\n    xs = list_push<I64>(xs, t)\n";
+        for k in 0..CALLER_X.len() + CALLEE_X.len() {
+            src += &format!("    t = t ^ v{k}\n");
+        }
+        src += "    m = m + 1\n  }\n  return xs\n}\n";
+        let (a, _) = assigned(&src, "f");
         assert_eq!(a.lists, []);
     }
 

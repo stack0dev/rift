@@ -47,6 +47,7 @@ pub mod par;
 pub mod parser;
 pub mod pkg;
 pub mod poller;
+pub mod pool;
 pub mod proc_tree;
 pub mod project;
 pub mod report;

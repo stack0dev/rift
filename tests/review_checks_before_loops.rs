@@ -1239,3 +1239,488 @@ function always_shared_computed(n: I64) -> Text {{
     assert!(msg.contains("is outside the list"), "{msg}");
     assert_eq!(text(&ws, "always_shared_computed", &[5]), "[13 14 12 ]5");
 }
+
+/// Loops over lists and bytes that the function borrows, and over bytes it owns.
+const BORROWED: &str = "
+function hex(b: Bytes) -> Text {
+  var out = \"<\"
+  for i in list_range(0, bytes_length(b)) {
+    out = out + text_of_int(int_of_u8(b[i])) + \" \"
+  }
+  return out + \">\"
+}
+
+function sum_to(xs: List<I64>, n: I64, d: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + 100 / (d - i) + xs[i]
+    i = i + 1
+  }
+  return t
+}
+
+function sums(n: I64, d: I64) -> Text {
+  return text_of_int(sum_to([5, 6, 7, 8], n, d))
+}
+
+function rows(n: I64) -> Text {
+  const all = [[1, 2, 3], [], [4], [5, 6, 7, 8], [9, 10]]
+  var t = 0
+  for row in all {
+    var i = 0
+    while i < list_length<I64>(row) {
+      t = t * 3 + row[i]
+      i = i + 1
+    }
+    var j = 0
+    while j < n {
+      t = t + row[j]
+      j = j + 1
+    }
+  }
+  return text_of_int(t)
+}
+
+function one_of(a: List<I64>, b: List<Bool>, c: List<F64>, d: Bytes, n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + a[i]
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    if b[i] {
+      t = t + 1000
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    if c[i] > 1.5 {
+      t = t + 100000
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    t = t + int_of_u8(d[i])
+    i = i + 1
+  }
+  return t
+}
+
+function kinds(n: I64) -> Text {
+  const d = bytes_push(bytes_push(bytes_push(bytes_empty(), 3), 4), 5)
+  return text_of_int(one_of([1, 2, 3, 4], [true, false, true, true], [1.0, 2.0, 3.0, 4.0], d, n))
+}
+
+function nth<T>(xs: List<T>, n: I64) -> List<T> {
+  var out: List<T> = []
+  var i = 0
+  while i < n {
+    out = list_push<T>(out, xs[i])
+    i = i + 1
+  }
+  return out
+}
+
+function generic(n: I64) -> Text {
+  return ints(nth<I64>([4, 5, 6], n)) + ints(nth<I64>(nth<I64>([7, 8, 9], 3), n))
+}
+
+function pushes(n: I64) -> Text {
+  var b = bytes_empty()
+  var i = 0
+  while i < n {
+    b = bytes_push(b, u8_wrap(i * 100))
+    i = i + 1
+  }
+  return hex(b)
+}
+
+function held_bytes(n: I64, k: I64) -> Text {
+  const first = bytes_push(bytes_empty(), 9)
+  var b = first
+  var kept = first
+  var i = 0
+  while i < n {
+    b = bytes_push(b, b[i])
+    if i == k {
+      kept = b
+    }
+    b = bytes_push(b, u8_wrap(bytes_length(b)))
+    i = i + 1
+  }
+  return hex(b) + hex(kept) + hex(first)
+}
+
+function pads(n: I64) -> Text {
+  var b = bytes_empty()
+  for i in list_range(0, n) {
+    b = bytes_push(b, 7)
+  }
+  const before = b
+  while bytes_length(b) % 8 != 6 {
+    b = bytes_push(b, 1)
+  }
+  return hex(b) + hex(before)
+}
+
+function word_sum(b: Bytes, n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + int_of_u32(bytes_u32_be(b, i * 4)) % 1000 + int_of_u8(b[i]) + bytes_length(b)
+    i = i + 1
+  }
+  return t
+}
+
+function words(n: I64) -> Text {
+  var b = bytes_empty()
+  for i in list_range(0, 13) {
+    b = bytes_push(b, u8_wrap(i * 37))
+  }
+  return text_of_int(word_sum(b, n)) + \" \" + text_of_int(word_sum(bytes_slice(b, 5, 13), 2))
+}
+
+function set_after_a_stop(n: I64, d: I64) -> Text {
+  const kept = [10, 20, 30, 40]
+  var xs = kept
+  var i = 0
+  while i < n {
+    xs = list_set<I64>(xs, i, 100 / (d - i) + xs[i])
+    i = i + 1
+  }
+  return ints(xs) + ints(kept)
+}
+
+function many(a: List<I64>, b: List<I64>, c: List<I64>, d: List<I64>, e: List<I64>, f: List<I64>, g: List<I64>, n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t * 2 + a[i] + b[i] + c[i] + d[i] + e[i] + f[i] + g[i]
+    t = t % 1000003 + a[n - 1 - i] * g[i]
+    i = i + 1
+  }
+  return t
+}
+
+function crowded(n: I64) -> Text {
+  const x = [1, 2, 3]
+  const y = [4, 5, 6]
+  return text_of_int(many(x, y, x, y, [7, 8, 9], x, [0, 1], n))
+}
+";
+
+#[test]
+fn loops_over_borrowed_lists_and_over_bytes_agree_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{BORROWED}"));
+    let outside = |name: &str, args: &[i64]| {
+        let message = stops(&ws, name, args);
+        assert!(message.contains("is outside the"), "{name}: {message}");
+    };
+    // 100/9 + 5 + 100/8 + 6 + 100/7 + 7 + 100/6 + 8
+    assert_eq!(text(&ws, "sums", &[4, 9]), "79");
+    assert_eq!(text(&ws, "sums", &[0, 0]), "0");
+    outside("sums", &[5, 9]);
+    assert!(stops(&ws, "sums", &[4, 2]).contains("zero"));
+    // A borrowed row has another list in each pass of the outer loop, some of them empty.
+    text(&ws, "rows", &[0]);
+    outside("rows", &[1]);
+    outside("rows", &[4]);
+    // Lists of four kinds, whose registers the loops may share.
+    assert_eq!(text(&ws, "kinds", &[3]), "202018");
+    outside("kinds", &[4]);
+    outside("kinds", &[5]);
+    // A list of numbers reaches the loop of a generic function.
+    assert_eq!(text(&ws, "generic", &[3]), "[4 5 6 ][7 8 9 ]");
+    outside("generic", &[4]);
+    assert_eq!(text(&ws, "pushes", &[0]), "<>");
+    assert_eq!(
+        text(&ws, "pushes", &[10]),
+        "<0 100 200 44 144 244 88 188 32 132 >"
+    );
+    for k in [0, 2, 9] {
+        let shown = text(&ws, "held_bytes", &[4, k]);
+        assert!(shown.starts_with("<9 9 2 9 4 2 6 9 8 >"), "{shown}");
+        assert!(shown.ends_with("<9 >"), "{shown}");
+    }
+    assert_eq!(text(&ws, "pads", &[6]), "<7 7 7 7 7 7 ><7 7 7 7 7 7 >");
+    assert_eq!(text(&ws, "pads", &[3]), "<7 7 7 1 1 1 ><7 7 7 >");
+    text(&ws, "words", &[3]);
+    assert!(!stops(&ws, "words", &[4]).is_empty());
+    assert_eq!(
+        text(&ws, "set_after_a_stop", &[4, 9]),
+        "[21 32 44 56 ][10 20 30 40 ]"
+    );
+    outside("set_after_a_stop", &[5, 9]);
+    assert!(stops(&ws, "set_after_a_stop", &[4, 0]).contains("zero"));
+    text(&ws, "crowded", &[2]);
+    outside("crowded", &[3]);
+}
+
+/// Loops over lists of records, texts, and lists with more numbers live than a call
+/// keeps registers for. The runtime calls of a borrowed element, a take, a put after a
+/// take, and an update of number fields must keep every one of those numbers, integer
+/// and `F64`, and the loop must read the elements where the call left them. `pairs`
+/// updates two records of one list in each pass, as `nbody` does. In `retaken` another
+/// name takes the list inside the loop, so the take of the next pass copies it. In
+/// `sometimes` the update that copies the held list is under an `if`, after a read that
+/// keeps the address of the elements in a register. In
+/// `shared` each record is at two indexes, so each update copies its record. `swap`
+/// updates the text of a record, which frees the old one, and `reads` borrows records,
+/// texts, and lists and sums over them.
+const LIVE_NUMBERS: &str = "type B = record {
+  x: F64
+  v: F64
+  n: I64
+}
+
+function bodies(n: I64) -> List<B> {
+  var out: List<B> = []
+  for i in list_range(0, n) {
+    out = list_push<B>(out, B { x: f64_of_int(i * i), v: 0.5, n: i })
+  }
+  return out
+}
+
+function show(bs: List<B>) -> Text {
+  var out = \"[\"
+  for b in bs {
+    out = out + text_of_f64(b.x) + \":\" + text_of_f64(b.v) + \":\" + text_of_int(b.n) + \" \"
+  }
+  return out + \"]\"
+}
+
+function pairs(size: I64, n: I64, a: I64, b: I64, c: I64) -> Text {
+  var bs = bodies(size)
+  const held = bs
+  var t = a
+  var u = b
+  var w = 0.25
+  var z = 1.5
+  var i = 0
+  while i < n {
+    var j = i + 1
+    while j < n {
+      const p = bs[i]
+      const q = bs[j]
+      const d = p.x - q.x
+      const m = p.n + q.n * c
+      const w0 = w
+      const z0 = z
+      bs = list_update<B>(bs, i, fn(r: B) -> B {
+      return B { ..r, v: r.v - d * w0, n: r.n + a }
+    })
+      bs = list_update<B>(bs, j, fn(r: B) -> B {
+      return B { ..r, v: r.v + d * z0, n: r.n + b }
+    })
+      t = t + m * a
+      u = u + m * b
+      w = w + 0.5
+      z = z + d
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return text_of_int(t + u + a + b + c) + text_of_f64(w + z) + show(bs) + show(held)
+}
+
+function retaken(size: I64, n: I64, a: I64, b: I64, c: I64) -> Text {
+  var bs = bodies(size)
+  var snap = bs
+  var t = a
+  var w = 0.25
+  var i = 0
+  while i < n {
+    if i % 2 == 0 {
+      snap = bs
+    }
+    t = t + bs[i].n * b + c
+    w = w + bs[i].x
+    const w0 = w
+    const t0 = t
+    bs = list_update<B>(bs, i, fn(r: B) -> B {
+      return B { ..r, v: r.v + w0, n: r.n + t0 }
+    })
+    i = i + 1
+  }
+  return text_of_int(t + a + b + c) + text_of_f64(w) + show(bs) + show(snap)
+}
+
+function sometimes(size: I64, n: I64, from: I64, a: I64) -> Text {
+  var bs = bodies(size)
+  const held = bs
+  var t = a
+  var w = 0.25
+  var i = 0
+  while i < n {
+    t = t + bs[i].n * a
+    if i >= from {
+      const t0 = t
+      bs = list_update<B>(bs, 0, fn(r: B) -> B {
+        return B { ..r, n: r.n + t0 }
+      })
+    }
+    t = t + bs[0].n
+    w = w + bs[i].x
+    i = i + 1
+  }
+  return text_of_int(t) + text_of_f64(w) + show(bs) + show(held)
+}
+
+function shared(n: I64, a: I64, b: I64, c: I64) -> Text {
+  const one = B { x: 2.0, v: 0.5, n: 7 }
+  var bs = [one, one, one, one]
+  var t = a
+  var w = 0.25
+  var i = 0
+  while i < n {
+    const w0 = w
+    const t0 = t
+    bs = list_update<B>(bs, i, fn(r: B) -> B {
+      return B { ..r, v: r.v + w0, n: r.n + t0 }
+    })
+    t = t + a * b + c
+    w = w + 0.5
+    i = i + 1
+  }
+  return text_of_int(t + a + b + c) + text_of_f64(w) + show(bs) + show([one])
+}
+
+function swap(n: I64, a: I64, b: I64, c: I64) -> Text {
+  var xs = [p(1), p(2), p(3)]
+  const held = xs
+  var t = a
+  var i = 0
+  while i < n {
+    const t0 = t
+    xs = list_update<P>(xs, i, fn(r: P) -> P {
+      return P { ..r, name: r.name + text_of_int(t0) }
+    })
+    t = t + a * b + c + xs[i].n
+    i = i + 1
+  }
+  return text_of_int(t + a + b + c) + ps(xs) + ps(held)
+}
+
+function reads(n: I64, a: I64, b: I64, c: I64) -> Text {
+  const xs = [p(1), p(2), p(3)]
+  const ws = [\"a\", \"bb\", \"\"]
+  const rows = [[1, 2], [3], [4, 5, 6]]
+  var t = a
+  var u = b
+  var w = 0.25
+  var i = 0
+  while i < n {
+    t = t + xs[i].n * a + text_length(ws[i]) * b
+    u = u + rows[i][0] * c + list_length<I64>(rows[i])
+    w = w + f64_of_int(t)
+    i = i + 1
+  }
+  return text_of_int(t) + \" \" + text_of_int(u + a + b + c) + \" \" + text_of_f64(w)
+}
+
+function touch<T>(xs0: List<T>, n: I64, a: I64, f: fn(T) -> T) -> List<T> {
+  var xs = xs0
+  var t = a
+  var i = 0
+  while i < n {
+    xs = list_update<T>(xs, i, f)
+    t = t + a
+    i = i + t / t
+  }
+  return xs
+}
+
+function generic(n: I64) -> Text {
+  const xs = [1, 2, 3]
+  const more = touch<I64>(xs, n, 5, fn(x: I64) -> I64 {
+    return x * 10
+  })
+  const twice = touch<Text>([\"a\", \"b\", \"c\"], n, 5, fn(s: Text) -> Text {
+    return s + s
+  })
+  return ints(xs) + ints(more) + texts(twice)
+}
+";
+
+#[test]
+fn loops_over_records_keep_every_live_number_through_their_runtime_calls_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{LIVE_NUMBERS}"));
+    let outside = |name: &str, args: &[i64]| {
+        let message = stops(&ws, name, args);
+        assert!(message.contains("is outside the list"), "{name}: {message}");
+    };
+    for n in [0, 1, 4] {
+        text(&ws, "pairs", &[4, n, 3, 5, 7]);
+        text(&ws, "retaken", &[4, n, 3, 5, 7]);
+        for from in 0..=n {
+            text(&ws, "sometimes", &[4, n, from, 3]);
+        }
+        text(&ws, "shared", &[n, 3, 5, 7]);
+    }
+    outside("pairs", &[3, 4, 3, 5, 7]);
+    outside("pairs", &[0, 2, 3, 5, 7]);
+    outside("retaken", &[3, 4, 3, 5, 7]);
+    outside("sometimes", &[3, 4, 1, 3]);
+    outside("shared", &[5, 3, 5, 7]);
+    // t = 3, then 3 + 15 + 7 + 1 = 26, then 26 + 22 + 2 = 50, and 75 with the last.
+    assert_eq!(
+        text(&ws, "swap", &[3, 3, 5, 7]),
+        "90[1:13 2:226 3:350 ][1:1 2:2 3:3 ]"
+    );
+    outside("swap", &[4, 3, 5, 7]);
+    // t = 3 + 3 + 5, then + 6 + 10, then + 9; u = 5 + 7 + 2, then + 21 + 1, then + 28 + 3.
+    assert_eq!(text(&ws, "reads", &[3, 3, 5, 7]), "36 82 74.25");
+    outside("reads", &[4, 3, 5, 7]);
+    assert_eq!(text(&ws, "generic", &[3]), "[1 2 3 ][10 20 30 ][aa bb cc]");
+    outside("generic", &[4]);
+}
+
+/// `wide` takes 12 general arguments, so four of them, two lists and two numbers, come in
+/// memory at the caller's `sp`. Its loop reads lists passed both ways and updates a list
+/// it owns, with every number live, and calls a function of 12 arguments again after it,
+/// so the words that it passes are frame slots next to those of its own values.
+const PASSED_IN_MEMORY: &str = "function last(a: I64, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, xs: List<I64>, i: I64, ps: List<P>, j: I64) -> I64 {
+  return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + xs[i] + ps[j].n
+}
+
+function wide(xs: List<I64>, a: I64, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, ys: List<I64>, h: I64, qs: List<P>, n: I64) -> Text {
+  var own = qs
+  var t = 0
+  var u = 1
+  var i = 0
+  while i < n {
+    const add = xs[i] * a + ys[i] * b + qs[i].n * c
+    own = list_update<P>(own, i, fn(r: P) -> P {
+      return P { ..r, n: r.n + add }
+    })
+    t = t + add * d + e
+    u = u + t * f + g + h
+    i = i + 1
+  }
+  const z = last(a, b, c, d, e, f, g, h, ys, 0, own, 1)
+  return text_of_int(t) + \" \" + text_of_int(u) + \" \" + text_of_int(z + a + b + c + d + e + f + g + h) + ps(own) + ps(qs)
+}
+
+function start(n: I64) -> Text {
+  return wide([1, 2, 3], 1, 2, 3, 4, 5, 6, 7, [10, 20, 30], 8, [p(1), p(2), p(3)], n)
+}
+";
+
+#[test]
+fn a_loop_over_lists_passed_in_memory_agrees_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{PASSED_IN_MEMORY}"));
+    // Each pass adds 24 more: 1 + 20 + 3, 2 + 40 + 6, 3 + 60 + 9.
+    let shown = text(&ws, "start", &[3]);
+    assert_eq!(
+        shown, "591 5986 300[25:1 50:2 75:3 ][1:1 2:2 3:3 ]",
+        "{shown}"
+    );
+    assert!(text(&ws, "start", &[0]).ends_with("[1:1 2:2 3:3 ][1:1 2:2 3:3 ]"));
+    assert!(stops(&ws, "start", &[4]).contains("is outside the list"));
+}
