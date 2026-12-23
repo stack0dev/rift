@@ -1,11 +1,14 @@
 module check_film
 
 import cut
+import fall
 import film
+import pen
 import scene
 import score
 import studio
 import window
+import words
 
 function ok(good: Bool, what: Text) -> Result<Unit, Text>
 effects { io }
@@ -91,6 +94,77 @@ effects { ffi, fs, io, env }
   ok(same(inout s, scene.say(theme, 2.0, "The same *frame*"), 1.0)?, "text gives the same bytes twice")?
   ok(same(inout s, scene.solid_word(theme, 2.0, "Ag", "", [film.glass(film.gray(1.0), 0.1, 0.03), film.metal(film.gray(0.9), 0.2)]), 1.0)?, "solids give the same bytes twice")?
 
+  // Paths, groups, and sparks.
+  const red = film.rgb(255, 0, 0)
+  const blue = film.rgb(0, 0, 255)
+  const ring = pen.of(list_concat(pen.circle(300.0).lines, pen.circle(150.0).lines))
+  const holed = film_of(192, 108, fn(t: F64) -> film.Frame { return plain_frame([film.fill(film.Path { ..ring, even: true }, red)]) })
+  const hole = pixels(inout s, holed, 0.0, studio.draft())?
+  ok(has(hole, 192, 96, 32, 255, 0, 0) && has(hole, 192, 96, 54, 0, 0, 0), "a path is filled, and has its hole")?
+  const line = pen.line([film.point(-500.0, 0.0, 0.0), film.point(500.0, 0.0, 0.0)])
+  const drawn = film_of(192, 108, fn(t: F64) -> film.Frame { return plain_frame([film.stroke(line, 0.5, 60.0, red)]) })
+  const half_line = pixels(inout s, drawn, 0.0, studio.draft())?
+  ok(has(half_line, 192, 70, 54, 255, 0, 0) && has(half_line, 192, 120, 54, 0, 0, 0), "a line is drawn up to its part")?
+  // A stroke that crosses itself is as strong there as anywhere.
+  const crossed = film_of(192, 108, fn(t: F64) -> film.Frame {
+    return plain_frame([film.stroke(pen.polygon([film.point(-400.0, 0.0, 0.0), film.point(400.0, 0.0, 0.0), film.point(0.0, 400.0, 0.0), film.point(0.0, -400.0, 0.0)]), 1.0, 60.0, film.fade(red, 0.5))])
+  })
+  const cross = pixels(inout s, crossed, 0.0, studio.draft())?
+  const one = (54 * 192 + 110) * 4
+  const two = (54 * 192 + 96) * 4
+  ok(int_of_u8(cross[one]) > 100 && near(int_of_u8(cross[one]), int_of_u8(cross[two])), "a clear line that crosses itself has one colour")?
+  const window_of = film_of(192, 108, fn(t: F64) -> film.Frame {
+    const whole = film.box(0.0, 0.0, 1900.0, 1000.0, 0.0, red)
+    const mask = [film.box(-400.0, 0.0, 300.0, 300.0, 0.0, film.gray(1.0))]
+    const other = film.Layer { ..film.grouped(film.Group { ..film.group([film.box(500.0, 0.0, 600.0, 600.0, 0.0, blue)]), mask: [film.box(500.0, 0.0, 300.0, 300.0, 0.0, film.gray(1.0))], outside: true }), place: film.move(0.0, 0.0, 0.0) }
+    return plain_frame([film.masked([whole], mask), other])
+  })
+  const masked = pixels(inout s, window_of, 0.0, studio.draft())?
+  ok(has(masked, 192, 56, 54, 255, 0, 0) && has(masked, 192, 90, 54, 0, 0, 0), "a mask hides what is outside it")?
+  ok(has(masked, 192, 146, 54, 0, 0, 0) && has(masked, 192, 146, 30, 0, 0, 255), "a mask can hide what is inside it")?
+  // The line around a letter has its flat sides, and nothing inside.
+  const big_letter = words.line(words.style(faces[0], 1200.0, blue), "H", 0.0, -430.0, 0.5)
+  const around = film_of(192, 108, fn(t: F64) -> film.Frame { return plain_frame([words.around(big_letter, faces[0], 40.0, red)]) })
+  const edge = pixels(inout s, around, 0.0, studio.draft())?
+  const reds = fn(x: I64) -> I64 {
+    return list_length(list_filter(list_range(0, 108), fn(y: I64) -> Bool { return has(edge, 192, x, y, 255, 0, 0) }))
+  }
+  // Through the middle of the bar, and through the middle of the left stem.
+  const stem = 96 - int_of_f64(words.width(words.style(faces[0], 1200.0, blue), "H") * 0.5 / 10.0) + 17
+  ok(reds(96) >= 6 && reds(96) <= 10 && reds(stem) >= 6 && reds(stem) <= 10, "a line goes around a letter")?
+  const all_parts = scene.dark(480, 270, faces, film.hex("ff5a36"))
+  const many = cut.scene(2.0, fn(t: F64) -> film.Frame {
+    return plain_frame([
+      film.sparks(film.burst(5000, 900.0, 3), t, film.move(0.0, 0.0, 0.0), red, blue),
+      film.warped([film.box(0.0, 0.0, 800.0, 90.0, 0.0, all_parts.ink)], film.Warp.Ripple(9.0, 80.0, t, 0.0)),
+      film.stroke(ring, t * 0.5, 12.0, all_parts.accent),
+    ])
+  })
+  ok(same(inout s, many, 1.0)?, "sparks, bent layers, and strokes give the same bytes twice")?
+  const deep = film_of(192, 108, fn(t: F64) -> film.Frame {
+    return plain_frame(list_map(list_range(0, 65), fn(i: I64) -> film.Layer { return film.masked([film.box(0.0, 0.0, 90.0, 90.0, 0.0, red)], [film.box(0.0, 0.0, 50.0, 50.0, 0.0, red)]) }))
+  })
+  ok(refused(pixels(inout s, deep, 0.0, studio.draft())), "too many groups are an error")?
+
+  // Things that fall.
+  const track = fall.run([
+    fall.floor(-400.0),
+    fall.Thing { ..fall.disc(50.0, -600.0, 100.0), bounce: 0.6 },
+    fall.block(100.0, 100.0, 0.0, -350.0), fall.block(100.0, 100.0, 0.0, -250.0), fall.block(100.0, 100.0, 0.0, -150.0),
+  ], 3000.0, 4.0)
+  const ball = fall.place(track, 1, 4.0)
+  ok(f64_abs(ball.y + 350.0) < 2.0 && f64_abs(ball.x + 600.0) < 1.0, "a ball that falls comes to rest on the floor")?
+  const top = fall.place(track, 4, 4.0)
+  ok(f64_abs(top.y + 150.0) < 3.0 && f64_abs(top.x) < 2.0, "blocks stay on each other")?
+  const landing = f64_sqrt(2.0 * 450.0 / 3000.0)
+  ok(list_length(track.hits) > 1 && f64_abs(track.hits[0].at - landing) < 0.01, "a hit has its time")?
+
+  // A noise is in the sound at its time.
+  const noisy = studio.mixed(cut.film_of(192, 108, 30, [cut.sounding(cut.scene(1.0, holed.draw), [film.cue(film.Noise.Knock, 0.5, 0.8)])], film.silence()))?
+  const quiet = list_all(list_range(0, 23000 * 8), fn(i: I64) -> Bool { return int_of_u8(noisy[i]) == 0 })
+  const loud_part = list_any(list_range(24000 * 8, 28000 * 8), fn(i: I64) -> Bool { return int_of_u8(noisy[i]) != 0 })
+  ok(quiet && loud_part, "a noise starts at its time")?
+
   // A film goes to a file and comes back.
   const path = f"{folder}/check.mp4"
   const tone = fn() -> List<F64> {
@@ -98,7 +172,7 @@ effects { ffi, fs, io, env }
     score.bass(inout out, 0.1, 0.8, 57.0, 0.5)
     return out
   }
-  const whole = film.Film { ..flat, sound: film.Sound { music: tone, voices: [] } }
+  const whole = film.Film { ..flat, sound: film.Sound { ..film.silence(), music: tone } }
   write(inout s, whole, studio.mixed(whole)?, path)?
   const back = film_of(192, 108, fn(t: F64) -> film.Frame {
     return plain_frame([film.layer(film.Shape.Picture(path, t, 1920.0, 1080.0, 0.0), film.move(0.0, 0.0, 0.0), film.gray(1.0))])
@@ -109,7 +183,7 @@ effects { ffi, fs, io, env }
   const heard = studio.sound(path)?
   const loud = list_fold(heard, 0.0, fn(m: F64, x: F64) -> F64 { return f64_max(m, f64_abs(x)) })
   ok(int_abs(list_length(heard) - 96000) < 6000 && loud > 0.3 && loud < 0.8, "its sound has the same length and level")?
-  const spoken = film.Film { ..whole, sound: film.Sound { music: tone, voices: [film.Voice { path: path, at: 0.0, level: 1.0 }] } }
+  const spoken = film.Film { ..whole, sound: film.Sound { ..film.silence(), music: tone, voices: [film.Voice { path: path, at: 0.0, level: 1.0 }] } }
   ok(bytes_length(studio.mixed(spoken)?) == 96000 * 4, "a voice goes into the sound")?
 
   // Four columns and two rows of 96 by 54 pixels.

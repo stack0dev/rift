@@ -16,6 +16,22 @@ struct Corner { packed_float3 at, normal; };
 struct Shape { const device Corner *corners; };
 struct Pass { uint number, count, lamps, solids; float2 jitter; };
 
+// Numbers that look random and are the same for the same seeds.
+struct Random {
+    uint state;
+    Random(uint2 pixel, uint a, uint b) {
+        state = pixel.x * 1973u + pixel.y * 9277u * 65537u + a * 26699u + b * 1664525u;
+        next(); next();
+    }
+    uint next() {
+        state = state * 747796405u + 2891336453u;
+        uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+        return (word >> 22u) ^ word;
+    }
+    float one() { return float(next() >> 8) * 0x1p-24f; }
+    float2 two() { float a = one(); return float2(a, one()); }
+};
+
 // --- Flat shapes ---
 
 constant float MESH = 0, BOX = 1, PICTURE = 2;
@@ -83,6 +99,133 @@ fragment float4 box_fragment(Vary in [[stage_in]], constant Flat &f [[buffer(1)]
     return c * cover * clipped(f, in.stage);
 }
 
+// --- Strokes ---
+
+struct Along { float4 position [[position]]; float2 local [[sample_no_perspective]]; float2 stage; float4 ends [[flat]]; float2 parts [[flat]]; };
+
+// A box around one straight part, wide enough for its round ends.
+vertex Along stroke_vertex(uint id [[vertex_id]], uint row [[instance_id]], const device Corner *rows [[buffer(0)]],
+                           constant Flat &f [[buffer(1)]], constant Step &step [[buffer(2)]], constant Pass &pass [[buffer(3)]],
+                           constant Look &look [[buffer(4)]]) {
+    float3 a = rows[row].at, b = rows[row].normal;
+    float2 along = normalize(b.xy - a.xy) * f.line * 0.5, side = float2(-along.y, along.x);
+    float2 local = (id & 1 ? b.xy + along : a.xy - along) + (id >> 1 ? side : -side);
+    Vary v = to_stage(local, f, step, pass, look);
+    return { v.position, v.local, v.stage, float4(a.xy, b.xy), float2(a.z, b.z) };
+}
+
+fragment float4 stroke_fragment(Along in [[stage_in]], constant Flat &f [[buffer(1)]]) {
+    float from = max(f.box.x, in.parts.x), to = min(f.box.y, in.parts.y);
+    if (to < from || f.box.y <= f.box.x) discard_fragment();
+    float2 a = in.ends.xy, d = in.ends.zw - a;
+    float whole = max(in.parts.y - in.parts.x, 1e-9);
+    float t = clamp(dot(in.local - a, d) / dot(d, d), (from - in.parts.x) / whole, (to - in.parts.x) / whole);
+    if (distance(in.local, a + d * t) > f.line * 0.5) discard_fragment();
+    float each = f.box.z + f.box.w;
+    if (f.box.w > 0 && fract((in.parts.x + t * whole) / each) * each > f.box.z) discard_fragment();
+    return colored(f, in.local) * clipped(f, in.stage);
+}
+
+// --- Sparks ---
+
+struct Sparks { float2 area; float angle, turn, speed, slowest; float2 pull; float drag, wander, life, shortest, during, again, size, streak, seed, unused; };
+struct Spark { float4 position [[position]]; float2 local; float2 stage; float2 half_size [[flat]]; float4 color [[flat]]; };
+
+// The place of a spark after `t` seconds in still air, or with `drag`.
+static float2 flown(float2 speed, float2 pull, float drag, float t) {
+    if (drag < 0.05) return speed * t + pull * t * t * 0.5;
+    float held = (1 - exp(-drag * t)) / drag;
+    return speed * held + pull * (t - held) / drag;
+}
+
+vertex Spark spark_vertex(uint id [[vertex_id]], uint number [[instance_id]], constant Sparks &p [[buffer(0)]],
+                          constant Flat &f [[buffer(1)]], constant Step &step [[buffer(2)]], constant Pass &pass [[buffer(3)]],
+                          constant Look &look [[buffer(4)]]) {
+    Random first(uint2(number, uint(p.seed)), 3, 5);
+    float born = first.one() * p.during, age = f.time - born, turn = 0;
+    if (p.again > 0) {
+        float each = max(max(p.during, p.life), 1e-3);
+        turn = floor(age / each);
+        // Those of the time before 0 are there already.
+        age -= turn * each;
+    }
+    Random random(uint2(number, uint(p.seed)), uint(int(turn) + 4096), 9);
+    float life = p.life * mix(p.shortest, 1.0, random.one());
+    Spark none = { float4(2, 2, 2, 1), 0, 0, 1, 0 };
+    if (age < 0 || age >= life) return none;
+    float2 start = (random.two() * 2 - 1) * p.area;
+    float angle = p.angle + (random.one() * 2 - 1) * p.turn;
+    float2 speed = p.speed * mix(p.slowest, 1.0, random.one()) * float2(cos(angle), sin(angle));
+    float4 sway = float4(random.two(), random.two());
+    float2 wave = p.wander * (sin(sway.xy * 6.2832 + age * (0.6 + sway.zw * 1.4)) - sin(sway.xy * 6.2832));
+    float2 at = start + flown(speed, p.pull, p.drag, age) + wave;
+    float2 way = (at - (start + flown(speed, p.pull, p.drag, max(age - 0.01, 0.0)) + wave)) / 0.01;
+    float fast = length(way);
+    float2 along = fast > 1e-3 ? way / fast : float2(1, 0);
+    float x = age / life, size = p.size * mix(0.5, 1.0, random.one()) * 0.5;
+    float2 half_size = float2(size + fast * p.streak * 0.5, size);
+    // The box has room for the soft edge.
+    float2 local = (float2(id & 1, id >> 1) * 2 - 1) * (half_size + size);
+    Vary v = to_stage(at - along * (half_size.x - size) + along * local.x + float2(-along.y, along.x) * local.y, f, step, pass, look);
+    float4 c = mix(f.color, f.color_to, x);
+    c.a *= smoothstep(0.0, 0.06, x) * (1 - smoothstep(0.6, 1.0, x));
+    return { v.position, local, v.stage, half_size, float4(c.rgb * c.a, c.a) };
+}
+
+fragment float4 spark_fragment(Spark in [[stage_in]], constant Flat &f [[buffer(1)]]) {
+    float size = in.half_size.y;
+    float d = length(float2(max(abs(in.local.x) - (in.half_size.x - size), 0.0), in.local.y)) / size;
+    float soft = 1 - smoothstep(0.3, 2.0, d);
+    // Light adds to what is behind it, so a spark covers nothing.
+    return float4(in.color.rgb * soft * soft * clipped(f, in.stage), 0);
+}
+
+// --- Groups ---
+
+vertex Vary group_vertex(uint id [[vertex_id]], constant Flat &f [[buffer(1)]], constant Step &step [[buffer(2)]],
+                         constant Pass &pass [[buffer(3)]], constant Look &look [[buffer(4)]]) {
+    return to_stage((float2(id & 1, id >> 1) * 2 - 1) * 20000, f, step, pass, look);
+}
+
+constant int RIPPLE = 1, ARCH = 2, TEAR = 3;
+
+// Where the picture of a group has what shows at a place.
+static float2 warped(constant Flat &f, float2 p) {
+    switch (int(f.time)) {
+    case RIPPLE: {
+        float reach = f.box.x * (1 + f.box.w * max(-p.y, 0.0)), turn = 6.2832 * p.y / f.box.y, t = f.box.z * 6.2832;
+        return p + reach * float2(sin(turn + t) + 0.6 * sin(turn * 1.7 - t * 1.3 + p.x * 0.004), 0.35 * sin(turn * 0.8 + t * 0.7 + p.x * 0.006));
+    }
+    case ARCH: {
+        float x = p.x / f.box.y;
+        return p - float2(0, f.box.x * (1 - x * x));
+    }
+    case TEAR: {
+        Random random(uint2(int2(int(floor(p.y / f.box.y)), 0)), uint(int(f.box.z)), 1);
+        float far = random.one() * 2 - 1;
+        return p - float2(f.box.x * far * far * far, 0);
+    }
+    }
+    return p;
+}
+
+fragment float4 group_fragment(Vary in [[stage_in]], constant Flat &f [[buffer(1)]], constant Step &step [[buffer(2)]],
+                               constant Pass &pass [[buffer(3)]], constant Look &look [[buffer(4)]],
+                               texture2d<float> shown [[texture(0)]], texture2d<float> mask [[texture(1)]]) {
+    constexpr sampler around(filter::linear, address::clamp_to_zero);
+    float2 uv = in.position.xy / look.size;
+    if (f.time > 0) {
+        float4 c = to_stage(warped(f, in.local), f, step, pass, look).position;
+        uv = c.xy / c.w * float2(0.5, -0.5) + 0.5;
+    }
+    float4 c = shown.sample(around, uv) * colored(f, in.local) * clipped(f, in.stage);
+    if (f.line != 0) {
+        float part = saturate(mask.sample(around, uv).a);
+        c *= f.line > 0 ? part : 1 - part;
+    }
+    return c;
+}
+
 struct Whole { float4 position [[position]]; float2 uv; };
 vertex Whole whole_vertex(uint id [[vertex_id]]) {
     float2 uv = float2((id << 1) & 2, id & 2);
@@ -96,21 +239,6 @@ fragment float4 world_fragment(Whole in [[stage_in]], constant Flat &f [[buffer(
 }
 
 // --- Path traced solids ---
-
-struct Random {
-    uint state;
-    Random(uint2 pixel, uint a, uint b) {
-        state = pixel.x * 1973u + pixel.y * 9277u * 65537u + a * 26699u + b * 1664525u;
-        next(); next();
-    }
-    uint next() {
-        state = state * 747796405u + 2891336453u;
-        uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-        return (word >> 22u) ^ word;
-    }
-    float one() { return float(next() >> 8) * 0x1p-24f; }
-    float2 two() { float a = one(); return float2(a, one()); }
-};
 
 static float light_of(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 

@@ -1,0 +1,303 @@
+module svg
+
+import film
+import pen
+
+// Pictures from SVG files, such as icons: paths, circles, boxes, and lines, with their fills,
+// strokes, groups, and transforms. A file with text, gradients, or anything else is an error.
+
+type Tag = record {
+  name: Text
+  values: Map<Text, Text>
+  /// It ends an element, or it is an element with nothing inside.
+  ends: Bool
+  whole: Bool
+}
+
+/// A tag, and the place after it.
+type Found = record {
+  tag: Tag
+  after: I64
+}
+
+/// What an element takes from those around it.
+type Pen = record {
+  fill: Option<film.Color>
+  stroke: Option<film.Color>
+  line: F64
+  alpha: F64
+  even: Bool
+  place: film.Place
+}
+
+function is_space(c: I64) -> Bool {
+  return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+/// The first character from `at` on that is not a space.
+function after_space(codes: List<I64>, at: I64) -> I64 {
+  var i = at
+  while i < list_length(codes) && is_space(codes[i]) { i += 1 }
+  return i
+}
+
+/// The end of the name that starts at `at`.
+function after_name(codes: List<I64>, at: I64) -> I64 {
+  var i = at
+  while i < list_length(codes) && !is_space(codes[i]) && !list_contains([61, 47, 62, 60, 34, 39], codes[i]) { i += 1 }
+  return i
+}
+
+/// Reads the tag whose `<` is at `at`, and gives the place after its `>`.
+function tag(codes: List<I64>, at: I64) -> Result<Found, Text> {
+  const n = list_length(codes)
+  const ends = at + 1 < n && codes[at + 1] == 47
+  const from = if ends { at + 2 } else { at + 1 }
+  var i = after_name(codes, from)
+  const name = text_of_codes(list_slice(codes, from, i))
+  if name == "" { return Err(f"character {at + 1} of the SVG starts no element") }
+  var values: Map<Text, Text> = map_empty()
+  while true {
+    i = after_space(codes, i)
+    if i >= n { return Err(f"the element {name} of the SVG has no end") }
+    if codes[i] == 62 { return Ok(Found { tag: Tag { name: name, values: values, ends: ends, whole: false }, after: i + 1 }) }
+    if codes[i] == 47 && i + 1 < n && codes[i + 1] == 62 { return Ok(Found { tag: Tag { name: name, values: values, ends: ends, whole: true }, after: i + 2 }) }
+    const end = after_name(codes, i)
+    const key = text_of_codes(list_slice(codes, i, end))
+    const equals = after_space(codes, end)
+    const quote = after_space(codes, equals + 1)
+    if key == "" || quote >= n || codes[equals] != 61 || (codes[quote] != 34 && codes[quote] != 39) {
+      return Err(f"the element {name} of the SVG has a value that cannot be read")
+    }
+    var close = quote + 1
+    while close < n && codes[close] != codes[quote] { close += 1 }
+    if close >= n { return Err(f"the element {name} of the SVG has no end") }
+    values = map_set(values, key, text_of_codes(list_slice(codes, quote + 1, close)))
+    i = close + 1
+  }
+  return Err("")
+}
+
+/// The tags of a file. Text, comments, and declarations are left out.
+function tags(text: Text) -> Result<List<Tag>, Text> {
+  const codes = text_codes(text)
+  var out: List<Tag> = []
+  var i = 0
+  while i < list_length(codes) {
+    if codes[i] != 60 {
+      i += 1
+    } else if i + 1 < list_length(codes) && (codes[i + 1] == 33 || codes[i + 1] == 63) {
+      const end = if text_of_codes(list_slice(codes, i, int_min(i + 4, list_length(codes)))) == "<!--" { "-->" } else { ">" }
+      const close = text_codes(end)
+      while i < list_length(codes) && list_slice(codes, i, int_min(i + list_length(close), list_length(codes))) != close { i += 1 }
+      i += list_length(close)
+    } else {
+      const read = tag(codes, i)?
+      out = list_push(out, read.tag)
+      i = read.after
+    }
+  }
+  return Ok(out)
+}
+
+/// The values of an element, with those of its `style`, which count more.
+function styled(t: Tag) -> Map<Text, Text> {
+  var out = t.values
+  for part in text_split(map_get_or(t.values, "style", ""), ";") {
+    match text_find(part, ":") {
+      Some(at) => { out = map_set(out, text_trim(text_slice(part, 0, at)), text_trim(text_slice(part, at + 1, text_length(part)))) }
+      None => {}
+    }
+  }
+  return out
+}
+
+function number(values: Map<Text, Text>, key: Text, default: F64) -> Result<F64, Text> {
+  match map_get(values, key) {
+    None => return Ok(default)
+    Some(text) => {
+      const all = pen.numbers(text_replace(text, "px", ""))?
+      return if list_length(all) == 1 { Ok(all[0]) } else { Err(f"{key}=\"{text}\" is not a number") }
+    }
+  }
+}
+
+/// A colour of a fill or a stroke. `ink` is for `currentColor`.
+function color(text: Text, ink: film.Color) -> Result<Option<film.Color>, Text> {
+  const digits = text_slice(text, int_min(1, text_length(text)), text_length(text))
+  const good = list_all(text_chars(text_lower(digits)), fn(c: Text) -> Bool { return text_contains("0123456789abcdef", c) })
+  if text == "none" || text == "transparent" { return Ok(None) }
+  if text == "currentColor" { return Ok(Some(ink)) }
+  if text == "black" { return Ok(Some(film.gray(0.0))) }
+  if text == "white" { return Ok(Some(film.gray(1.0))) }
+  if text_starts_with(text, "#") && good && text_length(digits) == 6 { return Ok(Some(film.hex(digits))) }
+  if text_starts_with(text, "#") && good && text_length(digits) == 3 {
+    return Ok(Some(film.hex(text_join(list_map(text_chars(digits), fn(c: Text) -> Text { return c + c }), ""))))
+  }
+  return Err(f"the SVG has the colour {text}, which this package does not read")
+}
+
+/// The place of a `transform`, in the lengths of the file, where y goes down.
+function transform(text: Text) -> Result<film.Place, Text> {
+  var out = film.move(0.0, 0.0, 0.0)
+  for part in text_split(text, ")") {
+    const call = text_trim_set(part, " ,\n\t")
+    if call != "" {
+      const open = option_unwrap_or(text_find(call, "("), -1)
+      if open < 0 { return Err(f"the SVG has the transform {text}, which this package does not read") }
+      const v = pen.numbers(text_slice(call, open + 1, text_length(call)))?
+      const n = list_length(v)
+      const name = text_trim(text_slice(call, 0, open))
+      const next = if name == "translate" && n >= 1 && n <= 2 {
+        film.move(v[0], if n == 2 { v[1] } else { 0.0 }, 0.0)
+      } else if name == "scale" && n >= 1 && n <= 2 {
+        film.scale(v[0], v[n - 1], 1.0)
+      } else if name == "rotate" && (n == 1 || n == 3) {
+        const x = if n == 3 { v[1] } else { 0.0 }
+        const y = if n == 3 { v[2] } else { 0.0 }
+        film.places([film.move(x, y, 0.0), film.turn_z(v[0]), film.move(0.0 - x, 0.0 - y, 0.0)])
+      } else if name == "matrix" && n == 6 {
+        film.Place { ..film.move(v[4], v[5], 0.0), xx: v[0], yx: v[1], xy: v[2], yy: v[3] }
+      } else {
+        return Err(f"the SVG has the transform {text}, which this package does not read")
+      }
+      out = film.within(out, next)
+    }
+  }
+  return Ok(out)
+}
+
+function inside(p: Pen, values: Map<Text, Text>, ink: film.Color) -> Result<Pen, Text> {
+  const fill = match map_get(values, "fill") {
+    Some(c) => color(c, ink)?
+    None => p.fill
+  }
+  const stroke = match map_get(values, "stroke") {
+    Some(c) => color(c, ink)?
+    None => p.stroke
+  }
+  const place = match map_get(values, "transform") {
+    Some(t) => film.within(p.place, transform(t)?)
+    None => p.place
+  }
+  return Ok(Pen {
+    fill: fill, stroke: stroke, line: number(values, "stroke-width", p.line)?,
+    alpha: p.alpha * number(values, "opacity", 1.0)?,
+    even: map_get_or(values, "fill-rule", if p.even { "evenodd" } else { "nonzero" }) == "evenodd",
+    place: place,
+  })
+}
+
+/// An ellipse, or the corners of a box with round corners, as the `d` of a path.
+function oval(x: F64, y: F64, rx: F64, ry: F64) -> Text {
+  return f"M{x},{y - ry}A{rx},{ry},0,0,1,{x},{y + ry}A{rx},{ry},0,0,1,{x},{y - ry}Z"
+}
+
+function round_box(x: F64, y: F64, w: F64, h: F64, rx: F64, ry: F64) -> Text {
+  if rx <= 0.0 || ry <= 0.0 { return f"M{x},{y}h{w}v{h}h{0.0 - w}Z" }
+  const wide = w - rx * 2.0
+  const high = h - ry * 2.0
+  return f"M{x + rx},{y}h{wide}a{rx},{ry},0,0,1,{rx},{ry}v{high}a{rx},{ry},0,0,1,{0.0 - rx},{ry}h{0.0 - wide}a{rx},{ry},0,0,1,{0.0 - rx},{0.0 - ry}v{0.0 - high}a{rx},{ry},0,0,1,{rx},{0.0 - ry}Z"
+}
+
+/// The form of an element as the `d` of a path, or None for an element that shows nothing.
+function form_of(name: Text, v: Map<Text, Text>) -> Result<Option<Text>, Text> {
+  const get = fn(key: Text) -> Result<F64, Text> { return number(v, key, 0.0) }
+  match name {
+    "path" => return Ok(map_get(v, "d"))
+    "circle" => return Ok(Some(oval(get("cx")?, get("cy")?, get("r")?, get("r")?)))
+    "ellipse" => return Ok(Some(oval(get("cx")?, get("cy")?, get("rx")?, get("ry")?)))
+    "line" => return Ok(Some(f"M{get("x1")?},{get("y1")?}L{get("x2")?},{get("y2")?}"))
+    "polyline" => return Ok(Some("M" + map_get_or(v, "points", "")))
+    "polygon" => return Ok(Some("M" + map_get_or(v, "points", "") + "Z"))
+    "rect" => {
+      const w = get("width")?
+      const h = get("height")?
+      const rx = number(v, "rx", number(v, "ry", 0.0)?)?
+      const ry = number(v, "ry", rx)?
+      return Ok(Some(round_box(get("x")?, get("y")?, w, h, f64_min(rx, w * 0.5), f64_min(ry, h * 0.5))))
+    }
+    "svg" | "g" | "title" | "desc" | "metadata" => return Ok(None)
+    _ => return Err(f"the SVG has the element {name}, which this package does not read")
+  }
+}
+
+/// The layers of an SVG file, with the middle of its picture at the origin. Its height is 1, and
+/// `ink` is the colour of what has no colour of its own. Each form is a layer, so that they can come
+/// in one by one; `drawn` does so.
+function layers(text: Text, ink: film.Color) -> Result<List<film.Layer>, Text> {
+  const all = tags(text)?
+  if list_length(all) == 0 || all[0].name != "svg" { return Err("the file is not an SVG picture") }
+  const box = match map_get(all[0].values, "viewBox") {
+    Some(b) => pen.numbers(b)?
+    None => [0.0, 0.0, number(all[0].values, "width", 0.0)?, number(all[0].values, "height", 0.0)?]
+  }
+  if list_length(box) != 4 || box[2] <= 0.0 || box[3] <= 0.0 { return Err("the SVG has no size") }
+  const by = 1.0 / box[3]
+  const whole = film.places([film.scale(by, 0.0 - by, 1.0), film.move(0.0 - box[0] - box[2] * 0.5, 0.0 - box[1] - box[3] * 0.5, 0.0)])
+  var pens = [Pen { fill: Some(ink), stroke: None, line: 1.0, alpha: 1.0, even: false, place: whole }]
+  var out: List<film.Layer> = []
+  for t in all {
+    const n = list_length(pens)
+    if t.ends {
+      if n < 2 { return Err(f"the SVG ends the element {t.name}, which did not start") }
+      pens = list_slice(pens, 0, n - 1)
+    } else {
+      const v = styled(t)
+      const now = inside(pens[n - 1], v, ink)?
+      match form_of(t.name, v)? {
+        Some(d) => {
+          const path = film.Path { ..pen.of(pen.svg_lines(d)?), even: now.even }
+          match now.fill {
+            Some(c) => { out = list_push(out, film.placed(film.fill(path, film.fade(c, now.alpha)), now.place)) }
+            None => {}
+          }
+          match now.stroke {
+            Some(c) => { out = list_push(out, film.placed(film.stroke(path, 1.0, now.line, film.fade(c, now.alpha)), now.place)) }
+            None => {}
+          }
+        }
+        None => {}
+      }
+      if !t.whole { pens = list_push(pens, now) }
+    }
+  }
+  return Ok(out)
+}
+
+function read(path: Text, ink: film.Color) -> Result<List<film.Layer>, Text>
+effects { fs }
+{
+  match layers(file_read(path)?, ink) {
+    Ok(all) => return Ok(all)
+    Err(problem) => return Err(f"{path}: {problem}")
+  }
+}
+
+/// The same layers with their strokes drawn up to a part, 0 to 1. What is filled fades in.
+function drawn(all: List<film.Layer>, part: F64) -> List<film.Layer> {
+  const done = f64_max(0.0, f64_min(1.0, part))
+  return list_map(all, fn(l: film.Layer) -> film.Layer {
+    return match l.shape {
+      film.Shape.Stroke(path, from, to, dash, gap) => film.Layer { ..l, shape: film.Shape.Stroke(path, from, from + (to - from) * done, dash, gap) }
+      _ => film.faded([l], done)[0]
+    }
+  })
+}
+
+function count(text: Text) -> I64 {
+  return match layers(text, film.gray(1.0)) {
+    Ok(all) => list_length(all)
+    Err(_) => -1
+  }
+}
+
+// A fill and a stroke, one of them from the group. Text, other fills, and open files are errors.
+
+law icons_are_read()
+{
+  const open = "<svg viewBox='0 0 24 24' fill='none'>"
+  const wrong = ["hello", open + "<text>hello</text></svg>", open + "<path fill='url(#a)' d='M1 1h4'/></svg>", open + "<path d='M1 1h4'", open + "<g transform='skewX(4)'/></svg>"]
+  const good = count(open + "<!-- > --><g stroke='#fff'><path d='M1 1h4'/><rect width='4' height='2' style='fill:#abc'/></g></svg>") == 3
+  return good && list_all(wrong, fn(text: Text) -> Bool { return count(text) == -1 })
+}

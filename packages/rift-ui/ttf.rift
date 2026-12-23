@@ -980,8 +980,8 @@ function part_offsets(b: Bytes, start: I64, end: I64) -> Outline {
   return Outline { xs: xs, ys: ys }
 }
 
-/// Extracts transformed pixel-space edges for `gid` (`y` inverted so downward is positive).
-function collect_glyph_edges(
+/// The contours of `gid` after its transform, in pixels, with y down.
+function glyph_contours(
   font: Font,
   gid: I64,
   scale: F64,
@@ -992,19 +992,19 @@ function collect_glyph_edges(
   m10: F64,
   m11: F64,
   depth: I64,
-  edges0: List<Edge>
-) -> List<Edge> {
+  contours0: List<List<Pt>>
+) -> List<List<Pt>> {
   if depth > 6 || gid < 0 || gid >= font.num_glyphs {
-    return edges0
+    return contours0
   }
   const off = glyph_byte_offset(font, gid)
   const next_off = glyph_byte_offset(font, gid + 1)
   if off < 0 || next_off <= off || off + 10 > bytes_length(font.data) {
-    return edges0
+    return contours0
   }
   const b = font.data
   const num_contours = read_i16_be(b, off)
-  var edges = edges0
+  var contours = contours0
 
   if num_contours > 0 {
     var end_pts: List<I64> = []
@@ -1035,7 +1035,7 @@ function collect_glyph_edges(
       }
     }
     if list_length(flags) < total_pts {
-      return edges
+      return contours
     }
 
     // Decode X coordinates
@@ -1101,11 +1101,11 @@ function collect_glyph_edges(
         pts = list_push(pts, Pt { x: tx, y: ty, on_curve: (flags[k] & 1) != 0 })
         k += 1
       }
-      edges = contour_to_edges(pts, edges)
+      contours = list_push(contours, pts)
       start_pt = end_pt + 1
       c += 1
     }
-    return edges
+    return contours
   }
 
   // Compound glyph (`num_contours < 0`)
@@ -1143,7 +1143,7 @@ function collect_glyph_edges(
         c11 = f64_of_int(read_i16_be(b, pos + 6)) / 16384.0
         pos += 8
       }
-      edges = collect_glyph_edges(
+      contours = glyph_contours(
         font,
         sub_gid,
         scale,
@@ -1154,11 +1154,18 @@ function collect_glyph_edges(
         m10 * c00 + m11 * c10,
         m10 * c01 + m11 * c11,
         depth + 1,
-        edges
+        contours
       )
       more = (fl & 32) != 0
     }
   }
+  return contours
+}
+
+/// The edges around the inside of some contours. Edges along the x axis are left out.
+function contour_edges(contours: List<List<Pt>>) -> List<Edge> {
+  var edges: List<Edge> = []
+  for pts in contours { edges = contour_to_edges(pts, edges) }
   return edges
 }
 
@@ -1356,7 +1363,7 @@ function rasterize_codepoint(font: Font, cp: I64, px_size: I64, quarter: I64) ->
   const sc = scale_for_px(font, fpx)
   const adv = f64_of_int(advance_units(font, gid)) * sc
 
-  const edges = collect_glyph_edges(font, gid, sc, f64_of_int(quarter) * 0.25 / sc, 0.0, 1.0, 0.0, 0.0, 1.0, 0, [])
+  const edges = contour_edges(glyph_contours(font, gid, sc, f64_of_int(quarter) * 0.25 / sc, 0.0, 1.0, 0.0, 0.0, 1.0, 0, []))
   if list_length(edges) == 0 {
     return RasterGlyph {
       width: 0,

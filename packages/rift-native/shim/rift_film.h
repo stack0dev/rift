@@ -11,6 +11,9 @@ enum {
     RF_BOX = 1,     // a box with round corners, an outline, or a soft shadow
     RF_PICTURE = 2, // the same box with a picture or a video in it
     RF_WORLD = 3,   // the path traced solids, over the whole frame
+    RF_STROKE = 4,  // a line with round ends along the parts of a path
+    RF_SPARKS = 5,  // many small lights
+    RF_GROUP = 6,   // the layers after it as one picture, then those of its mask
 };
 
 // The whole frame.
@@ -46,14 +49,40 @@ typedef struct {
     float place[3][4];  // three rows, from the mesh to the stage
     float color[4];     // r, g, b, a
     float color_to[4];
-    float axis[4];      // x, y, and a direction: color changes to color_to from there along it
+    float axis[4];      // x, y, and a direction: color changes to color_to from there along it. For
+                        // sparks it changes over their life
     float clip[4];      // left, bottom, right, top, on the stage
-    float box[4];       // half the width, half the height, the radius of the corners, the blur
-    float mesh;         // or the picture
+    float box[4];       // half the width, half the height, the radius of the corners, the blur. For
+                        // a stroke: the part of the path from which and to which it goes, and the
+                        // lengths of a dash and a gap as parts of the path. For a group: the four
+                        // numbers of its warp
+    float mesh;         // or the picture, or the number of layers in a group with those inside them
     float kind;
-    float line;         // the width of an outline, or 0 for a filled box
-    float time;         // in seconds, of a video
+    float line;         // the width of an outline or a stroke, or 0 for a filled box. For sparks:
+                        // their number. For a group: 0 without a mask, or the number of layers in the
+                        // mask and 1, which is negative when the group shows outside the mask
+    float time;         // in seconds, of a video or of sparks. For a group: its RF_WARP
 } RFFlat;
+
+enum {
+    RF_STILL = 0,
+    RF_RIPPLE = 1, // how far, the length of a wave, the time, and how much further for each unit down
+    RF_ARCH = 2,   // how high, and half the width
+    RF_TEAR = 3,   // how far, the height of a strip, and a number for chance
+};
+
+// The shape of sparks. Angles are in radians, and lengths in units of the layer.
+typedef struct {
+    float area[2];      // half the width and half the height of where they start
+    float angle, turn;  // the direction, and how far they spread around it
+    float speed, slowest;
+    float pull[2];      // how the speed changes in a second
+    float drag, wander;
+    float life, shortest;
+    float during, again; // the seconds in which they start, and 1 when they do so again
+    float size, streak;
+    float seed, unused;
+} RFSparks;
 
 typedef struct {
     float place[3][4];  // three rows, from the mesh to the world
@@ -73,8 +102,12 @@ typedef struct {
     float color[4];     // r, g, b, and 1 when the camera sees it
 } RFLamp;
 
-// Keeps triangles: 18 floats for each, x, y, z and the normal of its corners. 0 is an error.
+// Keeps a shape of rows of 6 floats. A mesh has three rows for a triangle: x, y, z and the normal of
+// each corner. A stroke has one for each straight part: x, y, and the part of the path at its start,
+// then at its end. Sparks are one RFSparks. 0 is an error.
 int64_t rn_film_mesh(const uint8_t *points, int64_t length);
+// Lets go of all shapes, but not between rn_film_begin and rn_film_end.
+void rn_film_forget(void);
 // Opens a picture or a video. rn_film_media_width and rn_film_media_height give the size of the
 // last one, and rn_film_media_seconds its length, 0 for a picture.
 int64_t rn_film_media(const char *path);

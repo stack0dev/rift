@@ -3,10 +3,14 @@ module studio
 import film
 import form
 import letters
+import pen
 import score
 import window
 
 extern "C" "librift_native" function rn_film_mesh(points: Bytes, length: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_forget() -> Unit
 effects { ffi }
 
 extern "C" "librift_native" function rn_film_media(path: Text) -> I64
@@ -124,7 +128,7 @@ function face_of(s: Stock, id: I64) -> Result<letters.Face, Text> {
   }
 }
 
-/// Gives a shape to the GPU. A shape with nothing in it, such as a space, has the number -1.
+/// The rows of 6 numbers of a shape that `stroke`, `sparks`, or `form.rift` makes. A shape with nothing in it, such as a space, has the number -1.
 function keep(inout s: Stock, key: Text, points: List<F64>) -> Result<I64, Text>
 effects { ffi }
 {
@@ -205,18 +209,70 @@ function put_color(inout list: List<F64>, c: film.Color, last: F64) -> Unit {
   four(inout list, c.r, c.g, c.b, last)
 }
 
-function flats(inout s: Stock, layers: List<film.Layer>) -> Result<List<F64>, Text>
+function fill_id(inout s: Stock, path: film.Path) -> Result<I64, Text>
 effects { ffi }
 {
-  var out: List<F64> = []
+  const key = (if path.even { "even " } else { "fill " }) + path.name
+  match map_get(s.shapes, key) {
+    Some(id) => return Ok(id)
+    None => return keep(inout s, key, form.flat(form.bands_by(pen.edges(path), path.even)))
+  }
+}
+
+/// A row for each straight part of a path: its ends, each with the part of the path up to it.
+function stroke_id(inout s: Stock, path: film.Path) -> Result<I64, Text>
+effects { ffi }
+{
+  const key = "stroke " + path.name
+  match map_get(s.shapes, key) {
+    Some(id) => return Ok(id)
+    None => {}
+  }
+  const whole = pen.length(path)
+  var rows: List<F64> = []
+  var done = 0.0
+  for e in pen.edges(path) {
+    const next = done + pen.long(e)
+    rows = list_concat(rows, [e.x0, e.y0, done / whole, e.x1, e.y1, next / whole])
+    done = next
+  }
+  return keep(inout s, key, rows)
+}
+
+/// The numbers of an RFSparks.
+function sparks_id(inout s: Stock, p: film.Sparks) -> Result<I64, Text>
+effects { ffi }
+{
+  const rows = [
+    p.wide * 0.5, p.high * 0.5, p.angle * 0.017453292519943295, p.spread * 0.017453292519943295, p.speed, p.slowest,
+    p.pull_x, p.pull_y, p.drag, p.wander, p.life, p.shortest,
+    p.during, if p.again { 1.0 } else { 0.0 }, p.size, p.streak, f64_of_int(p.seed), 0.0,
+  ]
+  const key = "sparks " + text_join(list_map(rows, text_of_f64), " ")
+  match map_get(s.shapes, key) {
+    Some(id) => return Ok(id)
+    None => return keep(inout s, key, rows)
+  }
+}
+
+/// Adds the numbers of layers: 36 for each one. Those of a group come after the group, and those
+/// of its mask after them. `outer` moves all of them.
+function flats(inout s: Stock, inout out: List<F64>, layers: List<film.Layer>, outer: film.Place) -> Result<Unit, Text>
+effects { ffi }
+{
   for l in layers {
     if l.color.a > 0.0 || l.color_to.a > 0.0 {
+      const place = film.within(outer, l.place)
       var id = 0
       var kind = 1.0
       var w = 0.0
       var h = 0.0
       var radius = 0.0
+      var last = l.blur
+      var line = l.line
       var time = 0.0
+      // What is inside a group.
+      var inner: List<F64> = []
       match l.shape {
         film.Shape.Letter(face, glyph) => {
           id = letter_id(inout s, face, glyph)?
@@ -236,19 +292,69 @@ effects { ffi }
           radius = round
         }
         film.Shape.World => { kind = 3.0 }
+        film.Shape.Fill(path) => {
+          id = fill_id(inout s, path)?
+          kind = 0.0
+        }
+        film.Shape.Stroke(path, from, to, dash, gap) => {
+          id = if to > from { stroke_id(inout s, path)? } else { -1 }
+          kind = 4.0
+          const whole = f64_max(pen.length(path), 0.000001)
+          w = from * 2.0
+          h = to * 2.0
+          radius = dash / whole
+          last = gap / whole
+        }
+        film.Shape.Sparks(p, at) => {
+          id = if p.count > 0 { sparks_id(inout s, p)? } else { -1 }
+          kind = 5.0
+          line = f64_of_int(p.count)
+          time = at
+        }
+        film.Shape.Group(g) => {
+          flats(inout s, inout inner, g.layers, place)?
+          id = list_length(inner) / 36
+          flats(inout s, inout inner, g.mask, place)?
+          const masks = list_length(inner) / 36 - id
+          kind = 6.0
+          // A mask that shows nothing still hides the group.
+          line = if g.mask == [] { 0.0 } else { (f64_of_int(masks) + 1.0) * (if g.outside { -1.0 } else { 1.0 }) }
+          match g.warp {
+            film.Warp.Still => {}
+            film.Warp.Ripple(reach, length, now, grow) => {
+              time = 1.0
+              w = reach * 2.0
+              h = length * 2.0
+              radius = now
+              last = grow
+            }
+            film.Warp.Arch(up, half) => {
+              time = 2.0
+              w = up * 2.0
+              h = half * 2.0
+            }
+            film.Warp.Tear(reach, strip, seed) => {
+              time = 3.0
+              w = reach * 2.0
+              h = strip * 2.0
+              radius = seed
+            }
+          }
+        }
       }
       if id >= 0 {
-        put_place(inout out, l.place)
+        put_place(inout out, place)
         put_color(inout out, l.color, l.color.a)
         put_color(inout out, l.color_to, l.color_to.a)
         four(inout out, l.from.x, l.from.y, l.along.x, l.along.y)
         four(inout out, l.clip.left, l.clip.low, l.clip.right, l.clip.high)
-        four(inout out, w * 0.5, h * 0.5, radius, l.blur)
-        four(inout out, f64_of_int(id), kind, l.line, time)
+        four(inout out, w * 0.5, h * 0.5, radius, last)
+        four(inout out, f64_of_int(id), kind, line, time)
+        out = list_concat(out, inner)
       }
     }
   }
-  return Ok(out)
+  return Ok(())
 }
 
 function solids(inout s: Stock, world: film.World) -> Result<List<F64>, Text>
@@ -329,6 +435,11 @@ effects { ffi }
 function draw_at(inout s: Stock, f: film.Film, time: F64, seed: I64, quality: Quality, scale: F64) -> Result<Unit, Text>
 effects { ffi }
 {
+  // Paths and sparks that change in every frame would fill the memory.
+  if map_size(s.shapes) > 4000 {
+    rn_film_forget()
+    s = Stock { ..s, shapes: map_empty() }
+  }
   const first = f.draw(time)
   const wide = f64_of_int(scaled(f.width, scale))
   const high = f64_of_int(scaled(f.height, scale))
@@ -346,7 +457,8 @@ effects { ffi }
   for i in list_range(0, steps) {
     const part = f64_of_int(i) / f64_of_int(steps) * quality.shutter / f64_of_int(f.rate)
     const now = if i == 0 { first } else { f.draw(time + part) }
-    const flat = flats(inout s, now.layers)?
+    var flat: List<F64> = []
+    flats(inout s, inout flat, now.layers, film.move(0.0, 0.0, 0.0))?
     var solid: List<F64> = []
     var lamp: List<F64> = []
     match now.world {
@@ -400,7 +512,7 @@ effects { ffi }
   }
 }
 
-/// The sound of a film: its voices, and its music under them.
+/// The sound of a film: its voices, and its music and noises under them.
 function mixed(f: film.Film) -> Result<Bytes, Text>
 effects { ffi }
 {
@@ -411,6 +523,7 @@ effects { ffi }
   for v in f.sound.voices {
     voices = score.add(voices, sound(v.path)?, int_of_f64(v.at * 48000.0) * 2, v.level)
   }
+  for c in f.sound.cues { score.cue(inout out, c) }
   if list_length(f.sound.voices) > 0 { out = score.add(score.under(out, voices), voices, 0, 1.0) }
   return Ok(bytes_pack_f32_le(score.limited(out)))
 }

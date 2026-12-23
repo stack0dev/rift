@@ -6,7 +6,7 @@
 #import "film_shader.h"
 #import "rift_film.h"
 
-enum { FILM_MOST_STEPS = 256, FILM_GLOWS = 7, FILM_RATE = 48000 };
+enum { FILM_MOST_STEPS = 256, FILM_GLOWS = 7, FILM_RATE = 48000, FILM_MOST_GROUPS = 64, FILM_MOST_SPARKS = 1000000, FILM_MOST_DEPTH = 16 };
 
 typedef struct {
     uint32_t number, count, lamps, solids;
@@ -43,6 +43,8 @@ typedef struct {
 @end
 
 static id<MTLRenderPipelineState> g_film_mesh, g_film_box, g_film_world, g_film_back, g_film_last;
+static id<MTLRenderPipelineState> g_film_stroke, g_film_sparks, g_film_group, g_film_none;
+static id<MTLDepthStencilState> g_film_free, g_film_once, g_film_again;
 static id<MTLComputePipelineState> g_film_trace, g_film_smooth, g_film_add, g_film_down, g_film_up;
 static NSMutableDictionary<NSNumber *, FilmShape *> *g_film_shapes;
 static NSMutableDictionary<NSNumber *, FilmMedia *> *g_film_media;
@@ -54,9 +56,10 @@ static NSMutableArray<FilmStep *> *g_film_steps;
 
 // The textures of one frame size.
 static NSUInteger g_film_wide, g_film_high;
-static id<MTLTexture> g_film_samples, g_film_step, g_film_sum, g_film_picture;
+static id<MTLTexture> g_film_samples, g_film_marks, g_film_step, g_film_sum, g_film_picture;
 static id<MTLTexture> g_film_light[2], g_film_guide, g_film_paint;
 static id<MTLTexture> g_film_glows[FILM_GLOWS];
+static NSMutableArray<id<MTLTexture>> *g_film_groups; // one for each group and mask of a step
 
 static NSMutableData *g_film_sound;
 
@@ -64,14 +67,25 @@ static id<MTLRenderPipelineState> film_pipeline(id<MTLLibrary> library, NSString
                                                 MTLPixelFormat format, NSError **error) {
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = [library newFunctionWithName:vertex];
-    d.fragmentFunction = [library newFunctionWithName:fragment];
+    if (fragment) d.fragmentFunction = [library newFunctionWithName:fragment];
     d.rasterSampleCount = samples;
     MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0];
     c.pixelFormat = format;
     c.blendingEnabled = samples > 1;
+    if (samples > 1) d.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+    if (!fragment) c.writeMask = MTLColorWriteMaskNone;
     c.sourceRGBBlendFactor = c.sourceAlphaBlendFactor = MTLBlendFactorOne;
     c.destinationRGBBlendFactor = c.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     return [g_device newRenderPipelineStateWithDescriptor:d error:error];
+}
+
+static id<MTLDepthStencilState> film_marks(MTLCompareFunction compare, MTLStencilOperation pass) {
+    MTLDepthStencilDescriptor *d = [MTLDepthStencilDescriptor new];
+    MTLStencilDescriptor *side = [MTLStencilDescriptor new];
+    side.stencilCompareFunction = compare;
+    side.depthStencilPassOperation = pass;
+    d.frontFaceStencil = d.backFaceStencil = side;
+    return [g_device newDepthStencilStateWithDescriptor:d];
 }
 
 static bool start_film(void) {
@@ -93,8 +107,16 @@ static bool start_film(void) {
     g_film_box = film_pipeline(library, @"box_vertex", @"box_fragment", 4, MTLPixelFormatRGBA16Float, &error);
     g_film_world = film_pipeline(library, @"whole_vertex", @"world_fragment", 4, MTLPixelFormatRGBA16Float, &error);
     g_film_back = film_pipeline(library, @"whole_vertex", @"back_fragment", 4, MTLPixelFormatRGBA16Float, &error);
+    g_film_stroke = film_pipeline(library, @"stroke_vertex", @"stroke_fragment", 4, MTLPixelFormatRGBA16Float, &error);
+    g_film_sparks = film_pipeline(library, @"spark_vertex", @"spark_fragment", 4, MTLPixelFormatRGBA16Float, &error);
+    g_film_group = film_pipeline(library, @"group_vertex", @"group_fragment", 4, MTLPixelFormatRGBA16Float, &error);
+    g_film_none = film_pipeline(library, @"whole_vertex", nil, 4, MTLPixelFormatRGBA16Float, &error);
+    // The parts of a stroke lie over each other. Each sample takes its colour once.
+    g_film_free = film_marks(MTLCompareFunctionAlways, MTLStencilOperationKeep);
+    g_film_once = film_marks(MTLCompareFunctionNotEqual, MTLStencilOperationReplace);
+    g_film_again = film_marks(MTLCompareFunctionAlways, MTLStencilOperationZero);
     id<MTLRenderPipelineState> last = film_pipeline(library, @"whole_vertex", @"film_fragment", 1, MTLPixelFormatBGRA8Unorm, &error);
-    if (!g_film_mesh || !g_film_box || !g_film_world || !g_film_back || !last) return fail(error.localizedDescription);
+    if (!g_film_mesh || !g_film_box || !g_film_world || !g_film_back || !g_film_stroke || !g_film_sparks || !g_film_group || !g_film_none || !last) return fail(error.localizedDescription);
     g_film_trace = kernel(@"trace");
     g_film_smooth = kernel(@"smooth_light");
     g_film_add = kernel(@"add_step");
@@ -103,6 +125,7 @@ static bool start_film(void) {
     if (!g_film_trace || !g_film_smooth || !g_film_add || !g_film_down || !g_film_up) return false;
     g_film_shapes = [NSMutableDictionary dictionary];
     g_film_media = [NSMutableDictionary dictionary];
+    g_film_groups = [NSMutableArray array];
     g_film_last = last;
     return true;
 }
@@ -124,6 +147,8 @@ static bool size_film(NSUInteger wide, NSUInteger high) {
     MTLTextureUsage both = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     g_film_wide = 0;
     g_film_samples = film_texture(MTLPixelFormatRGBA16Float, wide, high, 4, MTLTextureUsageRenderTarget);
+    g_film_marks = film_texture(MTLPixelFormatStencil8, wide, high, 4, MTLTextureUsageRenderTarget);
+    [g_film_groups removeAllObjects];
     g_film_step = film_texture(MTLPixelFormatRGBA16Float, wide, high, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     g_film_sum = film_texture(MTLPixelFormatRGBA32Float, wide, high, 1, both);
     g_film_picture = film_texture(MTLPixelFormatBGRA8Unorm, wide, high, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
@@ -131,7 +156,7 @@ static bool size_film(NSUInteger wide, NSUInteger high) {
     g_film_light[1] = film_texture(MTLPixelFormatRGBA32Float, wide, high, 1, both);
     g_film_guide = film_texture(MTLPixelFormatRGBA32Float, wide, high, 1, both);
     g_film_paint = film_texture(MTLPixelFormatRGBA32Float, wide, high, 1, both);
-    bool made = g_film_samples && g_film_step && g_film_sum && g_film_picture && g_film_light[0] && g_film_light[1] && g_film_guide && g_film_paint;
+    bool made = g_film_samples && g_film_marks && g_film_step && g_film_sum && g_film_picture && g_film_light[0] && g_film_light[1] && g_film_guide && g_film_paint;
     for (NSUInteger i = 0; i < FILM_GLOWS; i++) {
         g_film_glows[i] = film_texture(MTLPixelFormatRGBA16Float, MAX(wide >> (i + 1), 1), MAX(high >> (i + 1), 1), 1, both);
         made = made && g_film_glows[i];
@@ -146,8 +171,8 @@ static bool size_film(NSUInteger wide, NSUInteger high) {
 
 int64_t rn_film_mesh(const uint8_t *points, int64_t length) {
     @autoreleasepool {
-        if (length < 72 || length > MAX_BYTES || length % 72 != 0 || !points) {
-            fail(@"a shape has 18 numbers for each triangle, and is at most 256 MB");
+        if (length < 24 || length > MAX_BYTES || length % 24 != 0 || !points) {
+            fail(@"a shape has rows of 6 numbers, and is at most 256 MB");
             return 0;
         }
         if (!start_film()) return 0;
@@ -161,6 +186,10 @@ int64_t rn_film_mesh(const uint8_t *points, int64_t length) {
         g_film_shapes[@(++g_film_last_id)] = shape;
         return g_film_last_id;
     }
+}
+
+void rn_film_forget(void) {
+    if (!g_film_steps) [g_film_shapes removeAllObjects];
 }
 
 static id<MTLTexture> media_texture(NSUInteger wide, NSUInteger high) {
@@ -386,7 +415,7 @@ static bool trace_steps(id<MTLCommandBuffer> commands) {
         uint64_t *addresses = shapes.contents;
         for (NSUInteger k = 0; k < solids; k++) {
             FilmShape *shape = g_film_shapes[@(all[k].mesh)];
-            if (!shape) return fail(@"a solid has a shape that does not exist");
+            if (!shape || shape.corners.length % 72 != 0) return fail(@"a solid has a shape that does not exist");
             if (!shape.tree) {
                 MTLAccelerationStructureTriangleGeometryDescriptor *g = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
                 g.vertexBuffer = shape.corners;
@@ -464,54 +493,169 @@ static float spread(NSUInteger i, double by) {
     return (float)(t - floor(t) - 0.5);
 }
 
+// The layers of one step.
+typedef struct {
+    __unsafe_unretained id<MTLCommandBuffer> commands;
+    __unsafe_unretained id<MTLBuffer> buffer;
+    __unsafe_unretained NSData *step;
+    const RFFlat *flats;
+    FilmPass pass;
+    NSUInteger groups; // the pictures of groups in use
+} FilmLayers;
+
+// The number of layers in the mask of a group.
+static NSUInteger mask_count(const RFFlat *group) { return group->line == 0 ? 0 : (NSUInteger)fabsf(group->line) - 1; }
+
+// The number of layers in a group, with its mask.
+static NSUInteger group_count(const RFFlat *group) { return (NSUInteger)group->mesh + mask_count(group); }
+
+// Whether each group ends inside the one around it.
+static bool groups_fit(const RFFlat *flats, NSUInteger from, NSUInteger to, int depth) {
+    if (depth > FILM_MOST_DEPTH) return fail(@"at most 16 groups are inside each other");
+    for (NSUInteger k = from; k < to; k++) {
+        if ((int)flats[k].kind != RF_GROUP) continue;
+        if (!(flats[k].mesh >= 0 && flats[k].mesh < 1 << 24 && fabsf(flats[k].line) < 1 << 24) || group_count(&flats[k]) > to - k - 1)
+            return fail(@"a group has more layers than there are");
+        NSUInteger middle = k + 1 + (NSUInteger)flats[k].mesh, end = middle + mask_count(&flats[k]);
+        if (!groups_fit(flats, k + 1, middle, depth + 1) || !groups_fit(flats, middle, end, depth + 1)) return false;
+        k = end - 1;
+    }
+    return true;
+}
+
+static id<MTLTexture> draw_group(FilmLayers *all, NSUInteger from, NSUInteger to);
+
+// Draws layers into a picture. The backdrop is only under those of the whole frame.
+static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLTexture> picture, bool back) {
+    // The pictures of the groups come first, because a pass draws into one picture.
+    NSMutableArray<id<MTLTexture>> *inner = [NSMutableArray array];
+    for (NSUInteger k = from; k < to; k++) {
+        const RFFlat *f = &all->flats[k];
+        if ((int)f->kind != RF_GROUP) continue;
+        NSUInteger middle = k + 1 + (NSUInteger)f->mesh, end = middle + mask_count(f);
+        id<MTLTexture> shown = draw_group(all, k + 1, middle), mask = shown && f->line != 0 ? draw_group(all, middle, end) : shown;
+        if (!shown || !mask) return false;
+        [inner addObject:shown];
+        [inner addObject:mask];
+        k = end - 1;
+    }
+    MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
+    d.colorAttachments[0].texture = g_film_samples;
+    d.colorAttachments[0].resolveTexture = picture;
+    d.colorAttachments[0].loadAction = back ? MTLLoadActionDontCare : MTLLoadActionClear;
+    d.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    d.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
+    d.stencilAttachment.texture = g_film_marks;
+    d.stencilAttachment.loadAction = MTLLoadActionClear;
+    d.stencilAttachment.storeAction = MTLStoreActionDontCare;
+    id<MTLRenderCommandEncoder> e = [all->commands renderCommandEncoderWithDescriptor:d];
+    [e setVertexBuffer:all->buffer offset:0 atIndex:1];
+    [e setFragmentBuffer:all->buffer offset:0 atIndex:1];
+    [e setVertexBytes:all->step.bytes length:all->step.length atIndex:2];
+    [e setFragmentBytes:all->step.bytes length:all->step.length atIndex:2];
+    [e setVertexBytes:&all->pass length:sizeof all->pass atIndex:3];
+    [e setFragmentBytes:&all->pass length:sizeof all->pass atIndex:3];
+    [e setVertexBytes:&g_film_look length:sizeof g_film_look atIndex:4];
+    [e setFragmentBytes:&g_film_look length:sizeof g_film_look atIndex:4];
+    [e setDepthStencilState:g_film_free];
+    if (back) {
+        [e setRenderPipelineState:g_film_back];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+    bool good = true;
+    NSUInteger group = 0;
+    uint32_t mark = 0;
+    for (NSUInteger k = from; k < to && good; k++) {
+        const RFFlat *f = &all->flats[k];
+        [e setVertexBufferOffset:k * sizeof(RFFlat) atIndex:1];
+        [e setFragmentBufferOffset:k * sizeof(RFFlat) atIndex:1];
+        int kind = (int)f->kind;
+        FilmShape *shape = kind == RF_MESH || kind == RF_STROKE || kind == RF_SPARKS ? g_film_shapes[@(f->mesh)] : nil;
+        if (shape) [e setVertexBuffer:shape.corners offset:0 atIndex:0];
+        NSUInteger rows = shape.corners.length / 24;
+        switch (kind) {
+        case RF_MESH:
+            good = (shape && rows % 3 == 0) || fail(@"a layer has a shape that does not exist");
+            if (!good) break;
+            [e setRenderPipelineState:g_film_mesh];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:rows];
+            break;
+        case RF_STROKE:
+            good = shape || fail(@"a layer has a path that does not exist");
+            if (!good) break;
+            if (mark == 255) {
+                [e setRenderPipelineState:g_film_none];
+                [e setDepthStencilState:g_film_again];
+                [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                mark = 0;
+            }
+            [e setStencilReferenceValue:++mark];
+            [e setDepthStencilState:g_film_once];
+            [e setRenderPipelineState:g_film_stroke];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:rows];
+            [e setDepthStencilState:g_film_free];
+            break;
+        case RF_SPARKS:
+            good = (shape.corners.length == sizeof(RFSparks) && f->line >= 1 && f->line <= FILM_MOST_SPARKS) ||
+                fail(@"a layer has 1 to 1000000 sparks");
+            if (!good) break;
+            [e setRenderPipelineState:g_film_sparks];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)f->line];
+            break;
+        case RF_WORLD:
+            [e setRenderPipelineState:g_film_world];
+            [e setFragmentTexture:g_film_light[0] atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            break;
+        case RF_GROUP:
+            [e setRenderPipelineState:g_film_group];
+            [e setFragmentTexture:inner[group] atIndex:0];
+            [e setFragmentTexture:inner[group + 1] atIndex:1];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            group += 2;
+            k += group_count(f);
+            break;
+        default: {
+            FilmMedia *media = kind == RF_PICTURE ? g_film_media[@(f->mesh)] : nil;
+            good = kind != RF_PICTURE || media || fail(@"a layer has a picture that does not exist");
+            if (!good) break;
+            [e setRenderPipelineState:g_film_box];
+            [e setFragmentTexture:media ? media.texture : g_film_glows[0] atIndex:0];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        }
+        }
+    }
+    [e endEncoding];
+    return good;
+}
+
+static id<MTLTexture> draw_group(FilmLayers *all, NSUInteger from, NSUInteger to) {
+    if (all->groups == FILM_MOST_GROUPS) {
+        fail(@"a frame has at most 64 groups and masks");
+        return nil;
+    }
+    if (all->groups == g_film_groups.count) {
+        id<MTLTexture> made = film_texture(MTLPixelFormatRGBA16Float, g_film_wide, g_film_high, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+        if (!made) {
+            fail(@"cannot allocate the picture of a group");
+            return nil;
+        }
+        [g_film_groups addObject:made];
+    }
+    id<MTLTexture> picture = g_film_groups[all->groups++];
+    return draw_layers(all, from, to, picture, false) ? picture : nil;
+}
+
 static bool draw_step(id<MTLCommandBuffer> commands, NSUInteger i) {
     FilmStep *s = g_film_steps[i];
     NSUInteger count = s.flats.length / sizeof(RFFlat);
-    const RFFlat *flats = s.flats.bytes;
     FilmPass pass = {(uint32_t)i, (uint32_t)g_film_steps.count, 0, 0, {spread(i, 0.7548776662466927), spread(i, 0.5698402909980532)}};
     id<MTLBuffer> buffer = [g_device newBufferWithBytes:count ? s.flats.bytes : (float[36]){0}
                                                  length:MAX(s.flats.length, sizeof(RFFlat))
                                                 options:MTLResourceStorageModeShared];
     if (!buffer) return fail(@"cannot allocate the layers");
-    MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
-    d.colorAttachments[0].texture = g_film_samples;
-    d.colorAttachments[0].resolveTexture = g_film_step;
-    d.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    d.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
-    id<MTLRenderCommandEncoder> e = [commands renderCommandEncoderWithDescriptor:d];
-    [e setVertexBuffer:buffer offset:0 atIndex:1];
-    [e setFragmentBuffer:buffer offset:0 atIndex:1];
-    [e setVertexBytes:s.step.bytes length:s.step.length atIndex:2];
-    [e setVertexBytes:&pass length:sizeof pass atIndex:3];
-    [e setVertexBytes:&g_film_look length:sizeof g_film_look atIndex:4];
-    [e setFragmentBytes:&g_film_look length:sizeof g_film_look atIndex:4];
-    [e setRenderPipelineState:g_film_back];
-    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    bool good = true;
-    for (NSUInteger k = 0; k < count && good; k++) {
-        [e setVertexBufferOffset:k * sizeof(RFFlat) atIndex:1];
-        [e setFragmentBufferOffset:k * sizeof(RFFlat) atIndex:1];
-        int kind = (int)flats[k].kind;
-        if (kind == RF_MESH) {
-            FilmShape *shape = g_film_shapes[@(flats[k].mesh)];
-            if (!shape) { good = fail(@"a layer has a shape that does not exist"); break; }
-            [e setRenderPipelineState:g_film_mesh];
-            [e setVertexBuffer:shape.corners offset:0 atIndex:0];
-            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:shape.corners.length / 24];
-        } else if (kind == RF_WORLD) {
-            [e setRenderPipelineState:g_film_world];
-            [e setFragmentTexture:g_film_light[0] atIndex:0];
-            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        } else {
-            FilmMedia *media = kind == RF_PICTURE ? g_film_media[@(flats[k].mesh)] : nil;
-            if (kind == RF_PICTURE && !media) { good = fail(@"a layer has a picture that does not exist"); break; }
-            [e setRenderPipelineState:g_film_box];
-            [e setFragmentTexture:media ? media.texture : g_film_glows[0] atIndex:0];
-            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-        }
-    }
-    [e endEncoding];
-    if (!good) return false;
+    FilmLayers all = {commands, buffer, s.step, s.flats.bytes, pass, 0};
+    if (!groups_fit(all.flats, 0, count, 0) || !draw_layers(&all, 0, count, g_film_step, true)) return false;
     id<MTLComputeCommandEncoder> add = [commands computeCommandEncoder];
     [add setBytes:&pass length:sizeof pass atIndex:0];
     [add setTexture:g_film_step atIndex:0];

@@ -16,3 +16,5 @@ echo "ok: no other file is left"
 "$rift" run --entry launch.main $packages -- sheet "$folder/launch.png" 22
 "$rift" run --entry launch.main $packages -- sheet "$folder/launch.png" 22 tall
 echo "ok: the launch film draws in both forms"
+"$rift" run --entry glow.main $packages -- sheet "$folder/launch.png" 22
+echo "ok: the film of 20 seconds draws"

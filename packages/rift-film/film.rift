@@ -38,6 +38,77 @@ type Area = record {
   high: F64
 }
 
+/// Straight parts from point to point.
+type Line = record {
+  points: List<Point>
+  /// The last point has a straight part to the first one.
+  closed: Bool
+}
+
+/// Lines that `pen.rift` makes. Paths with one name have the same lines.
+type Path = record {
+  name: Text
+  lines: List<Line>
+  /// A line inside another one makes a hole, whatever its direction is (the rule `evenodd` of SVG).
+  even: Bool
+}
+
+/// Small lights that fly from a place, such as sparks, dust, or rain. Each one comes from chance,
+/// and is the same in every render.
+type Sparks = record {
+  /// How many there are, at most 1000000, and the number that chance starts from.
+  count: I64
+  seed: I64
+  /// The size of the area in which they start.
+  wide: F64
+  high: F64
+  /// The direction in degrees, with 90 for up, and how far they spread around it.
+  angle: F64
+  spread: F64
+  /// The fastest one, in units a second, and the slowest as a part of it.
+  speed: F64
+  slowest: F64
+  /// How their speed changes in a second.
+  pull_x: F64
+  pull_y: F64
+  /// How much the air holds them back. 0 is for no air.
+  drag: F64
+  /// How far they go to and fro.
+  wander: F64
+  /// The seconds that the last one lives, and the first to go as a part of it.
+  life: F64
+  shortest: F64
+  /// The seconds during which they start, or 0 for all at once.
+  during: F64
+  /// They start again when their time is over.
+  again: Bool
+  /// The width of one, and how long it gets as a part of the way that it goes in a second.
+  size: F64
+  streak: F64
+}
+
+/// What bends the picture of a group, in the lengths of the group.
+type Warp = union {
+  Still
+  /// Waves as in water: how far they move things, the length of one, the time, and how much more
+  /// they move things for each unit below the origin.
+  Ripple(F64, F64, F64, F64)
+  /// A bow: how high its middle is, and half its width.
+  Arch(F64, F64)
+  /// Strips that jump to the side: how far, how high a strip is, and the number for chance.
+  Tear(F64, F64, F64)
+}
+
+/// Layers that are drawn as one picture.
+type Group = record {
+  layers: List<Layer>
+  /// The group shows only where these layers are. An empty list shows all of it.
+  mask: List<Layer>
+  /// It shows only where they are not.
+  outside: Bool
+  warp: Warp
+}
+
 /// What a layer shows. The middle of a box or a picture is at the origin of its place, and a
 /// letter starts there on its line, with a size of 1.
 type Shape = union {
@@ -49,6 +120,14 @@ type Shape = union {
   Picture(Text, F64, F64, F64, F64)
   /// The picture of the solids of the frame.
   World
+  /// The inside of a path.
+  Fill(Path)
+  /// A line along a path, from one part of it to another, 0 to 1. The last two are the lengths of
+  /// the dashes and of the gaps between them, or 0 for a line without gaps.
+  Stroke(Path, F64, F64, F64, F64)
+  /// The seconds since they start. They change from the one colour of the layer to the other.
+  Sparks(Sparks, F64)
+  Group(Group)
 }
 
 type Layer = record {
@@ -64,7 +143,7 @@ type Layer = record {
   clip: Area
   /// The distance over which the edge of a box fades.
   blur: F64
-  /// The width of the outline of a box, or 0 for a filled one.
+  /// The width of a stroke, or of the outline of a box. 0 is for a filled box.
   line: F64
 }
 
@@ -163,11 +242,36 @@ type Voice = record {
   level: F64
 }
 
+/// A sound that this package makes. `score.rift` has the sound of each one.
+type Noise = union {
+  Kick
+  Clap
+  Boom
+  Tick
+  /// Something hard that falls on something hard.
+  Knock
+  /// Many small sounds that go up, for a line that draws itself or a number that counts. Its
+  /// length in seconds.
+  Climb(F64)
+  /// Air that comes closer for some seconds, and ends at the time of the cue.
+  Whoosh(F64)
+  /// A plucked note. 69 is the A of 440.
+  Note(F64)
+}
+
+/// A noise at a time.
+type Cue = record {
+  noise: Noise
+  at: F64
+  level: F64
+}
+
 type Sound = record {
   /// Makes the music: two channels, 48000 a second, one after the other.
   music: fn() -> List<F64>
   /// The music is less loud under a voice.
   voices: List<Voice>
+  cues: List<Cue>
 }
 
 type Film = record {
@@ -335,9 +439,78 @@ function world_layer(alpha: F64) -> Layer {
   return layer(Shape.World, move(0.0, 0.0, 0.0), fade(gray(1.0), alpha))
 }
 
+/// The inside of a path.
+function fill(path: Path, color: Color) -> Layer {
+  return layer(Shape.Fill(path), move(0.0, 0.0, 0.0), color)
+}
+
+/// A line along a path up to a part of it, 0 to 1, so that it can draw itself.
+function stroke(path: Path, to: F64, line: F64, color: Color) -> Layer {
+  return Layer { ..layer(Shape.Stroke(path, 0.0, to, 0.0, 0.0), move(0.0, 0.0, 0.0), color), line: line }
+}
+
+/// Glowing sparks that burst from the origin.
+function burst(count: I64, speed: F64, seed: I64) -> Sparks {
+  return Sparks {
+    count: count, seed: seed, wide: 0.0, high: 0.0, angle: 90.0, spread: 180.0, speed: speed, slowest: 0.1,
+    pull_x: 0.0, pull_y: -700.0, drag: 1.2, wander: 0.0, life: 1.4, shortest: 0.3, during: 0.0, again: false,
+    size: 5.0, streak: 0.03,
+  }
+}
+
+/// Embers that rise all the time from an area, whose middle is at the origin.
+function embers(count: I64, wide: F64, high: F64, seed: I64) -> Sparks {
+  return Sparks {
+    ..burst(count, 90.0, seed), wide: wide, high: high, spread: 30.0, slowest: 0.3, pull_y: 25.0, drag: 0.3,
+    wander: 24.0, life: 5.0, shortest: 0.5, during: 5.0, again: true, streak: 0.0,
+  }
+}
+
+function sparks(s: Sparks, time: F64, place: Place, color: Color, color_to: Color) -> Layer {
+  return Layer { ..layer(Shape.Sparks(s, time), place, color), color_to: color_to }
+}
+
+function group(layers: List<Layer>) -> Group {
+  return Group { layers: layers, mask: [], outside: false, warp: Warp.Still }
+}
+
+function grouped(g: Group) -> Layer {
+  return layer(Shape.Group(g), move(0.0, 0.0, 0.0), gray(1.0))
+}
+
+/// Shows layers only where the layers of a mask are.
+function masked(layers: List<Layer>, mask: List<Layer>) -> Layer {
+  return grouped(Group { ..group(layers), mask: mask })
+}
+
+function warped(layers: List<Layer>, warp: Warp) -> Layer {
+  return grouped(Group { ..group(layers), warp: warp })
+}
+
+/// The layers without the picture of the solids.
+function without_world(layers: List<Layer>) -> List<Layer> {
+  return list_flat_map(layers, fn(l: Layer) -> List<Layer> {
+    return match l.shape {
+      Shape.World => []
+      Shape.Group(g) => [Layer { ..l, shape: Shape.Group(Group { ..g, layers: without_world(g.layers), mask: without_world(g.mask) }) }]
+      _ => [l]
+    }
+  })
+}
+
+/// To a point of the stage, and larger by `by`.
+function spot(x: F64, y: F64, by: F64) -> Place {
+  return Place { ..scale(by, by, 1.0), x: x, y: y }
+}
+
 /// Moves layers together. Their clips stay where they are.
 function moved(layers: List<Layer>, by: Place) -> List<Layer> {
-  return list_map(layers, fn(l: Layer) -> Layer { return Layer { ..l, place: within(by, l.place) } })
+  return list_map(layers, fn(l: Layer) -> Layer { return placed(l, by) })
+}
+
+/// One layer at a place.
+function placed(l: Layer, by: Place) -> Layer {
+  return Layer { ..l, place: within(by, l.place) }
 }
 
 function faded(layers: List<Layer>, alpha: F64) -> List<Layer> {
@@ -394,7 +567,11 @@ function frame(back: Color, layers: List<Layer>) -> Frame {
 }
 
 function silence() -> Sound {
-  return Sound { music: fn() -> List<F64> { return [] }, voices: [] }
+  return Sound { music: fn() -> List<F64> { return [] }, voices: [], cues: [] }
+}
+
+function cue(noise: Noise, at: F64, level: F64) -> Cue {
+  return Cue { noise: noise, at: at, level: level }
 }
 
 /// The width and the height of the stage. Its short side is 1080.

@@ -1,5 +1,6 @@
 module score
 
+import film
 import motion
 
 // Sound is a list with two channels, 48000 a second, one after the other.
@@ -219,6 +220,43 @@ function pad(inout out: List<F64>, time: F64, length: F64, notes: List<F64>, ope
       const shape = f64_min(1.0, t / soft) * f64_min(1.0, (length + soft - t) / soft)
       put(inout out, from + i, two * shape * level, side)
     }
+  }
+}
+
+/// Something hard that falls on something hard.
+function knock(inout out: List<F64>, time: F64, level: F64) -> Unit {
+  const from = place(time)
+  var seed = from + 31
+  for i in list_range(0, 9600) {
+    const t = f64_of_int(i) / rate()
+    seed = shaken(seed)
+    const body = f64_sin(t * 190.0 * tau()) * f64_exp(-28.0 * t) + 0.6 * f64_sin(t * 417.0 * tau()) * f64_exp(-46.0 * t)
+    put(inout out, from + i, (body + noise(seed) * f64_exp(-240.0 * t) * 0.5) * level, 0.0)
+  }
+}
+
+/// Small plucked notes that go up for `length` seconds.
+function climb(inout out: List<F64>, time: F64, length: F64, level: F64) -> Unit {
+  const steps = [0.0, 3.0, 5.0, 7.0, 10.0]
+  const count = int_max(1, int_of_f64(length * 16.0))
+  for i in list_range(0, count) {
+    const x = f64_of_int(i) / f64_of_int(count)
+    const note = 62.0 + 12.0 * f64_floor(x * 2.0) + steps[int_of_f64(x * 10.0) % 5]
+    pluck(inout out, time + x * length, note, level * (0.4 + 0.6 * x), if i % 2 == 0 { -0.4 } else { 0.4 })
+  }
+}
+
+/// Adds the noise of a cue.
+function cue(inout out: List<F64>, c: film.Cue) -> Unit {
+  match c.noise {
+    film.Noise.Kick => kick(inout out, c.at, c.level)
+    film.Noise.Clap => clap(inout out, c.at, c.level)
+    film.Noise.Boom => boom(inout out, c.at, c.level)
+    film.Noise.Tick => tick(inout out, c.at, c.level)
+    film.Noise.Knock => knock(inout out, c.at, c.level)
+    film.Noise.Climb(length) => climb(inout out, c.at, length, c.level)
+    film.Noise.Whoosh(length) => whoosh(inout out, c.at, length, c.level)
+    film.Noise.Note(note) => pluck(inout out, c.at, note, c.level, 0.0)
   }
 }
 

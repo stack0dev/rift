@@ -4,7 +4,8 @@ Films as Rift programs. A film is a function from a time to a frame, so any mome
 alone and a film renders to the same frames each time. The GPU draws the frames with Metal, and
 AVFoundation writes the MP4 file. It needs a Mac whose GPU can trace rays, and nothing else.
 
-`launch.rift` is the launch film of Rift: eleven scenes with music, in 49 lines.
+`launch.rift` is the launch film of Rift: eleven scenes with music, in 49 lines. `glow.rift` is a film
+of 20 seconds that draws its own scenes with the parts under "Drawing" below.
 
 ```rift
 const faces = scene.faces("packages/rift-film/fonts")?
@@ -15,7 +16,7 @@ const scenes = [
   scene.solid_word(theme, 4.0, "RIFT", "A programming language", [film.plastic(theme.accent, 0.16)]),
 ]
 const music = fn() -> List<F64> { return score.theme(cut.seconds(scenes), 120.0, cut.cuts(scenes)) }
-const sound = film.Sound { music: music, voices: [] }
+const sound = film.Sound { ..film.silence(), music: music }
 return desk.run(program_args(), cut.film_of(1920, 1080, 30, scenes, sound), faces)
 ```
 
@@ -49,10 +50,44 @@ sh packages/rift-film/test.sh          # opens no window
   curves of movement.
 - `film.rift` has the parts of a frame: letters, boxes, pictures, solids, lamps, materials, and the
   camera. The short side of the stage is 1080 units, its middle is at 0, 0, and y goes up.
+- `pen.rift` makes paths: lines, arcs, curves, letters, and the `d` of an SVG path. `svg.rift` reads
+  whole SVG files, such as icons.
+- `fall.rift` works out how things fall, bounce, and push each other.
 - `score.rift` makes the music from the times of the cuts. A `film.Voice` is a sound file with a
   start time, and the music is less loud under it.
 - `studio.rift` draws frames and writes files. `letters.rift` and `form.rift` read the fonts and
   make the solid letters.
+
+## Drawing
+
+```rift
+const icon = svg.read("rocket.svg", theme.ink)?                   // a list of layers, 1 unit high
+film.moved(svg.drawn(icon, t / 1.5), film.spot(-400.0, 0.0, 300.0)) // the icon draws itself
+film.stroke(pen.svg("M0 0C100 200 300 200 400 0")?, t, 6.0, theme.accent)
+film.fill(pen.regular(6, 120.0), theme.accent)
+film.masked([picture], words.line(style, "RIFT", 0.0, 0.0, 0.5))  // a picture inside letters
+words.around(letters, theme.heavy, 3.0, theme.accent)             // a line around letters
+film.warped(layers, film.Warp.Ripple(3.0, 40.0, t, 0.01))         // also Arch and Tear
+film.sparks(film.burst(2000, 900.0, 7), t, place, color, color_to) // also embers
+```
+
+`fall.run` works out a movement once, before the film. Each frame then asks for a place, so a film
+can show it slowly or backwards:
+
+```rift
+const track = fall.run([fall.floor(-400.0), fall.disc(60.0, 0.0, 300.0), fall.block(200.0, 90.0, 0.0, -355.0)], 3000.0, 4.0)
+film.moved(ball, fall.place(track, 1, t))
+```
+
+A scene can have noises at its own times. `fall.sounds` makes one for each hit:
+
+```rift
+cut.sounding(shown, [film.cue(film.Noise.Whoosh(0.5), 0.8, 0.5), film.cue(film.Noise.Boom, 0.8, 0.9)])
+cut.sounding(shown, fall.sounds(track, 0.0, 0.9))
+```
+
+A frame can have 64 groups (`masked`, `warped`, `around`, or `grouped`), and the mask of a group counts
+as one more. A layer can have 1,000,000 sparks. The SVG reader has no text, gradients, clips, or `use`. A file with one of them is an error.
 
 A frame of full quality is the mean of 16 moments, which gives the motion blur. Solids are lit with
 128 paths of light for each pixel, then a filter removes the noise that is left.

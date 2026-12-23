@@ -20,10 +20,14 @@ type Segment = record {
   y1: F64
 }
 
+/// The contours of a glyph, for a size of 1, with y down.
+function contours(face: letters.Face, glyph: I64) -> List<List<ttf.Pt>> {
+  return ttf.glyph_contours(face.font, glyph, 1.0 / f64_of_int(face.font.units_per_em), 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0, [])
+}
+
 /// The outline of a glyph, for a size of 1, with y up.
 function outline(face: letters.Face, glyph: I64) -> List<ttf.Edge> {
-  const scale = 1.0 / f64_of_int(face.font.units_per_em)
-  const edges = ttf.collect_glyph_edges(face.font, glyph, scale, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0, [])
+  const edges = ttf.contour_edges(contours(face, glyph))
   return list_map(edges, fn(e: ttf.Edge) -> ttf.Edge { return ttf.Edge { x0: e.x0, y0: 0.0 - e.y0, x1: e.x1, y1: 0.0 - e.y1 } })
 }
 
@@ -46,6 +50,11 @@ function crossing(a: ttf.Edge, b: ttf.Edge) -> Option<F64> {
 
 /// The inside of an outline, by the nonzero winding rule, so that parts of a glyph may overlap.
 function bands(edges: List<ttf.Edge>) -> List<Band> {
+  return bands_by(edges, false)
+}
+
+/// The inside of an outline by the nonzero rule, or by the even-odd rule.
+function bands_by(edges: List<ttf.Edge>, even: Bool) -> List<Band> {
   var levels: List<F64> = []
   const n = list_length(edges)
   for i in list_range(0, n) {
@@ -75,7 +84,7 @@ function bands(edges: List<ttf.Edge>) -> List<Band> {
       for k in list_range(0, list_length(here)) {
         const e = here[k]
         if winding == 0 { start = k }
-        winding += if e.y1 > e.y0 { 1 } else { -1 }
+        winding = if even { 1 - winding } else if e.y1 > e.y0 { winding + 1 } else { winding - 1 }
         if winding == 0 {
           const left = here[start]
           out = list_push(out, Band { low: low, high: high, left_low: x_at(left, low), left_high: x_at(left, high), right_low: x_at(e, low), right_high: x_at(e, high) })
