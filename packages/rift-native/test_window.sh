@@ -9,7 +9,7 @@ export DYLD_LIBRARY_PATH="$PWD/target/rift-native"
 xcrun clang -O1 -g -fsanitize=address,undefined -fobjc-arc -fobjc-arc-exceptions -Wall -Wextra -Werror \
   -mmacosx-version-min=14.0 -framework AppKit -framework Metal -framework QuartzCore -framework ImageIO \
   -framework CoreGraphics -framework CoreText -framework Security -framework Carbon \
-  -framework AVFoundation -framework CoreMedia -framework CoreVideo packages/rift-native/shim/window_check.m \
+  -framework AVFoundation -framework MetalPerformanceShaders -framework CoreMedia -framework CoreVideo packages/rift-native/shim/window_check.m \
   packages/rift-native/shim/rift_native_macos.m -o target/rift-native/window_check
 target/rift-native/window_check
 trace=$(mktemp "$PWD/target/rift-native/trace.XXXXXXXX")
