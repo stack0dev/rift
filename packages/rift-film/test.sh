@@ -23,6 +23,8 @@ echo "ok: no other file is left"
 echo "ok: the launch film draws in both forms"
 "$rift" run --entry glow.main $packages -- sheet "$folder/launch.png" 22
 echo "ok: the film of 20 seconds draws"
+"$rift" run --entry epic.main $packages -- sheet "$folder/launch.png" 44
+echo "ok: the film of the 1980s draws"
 sh packages/rift-film/film.sh packages/rift-film/spot.rift sheet "$folder/launch.png" 12
 sh packages/rift-film/film.sh packages/rift-film/spot.rift check
 echo "ok: the ad of the guide draws"

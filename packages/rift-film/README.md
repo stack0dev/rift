@@ -7,7 +7,9 @@ AVFoundation writes the MP4 file. It needs a Mac whose GPU can trace rays, and n
 `GUIDE.md` is a short guide to a film of footage, text, and sound, such as an ad, and `spot.rift` is
 a small one to copy.
 
-`launch.rift` is the launch film of Rift: eleven scenes with music, in 49 lines. `glow.rift` is a film
+`launch.rift` is the launch film of Rift: eleven scenes with music, in 49 lines. `epic.rift` is one
+of 88 seconds in the style of the 1980s, with recordings of apps, and `neon.rift` and `synth.rift`
+have its look and its music for other films. `glow.rift` is a film
 of 20 seconds that draws its own scenes with the parts under "Drawing" below.
 
 ```rift
@@ -72,6 +74,9 @@ scene of three. The folder can be removed at any time.
 - `pen.rift` makes paths: lines, arcs, curves, letters, and the `d` of an SVG path. `svg.rift` reads
   whole SVG files, such as icons.
 - `fall.rift` works out how things fall, bounce, and push each other.
+- `synth.rift` makes music with the synthesizers and drums of the 1980s. A list says how much plays
+  from which time on.
+- `neon.rift` draws chrome letters, a neon grid, a striped sun, and the faults of a video tape.
 - `score.rift` makes the music from the times of the cuts. A `film.Track` is music or another sound
   from a file, or the sound of a video, with a level that can change. A `film.Voice` is a sound file
   with a start time, and the rest is less loud under it. The film gets a loudness of -14 LUFS by
@@ -132,4 +137,5 @@ A frame of full quality is the mean of 16 moments, which gives the motion blur. 
 64 paths of light for each pixel, then a filter removes the noise that is left. Only the parts of a
 frame that a solid can reach are worked out, so small solids are cheaper than large ones.
 
-The fonts are Inter and JetBrains Mono. Their licences are next to them in `fonts/`.
+The fonts are Inter, JetBrains Mono, Exo 2,
+Press Start 2P, VT323, and Mr Dafoe. Their licences are next to them in `fonts/`.

@@ -46,9 +46,9 @@ function line(s: Style, text: Text, x: F64, y: F64, align: F64) -> List<film.Lay
   })
 }
 
-/// The lines around letters, `wide` units wide and outside them.
-function around(letters_of: List<film.Layer>, face: letters.Face, wide: F64, color: film.Color) -> film.Layer {
-  const lines = list_flat_map(letters_of, fn(l: film.Layer) -> List<film.Layer> {
+/// The edges of letters as lines, `wide` units to each side.
+function edges(letters_of: List<film.Layer>, face: letters.Face, wide: F64, color: film.Color) -> List<film.Layer> {
+  return list_flat_map(letters_of, fn(l: film.Layer) -> List<film.Layer> {
     match l.shape {
       film.Shape.Letter(_, glyph) => {
         const size = film.long(film.point(l.place.xx, l.place.yx, l.place.zx))
@@ -57,7 +57,11 @@ function around(letters_of: List<film.Layer>, face: letters.Face, wide: F64, col
       _ => return []
     }
   })
-  return film.grouped(film.Group { ..film.group(lines), mask: letters_of, outside: true })
+}
+
+/// The lines around letters, `wide` units wide and outside them.
+function around(letters_of: List<film.Layer>, face: letters.Face, wide: F64, color: film.Color) -> film.Layer {
+  return film.grouped(film.Group { ..film.group(edges(letters_of, face, wide, color)), mask: letters_of, outside: true })
 }
 
 /// The letters come up from behind a line, one after the other. `time` starts at 0 with the first

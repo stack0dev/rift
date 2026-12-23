@@ -1,0 +1,178 @@
+module neon
+
+import film
+import letters
+import motion
+import pen
+import words
+
+// The look of the 1980s: a neon grid, a sun with stripes, letters of chrome, and the text and the
+// picture of a video tape. Lengths are those of a stage of 1920 by 1080.
+
+function pink() -> film.Color {
+  return film.hex("ff2e97")
+}
+
+function cyan() -> film.Color {
+  return film.hex("21e6ff")
+}
+
+function yellow() -> film.Color {
+  return film.hex("ffd319")
+}
+
+function orange() -> film.Color {
+  return film.hex("ff7a18")
+}
+
+function night() -> film.Color {
+  return film.hex("07020f")
+}
+
+/// What a camera and a tube screen of the time do to a picture.
+function look() -> film.Look {
+  return film.Look { glow: 0.3, glow_from: 0.85, vignette: 0.3, grain: 0.028, split: 1.6, exposure: 1.0 }
+}
+
+/// A box whose colour goes from `low` at the bottom to `high` at the top.
+function upright(x: F64, y: F64, w: F64, h: F64, radius: F64, low: film.Color, high: film.Color) -> film.Layer {
+  return film.Layer { ..film.box(x, y, w, h, radius, low), color_to: high, from: film.point(0.0, h * -0.5, 0.0), along: film.point(0.0, h, 0.0) }
+}
+
+/// The whole stage in one colour.
+function wall(color: film.Color) -> film.Layer {
+  return film.box(0.0, 0.0, 2100.0, 1240.0, 0.0, color)
+}
+
+function stars(time: F64, count: I64, low: F64) -> List<film.Layer> {
+  return list_map(list_range(0, count), fn(i: I64) -> film.Layer {
+    const n = f64_of_int(i)
+    const x = motion.chance(n + 0.3) * 960.0
+    const y = low + (motion.chance(n + 90.7) * 0.5 + 0.5) * (560.0 - low)
+    const size = 2.0 + 2.0 * f64_abs(motion.chance(n + 41.1))
+    const shine = 0.45 + 0.35 * f64_sin(time * (1.5 + motion.chance(n)) + n)
+    return film.box(x, y, size, size, size * 0.5, film.fade(film.hex("e8dcff"), shine))
+  })
+}
+
+/// The ground below `horizon` with lines of light. The camera flies over it, `along` rows far.
+function floor(horizon: F64, along: F64, color: film.Color) -> List<film.Layer> {
+  const deep = horizon + 560.0
+  const rays = pen.of(list_map(list_range(-24, 25), fn(k: I64) -> film.Line {
+    return film.Line { points: [film.point(f64_of_int(k) * 8.0, horizon, 0.0), film.point(f64_of_int(k) * 210.0, -560.0, 0.0)], closed: false }
+  }))
+  const near = film.brighter(color, 1.5)
+  const ray = film.Layer { ..film.stroke(rays, 1.0, 3.0, film.fade(near, 0.0)), color_to: near, from: film.point(0.0, horizon, 0.0), along: film.point(0.0, deep * -0.45, 0.0) }
+  const part = along - f64_floor(along)
+  const rows = list_map(list_range(0, 26), fn(k: I64) -> film.Layer {
+    const far = 0.75 + (f64_of_int(k) + 1.0 - part) * 0.26
+    const alpha = f64_min(1.0, 1.5 / far) * motion.part(far, 7.4, -1.6)
+    return film.box(0.0, horizon - deep * 0.8 / far, 2100.0, f64_max(1.4, 5.0 / far), 0.0, film.fade(near, alpha))
+  })
+  return list_concat([
+    upright(0.0, horizon - deep * 0.5, 2100.0, deep, 0.0, film.hex("0a0216"), film.hex("2c0a52")), ray,
+  ], list_concat(rows, [
+    film.soft(0.0, horizon, 2300.0, 16.0, 8.0, 60.0, film.fade(color, 0.85)), film.box(0.0, horizon, 2100.0, 4.0, 0.0, film.brighter(film.mixed(color, film.gray(1.0), 0.4), 1.5)),
+  ]))
+}
+
+/// A sun that goes down, with its middle at `x`, `y`. Nothing shows below `horizon`.
+function sun(x: F64, y: F64, radius: F64, horizon: F64) -> List<film.Layer> {
+  const disk = upright(x, y, radius * 2.0, radius * 2.0, radius, film.brighter(pink(), 1.15), film.brighter(yellow(), 1.25))
+  const slits = list_map(list_range(0, 8), fn(i: I64) -> film.Layer {
+    const n = f64_of_int(i)
+    return film.box(x, y + radius * (0.16 - 0.15 * n), radius * 2.2, radius * (0.012 + 0.011 * n), 0.0, film.gray(1.0))
+  })
+  const all = [
+    film.soft(x, y, radius * 2.0, radius * 2.0, radius, radius * 0.9, film.fade(pink(), 0.5)),
+    film.grouped(film.Group { ..film.group([disk]), mask: slits, outside: true }),
+  ]
+  return film.clipped(all, film.Area { ..film.everywhere(), low: horizon })
+}
+
+/// Layers in one colour.
+function colored(layers: List<film.Layer>, color: film.Color) -> List<film.Layer> {
+  return list_map(layers, fn(l: film.Layer) -> film.Layer { return film.Layer { ..l, color: color, color_to: color } })
+}
+
+/// A line of polished chrome. A light goes over it while `shine` goes from 0 to 1.
+function chrome(s: words.Style, text: Text, x: F64, y: F64, align: F64, shine: F64) -> List<film.Layer> {
+  const line = words.line(s, text, x, y, align)
+  const wide = words.width(s, text)
+  const left = words.start(s, text, x, align)
+  const high = letters.cap_height(s.face) * s.size
+  const middle = left + wide * 0.5
+  const w = wide + s.size
+  const split = y + high * 0.47
+  const at = left - high * 2.0 + (wide + high * 4.0) * shine
+  const beam = film.fill(pen.polygon([
+    film.point(at, y - high, 0.0), film.point(at + high * 0.5, y - high, 0.0), film.point(at + high * 2.0, y + high * 2.0, 0.0), film.point(at + high * 1.5, y + high * 2.0, 0.0),
+  ]), film.fade(film.gray(2.2), if shine <= 0.0 || shine >= 1.0 { 0.0 } else { 0.85 }))
+  const paint = [
+    upright(middle, split + high * 0.75, w, high * 1.5, 0.0, film.hex("eafcff"), film.hex("1630b4")),
+    upright(middle, y + high * 0.235, w, high * 0.47, 0.0, film.hex("ffd58a"), film.hex("3d0a4c")),
+    upright(middle, y - high * 0.25, w, high * 0.5, 0.0, film.hex("ff7a3c"), film.hex("ffd58a")),
+    beam,
+  ]
+  const edge = f64_max(2.0, s.size * 0.016)
+  const halo = film.faded([film.blurred(colored(line, pink()), s.size * 0.16)], 0.9)
+  // Both edges are behind the letters, so they need no mask.
+  const rims = list_concat(words.edges(line, s.face, edge * 2.4, film.hex("5c1090")), words.edges(line, s.face, edge, film.hex("ffe3f6")))
+  return list_push(list_concat(halo, rims), film.masked(paint, line))
+}
+
+/// Text of light: a bright line with a soft light around it.
+function glowing(s: words.Style, text: Text, x: F64, y: F64, align: F64) -> List<film.Layer> {
+  const line = words.line(s, text, x, y, align)
+  const bright = film.mixed(s.color, film.gray(1.0), 0.3)
+  return list_concat([film.blurred(line, s.size * 0.22)], colored(line, film.brighter(bright, 1.4)))
+}
+
+/// Text that a tape machine writes over its picture: the red and the blue are beside each other.
+function taped(s: words.Style, text: Text, x: F64, y: F64, align: F64) -> List<film.Layer> {
+  const by = s.size * 0.045
+  const red = words.Style { ..s, color: film.fade(film.hex("ff2050"), 0.75 * s.color.a) }
+  const blue = words.Style { ..s, color: film.fade(film.hex("20a0ff"), 0.75 * s.color.a) }
+  return list_concat(words.line(red, text, x - by, y, align), list_concat(words.line(blue, text, x + by, y, align), words.line(s, text, x, y, align)))
+}
+
+/// The dark lines of a tube screen.
+function lines(x: F64, y: F64, w: F64, h: F64, alpha: F64) -> List<film.Layer> {
+  return list_map(list_range(0, int_of_f64(h / 6.0)), fn(i: I64) -> film.Layer {
+    return film.box(x, y + h * 0.5 - 3.0 - 6.0 * f64_of_int(i), w, 2.6, 0.0, film.fade(film.gray(0.0), alpha))
+  })
+}
+
+/// The snow and the bars of a tape that does not run well. `much` is from 0 to 1.
+function snow(time: F64, much: F64) -> List<film.Layer> {
+  if much <= 0.0 { return [] }
+  const tick = f64_floor(time * 30.0)
+  return list_map(list_range(0, 46), fn(i: I64) -> film.Layer {
+    const n = f64_of_int(i) + tick * 53.0
+    const band = 420.0 - 260.0 * f64_floor(f64_of_int(i) / 12.0) + 900.0 * (time * 0.7 - f64_floor(time * 0.7)) - 300.0
+    const y = band + motion.chance(n + 0.9) * 26.0
+    return film.box(motion.chance(n) * 960.0, y, 60.0 + 170.0 * f64_abs(motion.chance(n + 7.7)), 4.0, 0.0, film.fade(film.gray(0.9), much * (0.35 + 0.4 * motion.chance(n + 3.1))))
+  })
+}
+
+/// White light over the stage that ends fast.
+function flash(time: F64, much: F64) -> List<film.Layer> {
+  if time < 0.0 || time > 0.7 { return [] }
+  return [wall(film.fade(film.brighter(film.hex("ffe0f6"), 2.5), much * f64_exp(time * -9.0)))]
+}
+
+/// How the camera shakes after a hit.
+function shake(time: F64, much: F64) -> film.Place {
+  if time < 0.0 || time > 1.2 { return film.move(0.0, 0.0, 0.0) }
+  const tick = f64_floor(time * 30.0)
+  const by = much * f64_exp(time * -5.0)
+  return film.move(motion.chance(tick + 0.21) * by, motion.chance(tick + 5.43) * by, 0.0)
+}
+
+/// Comes from the camera and hits the stage, with `x`, `y` as the middle of what falls.
+function slammed(layers: List<film.Layer>, x: F64, y: F64, time: F64) -> List<film.Layer> {
+  if time < 0.0 { return [] }
+  const by = 1.0 + 1.9 * f64_exp(time * -15.0) + 0.012 * time
+  const place = film.places([film.spot(x, y, by), film.move(0.0 - x, 0.0 - y, 0.0)])
+  return film.faded(film.moved(layers, place), motion.part(time, 0.0, 0.1))
+}

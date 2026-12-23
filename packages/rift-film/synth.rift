@@ -1,0 +1,205 @@
+module synth
+
+import score
+
+// Music with the synthesizers and the drums of the 1980s: a pulsing bass, brass, a snare whose room
+// ends at once, toms, and a lead. The melody and the chords are made for this package.
+
+/// How a note sounds.
+type Tone = record {
+  /// Up to where the filter lets the sound through, as a multiple of the note: at the start, and at
+  /// the end of `fall` seconds.
+  open: F64
+  closed: F64
+  fall: F64
+  /// How much the filter rings, from 0 to 1.
+  ring: F64
+  /// The seconds in which the note gets loud, and in which it ends.
+  attack: F64
+  release: F64
+  /// How far the two waves are apart, in notes.
+  wide: F64
+  /// How far the pitch goes to and fro, in notes.
+  sway: F64
+}
+
+function bass_tone() -> Tone {
+  return Tone { open: 14.0, closed: 2.5, fall: 0.09, ring: 0.45, attack: 0.002, release: 0.02, wide: 0.05, sway: 0.0 }
+}
+
+function brass_tone() -> Tone {
+  return Tone { open: 9.0, closed: 5.0, fall: 0.5, ring: 0.1, attack: 0.03, release: 0.16, wide: 0.13, sway: 0.0 }
+}
+
+function lead_tone() -> Tone {
+  return Tone { open: 10.0, closed: 6.0, fall: 0.6, ring: 0.25, attack: 0.012, release: 0.2, wide: 0.09, sway: 0.16 }
+}
+
+function pluck_tone() -> Tone {
+  return Tone { open: 12.0, closed: 1.5, fall: 0.07, ring: 0.3, attack: 0.002, release: 0.05, wide: 0.07, sway: 0.0 }
+}
+
+/// Two saw waves through a filter that closes. `side` is -1 for the left, and 1 for the right.
+function note(inout out: List<F64>, tone: Tone, time: F64, length: F64, pitch: F64, level: F64, side: F64) -> Unit {
+  const from = score.place(time)
+  const count = score.place(length + tone.release)
+  const hertz = score.hertz(pitch)
+  const apart = f64_pow(2.0, tone.wide / 12.0)
+  const damp = 1.4 - 1.2 * tone.ring
+  var one = 0.13
+  var two = 0.61
+  var low = 0.0
+  var band = 0.0
+  for i in list_range(0, count) {
+    const t = f64_of_int(i) / score.rate()
+    const sway = 1.0 + 0.0578 * tone.sway * f64_sin(t * 34.0) * f64_min(1.0, t * 2.0)
+    one += hertz * sway / score.rate()
+    two += hertz * sway * apart / score.rate()
+    one -= f64_floor(one)
+    two -= f64_floor(two)
+    const reach = tone.closed + (tone.open - tone.closed) * f64_exp(0.0 - t / tone.fall)
+    const f = f64_min(0.9, hertz * reach / score.rate() * 6.2832)
+    low += f * band
+    band += f * (one + two - 1.0 - low - damp * band)
+    const loud = f64_min(1.0, t / tone.attack) * f64_min(1.0, (length + tone.release - t) / tone.release)
+    score.put(inout out, from + i, low * loud * level, side)
+  }
+}
+
+/// A snare in a large room that a gate shuts.
+function snare(inout out: List<F64>, time: F64, level: F64) -> Unit {
+  const from = score.place(time)
+  var left = from + 41
+  var right = from + 97
+  var low_left = 0.0
+  var low_right = 0.0
+  for i in list_range(0, score.place(0.3)) {
+    const t = f64_of_int(i) / score.rate()
+    left = score.shaken(left)
+    right = score.shaken(right)
+    low_left += 0.42 * (score.noise(left) - low_left)
+    low_right += 0.42 * (score.noise(right) - low_right)
+    const body = f64_sin(t * 196.0 * 6.2832) * f64_exp(-22.0 * t) * 0.9
+    const hit = f64_exp(-38.0 * t) * 0.8
+    const gate = (0.5 - 0.6 * t) * f64_min(1.0, (0.3 - t) * 60.0)
+    score.put(inout out, from + i, (body + low_left * (hit + gate)) * level, -0.9)
+    score.put(inout out, from + i, (body + low_right * (hit + gate)) * level, 0.9)
+  }
+}
+
+/// A drum with a pitch that falls.
+function tom(inout out: List<F64>, time: F64, pitch: F64, level: F64, side: F64) -> Unit {
+  const from = score.place(time)
+  var turn = 0.0
+  var seed = from + 7
+  for i in list_range(0, score.place(0.5)) {
+    const t = f64_of_int(i) / score.rate()
+    turn += score.hertz(pitch) * (1.0 + 0.9 * f64_exp(-16.0 * t)) / score.rate()
+    seed = score.shaken(seed)
+    const x = f64_tanh(f64_sin(turn * 6.2832) * 1.7) * f64_exp(-6.5 * t) + score.noise(seed) * f64_exp(-60.0 * t) * 0.4
+    score.put(inout out, from + i, x * level, side)
+  }
+}
+
+/// The four toms before a new part, over one bar.
+function fill(inout out: List<F64>, end: F64, beat: F64, level: F64) -> Unit {
+  const pitches = [57.0, 57.0, 53.0, 53.0, 48.0, 48.0, 43.0, 43.0]
+  for i in list_range(0, 8) {
+    tom(inout out, end - beat * 2.0 + f64_of_int(i) * beat * 0.25, pitches[i], level * (0.7 + 0.04 * f64_of_int(i)), f64_of_int(i) * 0.2 - 0.7)
+  }
+}
+
+/// A cymbal that rings.
+function crash(inout out: List<F64>, time: F64, level: F64) -> Unit {
+  score.hat(inout out, time, 0.55, level, -0.5)
+  score.hat(inout out, time + 0.007, 0.6, level, 0.5)
+}
+
+/// How much plays from a time on: 0 only a chord, 1 the bass too, 2 the drums too, and 3 the melody
+/// too.
+type Part = record {
+  from: F64
+  level: I64
+}
+
+function level_at(parts: List<Part>, time: F64) -> I64 {
+  return list_fold(parts, 0, fn(level: I64, p: Part) -> I64 { return if time >= p.from - 0.001 { p.level } else { level } })
+}
+
+/// A theme for the whole film. Every part starts on a beat. A part with drums starts with a cymbal,
+/// and the toms play before it.
+function theme(seconds: F64, tempo: F64, parts: List<Part>) -> List<F64> {
+  const beat = 60.0 / tempo
+  const bar = beat * 4.0
+  const length = score.place(seconds) * 2
+  // E minor, C, G, and D, each for one bar.
+  const roots = [28.0, 24.0, 31.0, 26.0]
+  const chords = [[52.0, 59.0, 64.0, 67.0], [52.0, 60.0, 64.0, 67.0], [50.0, 59.0, 62.0, 67.0], [50.0, 57.0, 62.0, 66.0]]
+  // The beat in a round of four bars, the length in beats, and the note.
+  const melody = [
+    [0.0, 1.5, 71.0], [1.5, 0.5, 74.0], [2.0, 2.0, 76.0], [4.0, 1.5, 79.0], [5.5, 0.5, 78.0], [6.0, 2.0, 74.0],
+    [8.0, 1.5, 71.0], [9.5, 0.5, 74.0], [10.0, 1.5, 79.0], [11.5, 0.5, 81.0], [12.0, 3.0, 78.0], [15.0, 1.0, 74.0],
+  ]
+  var tones = score.silence(length)
+  var wet = score.silence(length)
+  var drums = score.silence(length)
+  const last = if list_length(parts) > 0 { parts[list_length(parts) - 1].from } else { 0.0 }
+  // The bar at which the round of four started: the melody starts with the part that has it.
+  var start = 0
+  for b in list_range(0, int_of_f64(f64_ceil(seconds / bar))) {
+    const at = f64_of_int(b) * bar
+    if list_any(parts, fn(p: Part) -> Bool { return p.level >= 3 && f64_abs(p.from - at) < 0.01 }) { start = b }
+    const round = (b - start) % 4
+    const chord = chords[round]
+    const root = roots[round]
+    const full = level_at(parts, at)
+    score.pad(inout wet, at, f64_max(0.1, f64_min(bar, seconds - at)), chord, if full >= 2 { 0.55 } else { 0.3 }, 0.07)
+    for i in list_range(0, 16) {
+      const now = at + f64_of_int(i) * beat * 0.25
+      if now >= seconds - 0.3 { continue }
+      const level = level_at(parts, now)
+      if level >= 1 {
+        const loud = if i % 4 == 0 { 0.12 } else { 0.085 }
+        note(inout tones, bass_tone(), now, beat * 0.17, root + 12.0 + (if i % 4 == 2 { 12.0 } else { 0.0 }), loud * (if level == 1 { 0.7 } else { 1.0 }), 0.0)
+        const high = chord[(i * 3) % 4] + (if i % 8 < 4 { 12.0 } else { 24.0 })
+        note(inout wet, pluck_tone(), now, beat * 0.1, high, 0.035, if i % 2 == 0 { -0.6 } else { 0.6 })
+      }
+      if level >= 2 {
+        if i % 8 == 0 || i == 10 { score.kick(inout drums, now, 0.42) }
+        if i % 8 == 4 { snare(inout drums, now, 0.6) }
+        if i % 2 == 0 { score.hat(inout drums, now, 0.02, 0.11, 0.25) }
+        if i % 4 == 2 { score.hat(inout drums, now, 0.06, 0.06, -0.3) }
+      }
+      if level >= 3 && (i == 0 || i == 6 || i == 12) {
+        for k in list_range(0, 4) { note(inout wet, brass_tone(), now, beat * (if i == 0 { 1.1 } else { 0.35 }), chord[k], 0.055, f64_of_int(k) * 0.4 - 0.6) }
+      }
+    }
+    if round == 0 {
+      for m in melody {
+        const now = at + m[0] * beat
+        // A melody that starts later takes the place of this one.
+        const taken = list_any(parts, fn(p: Part) -> Bool { return p.level >= 3 && p.from > at + 0.01 && p.from < now + 0.01 })
+        if now < seconds - 0.5 && level_at(parts, now) >= 3 && !taken {
+          note(inout wet, lead_tone(), now, m[1] * beat * 0.92, m[2], 0.085, -0.15)
+          note(inout wet, lead_tone(), now + beat * 0.75, m[1] * beat * 0.9, m[2], 0.026, 0.7)
+        }
+      }
+    }
+  }
+  for p in parts {
+    if p.level >= 2 {
+      fill(inout drums, p.from, beat, 0.5)
+      crash(inout drums, p.from, 0.22)
+      score.boom(inout drums, p.from, 0.3)
+    }
+  }
+  const room = score.room(wet, 0.45)
+  var out = score.add(score.pumped(score.add(tones, room, 0, 1.8), beat * 2.0, 0.0, last), drums, 0, 1.0)
+  const ending = f64_min(2.0, seconds * 0.3)
+  for i in list_range(score.place(seconds - ending), length / 2) {
+    const left = f64_max(0.0, (seconds - f64_of_int(i) / score.rate()) / ending)
+    out = list_set(out, i * 2, out[i * 2] * left)
+    out = list_set(out, i * 2 + 1, out[i * 2 + 1] * left)
+  }
+  return out
+}
