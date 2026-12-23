@@ -2608,12 +2608,16 @@ fn allocation(v: &Value) -> Option<*const u8> {
 }
 
 /// Whether `a` and `b` are the same value: the same allocation, or equal values without a
-/// pointer. The pointers are compared, not read.
+/// pointer. The pointers are compared, not read. An `F64` is compared by its bits, since
+/// a NaN is not equal to itself.
 #[cfg(target_arch = "aarch64")]
 fn same_value(a: &Value, b: &Value) -> bool {
     match (allocation(a), allocation(b)) {
         (Some(x), Some(y)) => x == y && tag_byte(a) == tag_byte(b),
-        (None, None) => a == b,
+        (None, None) => match (a, b) {
+            (Value::F64(x), Value::F64(y)) => x.to_bits() == y.to_bits(),
+            _ => a == b,
+        },
         _ => false,
     }
 }

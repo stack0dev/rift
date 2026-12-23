@@ -507,11 +507,41 @@ effects { io }
 "#,
     );
     let main = vm::find_entry(&ws, None).unwrap();
-    let one = agree_and_keep_nothing(&ws, None, "tasks");
-    assert!(one.result.is_ok(), "{one:?}");
-    for mode in MODES {
-        agree_on_threads(&ws, main, mode, None, &one, "tasks");
-    }
+    common::bounded("the tasks that read one document", || {
+        let one = agree_and_keep_nothing(&ws, None, "tasks");
+        assert!(one.result.is_ok(), "{one:?}");
+        for mode in MODES {
+            agree_on_threads(&ws, main, mode, None, &one, "tasks");
+        }
+    });
+}
+
+#[test]
+fn a_borrowed_nan_is_the_value_its_holder_has() {
+    let ws = with_types(
+        r#"
+function one<T>(x: T) -> I64 {
+  return 1
+}
+
+function found<T>(m: Map<Text, T>, k: Text) -> I64 {
+  match map_get<Text, T>(m, k) {
+    Some(v) => { return one<T>(v) + one<T>(v) }
+    None => { return 0 }
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const nan = 0.0 / 0.0
+  print(text_of_int(found<F64>(map_set<Text, F64>(map_empty<Text, F64>(), "a", nan), "a")))
+  print(text_of_int(list_length<I64>(list_map<F64, I64>([nan, 1.0], fn(x: F64) -> I64 { return one<F64>(x) }))))
+}
+"#,
+    );
+    let o = agree_and_keep_nothing(&ws, None, "nan");
+    assert!(o.result.is_ok(), "{o:?}");
 }
 
 #[test]
