@@ -6,6 +6,15 @@ use super::{SymbolId, Workspace, typed, typed_form};
 use crate::tir::{Func, Kind, Op, Unit, Val};
 use std::collections::HashMap;
 
+/// The function value that a call passes to a list function of the prelude.
+#[derive(Clone, Copy)]
+enum Callback<'a> {
+    /// Written in the caller: its index in `Func::lambdas` and the values it captures.
+    Written(usize, &'a [Val]),
+    /// A function named as a value.
+    Named(SymbolId),
+}
+
 /// Private symbols are local to one generation batch. Only direct calls
 /// use them. Translate diagnostic sites back before publishing the batch.
 #[derive(Default)]
@@ -54,19 +63,27 @@ impl Copies {
         {
             optimized = Some(body);
         }
+        if let Some(body) =
+            crate::tir::shared::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
+        {
+            optimized = Some(body);
+        }
         if let Some(body) = optimized {
             self.units.insert(id, vec![body]);
         }
         let caller = self.units.get(&id).map_or(original, |unit| &unit[0]);
-        if caller.lambdas.is_empty() || caller.callees.is_empty() {
+        if caller.callees.is_empty() {
             return;
         }
-        let mut closures = HashMap::new();
+        let mut callbacks = HashMap::new();
         let mut boxed = HashMap::new();
         for inst in caller.blocks.iter().flat_map(|b| &b.insts) {
             match (&inst.op, inst.dst) {
                 (Op::MakeClosure { index, captures }, Some(v)) => {
-                    closures.insert(v, (*index as usize, captures));
+                    callbacks.insert(v, Callback::Written(*index as usize, captures));
+                }
+                (Op::FuncRef(id), Some(v)) => {
+                    callbacks.insert(v, Callback::Named(*id));
                 }
                 (Op::Box { a }, Some(v)) => {
                     boxed.insert(v, *a);
@@ -74,7 +91,7 @@ impl Copies {
                 _ => {}
             }
         }
-        if closures.is_empty() {
+        if callbacks.is_empty() {
             return;
         }
         let mut copies = Vec::new();
@@ -90,7 +107,7 @@ impl Copies {
                 else {
                     continue;
                 };
-                let Some(&(index, captures)) = args.last().and_then(|v| closures.get(v)) else {
+                let Some(&callback) = args.last().and_then(|v| callbacks.get(v)) else {
                     continue;
                 };
                 // Bound code growth per caller and across the entire batch.
@@ -111,7 +128,15 @@ impl Copies {
                 {
                     continue;
                 }
-                let callback = &caller.lambdas[index];
+                let (callback, captures, named): (&Func, &[Val], _) = match callback {
+                    Callback::Written(index, captures) => (&caller.lambdas[index], captures, None),
+                    // The code store generates a function that the caller names, so the
+                    // loop calls it by its own symbol.
+                    Callback::Named(id) if !crate::vm::is_extern(ws, id) => {
+                        (typed_form(ws, id), &[], Some(id))
+                    }
+                    Callback::Named(_) => continue,
+                };
                 let Some(arity) = callback.params.len().checked_sub(captures.len()) else {
                     continue;
                 };
@@ -137,13 +162,12 @@ impl Copies {
                 };
                 // A lifted body must never create or call a local lambda
                 // under its private symbol.
-                if !callback.has_code()
-                    || !callback.lambdas.is_empty()
-                    || callback
-                        .blocks
-                        .iter()
-                        .flat_map(|b| &b.insts)
-                        .any(|i| matches!(i.op, Op::MakeClosure { .. } | Op::CallLambda { .. }))
+                if named.is_none()
+                    && (!callback.has_code()
+                        || !callback.lambdas.is_empty()
+                        || callback.blocks.iter().flat_map(|b| &b.insts).any(|i| {
+                            matches!(i.op, Op::MakeClosure { .. } | Op::CallLambda { .. })
+                        }))
                 {
                     continue;
                 }
@@ -157,7 +181,7 @@ impl Copies {
                     callback,
                     extra.len(),
                     loop_id,
-                    lifted_id,
+                    named.unwrap_or(lifted_id),
                     ws.audits_proofs(),
                 ) else {
                     continue;
@@ -178,10 +202,14 @@ impl Copies {
                 *borrows = body.borrows;
                 extends_lifetimes |= extra.iter().any(|&v| caller.kind(v) == Kind::Value);
                 args.extend(extra);
-                let mut lifted = callback.clone();
-                lifted.symbol = lifted_id;
-                self.owners.extend([*func, id]);
-                copies.extend([body, lifted]);
+                self.owners.push(*func);
+                copies.push(body);
+                if named.is_none() {
+                    let mut lifted = callback.clone();
+                    lifted.symbol = lifted_id;
+                    self.owners.push(id);
+                    copies.push(lifted);
+                }
             }
         }
         if extends_lifetimes {
@@ -268,5 +296,57 @@ effects { io }
         };
         assert_eq!(calls(&funcs[0]), 0);
         assert_eq!(calls(typed_form(&ws, id)), 2);
+    }
+
+    #[test]
+    fn callbacks_on_owned_elements_read_them_in_the_list() {
+        let src = r#"module demo
+
+type Row = record {
+  n: I64
+  name: Text
+}
+
+function big(r: Row) -> Bool {
+  return r.n > 1
+}
+
+function f(rows: List<Row>) -> I64 {
+  const a = list_map<Row, I64>(rows, fn(r: Row) -> I64 { return r.n })
+  const b = list_filter<Row>(rows, big)
+  const c = list_fold<Row, I64>(b, 0, fn(x: I64, r: Row) -> I64 { return x + r.n })
+  return a[0] + c + (if list_any<Row>(rows, big) { 1 } else { 0 })
+}
+"#;
+        let (ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
+        let id = ws.lookup("demo", "f").unwrap();
+        let mut copies = Copies::default();
+        copies.add(&ws, Unit::Func(id));
+        // Two written callbacks have copies of their own. The loops call `big` itself.
+        let loops: Vec<&Func> = (copies.units[&id][1..].iter())
+            .filter(|f| copies.owner(f.symbol) != Some(id))
+            .collect();
+        assert_eq!(copies.units[&id].len(), 7);
+        let shapes: Vec<(String, usize, usize)> = (loops.iter())
+            .map(|f| {
+                let ops = || f.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.op);
+                assert!(!ops().any(|o| matches!(o, Op::CallValue { .. } | Op::Dup { .. })));
+                (
+                    ws.qualified_name(copies.owner(f.symbol).unwrap()),
+                    ops().filter(|o| matches!(o, Op::Borrow { .. })).count(),
+                    ops().filter(|o| matches!(o, Op::Index { .. })).count(),
+                )
+            })
+            .collect();
+        // `list_filter` reads the element again only on the path that keeps it.
+        assert_eq!(
+            shapes,
+            [
+                ("prelude.list_map".into(), 1, 0),
+                ("prelude.list_filter".into(), 1, 1),
+                ("prelude.list_fold".into(), 1, 0),
+                ("prelude.list_any".into(), 1, 0),
+            ]
+        );
     }
 }

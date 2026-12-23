@@ -8770,7 +8770,7 @@ fn emit_inst(
             }
             let _ = writeln!(out, "    {d} = rift_val_func(_fn); }}");
         }
-        Op::CallValue { f: fv, args } => {
+        Op::CallValue { f: fv, args, .. } => {
             let d = vname(dst.unwrap());
             if args.is_empty() {
                 let _ = writeln!(out, "  {d} = rift_call_value({}, NULL, 0);", vname(*fv));
@@ -9171,6 +9171,7 @@ fn emit_inst(
             let d = vname(dst.unwrap());
             let h = vname(*holder);
             match part {
+                Part::Entry(_) => unreachable!("only machine code reads an entry"),
                 Part::Element(idx) => {
                     let _ = writeln!(out, "  {d} = rift_list_borrow_val({h}, {});", vname(*idx));
                 }

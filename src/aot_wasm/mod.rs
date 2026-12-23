@@ -2253,7 +2253,7 @@ fn emit_inst(
             c.local_get(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
         }
-        Op::CallValue { f: fv, args } => {
+        Op::CallValue { f: fv, args, .. } => {
             // Save call_sp (global 1), write boxed args on stack, call_indirect, restore call_sp.
             let bytes = (args.len() as i32) * 4;
             c.global_get(1);
@@ -3167,6 +3167,7 @@ fn emit_inst(
         Op::Borrow { holder, part } => {
             let d = lay.loc(dst.unwrap());
             match part {
+                Part::Entry(_) => unreachable!("only machine code reads an entry"),
                 Part::Element(idx) => {
                     let lh = lay.loc(*holder);
                     emit_list_bounds_check(c, lay, *holder, *idx);

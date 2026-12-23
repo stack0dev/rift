@@ -710,6 +710,7 @@ pub enum Builtin {
     MapEmpty,
     MapSize,
     MapGet,
+    MapFind,
     MapHas,
     MapSet,
     MapRemove,
@@ -1074,6 +1075,7 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("split.set", B::SplitSet, &[T, R, I, I, T], VALUE, OK),
         rust("split.second", B::SplitSecond, &[R, I, I], VALUE, FAILS),
         rust("split.field", B::SplitField, &[R, I, I], VALUE, OK),
+        rust("map.find", B::MapFind, &[R, R], INT, OK),
         rust("list.fill", B::ListFill, &[T, I], VALUE, OK),
         rust("range.length", B::RangeLength, &[I, I], INT, FAILS),
         rust("int.removing", B::IntRemoving, &[R, R], VALUE, OK),
@@ -2078,6 +2080,7 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         Builtin::MapEmpty => map_empty(),
         Builtin::MapSize => Value::Int(map_size(args.read(0))),
         Builtin::MapGet => map_get(args.read(0), args.read(1)),
+        Builtin::MapFind => Value::Int(map_find(args.read(0), args.read(1))),
         Builtin::MapHas => Value::Bool(map_has(args.read(0), args.read(1))),
         Builtin::MapSet => {
             let (value, key) = (args.take(2), args.take(1));
@@ -3209,6 +3212,16 @@ pub(crate) fn map_get(map: &Value, key: &Value) -> Value {
     }
 }
 
+/// The address of the value of `key` in `map`, or 0 when the map does not have the key.
+/// Machine code reads the value there while it holds the map and nothing writes it
+/// (`Part::Entry`).
+pub(crate) fn map_find(map: &Value, key: &Value) -> i64 {
+    match map.as_map().value_of(key) {
+        Some(v) => std::ptr::from_ref(v) as i64,
+        None => 0,
+    }
+}
+
 pub(crate) fn map_has(map: &Value, key: &Value) -> bool {
     map.as_map().value_of(key).is_some()
 }
@@ -3433,7 +3446,7 @@ fn chunk_of<'w>(
 }
 
 /// Whether `func` is a prelude function the runtime implements.
-fn is_extern(ws: &Workspace, func: SymbolId) -> bool {
+pub(crate) fn is_extern(ws: &Workspace, func: SymbolId) -> bool {
     matches!(&ws.ifaces[func as usize], Some(Iface::Function(sig)) if sig.is_extern)
 }
 

@@ -6,6 +6,8 @@ use super::{
 };
 use crate::check::IntKind;
 use crate::compile::{Arith, ChannelOp, Rel};
+use crate::vm;
+use std::collections::HashMap;
 
 /// Where a value is defined: its block, and 0 for a parameter or `i + 1` for the
 /// instruction at index `i`.
@@ -451,9 +453,24 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
     if borrowed.iter().next().is_none() {
         return Ok(());
     }
-    let root = func.roots();
+    let mut root = func.roots();
     let n = func.blocks.len();
     let values = func.kinds.len();
+    // The addresses of map entries, each with the map it was found in. A take or a write of
+    // the map ends the address as it ends a borrowed value.
+    let mut entries = HashMap::new();
+    for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+        if let Op::CallExtern {
+            builtin: Some(vm::Builtin::MapFind),
+            args,
+            ..
+        } = &inst.op
+            && let Some(d) = inst.dst
+        {
+            entries.insert(d, args[0]);
+            root[d.0 as usize] = Some(root[args[0].0 as usize].unwrap_or(args[0]));
+        }
+    }
     let mut valid_in: Vec<Option<Held>> = vec![None; n];
     // A parameter the function borrows is valid from the entry on: its caller keeps it.
     let mut entry = Held::new(values);
@@ -467,7 +484,7 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
         if how == Use::Borrow || borrowed.contains(v) {
             return;
         }
-        for b in borrowed.iter() {
+        for b in borrowed.iter().chain(entries.keys().copied()) {
             if root[b.0 as usize] == Some(v) {
                 valid.remove(b);
             }
@@ -505,10 +522,25 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
                         ));
                     }
                 }
+                if let Op::Borrow {
+                    holder,
+                    part: Part::Entry(entry),
+                } = inst.op
+                    && check
+                    && (entries.get(&entry) != Some(&holder) || !valid.contains(entry))
+                {
+                    return Err(format!(
+                        "in `{}`, {entry} is not the address of an entry that {holder} still has, at {}",
+                        func.name,
+                        At::Inst(b, ii)
+                    ));
+                }
                 for &(v, how) in &operands {
                     end_root(&mut valid, v, how);
                 }
-                if let Some(d) = inst.dst.filter(|&d| borrowed.contains(d)) {
+                if let Some(d) =
+                    (inst.dst).filter(|&d| borrowed.contains(d) || entries.contains_key(&d))
+                {
                     valid.insert(d);
                 }
             }
@@ -1190,7 +1222,7 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
         }
         Op::Borrow { holder, part } => {
             expect(*holder, Kind::Value)?;
-            if let Part::Element(index) = part {
+            if let Part::Element(index) | Part::Entry(index) = part {
                 expect(*index, Kind::Int(IntKind::I64))?;
             }
             Some(Kind::Value)
@@ -1242,7 +1274,7 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             }
             Some(Kind::Value)
         }
-        Op::CallValue { f, args } => {
+        Op::CallValue { f, args, .. } => {
             expect(*f, Kind::Value)?;
             for &v in args {
                 expect(v, Kind::Value)?;
@@ -2217,6 +2249,7 @@ b3(v5: I64):
                         Op::CallValue {
                             f: Val(2),
                             args: vec![Val(3)],
+                            lent: false,
                         },
                     ),
                 ],
@@ -2257,6 +2290,7 @@ b3(v5: I64):
         f.blocks[0].insts[2].op = Op::CallValue {
             f: Val(1),
             args: vec![Val(3)],
+            lent: false,
         };
         fails(&f, "v1 is I64, but Value is needed");
     }
@@ -2297,6 +2331,7 @@ b0:
                         Op::CallValue {
                             f: Val(2),
                             args: vec![Val(3)],
+                            lent: false,
                         },
                     ),
                     inst(

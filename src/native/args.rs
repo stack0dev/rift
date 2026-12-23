@@ -113,6 +113,14 @@ pub fn fits(f: &Func) -> bool {
     f.params.len() <= MOST_PARAMS
 }
 
+/// Whether `target` only reads its owned captures, its last `captures` parameters. Its
+/// value entry then passes them in place. `value_entry` has the rule.
+pub(super) fn reads_captures(target: &Func, captures: u32) -> bool {
+    let first = target.params.len() - captures as usize;
+    (first..target.params.len())
+        .all(|i| target.kind(target.params[i]) != Kind::Value || target.borrows.has(i))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -350,7 +350,7 @@ fn param_is_callable_only(callee: &Func, param_idx: usize, arity: usize) -> bool
         for inst in &blk.insts {
             match &inst.op {
                 Op::Dup { a } | Op::Drop { a } if aliases.contains(a) => {}
-                Op::CallValue { f, args } if aliases.contains(f) => {
+                Op::CallValue { f, args, .. } if aliases.contains(f) => {
                     if args.len() != arity || args.iter().any(|a| aliases.contains(a)) {
                         return false;
                     }
@@ -759,6 +759,8 @@ fn lift_lambda(
 /// compiler. Keep the original calling convention at the outer call.
 /// Pass captures after the original arguments. The loop borrows
 /// non-scalar captures and drops the callback once if it takes it.
+/// If the callback takes or returns an owned value, `lend_elements` lets
+/// it read the elements in the list.
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
@@ -773,16 +775,15 @@ pub(crate) fn list_callback(
 ) -> Option<Func> {
     let pos = base.params.len().checked_sub(1)?;
     let arity = callback.params.len().checked_sub(n_caps)?;
-    if !is_unboxable_prim(callback.ret)
-        || callback.params.iter().enumerate().any(|(i, &p)| {
-            let kind = callback.kind(p);
-            !is_unboxable_prim(kind)
-                && !(i >= arity && kind == Kind::Value && callback.borrows.has(i))
-        })
+    let passed = |kind| kind == Kind::Value || is_unboxable_prim(kind);
+    if !passed(callback.ret)
+        || !callback.params.iter().all(|&p| passed(callback.kind(p)))
         || !param_is_callable_only(base, pos, arity)
     {
         return None;
     }
+    let owned = callback.ret == Kind::Value
+        || (callback.params[..arity].iter()).any(|&p| callback.kind(p) == Kind::Value);
     let mut args = vec![ArgSpec::Keep; pos];
     args.push(ArgSpec::Callable { target, n_caps });
     let key = SpecKey {
@@ -800,7 +801,9 @@ pub(crate) fn list_callback(
             body.borrows = body.borrows.with(i);
         }
     }
-    if !base.borrows.has(pos) {
+    if owned {
+        lend_elements(&mut body);
+    } else if !base.borrows.has(pos) {
         let span = body.blocks[0].insts.first()?.span;
         body.blocks[0].insts.insert(
             0,
@@ -816,6 +819,98 @@ pub(crate) fn list_callback(
     super::own::compact(&mut body);
     super::verify(&body, audit).ok()?;
     Some(body)
+}
+
+/// Decides again which reads of `f` borrow and where it copies and drops. The generic
+/// loop took each element from its list with a reference, because `CallValue` takes its
+/// arguments. A direct call says which arguments the callback only reads.
+///
+/// `list_filter` and `list_find` test an element and then keep it on one path. The path
+/// that keeps it reads it from the list again, so the test needs no reference. The list
+/// is a parameter that `f` borrows, so it holds the same element at the second read.
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+fn lend_elements(f: &mut Func) {
+    use super::Use;
+
+    let lent: Vec<Val> = f.borrowed_params().collect();
+    let mut copies: HashMap<Val, Val> = HashMap::new();
+    for b in &mut f.blocks {
+        b.insts.retain(|inst| match (inst.dst, &inst.op) {
+            // A copy of a borrowed parameter is the only reference the frame owns.
+            (Some(d), Op::Dup { a }) if !lent.contains(a) => {
+                copies.insert(d, *a);
+                false
+            }
+            (_, Op::Drop { .. }) => false,
+            _ => true,
+        });
+    }
+    let source = |mut v: Val| {
+        while let Some(&a) = copies.get(&v) {
+            v = a;
+        }
+        v
+    };
+    for b in &mut f.blocks {
+        for inst in &mut b.insts {
+            inst.op.each_operand_mut(|v| *v = source(*v));
+        }
+        b.end.each_operand_mut(|v| *v = source(*v));
+    }
+
+    let mut elements: HashMap<Val, (Val, Val, Span)> = HashMap::new();
+    let mut read = HashSet::new();
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let (Some(d), Op::Index { list, index }) = (inst.dst, &inst.op)
+            && lent.contains(list)
+        {
+            elements.insert(d, (*list, *index, inst.span));
+        }
+        inst.op.each_operand(|v, how| {
+            if how == Use::Borrow {
+                read.insert(v);
+            }
+        });
+    }
+    elements.retain(|v, _| read.contains(v));
+    for b in &mut f.blocks {
+        let mut insts = Vec::with_capacity(b.insts.len());
+        for mut inst in std::mem::take(&mut b.insts) {
+            let mut taken = Vec::new();
+            inst.op.each_operand(|v, how| {
+                if how == Use::Take && elements.contains_key(&v) {
+                    taken.push(v);
+                }
+            });
+            // An instruction that uses one element twice keeps the copy `own` makes.
+            if let &[v] = &taken[..] {
+                let (list, index, span) = elements[&v];
+                let mut uses = 0;
+                inst.op.each_operand(|u, _| uses += usize::from(u == v));
+                if uses == 1 {
+                    let again = Val(f.kinds.len() as u32);
+                    f.kinds.push(Kind::Value);
+                    insts.push(Inst {
+                        dst: Some(again),
+                        op: Op::Index { list, index },
+                        span,
+                    });
+                    inst.op.each_operand_mut(|u| {
+                        if *u == v {
+                            *u = again;
+                        }
+                    });
+                }
+            }
+            insts.push(inst);
+        }
+        b.insts = insts;
+    }
+    super::borrow::mark(f);
+    super::insert_ownership(f);
 }
 
 /// Constructs a specialized clone of `base` according to `key`.
@@ -894,7 +989,7 @@ fn build_specialized(
                     Op::Dup { a } | Op::Drop { a } if alias_to_root.contains_key(a) => {
                         continue;
                     }
-                    Op::CallValue { f, args } if alias_to_root.contains_key(f) => {
+                    Op::CallValue { f, args, .. } if alias_to_root.contains_key(f) => {
                         let root = alias_to_root[f];
                         let (cal_id, cap_vals) = &callable_info[&root];
                         let cal_f = &funcs[cal_id];

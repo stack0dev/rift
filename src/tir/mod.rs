@@ -31,7 +31,9 @@
 //! callee takes, a value stored in a list, record, case, or function value, a jump's
 //! argument, a return) and not written in place (`Use::Write`: `TakeField`, `ListTakeAt`,
 //! `MapTakeAt`). `borrow` marks the reads that follow the rule before `own` runs, `verify`
-//! checks it, and machine code trusts it: a mistake is a use after free.
+//! checks it, and machine code trusts it: a mistake is a use after free. The address of a
+//! map's entry (`Part::Entry`) follows the same rule from the `Builtin::MapFind` that
+//! gives it.
 //!
 //! Borrowed parameters (plan 068): a function borrows a parameter (`Func::borrows`) when
 //! every use of it in the form is a read of `Op::reads_borrowed` or an argument at a
@@ -69,6 +71,11 @@ pub mod run;
     any(target_os = "macos", target_os = "linux")
 ))]
 pub(crate) mod series;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod shared;
 pub mod specialize;
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
@@ -555,9 +562,13 @@ pub enum Op {
     /// passed where `fn(T) -> U` is expected, so the caller does not know the kinds of
     /// the function it calls. A `Step` comes before it. Stops the program when the call
     /// would nest too deeply.
+    ///
+    /// `lent` is set only in the private copies of machine code (`shared`):
+    /// the call reads `f` where it is and leaves it there. Without it the call takes `f`.
     CallValue {
         f: Val,
         args: Vec<Val>,
+        lent: bool,
     },
     /// Calls function value `index` of the definition (`Func::lambdas`) where it is
     /// written: the function value of `list_update` or `map_update` is a literal at the
@@ -765,6 +776,9 @@ pub enum Part {
     Field(u16),
     /// A value of a case, as `Payload` reads it.
     Payload(u16),
+    /// The value of an entry of a map, at the address that a `Builtin::MapFind` of the same
+    /// map gave. Only the private copies of machine code have it (`shared`).
+    Entry(Val),
 }
 
 /// A set of parameter positions: the parameters a function borrows, or the arguments a
@@ -1079,7 +1093,7 @@ impl Op {
             Op::TakeField { record, .. } => f(*record, Write),
             Op::Borrow { holder, part } => {
                 f(*holder, Borrow);
-                if let Part::Element(index) = part {
+                if let Part::Element(index) | Part::Entry(index) = part {
                     f(*index, Borrow);
                 }
             }
@@ -1147,8 +1161,12 @@ impl Op {
                     f(a, Take);
                 }
             }
-            Op::CallValue { f: func, args } => {
-                f(*func, Take);
+            Op::CallValue {
+                f: func,
+                args,
+                lent,
+            } => {
+                f(*func, if *lent { Borrow } else { Take });
                 for &a in args {
                     f(a, Take);
                 }
@@ -1249,7 +1267,7 @@ impl Op {
             }
             Op::Borrow { holder, part } => {
                 f(holder);
-                if let Part::Element(index) = part {
+                if let Part::Element(index) | Part::Entry(index) = part {
                     f(index);
                 }
             }
@@ -1291,7 +1309,7 @@ impl Op {
                 f(base);
                 values.iter_mut().for_each(f);
             }
-            Op::CallValue { f: func, args } => {
+            Op::CallValue { f: func, args, .. } => {
                 f(func);
                 args.iter_mut().for_each(f);
             }
@@ -1324,6 +1342,7 @@ impl Op {
                 | Op::Call { .. }
                 | Op::CallLambda { .. }
                 | Op::CallExtern { .. }
+                | Op::CallValue { lent: true, .. }
                 | Op::Index { .. }
                 | Op::ListLen { .. }
                 | Op::BytesLen { .. }

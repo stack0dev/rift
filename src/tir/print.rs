@@ -291,6 +291,7 @@ impl Func {
                 Part::Element(index) => format!("borrow index {holder}, {index}"),
                 Part::Field(index) => format!("borrow field {holder}, {index}"),
                 Part::Payload(index) => format!("borrow payload {holder}, {index}"),
+                Part::Entry(at) => format!("borrow entry {holder}, {at}"),
             },
             Op::PayloadNumber { a, index } => {
                 let kind = inst.dst.map_or("?", |d| self.kind(d).name());
@@ -300,7 +301,10 @@ impl Func {
             Op::ErrPassed { a } => format!("err_passed {a}"),
             Op::FuncRef(func) => format!("func {}", self.callee_name(*func)),
             Op::MakeClosure { index, captures } => format!("closure {index} [{}]", list(captures)),
-            Op::CallValue { f, args } => format!("call_value {f}({})", list(args)),
+            Op::CallValue { f, args, lent } => {
+                let read = if *lent { "&" } else { "" };
+                format!("call_value {read}{f}({})", list(args))
+            }
             Op::CallLambda {
                 index,
                 args,
