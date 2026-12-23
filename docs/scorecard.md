@@ -372,6 +372,15 @@ much as an empty program varies). To make and free a text of 11 bytes takes abou
 165 instructions (224 before). Measured 2026-12-22 on macOS arm64, instructions
 only.
 
+Machine code reads a text or `Bytes` constant where its table holds it, with no
+call and no reference count, when the function only reads it. Against `68e6818`:
+`stations` 10.6% fewer instructions, `events` 1.3%, `json` 0.9%, `csv_rows` 0.6%,
+and the other programs within 0.3%, which is as much as one program varies.
+Eight tasks on eight threads that each search a text for the same constant
+4 million times take 0.07 s (1.82 s before, when every pass changed the one
+reference count that the tasks share), median of 3 runs. Measured 2026-12-23 on
+macOS arm64.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the

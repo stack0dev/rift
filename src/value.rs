@@ -1794,6 +1794,18 @@ impl Value {
         }
     }
 
+    /// The two words machine code writes to hold a text or a `Bytes` in a slot: the word at
+    /// `layout::TAG` and the one at `layout::PAYLOAD`, the address of the allocation.
+    /// They count no reference. `None` for every other value.
+    pub(crate) fn constant_words(&self) -> Option<(u64, u64)> {
+        let (tag, payload) = match self {
+            Value::Text(t) => (layout::TAG_TEXT, t.as_ptr()),
+            Value::Bytes(b) => (layout::TAG_BYTES, b.as_ptr()),
+            _ => return None,
+        };
+        Some((u64::from(tag), payload.expose_provenance() as u64))
+    }
+
     /// The reference count of the allocation the value points to, for tests that check
     /// counts: of a text, of the values of a record or a case, of a map, of a function
     /// value, or of a task. `None` for a value without such an allocation, and for a list,
@@ -1926,6 +1938,30 @@ mod tests {
                 .add(offset)
                 .cast::<u64>()
                 .read()
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_constant_are_those_of_the_value_and_count_no_reference() {
+        let text = Value::text("a constant");
+        let bytes = Value::Bytes(Bytes::from_slice(b"a constant"));
+        for v in [
+            &text,
+            &bytes,
+            &Value::text(""),
+            &Value::Bytes(Bytes::default()),
+        ] {
+            let (tag, payload) = v.constant_words().expect("a text or a `Bytes`");
+            assert_eq!(tag, u64::from(byte(v, layout::TAG)), "{v:?}");
+            assert_eq!(payload, word(v, layout::PAYLOAD), "{v:?}");
+        }
+        assert_eq!(text.count(), Some(1));
+        for v in [
+            Value::Int(1),
+            Value::Unit,
+            Value::List(vec![text.clone()].into_iter().collect()),
+        ] {
+            assert_eq!(v.constant_words(), None, "{v:?}");
         }
     }
 

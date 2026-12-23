@@ -283,6 +283,10 @@ impl Frame {
                 is_borrowed[p.0 as usize] = true;
             }
         }
+        let constants = f.constants_in_place();
+        for v in constants.iter() {
+            is_borrowed[v.0 as usize] = true;
+        }
         // Compute max scratch arg_area slots needed and detect Op::Borrow outputs.
         let mut max_arg_area: u32 = 2; // at least 2 for Wait / ListSet / ListPush boxing
         let mut out_words: u32 = args::most_words_passed(f);
@@ -366,6 +370,10 @@ impl Frame {
         // Plan 072: identify borrowed values whose every use only reads the 64-bit
         // payload word (or is a list op whose cold slow path can materialize `TAG_LIST`).
         let mut payload_only = is_borrowed.clone();
+        // A constant read in place is always in its slot.
+        for v in constants.iter() {
+            payload_only[v.0 as usize] = false;
+        }
         for b in &f.blocks {
             for inst in &b.insts {
                 let allowed_operand = match &inst.op {
@@ -3791,6 +3799,19 @@ impl<'a, 'f> FnGen<'a, 'f> {
             Op::ConstValue(i) => {
                 let d = dst.unwrap();
                 let v = self.func.values[*i as usize].clone();
+                if let ValLoc::Borrowed(off) = self.frame.loc(d) {
+                    // Read in place (`Func::constants_in_place`): the 16 bytes, with no
+                    // reference added. The batch's table keeps the constant while the code
+                    // is mapped.
+                    let (tag, payload) = (v.constant_words())
+                        .expect("a constant read in place is a text or a `Bytes`");
+                    self.const_value_index(v);
+                    self.a.mov_imm(RAX, tag);
+                    self.a.mov_mr(RSP, off + layout::TAG as i32, RAX);
+                    self.a.mov_imm(RAX, payload);
+                    self.a.mov_mr(RSP, off + layout::PAYLOAD as i32, RAX);
+                    return;
+                }
                 let idx = self.const_value_index(v);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, idx);
@@ -3804,6 +3825,8 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let d = dst.unwrap();
                 self.emit_dup(self.frame.slot_off(*a), self.frame.slot_off(d));
             }
+            // A constant read in place, which has no reference of its own.
+            Op::Drop { a } if matches!(self.frame.loc(*a), ValLoc::Borrowed(_)) => {}
             Op::Drop { a } => {
                 self.emit_drop(self.frame.slot_off(*a));
             }
