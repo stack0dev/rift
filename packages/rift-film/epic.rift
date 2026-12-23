@@ -273,12 +273,12 @@ function apps(f: Faces) -> Part {
     const one = motion.travel(motion.part(t, small - 0.25, 0.8))
     const more = motion.travel(motion.part(t, web - 0.3, 0.8))
     const first = window(f, "Sheets", clip_of("sheet", f64_min(5.2, t), 1180.0, 700.0), neon.pink(), false)
-    const third = window(f, "Sheets", clip_of("sheet", f64_min(5.2, 1.0 + t), 1180.0, 700.0), neon.yellow(), true)
     const second = phone(clip_of("sheetphone", f64_min(5.2, t), 380.0, 754.0), neon.cyan())
     out = list_concat(out, film.moved(first, film.places([
       film.move(-190.0 * one + 130.0 * more, 20.0 + 20.0 * more - 1300.0 * (1.0 - come), -260.0 * one - 330.0 * more), film.turn_y(motion.mix(12.0 - 4.0 * t, 10.0, one) - 10.0 * more), film.turn_x(-6.0 - 50.0 * (1.0 - come)),
     ])))
     if t > web - 0.3 {
+      const third = window(f, "Sheets", clip_of("sheetweb", f64_min(3.5, t - web + 0.3), 1180.0, 700.0), neon.yellow(), true)
       out = list_concat(out, film.moved(third, film.places([film.move(-520.0 - 1500.0 * (1.0 - motion.arrive(motion.part(t, web - 0.3, 0.8))), -70.0, -520.0), film.turn_y(26.0), film.turn_x(-4.0)])))
     }
     if t > small - 0.3 {
