@@ -356,6 +356,13 @@ and reads no byte of a block that is freed. Against the numbers above: `json`
 leaves 3.4%, the list 2.3%, and the other programs 0.6% or less. Measured
 2026-12-22.
 
+A case of two values that the run has made before is found by its identity, kept
+in the table (`typed_rt/pairs.rs`), and the rare paths are out of line. Dropping
+one of several references to a record or a case sets up no work list. Against
+`1151526`: `trees` 13.4% fewer instructions, the list of links 6.6%, the tree
+with distinct leaves 1.3%, and the other programs within 0.5%. Measured
+2026-12-22, instructions only.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the
