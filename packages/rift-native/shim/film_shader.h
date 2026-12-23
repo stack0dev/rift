@@ -94,11 +94,12 @@ static float4 graded(float4 c, float4 grade) {
 }
 
 // Where a box has the picture that fills it. The picture keeps its form, so a part of it is outside
-// the box. `view` has the place in the picture that stays in view, and the zoom.
+// the box. `view` has the place in the picture that is in the middle of the box, and the zoom. Near an
+// edge of the picture it is as close to the middle as it can be.
 static float2 covered(float2 uv, float2 half_size, float2 size, float4 view) {
     float box = half_size.x / max(half_size.y, 1e-6), form = size.x / size.y;
     float2 part = min(float2(box / form, form / box), 1.0) / max(view.z, 1e-3);
-    return view.xy + (uv - view.xy) * part;
+    return clamp(view.xy, part * 0.5, 1 - part * 0.5) + (uv - 0.5) * part;
 }
 
 // `turns` is how many quarter turns to the right the picture needs.

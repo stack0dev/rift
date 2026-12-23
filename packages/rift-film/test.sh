@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 rift=${RIFT:-rift}
+export RIFT="$rift"
 packages="packages/rift-ui packages/rift-native packages/rift-film"
 sh packages/rift-native/build.sh
 export DYLD_LIBRARY_PATH="$PWD/target/rift-native"
@@ -14,7 +15,7 @@ clean() {
 }
 trap clean EXIT
 MTL_DEBUG_LAYER=1 "$rift" run --entry check_film.main $packages -- "$folder"
-test "$(ls -A "$folder" | tr '\n' ' ')" = "again.mp4 again.mp4.pieces check.mp4 check.mp4.pieces check.png edited.mp4 edited.mp4.pieces odd.mp4.pieces sides.mp4 sides.mp4.pieces " || { echo "failed: files are left"; ls -A "$folder"; exit 1; }
+test "$(ls -A "$folder" | tr '\n' ' ')" = "again.mp4 again.mp4.pieces check.mp4 check.mp4.pieces check.png edited.mp4 edited.mp4.pieces odd.mp4.pieces shaky.mp4 shaky.mp4.pieces sides.mp4 sides.mp4.pieces " || { echo "failed: files are left"; ls -A "$folder"; exit 1; }
 echo "ok: no other file is left"
 # Every scene of the launch film, wide and tall.
 "$rift" run --entry launch.main $packages -- sheet "$folder/launch.png" 22
@@ -22,3 +23,6 @@ echo "ok: no other file is left"
 echo "ok: the launch film draws in both forms"
 "$rift" run --entry glow.main $packages -- sheet "$folder/launch.png" 22
 echo "ok: the film of 20 seconds draws"
+sh packages/rift-film/film.sh packages/rift-film/spot.rift sheet "$folder/launch.png" 12
+sh packages/rift-film/film.sh packages/rift-film/spot.rift check
+echo "ok: the ad of the guide draws"

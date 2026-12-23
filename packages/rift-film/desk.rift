@@ -3,6 +3,7 @@ module desk
 import film
 import letters
 import paint
+import review
 import studio
 import window
 
@@ -11,6 +12,8 @@ function usage() -> Text {
     "Commands for a film:",
     "  play [SECONDS]            show it in a window, from a time",
     "  still SECONDS FILE.png    write one frame",
+    "  check                     look for clips that stutter or shake, text that an app covers, and",
+    "                            the levels of the sound",
     "  sheet FILE.png [COUNT]    write many frames in one picture",
     "  render FILE.mp4 [draft] [small]",
     "                            write the video; draft is quick, small is for a phone. After an edit,",
@@ -34,6 +37,10 @@ effects { ffi, fs, io, clock }
         None => {}
       }
     }
+    "check" => {
+      for line in list_concat(review.sounds(f)?, review.sights(f)?) { print(line) }
+      return Ok(())
+    }
     "sheet" => if path != "" { return studio.sheet(inout s, f, option_unwrap_or(int_of_text(word(2)), 24), 480, path) }
     "render" => if path != "" {
       const quality = if list_contains(args, "draft") { studio.draft() } else { studio.good() }
@@ -52,12 +59,12 @@ function render(inout s: studio.Stock, f: film.Film, output: studio.Output, path
 effects { ffi, fs, io, clock }
 {
   const start = now_ms()
-  const sound = studio.mixed(f)?
+  const sound = studio.samples(f, studio.parts(f)?)
   const all = studio.frames(f)
-  const drawn = studio.render(inout s, f, output, sound, path, fn(done: I64) -> Unit effects { io } {
+  const drawn = studio.render(inout s, f, output, bytes_pack_f32_le(sound), path, fn(done: I64) -> Unit effects { io } {
     if done % 100 == 0 { print(f"{done} frames drawn") }
   })?
-  print(f"{path}: {all} frames, {drawn} drawn, {text_of_f64_fixed(f64_of_int(now_ms() - start) / 1000.0, 1)} s")
+  print(f"{path}: {all} frames, {drawn} drawn, {text_of_f64_fixed(f64_of_int(now_ms() - start) / 1000.0, 1)} s, {review.levels(sound)}")
   return Ok(())
 }
 

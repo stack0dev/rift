@@ -118,6 +118,13 @@ int64_t rn_film_media(const char *path);
 double rn_film_media_width(void);
 double rn_film_media_height(void);
 double rn_film_media_seconds(void);
+double rn_film_media_rate(void); // the frames in a second of the last one, 0 for a picture
+// Measures how the camera moves in a video between two times in seconds. It gives the number of
+// frames, or -1 for an error. rn_film_movement_bytes has three 32-bit floats for each frame: its
+// time, and how far what it shows has moved to the right and down since the frame before, as parts
+// of the width and the height.
+int64_t rn_film_movement(const char *path, double from, double to);
+uint64_t rn_film_movement_bytes(void);
 
 // A frame is rn_film_begin, rn_film_step for each step, and rn_film_end.
 bool rn_film_begin(const uint8_t *look, int64_t length);

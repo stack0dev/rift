@@ -9,30 +9,50 @@ import words
 // text, large lines that land one after the other, and a button.
 
 /// A clip or a photo over the whole stage, with a slow zoom from `from` to `to` during `seconds`.
-/// It comes in a little larger, which gives a cut some force. `focus_x` and `focus_y` are as in
-/// `film.Picture`.
+/// `clips.shot` makes one that runs evenly, and `clips.steady` one that stands still.
 type Shot = record {
   path: Text
-  /// The time in the clip at which the shot starts.
+  /// The time in the clip at which the shot starts, and how fast it runs.
   start: F64
+  speed: F64
   seconds: F64
   from: F64
   to: F64
+  /// How much larger it comes in, which gives a cut some force. 0 is for none.
+  kick: F64
+  /// The place in the picture that is in the middle of the stage, as in `film.Picture`, and how far
+  /// this place moves during the shot.
   focus_x: F64
   focus_y: F64
+  pan_x: F64
+  pan_y: F64
   grade: film.Grade
+  /// The frames in a second of the film, or 0 when they are not known.
+  rate: I64
+  /// How far the place in the middle moves more, at each frame of the film.
+  steady: List<film.Point>
 }
 
 function shot(path: Text, seconds: F64) -> Shot {
-  return Shot { path: path, start: 0.0, seconds: seconds, from: 1.0, to: 1.06, focus_x: 0.5, focus_y: 0.45, grade: film.plain_grade() }
+  return Shot {
+    path: path, start: 0.0, speed: 1.0, seconds: seconds, from: 1.0, to: 1.06, kick: 0.045,
+    focus_x: 0.5, focus_y: 0.45, pan_x: 0.0, pan_y: 0.0, grade: film.plain_grade(), rate: 0, steady: [],
+  }
 }
 
 function footage(stage: film.Point, s: Shot, time: F64) -> film.Layer {
-  const kick = 1.045 - 0.045 * motion.arrive(motion.part(time, 0.0, 0.25))
-  const zoom = motion.mix(s.from, s.to, motion.part(time, 0.0, s.seconds)) * kick
+  const kick = 1.0 + s.kick * (1.0 - motion.arrive(motion.part(time, 0.0, 0.25)))
+  const done = motion.part(time, 0.0, s.seconds)
+  const zoom = motion.mix(s.from, s.to, done) * kick
+  // The pan starts and ends softly.
+  const soft = done * done * (3.0 - 2.0 * done)
+  // A frame of the film shows one frame of the clip, also while the shutter is open.
+  const number = int_of_f64(f64_floor(time * f64_of_int(s.rate) + 0.001))
+  const now = if s.rate > 0 { f64_of_int(number) / f64_of_int(s.rate) } else { time }
+  const held = if s.steady == [] { film.point(0.0, 0.0, 0.0) } else { s.steady[int_max(0, int_min(number, list_length(s.steady) - 1))] }
   return film.shown(film.Picture {
-    ..film.picture(s.path, s.start + time, stage.x, stage.y),
-    focus_x: s.focus_x, focus_y: s.focus_y, zoom: zoom, grade: s.grade,
+    ..film.picture(s.path, s.start + now * s.speed, stage.x, stage.y),
+    focus_x: s.focus_x + s.pan_x * soft + held.x, focus_y: s.focus_y + s.pan_y * soft + held.y, zoom: zoom, grade: s.grade,
   })
 }
 
@@ -62,6 +82,26 @@ function shade_low(stage: film.Point, color: film.Color, alpha: F64, reach: F64)
   return film.moved(shade_top(stage, color, alpha, reach), film.turn_z(180.0))
 }
 
+/// The part of the stage for text. On a tall film the apps of phones cover the rest with their
+/// buttons and with the name and the text of the post.
+function safe(stage: film.Point) -> film.Area {
+  const tall = stage.y > stage.x * 1.5
+  const x = stage.x * 0.5 - 60.0
+  return if tall {
+    film.Area { left: 0.0 - x, right: x - 60.0, low: stage.y * -0.3, high: stage.y * 0.36 }
+  } else {
+    film.Area { left: 0.0 - x, right: x, low: 60.0 - stage.y * 0.5, high: stage.y * 0.5 - 60.0 }
+  }
+}
+
+/// How a line of text comes in.
+type Coming = union {
+  /// It lands with some force.
+  Lands
+  /// Its letters come up from behind a line, one after the other.
+  Rises
+}
+
 /// One line of a block of text.
 type Line = record {
   text: Text
@@ -69,14 +109,22 @@ type Line = record {
   size: F64
   color: film.Color
   tracking: F64
-  /// When it lands, in seconds.
+  /// When it comes in, in seconds.
   at: F64
   /// The space above it.
   gap: F64
+  coming: Coming
+  /// The face of this line, when it is not that of the block.
+  face: Option<letters.Face>
 }
 
 function line(text: Text, size: F64, color: film.Color, at: F64) -> Line {
-  return Line { text: text, size: size, color: color, tracking: 0.02, at: at, gap: 0.0 }
+  return Line { text: text, size: size, color: color, tracking: 0.02, at: at, gap: 0.0, coming: Coming.Lands, face: None }
+}
+
+/// A line whose letters come up one after the other.
+function rising(text: Text, size: F64, color: film.Color, at: F64) -> Line {
+  return Line { ..line(text, size, color, at), tracking: 0.0, coming: Coming.Rises }
 }
 
 /// Layers, and the height at which they end.
@@ -85,30 +133,54 @@ type Block = record {
   low: F64
 }
 
-/// Brings layers in with some force: they come up, get smaller around `y`, and rest.
-function punch(layers: List<film.Layer>, y: F64, time: F64) -> List<film.Layer> {
+/// Brings layers in with some force: they come up, get smaller around `x`, `y`, and rest.
+function punch(layers: List<film.Layer>, x: F64, y: F64, time: F64) -> List<film.Layer> {
   if time <= 0.0 { return [] }
   const done = motion.land(time)
   const by = 1.12 - 0.12 * done
-  const place = film.places([film.move(0.0, y - (1.0 - done) * 40.0, 0.0), film.scale(by, by, 1.0), film.move(0.0, 0.0 - y, 0.0)])
+  const place = film.places([film.move(x, y - (1.0 - done) * 40.0, 0.0), film.scale(by, by, 1.0), film.move(0.0 - x, 0.0 - y, 0.0)])
   return film.moved(film.faded(layers, motion.part(time, 0.0, 0.17)), place)
 }
 
-/// Lines of text in the middle of the stage, from `top` down, with a soft shadow. No line is wider
-/// than `wide`.
-function block(face: letters.Face, lines: List<Line>, wide: F64, top: F64, time: F64) -> Block {
+function style_of(face: letters.Face, l: Line) -> words.Style {
+  return words.Style { face: option_unwrap_or(l.face, face), size: l.size, tracking: l.tracking, color: l.color }
+}
+
+/// The lines with one size, at which the longest one is not wider than `wide`.
+function even(face: letters.Face, lines: List<Line>, wide: F64) -> List<Line> {
+  const size = list_fold(lines, 1000000.0, fn(least: F64, l: Line) -> F64 { return f64_min(least, words.fit(style_of(face, l), l.text, wide).size) })
+  return list_map(lines, fn(l: Line) -> Line { return Line { ..l, size: size } })
+}
+
+/// Lines of text from `top` down, with a soft shadow. No line is wider than `wide`. `align` is 0 for
+/// lines that start at `x`, 0.5 for lines with their middle there, and 1 for lines that end there.
+function lines_at(face: letters.Face, lines: List<Line>, x: F64, align: F64, wide: F64, top: F64, time: F64) -> Block {
   var out: List<film.Layer> = []
   var y = top
   for l in lines {
-    const s = words.fit(words.Style { face: face, size: l.size, tracking: l.tracking, color: l.color }, l.text, wide)
+    const s = words.fit(style_of(face, l), l.text, wide)
     y -= l.gap
     // The letters stand here, and the middle of the line is above.
     const base = y - s.size * 0.87
-    out = list_concat(out, punch(words.line(s, l.text, 0.0, base, 0.5), y - s.size * 0.51, time - l.at))
+    const now = time - l.at
+    out = list_concat(out, match l.coming {
+      Coming.Lands => punch(words.line(s, l.text, x, base, align), x, y - s.size * 0.51, now)
+      Coming.Rises => words.rise(s, l.text, x, base, align, now, 0.014)
+    })
     y -= s.size * 1.02
   }
   const shadows: List<film.Layer> = if out == [] { [] } else { [film.shadow(out, 6.0, 30.0, dark(0.55)), film.shadow(out, 2.0, 6.0, dark(0.5))] }
   return Block { layers: list_concat(shadows, out), low: y }
+}
+
+/// Lines of text in the middle of the stage, from `top` down.
+function block(face: letters.Face, lines: List<Line>, wide: F64, top: F64, time: F64) -> Block {
+  return lines_at(face, lines, 0.0, 0.5, wide, top, time)
+}
+
+/// Lines of text that start at `left`, from `top` down.
+function left(face: letters.Face, lines: List<Line>, left: F64, wide: F64, top: F64, time: F64) -> Block {
+  return lines_at(face, lines, left, 0.0, wide, top, time)
 }
 
 /// A short bar that grows from its middle, with its top at `top`.
@@ -128,7 +200,7 @@ function button(face: letters.Face, text: Text, size: F64, top: F64, color: film
     layers: punch(list_concat([
       film.soft(0.0, y, wide, high, high * 0.5, 40.0 + light * 30.0, film.fade(color, 0.3 + light * 0.25)),
       film.box(0.0, y, wide, high, high * 0.5, color),
-    ], words.line(s, text, 0.0, base, 0.5)), y, time),
+    ], words.line(s, text, 0.0, base, 0.5)), 0.0, y, time),
     low: top - high,
   }
 }

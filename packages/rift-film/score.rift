@@ -57,25 +57,207 @@ function add_track(sound: List<F64>, part: List<F64>, at: I64, from: I64, to: I6
   return out
 }
 
-/// The music with the part `to` of its level where the voices speak.
-function under(music: List<F64>, voices: List<F64>, to: F64) -> List<F64> {
-  var out = music
-  var heard = 0.0
-  for i in list_range(0, int_min(list_length(music), list_length(voices))) {
-    const now = f64_min(1.0, f64_abs(voices[i]) * 8.0)
-    // Goes down in some 30 ms, and comes back in some 400 ms.
-    heard += (now - heard) * (if now > heard { 0.0004 } else { 0.000026 })
-    out = list_set(out, i, out[i] * (1.0 - (1.0 - to) * f64_min(1.0, heard * 2.0)))
+/// How strong a sound is for the ear in each tenth of a second, by the weights of ITU-R BS.1770.
+function powers(sound: List<F64>) -> List<F64> {
+  const each = 4800
+  const frames = list_length(sound) / 2
+  const count = frames / each
+  var out = silence(count)
+  for side in [0, 1] {
+    var a1 = 0.0
+    var a2 = 0.0
+    var b1 = 0.0
+    var b2 = 0.0
+    for n in list_range(0, count) {
+      var sum = 0.0
+      for i in list_range(n * each, (n + 1) * each) {
+        // The first filter lifts the high notes, and the second one takes away the lowest.
+        const a = sound[i * 2 + side] + 1.69065929318241 * a1 - 0.73248077421585 * a2
+        const x = 1.53512485958697 * a - 2.69169618940638 * a1 + 1.19839281085285 * a2
+        a2 = a1
+        a1 = a
+        const b = x + 1.99004745483398 * b1 - 0.99007225036621 * b2
+        const y = b - 2.0 * b1 + b2
+        b2 = b1
+        b1 = b
+        sum += y * y
+      }
+      out = list_set(out, n, out[n] + sum / f64_of_int(each))
+    }
   }
   return out
 }
 
-/// Keeps every part of a sound below 1, softly.
-function limited(sound: List<F64>) -> List<F64> {
-  var most = 0.0
-  for x in sound { most = f64_max(most, f64_abs(x)) }
-  if most < 0.89 { return sound }
-  return list_map(sound, fn(x: F64) -> F64 { return f64_tanh(x * 1.1) * 0.94 })
+/// A strength of `powers` in LUFS.
+function lufs(power: F64) -> F64 {
+  return f64_log(f64_max(power, 0.000000000001)) * 4.342944819032518 - 0.691
+}
+
+/// A number of decibels as a factor.
+function gain(decibels: F64) -> F64
+example gain(0.0) == 1.0
+{
+  return f64_pow(10.0, decibels / 20.0)
+}
+
+/// A factor as a number of decibels.
+function decibels(factor: F64) -> F64
+example decibels(1.0) == 0.0
+{
+  return f64_log(f64_max(factor, 0.000001)) * 8.685889638065035
+}
+
+function mean(list: List<F64>) -> F64 {
+  return if list == [] { 0.0 } else { list_fold(list, 0.0, fn(a: F64, x: F64) -> F64 { return a + x }) / f64_of_int(list_length(list)) }
+}
+
+/// The loudness of a sound in LUFS, by ITU-R BS.1770: that of its parts of 0.4 seconds, without
+/// the silent and the quiet ones. A silent sound has -70.
+function loudness(sound: List<F64>) -> F64
+example loudness([]) == -70.0
+{
+  const p = powers(sound)
+  const parts = list_map(list_range(0, list_length(p) - 3), fn(i: I64) -> F64 { return (p[i] + p[i + 1] + p[i + 2] + p[i + 3]) * 0.25 })
+  const heard = list_filter(parts, fn(x: F64) -> Bool { return lufs(x) > -70.0 })
+  if heard == [] { return -70.0 }
+  const quiet = lufs(mean(heard)) - 10.0
+  return lufs(mean(list_filter(heard, fn(x: F64) -> Bool { return lufs(x) > quiet })))
+}
+
+/// The tenths of a second in which a sound speaks.
+function speaking(powers: List<F64>) -> List<Bool> {
+  const most = list_fold(powers, 0.0, f64_max)
+  return list_map(powers, fn(x: F64) -> Bool { return lufs(x) > f64_max(-60.0, lufs(most) - 28.0) })
+}
+
+/// The loudness of a sound where `when` is true.
+function loudness_when(powers: List<F64>, when: List<Bool>) -> F64 {
+  const heard = list_filter(list_range(0, int_min(list_length(powers), list_length(when))), fn(i: I64) -> Bool { return when[i] })
+  return lufs(mean(list_map(heard, fn(i: I64) -> F64 { return powers[i] })))
+}
+
+/// The music, `below` decibels less loud than the voices while they speak. It goes down before a
+/// voice starts, stays down in short pauses, and comes back after it.
+function under(music: List<F64>, voices: List<F64>, below: F64) -> List<F64> {
+  const loud = powers(voices)
+  const when = speaking(loud)
+  if !list_any(when, fn(w: Bool) -> Bool { return w }) { return music }
+  const to = f64_min(1.0, gain(loudness_when(loud, when) - below - loudness_when(powers(music), when)))
+  const count = list_length(when)
+  // The level at the start of each tenth of a second.
+  var level: List<F64> = []
+  var last = -100
+  for i in list_range(0, count + 2) {
+    // The next tenth in which someone speaks.
+    var next = i
+    while next < count && next < i + 11 && !when[next] { next += 1 }
+    if i > 0 && i <= count && when[i - 1] { last = i }
+    const before = if next < count && next < i + 11 { next - i } else { 100 }
+    const after = i - last
+    const down = if before + after < 10 { 1.0 } else {
+      f64_max(motion.part(4.0 - f64_of_int(before), 0.0, 3.0), motion.part(7.0 - f64_of_int(after), 0.0, 6.0))
+    }
+    level = list_push(level, 1.0 - (1.0 - to) * down)
+  }
+  var out = music
+  const each = 9600
+  for i in list_range(0, list_length(music)) {
+    const n = int_min(i / each, count)
+    const x = f64_of_int(i - n * each) / f64_of_int(each)
+    out = list_set(out, i, out[i] * motion.mix(level[n], level[n + 1], f64_min(1.0, x)))
+  }
+  return out
+}
+
+/// The numbers with which a sound is worked out at a quarter, a half, and three quarters of the way
+/// from one of its samples to the next: 8 for each.
+function between_samples() -> List<F64> {
+  return list_flat_map([0.25, 0.5, 0.75], fn(at: F64) -> List<F64> {
+    return list_map(list_range(0, 8), fn(i: I64) -> F64 {
+      const x = 3.141592653589793 * (at + 3.0 - f64_of_int(i))
+      const y = x / 4.0
+      return f64_sin(x) / x * (0.5 + 0.5 * f64_cos(y))
+    })
+  })
+}
+
+/// The highest level of each millisecond, with what is between the samples.
+function peaks(sound: List<F64>) -> List<F64> {
+  const parts = between_samples()
+  const length = list_length(sound)
+  var out: List<F64> = []
+  var at = 0
+  while at < length {
+    var most = 0.0
+    const end = int_min(length, at + 96)
+    for i in list_range(at, end) { most = f64_max(most, f64_abs(sound[i])) }
+    // Only a loud part can have more between its samples than what counts.
+    if most > 0.4 {
+      for i in list_range(int_max(at, 6), int_min(end, length - 8)) {
+        if f64_abs(sound[i]) > most * 0.7 || f64_abs(sound[i + 2]) > most * 0.7 {
+          for p in [0, 8, 16] {
+            var x = 0.0
+            for k in list_range(0, 8) { x += sound[i - 6 + k * 2] * parts[p + k] }
+            most = f64_max(most, f64_abs(x))
+          }
+        }
+      }
+    }
+    out = list_push(out, most)
+    at = end
+  }
+  return out
+}
+
+/// Keeps a sound at or below `most`. It gets less loud around a part that is too high, and softly
+/// comes back, so nothing is cut off.
+function limited(sound: List<F64>, most: F64) -> List<F64> {
+  const need = list_map(peaks(sound), fn(p: F64) -> F64 { return if p > most { most / p } else { 1.0 } })
+  if list_all(need, fn(n: F64) -> Bool { return n == 1.0 }) { return sound }
+  const count = list_length(need)
+  // The least level in the 42 ms around each millisecond, and then the mean of 40 ms of those, so
+  // the level is low enough when the high part comes.
+  var least: List<F64> = []
+  for i in list_range(0, count) {
+    var x = 1.0
+    for k in list_range(int_max(0, i - 42), int_min(count, i + 43)) { x = f64_min(x, need[k]) }
+    least = list_push(least, x)
+  }
+  var level: List<F64> = []
+  for i in list_range(0, count) {
+    var x = 0.0
+    for k in list_range(i - 40, i + 41) { x += least[int_max(0, int_min(count - 1, k))] }
+    level = list_push(level, x / 81.0)
+  }
+  var out = sound
+  for i in list_range(0, list_length(sound)) {
+    const n = i / 96
+    const x = f64_of_int(i - n * 96) / 96.0
+    out = list_set(out, i, out[i] * motion.mix(level[n], level[int_min(count - 1, n + 1)], x))
+  }
+  return out
+}
+
+/// The highest level that a film may have. The AAC of a video adds a little to it.
+function ceiling() -> F64 {
+  return gain(-1.6)
+}
+
+/// A sound with a loudness in LUFS, and no part of it too high.
+function mastered(sound: List<F64>, to: F64) -> List<F64> {
+  var by = to - loudness(sound)
+  // Silence stays silent.
+  if by > 50.0 { return sound }
+  var out = sound
+  // The limit takes away some loudness, so the level is worked out again.
+  for _ in list_range(0, 4) {
+    const factor = gain(by)
+    out = limited(list_map(sound, fn(x: F64) -> F64 { return x * factor }), ceiling())
+    const off = to - loudness(out)
+    if f64_abs(off) < 0.1 { return out }
+    by += off
+  }
+  return out
 }
 
 /// The number of times a second that a note moves. 69 is the A of 440.

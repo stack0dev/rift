@@ -4,6 +4,9 @@ Films as Rift programs. A film is a function from a time to a frame, so any mome
 alone and a film renders to the same frames each time. The GPU draws the frames with Metal, and
 AVFoundation writes the MP4 file. It needs a Mac whose GPU can trace rays, and nothing else.
 
+`GUIDE.md` is a short guide to a film of footage, text, and sound, such as an ad, and `spot.rift` is
+a small one to copy.
+
 `launch.rift` is the launch film of Rift: eleven scenes with music, in 49 lines. `glow.rift` is a film
 of 20 seconds that draws its own scenes with the parts under "Drawing" below.
 
@@ -20,7 +23,8 @@ const sound = film.Sound { ..film.silence(), music: music }
 return desk.run(program_args(), cut.film_of(1920, 1080, 30, scenes, sound), faces)
 ```
 
-`desk.run` gives each film the same commands. Run these from the root of the repository:
+`desk.run` gives each film the same commands. `film.sh FILE.rift COMMAND` builds the library, checks
+the film, and runs a command. By hand, from the root of the repository:
 
 ```sh
 export RIFT=target/release/rift
@@ -29,6 +33,7 @@ export DYLD_LIBRARY_PATH="$PWD/target/rift-native"
 film="run --entry launch.main packages/rift-ui packages/rift-native packages/rift-film --"
 
 $RIFT $film sheet /tmp/sheet.png 24    # 24 moments in one picture, to look at a whole film
+$RIFT $film check                      # clips that stutter or shake, covered text, and the levels of the sound
 $RIFT $film still 4.8 /tmp/still.png   # one frame
 $RIFT $film play                       # a window: space, the arrows, and a bar to go to a time
 $RIFT $film render /tmp/film.mp4 draft # one step for each frame
@@ -53,7 +58,10 @@ scene of three. The folder can be removed at any time.
   `stat`, `points`, `bars`, `shot` (a picture or a screen recording in a window), `phones`, `code`,
   and `solid_word`. `scene.dark` and `scene.light` set the colours.
 - `reel.rift` has parts for films of footage, such as ads: clips and photos over the whole stage with
-  a slow zoom, dark sides under text, large lines that land one after the other, and a button.
+  a slow zoom, dark sides under text, large lines at the left or in the middle, and a button.
+- `clips.rift` reads facts from video files before the film. Its shots run without a frame that
+  repeats, and `clips.steady` holds a shot against a camera that shakes. `review.rift` is the `check`
+  command.
 - `cut.rift` puts scenes one after the other. A scene comes in with `Cut`, `Fade`, `Push`, `Lift`,
   or `Dive`.
 - `words.rift` sets lines of text and brings them in by letter or by word. `motion.rift` has the
@@ -65,13 +73,15 @@ scene of three. The folder can be removed at any time.
 - `fall.rift` works out how things fall, bounce, and push each other.
 - `score.rift` makes the music from the times of the cuts. A `film.Track` is music or another sound
   from a file, or the sound of a video, with a level that can change. A `film.Voice` is a sound file
-  with a start time, and the rest is less loud under it.
+  with a start time, and the rest is less loud under it. The film gets a loudness of -14 LUFS by
+  ITU-R BS.1770, with its highest level under -1.5 dB, unless `film.Sound` has other numbers.
 - `studio.rift` draws frames and writes files. `letters.rift` and `form.rift` read the fonts and
   make the solid letters.
 
 ## Footage
 
-A picture or a video fills its box and keeps its form. A frame can show one video at more than one
+A picture or a video fills its box and keeps its form. `focus_x` and `focus_y` are the place in it
+that is in the middle of the box, as far as its edges let it. A frame can show one video at more than one
 time, and a video or a photo that a phone took on its side stands upright.
 
 ```rift
@@ -79,6 +89,7 @@ const clip = film.Picture { ..film.picture("walk.mp4", t, 1080.0, 1920.0), focus
 film.shown(film.Picture { ..clip, grade: film.Grade { saturation: 0.8, contrast: 1.1, brightness: 1.0, warmth: 0.2 } })
 film.blurred(layers, 20.0)                                        // out of focus
 film.shadow(letters, 6.0, 30.0, 0.8)                              // under the letters
+reel.footage(stage, clips.steady(clip, clips.shot(clip, 2.0, 3.0, 1.0, 30), stage)?, t) // even and steady
 reel.footage(stage, reel.shot("walk.mp4", 3.0), t)                // the whole stage, with a slow zoom
 reel.block(face, [reel.line("SLEEP", 140.0, white, 0.1), reel.line("BETTER", 140.0, blue, 0.4)], 800.0, 700.0, t).layers
 ```

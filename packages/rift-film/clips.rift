@@ -1,0 +1,206 @@
+module clips
+
+import film
+import reel
+import studio
+import window
+
+// Reads facts from video files before the film, so that their shots run evenly and stand still.
+
+/// A video or a photo, upright. A photo has 0 seconds and a rate of 0.
+type Clip = record {
+  path: Text
+  wide: F64
+  high: F64
+  seconds: F64
+  /// Frames in a second.
+  rate: F64
+}
+
+function open(path: Text) -> Result<Clip, Text>
+effects { ffi }
+{
+  window.done(studio.rn_film_media(path) != 0)?
+  return Ok(Clip {
+    path: path, wide: studio.rn_film_media_width(), high: studio.rn_film_media_height(),
+    seconds: studio.rn_film_media_seconds(), rate: studio.rn_film_media_rate(),
+  })
+}
+
+/// The number of frames of a clip for each frame of a film, closest to `step`, that is a whole number
+/// or one part of a whole number.
+function even_step(step: F64) -> F64
+example even_step(1.9) == 2.0
+example even_step(0.52) == 0.5
+{
+  return if step >= 0.75 { f64_round(step) } else { 1.0 / f64_round(1.0 / step) }
+}
+
+/// The speed closest to `speed` at which each frame of a film shows the same number of new frames
+/// of a clip, or each frame of the clip shows for the same number of frames. A speed that is more
+/// than a fiftieth away stays as it is.
+function even_speed(clip_rate: F64, rate: F64, speed: F64) -> F64
+example even_speed(30.0, 30.0, 1.01) == 1.0
+example even_speed(24.0, 30.0, 1.0) == 1.0
+example even_speed(60.0, 30.0, 0.25) == 0.25
+{
+  if clip_rate <= 0.0 || speed <= 0.0 { return speed }
+  const step = speed * clip_rate / rate
+  const even = even_step(step)
+  return if f64_abs(even / step - 1.0) <= 0.02 { even * rate / clip_rate } else { speed }
+}
+
+/// A shot of a clip from the time `start` in it, for a film of `rate` frames a second. A speed of 1
+/// is that of the clip. The start and the speed change a little, so that no frame of the clip shows
+/// twice or is left out.
+function shot(clip: Clip, start: F64, seconds: F64, speed: F64, rate: I64) -> reel.Shot {
+  const plain = reel.shot(clip.path, seconds)
+  if clip.rate <= 0.0 { return plain }
+  // A quarter into a frame of the clip, where a small error of a time does no harm.
+  const from = (f64_floor(start * clip.rate + 0.001) + 0.25) / clip.rate
+  return reel.Shot { ..plain, start: from, speed: even_speed(clip.rate, f64_of_int(rate), speed), rate: rate }
+}
+
+/// A place in a picture, as parts of its width and height, at a time.
+type Moved = record {
+  time: F64
+  x: F64
+  y: F64
+}
+
+/// Where what a clip shows has moved to since its time `from`, at each frame up to `to`.
+function movement(path: Text, from: F64, to: F64) -> Result<List<Moved>, Text>
+effects { ffi }
+{
+  const count = studio.rn_film_movement(path, from, to)
+  window.done(count >= 0)?
+  const raw = c_read_bytes(studio.rn_film_movement_bytes(), count * 12)
+  const none: List<F64> = []
+  const numbers = option_unwrap_or(bytes_unpack_f32_le(raw), none)
+  var out: List<Moved> = []
+  var x = 0.0
+  var y = 0.0
+  for i in list_range(0, list_length(numbers) / 3) {
+    x += numbers[i * 3 + 1]
+    y += numbers[i * 3 + 2]
+    out = list_push(out, Moved { time: numbers[i * 3], x: x, y: y })
+  }
+  return Ok(out)
+}
+
+/// The places at some times that go up: of the frame that a film shows then.
+function places_at(all: List<Moved>, times: List<F64>) -> List<Moved> {
+  var out: List<Moved> = []
+  var n = 0
+  if all == [] { return list_map(times, fn(t: F64) -> Moved { return Moved { time: t, x: 0.0, y: 0.0 } }) }
+  for t in times {
+    while n + 1 < list_length(all) && all[n + 1].time <= t + 0.0001 { n += 1 }
+    out = list_push(out, Moved { ..all[n], time: t })
+  }
+  return out
+}
+
+/// The straight line that is closest to some numbers.
+function straight(all: List<F64>) -> List<F64>
+example straight([1.0, 2.0, 3.0]) == [1.0, 2.0, 3.0]
+{
+  const count = f64_of_int(list_length(all))
+  if count < 2.0 { return all }
+  const middle = (count - 1.0) * 0.5
+  var sum = 0.0
+  var along = 0.0
+  var square = 0.0
+  for i in list_range(0, list_length(all)) {
+    const x = f64_of_int(i) - middle
+    sum += all[i]
+    along += all[i] * x
+    square += x * x
+  }
+  const mean = sum / count
+  const rise = along / square
+  return list_map(list_range(0, list_length(all)), fn(i: I64) -> F64 { return mean + rise * (f64_of_int(i) - middle) })
+}
+
+/// Numbers without their fast changes. `reach` is how many of the others count for each one. Past
+/// the ends they go on as they came.
+function smooth(all: List<F64>, reach: F64) -> List<F64>
+example smooth([2.0, 2.0, 2.0], 1.0) == [2.0, 2.0, 2.0]
+{
+  const last = list_length(all) - 1
+  const far = int_of_f64(reach * 2.5) + 1
+  const at = fn(i: I64) -> F64 {
+    if i < 0 { return 2.0 * all[0] - all[int_min(last, 0 - i)] }
+    if i > last { return 2.0 * all[last] - all[int_max(0, 2 * last - i)] }
+    return all[i]
+  }
+  return list_map(list_range(0, last + 1), fn(i: I64) -> F64 {
+    var sum = 0.0
+    var weight = 0.0
+    for k in list_range(0 - far, far + 1) {
+      const w = f64_exp(-0.5 * f64_of_int(k * k) / (reach * reach))
+      sum += at(i + k) * w
+      weight += w
+    }
+    return sum / weight
+  })
+}
+
+function apart(a: List<F64>, b: List<F64>) -> List<F64> {
+  return list_map(list_range(0, list_length(a)), fn(i: I64) -> F64 { return a[i] - b[i] })
+}
+
+function least(all: List<F64>) -> F64 {
+  return list_fold(all, 0.0, f64_min)
+}
+
+function most(all: List<F64>) -> F64 {
+  return list_fold(all, 0.0, f64_max)
+}
+
+/// The focus for which a picture stays inside its box while it moves by `offsets`, or
+/// stands still when there are none.
+function held(focus: F64, part: F64, offsets: List<F64>) -> F64 {
+  return f64_max(part * 0.5 - least(offsets), f64_min(1.0 - part * 0.5 - most(offsets), focus))
+}
+
+/// The part of a picture that a box shows, as in `film.Picture`.
+function seen(wide: F64, high: F64, box: film.Point, zoom: F64) -> film.Point {
+  const form = wide / high
+  const shape = box.x / box.y
+  return film.point(f64_min(1.0, shape / form) / zoom, f64_min(1.0, form / shape) / zoom, 0.0)
+}
+
+/// Holds a shot against the movements of its camera. What it shows goes in a straight line at one
+/// speed when the picture has room for it, and else as evenly as it has. The shot gets up to a tenth
+/// closer. It does not turn the picture, so a camera that rolls still rolls.
+function steady(clip: Clip, s: reel.Shot, stage: film.Point) -> Result<reel.Shot, Text>
+effects { ffi }
+{
+  if clip.rate <= 0.0 || s.rate <= 0 { return Ok(s) }
+  const rate = f64_of_int(s.rate)
+  const times = list_map(list_range(0, int_max(2, int_of_f64(f64_ceil(s.seconds * rate)) + 1)), fn(i: I64) -> F64 { return s.start + f64_of_int(i) / rate * s.speed })
+  const all = places_at(movement(clip.path, s.start, times[list_length(times) - 1])?, times)
+  const xs = list_map(all, fn(m: Moved) -> F64 { return m.x })
+  const ys = list_map(all, fn(m: Moved) -> F64 { return m.y })
+  const part = seen(clip.wide, clip.high, stage, f64_min(s.from, s.to))
+  // 0 is for a straight line.
+  for reach in [0.0, 1.5, 1.0, 0.7, 0.5, 0.35, 0.2, 0.1] {
+    const against = fn(list: List<F64>) -> List<F64> {
+      return apart(list, if reach == 0.0 { straight(list) } else { smooth(list, reach * rate) })
+    }
+    const x = against(xs)
+    const y = against(ys)
+    const closer = f64_max(1.0, f64_max(part.x / (1.0 - (most(x) - least(x))), part.y / (1.0 - (most(y) - least(y)))))
+    if closer <= 1.1 && most(x) - least(x) < 1.0 && most(y) - least(y) < 1.0 {
+      const from = held(s.focus_x, part.x / closer, x)
+      const low = held(s.focus_y, part.y / closer, y)
+      return Ok(reel.Shot {
+        ..s, from: s.from * closer, to: s.to * closer, focus_x: from, focus_y: low,
+        pan_x: held(s.focus_x + s.pan_x, part.x / closer, x) - from,
+        pan_y: held(s.focus_y + s.pan_y, part.y / closer, y) - low,
+        steady: list_map(list_range(0, list_length(x)), fn(i: I64) -> film.Point { return film.point(x[i], y[i], 0.0) }),
+      })
+    }
+  }
+  return Err(f"{clip.path}: the camera moves too far from {text_of_f64_fixed(s.start, 1)} s to hold the picture still")
+}

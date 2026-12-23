@@ -129,11 +129,12 @@ type Picture = record {
   high: F64
   /// The radius of the corners.
   round: F64
-  /// The place in the picture that stays in view, from 0 at the left to 1 at the right, and from 0
-  /// at the top to 1 at the bottom.
+  /// The place in the picture that is in the middle of the box, from 0 at the left to 1 at the
+  /// right, and from 0 at the top to 1 at the bottom. Near an edge of the picture it is as close to
+  /// the middle as it can be.
   focus_x: F64
   focus_y: F64
-  /// How much larger the picture is than its box needs, around that place. 1 is the least.
+  /// How much larger the picture is than its box needs. 1 is the least.
   zoom: F64
   grade: Grade
 }
@@ -311,8 +312,12 @@ type Sound = record {
   music: fn() -> List<F64>
   tracks: List<Track>
   voices: List<Voice>
-  /// How loud the music and the tracks are under a voice, as a part of their level.
-  under: F64
+  /// How many decibels the music and the tracks are less loud than the voices while they speak. 18
+  /// is easy to follow on a phone.
+  below: F64
+  /// The loudness of the whole film in LUFS, or None to leave the levels as they are. Social
+  /// networks play a film at -14.
+  loudness: Option<F64>
   cues: List<Cue>
 }
 
@@ -635,7 +640,7 @@ function frame(back: Color, layers: List<Layer>) -> Frame {
 }
 
 function silence() -> Sound {
-  return Sound { music: fn() -> List<F64> { return [] }, tracks: [], voices: [], under: 0.28, cues: [] }
+  return Sound { music: fn() -> List<F64> { return [] }, tracks: [], voices: [], below: 18.0, loudness: Some(-14.0), cues: [] }
 }
 
 /// A whole sound file, or the sound of a whole video, that starts at a time.

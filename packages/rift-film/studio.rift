@@ -16,6 +16,24 @@ effects { ffi }
 extern "C" "librift_native" function rn_film_media(path: Text) -> I64
 effects { ffi }
 
+extern "C" "librift_native" function rn_film_media_width() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_media_height() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_media_seconds() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_media_rate() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_movement(path: Text, from: F64, to: F64) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_movement_bytes() -> U64
+effects { ffi }
+
 extern "C" "librift_native" function rn_film_begin(look: Bytes, length: I64) -> Bool
 effects { ffi }
 
@@ -566,8 +584,14 @@ function place_of(time: F64) -> I64 {
   return int_of_f64(time * score.rate()) * 2
 }
 
-/// The sound of a film: its voices, and its music, tracks, and noises under them.
-function mixed(f: film.Film) -> Result<Bytes, Text>
+/// The parts of the sound of a film before they are one: its voices, and its music, tracks, and
+/// noises under them.
+type Parts = record {
+  voices: List<F64>
+  music: List<F64>
+}
+
+function parts(f: film.Film) -> Result<Parts, Text>
 effects { ffi }
 {
   const length = int_of_f64(f.seconds * 48000.0) * 2
@@ -584,8 +608,24 @@ effects { ffi }
     out = score.add_track(out, part, place_of(t.at), from, from + place_of(f64_min(t.seconds, 100000.0)), t.level)
   }
   for c in f.sound.cues { score.cue(inout out, c) }
-  if list_length(f.sound.voices) > 0 { out = score.add(score.under(out, voices, f.sound.under), voices, 0, 1.0) }
-  return Ok(bytes_pack_f32_le(score.limited(out)))
+  if list_length(f.sound.voices) > 0 { out = score.under(out, voices, f.sound.below) }
+  return Ok(Parts { voices: voices, music: out })
+}
+
+/// The samples of the finished sound of a film.
+function samples(f: film.Film, p: Parts) -> List<F64> {
+  const all = score.add(p.music, p.voices, 0, 1.0)
+  return match f.sound.loudness {
+    Some(to) => score.mastered(all, to)
+    None => score.limited(all, score.ceiling())
+  }
+}
+
+/// The sound of a film, ready for its file.
+function mixed(f: film.Film) -> Result<Bytes, Text>
+effects { ffi }
+{
+  return Ok(bytes_pack_f32_le(samples(f, parts(f)?)))
 }
 
 function frames(f: film.Film) -> I64 {

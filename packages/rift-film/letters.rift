@@ -48,6 +48,16 @@ function face(data: Bytes, weight: F64, size: F64, id: I64) -> Result<Face, Text
   }
 }
 
+/// Reads a font file. `weight` and `id` are as in `face`. Each face of a film needs its own `id`.
+function open(path: Text, weight: F64, id: I64) -> Result<Face, Text>
+effects { fs }
+{
+  match file_read_bytes(path) {
+    Ok(data) => return face(data, weight, 32.0, id)
+    Err(why) => return Err(f"{path}: {why}")
+  }
+}
+
 /// The height of the letters above the line, as a part of the size.
 function cap_height(face: Face) -> F64 {
   const b = face.font.data

@@ -73,7 +73,7 @@ static NSMutableDictionary<NSNumber *, FilmShape *> *g_film_shapes;
 static NSMutableDictionary<NSNumber *, FilmMedia *> *g_film_media;
 static int64_t g_film_last_id;
 static CGSize g_film_media_size;
-static double g_film_media_seconds;
+static double g_film_media_seconds, g_film_media_rate;
 static RFLook g_film_look;
 static NSMutableArray<FilmStep *> *g_film_steps;
 
@@ -380,6 +380,20 @@ static uint32_t turns_of(AVURLAsset *asset) {
     return (uint32_t)((int)lround(atan2(t.b, t.a) / M_PI_2) + 4) % 4;
 }
 
+// The frames in a second of a video. It is a mean when the time between them changes.
+static double rate_of(AVURLAsset *asset) {
+    AVAssetTrack *track = first_track(asset, AVMediaTypeVideo);
+    __block double rate = 0;
+    if (!track) return 0;
+    wait_for(^(dispatch_block_t done) {
+        [track loadValuesAsynchronouslyForKeys:@[ @"nominalFrameRate" ] completionHandler:^{
+            if ([track statusOfValueForKey:@"nominalFrameRate" error:nil] == AVKeyValueStatusLoaded) rate = track.nominalFrameRate;
+            done();
+        }];
+    });
+    return rate;
+}
+
 // The first picture of a file, turned as its camera noted it, or NULL.
 static CGImageRef image_of(NSURL *url) {
     CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
@@ -424,7 +438,7 @@ int64_t rn_film_media(const char *path) {
             return 0;
         }
         FilmMedia *media = [FilmMedia new];
-        g_film_media_seconds = 0;
+        g_film_media_seconds = g_film_media_rate = 0;
         NSData *bytes = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
         media.content = bytes ? hash_of(bytes) : nil;
         if (!media.content) {
@@ -455,6 +469,7 @@ int64_t rn_film_media(const char *path) {
         } else {
             media.video = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey : @YES}];
             g_film_media_seconds = seconds_of(media.video);
+            g_film_media_rate = rate_of(media.video);
             media.turns = turns_of(media.video);
             if (!seek_view(media.video, view, 0)) return 0;
             CVPixelBufferRef first = view.next ? CMSampleBufferGetImageBuffer(view.next) : NULL;
@@ -474,6 +489,9 @@ int64_t rn_film_media(const char *path) {
 double rn_film_media_width(void) { return g_film_media_size.width; }
 double rn_film_media_height(void) { return g_film_media_size.height; }
 double rn_film_media_seconds(void) { return g_film_media_seconds; }
+double rn_film_media_rate(void) { return g_film_media_rate; }
+
+#include "rift_film_movement.h"
 
 // --- Frames ---
 

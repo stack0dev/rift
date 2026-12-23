@@ -1,10 +1,12 @@
 module check_film
 
+import clips
 import cut
 import fall
 import film
 import pen
 import reel
+import review
 import scene
 import score
 import studio
@@ -205,7 +207,7 @@ effects { ffi, fs, io, env }
     score.bass(inout out, 0.1, 0.8, 57.0, 0.5)
     return out
   }
-  const whole = film.Film { ..flat, sound: film.Sound { ..film.silence(), music: tone } }
+  const whole = film.Film { ..flat, sound: film.Sound { ..film.silence(), music: tone, loudness: None } }
   const _ = write(inout s, whole, studio.mixed(whole)?, path)?
   const back = film_of(192, 108, fn(t: F64) -> film.Frame {
     return plain_frame([film.shown(film.picture(path, t, 1920.0, 1080.0))])
@@ -221,7 +223,7 @@ effects { ffi, fs, io, env }
 
   // The parts of a sound file, with a level that changes.
   const part = film.Track { ..film.track(path, 0.25, 1.0), from: 0.5, seconds: 0.25, level: fn(t: F64) -> F64 { return if t < 0.4 { 1.0 } else { 0.0 } } }
-  const placed = studio.mixed(film.Film { ..flat, sound: film.Sound { ..film.silence(), tracks: [part] } })?
+  const placed = studio.mixed(film.Film { ..flat, sound: film.Sound { ..film.silence(), tracks: [part], loudness: None } })?
   const loudest = fn(from: F64, to: F64) -> F64 {
     const samples = option_unwrap_or(bytes_unpack_f32_le(placed), [])
     return list_fold(list_slice(samples, studio.place_of(from), studio.place_of(to)), 0.0, fn(m: F64, x: F64) -> F64 { return f64_max(m, f64_abs(x)) })
@@ -278,6 +280,62 @@ effects { ffi, fs, io, env }
   const text_pixels = pixels(inout s, landed, 0.0, studio.draft())?
   const columns = list_filter(list_range(0, 192), fn(x: I64) -> Bool { return list_any(list_range(0, 108), fn(y: I64) -> Bool { return int_of_u8(text_pixels[(y * 192 + x) * 4]) > 128 }) })
   ok(columns[0] >= 50 && columns[0] <= 53 && columns[list_length(columns) - 1] <= 142, "a line of a block gets the width that it may have")?
+
+  // The loudness of a tone, and the level between two samples.
+  const pure = fn(each: F64, start: F64, high: F64) -> List<F64> {
+    return list_flat_map(list_range(0, 96000), fn(i: I64) -> List<F64> {
+      const x = high * f64_sin(f64_of_int(i) * each + start)
+      return [x, x]
+    })
+  }
+  const thousand = pure(997.0 / 48000.0 * 6.283185307179586, 0.0, 0.1)
+  ok(f64_abs(score.loudness(thousand) + 20.0) < 0.05, "a tone has the loudness of BS.1770")?
+  const between = list_fold(score.peaks(pure(1.5707963267948966, 0.7853981633974483, 1.0)), 0.0, f64_max)
+  ok(between > 0.97 && between < 1.03, "the highest level counts what is between the samples")?
+  const mastered = score.mastered(thousand, -14.0)
+  ok(f64_abs(score.loudness(mastered) + 14.0) < 0.1, "a sound gets its loudness")?
+  const clicks = list_map(list_range(0, 192000), fn(i: I64) -> F64 { return thousand[i] + (if i % 20000 < 200 { thousand[i] * 8.0 } else { 0.0 }) })
+  const calm = score.mastered(clicks, -14.0)
+  ok(list_fold(score.peaks(calm), 0.0, f64_max) <= score.ceiling() * 1.01 && f64_abs(score.loudness(calm) + 14.0) < 0.3, "a loud sound stays under the highest level")?
+  const half_voice = list_map(list_range(0, 192000), fn(i: I64) -> F64 { return if i < 96000 { thousand[i] } else { 0.0 } })
+  const ducked = score.under(thousand, half_voice, 18.0)
+  ok(f64_abs(score.loudness(list_slice(ducked, 0, 86400)) + 38.0) < 0.5 && f64_abs(ducked[191000] - thousand[191000]) < 0.0001, "music is less loud under a voice, and comes back")?
+
+  // A camera that moves 4 units in a frame, and 12 after half a second.
+  const jerky = film_of(640, 360, fn(t: F64) -> film.Frame {
+    const n = t * 30.0
+    const x = -8.0 * n - f64_max(0.0, n - 15.0) * 16.0
+    return plain_frame([film.placed(film.shown(film.picture("packages/rift-film/pictures/sheets.png", 0.0, 2600.0, 1637.0)), film.move(x * 0.5, 0.0, 0.0))])
+  })
+  const shaky = f"{folder}/shaky.mp4"
+  const _ = write(inout s, jerky, none_at_all(), shaky)?
+  const rocked = clips.open(shaky)?
+  ok(rocked.wide == 640.0 && rocked.high == 360.0 && f64_abs(rocked.rate - 30.0) < 0.01 && f64_abs(rocked.seconds - 1.0) < 0.01, "a clip has its size, length, and rate")?
+  const moved = clips.movement(shaky, 0.0, 1.0)?
+  const early = (moved[10].x - moved[5].x) / 5.0 * 1920.0
+  const late = (moved[25].x - moved[20].x) / 5.0 * 1920.0
+  ok(f64_abs(early + 4.0) < 0.15 && f64_abs(late + 12.0) < 0.15 && f64_abs(moved[25].y) < 0.0005, "the movement of a camera is measured")?
+  const small_stage = film.stage(640, 360)
+  const jerks = clips.shot(rocked, 0.0, 0.9, 1.0, 30)
+  const as_film = fn(shown: reel.Shot) -> film.Film {
+    return film.Film { ..film_of(640, 360, fn(t: F64) -> film.Frame { return plain_frame([reel.footage(small_stage, shown, t)]) }), seconds: 0.9 }
+  }
+  const closer = reel.Shot { ..jerks, from: 1.1, to: 1.1, kick: 0.0 }
+  const found = review.sights(as_film(closer))?
+  ok(list_length(found) == 1 && text_contains(found[0], "the speed of the camera jumps by 8"), "a jerk of the camera is found")?
+  ok(review.sights(as_film(clips.steady(rocked, closer, small_stage)?))? == [], "a steady shot has no jerk")?
+  const stutters = review.sights(as_film(reel.Shot { ..clips.steady(rocked, closer, small_stage)?, speed: 0.8, steady: [] }))?
+  ok(list_any(stutters, fn(l: Text) -> Bool { return text_contains(l, "stutters") }), "a clip that stutters is found")?
+  const low_text = film.Film { ..film_of(1080, 1920, fn(t: F64) -> film.Frame { return plain_frame(words.line(words.style(faces[0], 60.0, red), "LOW", 0.0, -800.0, 0.5)) }), seconds: 0.5 }
+  ok(text_starts_with(text_join(review.sights(low_text)?, ""), "0.0 to 0.5 s: text in the lowest fifth"), "text under the buttons of an app is found")?
+
+  // Lines at the left have one size when they are even, and start at one place.
+  const evened = reel.even(faces[0], [reel.line("A LONGER LINE", 200.0, red, 0.0), reel.line("SHORT", 200.0, red, 0.0)], 700.0)
+  ok(evened[0].size < 200.0 && evened[0].size == evened[1].size, "lines get one size")?
+  const at_left = film_of(192, 108, fn(t: F64) -> film.Frame { return plain_frame(reel.left(faces[0], [reel.rising("HIH", 300.0, red, 0.0)], -900.0, 1800.0, 200.0, 3.0).layers) })
+  const left_pixels = pixels(inout s, at_left, 0.0, studio.draft())?
+  const lit = list_filter(list_range(0, 192), fn(x: I64) -> Bool { return list_any(list_range(0, 108), fn(y: I64) -> Bool { return int_of_u8(left_pixels[(y * 192 + x) * 4]) > 128 }) })
+  ok(lit[0] >= 6 && lit[0] <= 11 && lit[list_length(lit) - 1] < 120, "a line starts at the left")?
 
   // A render after an edit draws only what changed, and gives the film that a new render gives.
   const edited = f"{folder}/edited.mp4"
