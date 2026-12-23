@@ -75,7 +75,10 @@ fn site(
     position: usize,
     inst: &Inst,
 ) -> Option<(Val, Site)> {
-    let Op::CallValue { f: target, args } = &inst.op else {
+    let Op::CallValue {
+        f: target, args, ..
+    } = &inst.op
+    else {
         return None;
     };
     let mut remove = Vec::new();

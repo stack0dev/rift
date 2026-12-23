@@ -113,6 +113,10 @@ pub struct Context<'c> {
     /// The address after the last word the stub copies, an even number of words from
     /// `memory_args`, or 0.
     pub memory_end: u64,
+    /// The address of the first capture of the function value whose target
+    /// `rt_value_target` found last. A value entry reads it as it starts. The caller of
+    /// the entry holds the function value, and so its captures, until the call returns.
+    pub captures: *const Value,
     /// The rest is read and written only by Rust code.
     pub rust: Rust<'c>,
 }
@@ -235,6 +239,7 @@ pub const ENTRIES: u32 = word_of(std::mem::offset_of!(Context, entries));
 pub const RECEIVED: u32 = word_of(std::mem::offset_of!(Context, received));
 pub const SELECTED: u32 = word_of(std::mem::offset_of!(Context, selected));
 pub const MEMORY_ARGS: u32 = word_of(std::mem::offset_of!(Context, memory_args));
+pub const CAPTURES: u32 = word_of(std::mem::offset_of!(Context, captures));
 pub const MEMORY_END: u32 = word_of(std::mem::offset_of!(Context, memory_end));
 
 /// The `op` of `rt_channel` for `Op::Receive`: a `receive` that writes the value
@@ -288,6 +293,7 @@ impl<'c> Context<'c> {
             selected: 0,
             memory_args: 0,
             memory_end: 0,
+            captures: std::ptr::null(),
             rust: Rust {
                 tables,
                 ws: outside.ws,
@@ -1918,6 +1924,7 @@ entries! {
         vm::list_concat(first, second);
     MapEmpty => rt_map_empty(|_, _|) -> value ok = vm::map_empty();
     MapSize => rt_map_size(|_, _| map: read) -> int ok = vm::map_size(map);
+    MapFind => rt_map_find(|_, _| map: read, key: read) -> int ok = vm::map_find(map, key);
     MapGet => rt_map_get(|_, _| map: read, key: read) -> value ok = vm::map_get(map, key);
     MapHas => rt_map_has(|_, _| map: read, key: read) -> bool ok = vm::map_has(map, key);
     MapSet => rt_map_set(|_, _| map: take, key: take, value: take) -> value ok =
@@ -2581,6 +2588,8 @@ pub const BORROW_ELEMENT: u64 = 0;
 pub const BORROW_FIELD: u64 = 1;
 #[cfg(target_arch = "aarch64")]
 pub const BORROW_PAYLOAD: u64 = 2;
+#[cfg(target_arch = "aarch64")]
+pub const BORROW_ENTRY: u64 = 3;
 
 /// The address of the allocation `v` holds, or `None` for a value without a pointer.
 fn allocation(v: &Value) -> Option<*const u8> {
@@ -2599,22 +2608,48 @@ fn allocation(v: &Value) -> Option<*const u8> {
 }
 
 /// Whether `a` and `b` are the same value: the same allocation, or equal values without a
-/// pointer. The pointers are compared, not read.
+/// pointer. The pointers are compared, not read. An `F64` is compared by its bits, since
+/// a NaN is not equal to itself.
 #[cfg(target_arch = "aarch64")]
 fn same_value(a: &Value, b: &Value) -> bool {
     match (allocation(a), allocation(b)) {
         (Some(x), Some(y)) => x == y && tag_byte(a) == tag_byte(b),
-        (None, None) => a == b,
+        (None, None) => match (a, b) {
+            (Value::F64(x), Value::F64(y)) => x.to_bits() == y.to_bits(),
+            _ => a == b,
+        },
         _ => false,
     }
 }
 
+/// Whether `v` is one of `values`, the elements of a list. The code does not keep the index
+/// of a borrowed element, so this searches; it looks first where the last search of the
+/// same list ended and one place after, or a loop over a list would take time in the
+/// square of its length. The place is only where to look first: a wrong one costs a search.
+#[cfg(target_arch = "aarch64")]
+fn holds_element(values: &[Value], v: &Value) -> bool {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static LAST: [AtomicUsize; 64] = [const { AtomicUsize::new(0) }; 64];
+    let last = &LAST[(values.as_ptr() as usize >> 4) % LAST.len()];
+    let near = last.load(Relaxed);
+    let is_at = |i: usize| values.get(i).is_some_and(|e| same_value(e, v));
+    let found = [near, near.wrapping_add(1)]
+        .into_iter()
+        .find(|&i| is_at(i))
+        .or_else(|| (0..values.len()).find(|&i| is_at(i)));
+    if let Some(i) = found {
+        last.store(i, Relaxed);
+    }
+    found.is_some()
+}
+
 /// In a debug build, checks the borrowed value at `value` where an instruction reads it,
 /// through `Value`'s and `Items`' interfaces: the holder at `holder` still holds it, as
-/// an element of its list (`BORROW_ELEMENT`), as field `index` (`BORROW_FIELD`), or as
-/// value `index` of its case (`BORROW_PAYLOAD`), at the same allocation; and its count is
-/// at least 1. The holder is checked first, so the value is read only while its holder
-/// keeps it. Returns 0, or 1 after a panic, which a failed check is.
+/// an element of its list (`BORROW_ELEMENT`), as field `index` (`BORROW_FIELD`), as value
+/// `index` of its case (`BORROW_PAYLOAD`), or as a value of its map (`BORROW_ENTRY`), at
+/// the same allocation; and its count is at least 1. The holder is checked first, so the
+/// value is read only while its holder keeps it. Returns 0, or 1 after a panic, which a
+/// failed check is.
 #[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_borrow(
     raw: *mut RawContext,
@@ -2630,11 +2665,12 @@ unsafe extern "C" fn rt_check_borrow(
             let i = index as usize;
             let held = match (part, h) {
                 (BORROW_ELEMENT, Value::List(items)) => match items.as_values() {
-                    Some(values) => values.iter().any(|e| same_value(e, v)),
+                    Some(values) => holds_element(values, v),
                     None => items.iter().any(|e| same_value(&e, v)),
                 },
                 (BORROW_FIELD, Value::Record(fields)) => same_value(&fields[i], v),
                 (BORROW_PAYLOAD, Value::Variant(_, Some(values))) => same_value(&values[i], v),
+                (BORROW_ENTRY, Value::Map(map)) => map.iter().any(|(_, e)| same_value(e, v)),
                 (part, h) => panic!("part {part} of {h:?} is not a borrowed value's holder"),
             };
             assert!(held, "a borrowed value is read after its holder gave it up");
@@ -3019,7 +3055,8 @@ unsafe extern "C" fn rt_make_closure(
 }
 
 /// The first half of `CallValue`: the address of the value entry of the target of the
-/// function value at `f`, which stays in its slot, with status 0. The address is 0 when
+/// function value at `f`, which stays in its slot, with status 0. Leaves the address of
+/// its captures in `Context::captures` for the entry. The address of the entry is 0 when
 /// the target is a prelude function the runtime implements, which `rt_value_extern`
 /// calls. Status 1 after a panic, which a target without machine code is: a bug in the
 /// rules of `qualify`, with the typed interpreter's message.
@@ -3028,6 +3065,7 @@ unsafe extern "C" fn rt_value_target(raw: *mut RawContext, f: SlotPtr) -> Out {
     let address = unsafe {
         with_context(raw, |cx| {
             let f = func_value(f.borrow());
+            cx.captures = f.0.captures.as_ptr();
             match vm::value_target(cx.rust.ws, f) {
                 ValueTarget::Extern(_) => 0,
                 ValueTarget::Body(callee) => (cx.rust.tables.targets)
@@ -3045,9 +3083,10 @@ unsafe extern "C" fn rt_value_target(raw: *mut RawContext, f: SlotPtr) -> Out {
     }
 }
 
-/// A value entry's first step: takes the function value out of the caller's slot at
-/// `f`, writes a copy of each of its `count` captures to the slots from `out`, and drops
-/// the function value, as the typed interpreter does. When the function value held the
+/// The first step of the value entry of a target that takes a capture: writes a copy of
+/// each of the `count` captures of the function value in the caller's slot at `f` to the
+/// slots from `out`. Unless the call only borrows the function value (`lent` is 1), it is
+/// taken out of its slot and dropped, as the typed interpreter does. When that was the
 /// last reference, each capture then has one reference, so the body can change it in
 /// place. Returns 0, or 1 after a panic.
 unsafe extern "C" fn rt_captures(
@@ -3055,6 +3094,7 @@ unsafe extern "C" fn rt_captures(
     f: SlotPtr,
     out: SlotPtr,
     count: u64,
+    lent: u64,
 ) -> u64 {
     // SAFETY: the pointer the code was entered with (see `RawContext`). `f` is a slot of
     // the caller's frame, and the `count` consecutive slots from `out` are the value
@@ -3062,35 +3102,40 @@ unsafe extern "C" fn rt_captures(
     // `SlotPtr`).
     let done = unsafe {
         with_context(raw, |_| {
+            let copy = |func: &FuncValue| {
+                let captures = &func.0.captures;
+                assert_eq!(
+                    captures.len(),
+                    count as usize,
+                    "a function value holds as many captures as its target has"
+                );
+                for (i, c) in captures.iter().enumerate() {
+                    out.at(i).put(c.clone());
+                }
+            };
+            if lent != 0 {
+                copy(func_value(f.borrow()));
+                return;
+            }
             // Dropped as a `FuncValue`, which skips the tag tests of the drop of a `Value`
             // (plan 089).
-            let taken = match f.take() {
-                Value::Func(func) => func,
+            match f.take() {
+                Value::Func(func) => copy(&func),
                 other => panic!(
                     "called {other:?}, which is not a function; the checker should prevent this"
                 ),
-            };
-            let captures = &taken.0.captures;
-            assert_eq!(
-                captures.len(),
-                count as usize,
-                "a function value holds as many captures as its target has"
-            );
-            for (i, c) in captures.iter().enumerate() {
-                out.at(i).put(c.clone());
             }
-            drop(taken);
         })
     };
     done.is_none() as u64
 }
 
 /// The second half of `CallValue` at `site` when the target is a prelude function the
-/// runtime implements: takes the function value at `f` and the `count` arguments from
-/// `args`, runs `vm::call_extern` with no type arguments, and writes the result to
-/// `out`. Returns 0, or 1 when the program stops, after recording the error, or after a
-/// panic. A slow effect may wait, as in `rt_extern`: the code stores `x20` around every
-/// call.
+/// runtime implements: takes the `count` arguments from `args`, reads the function value
+/// at `f`, which stays in its slot, runs `vm::call_extern` with no type arguments, and
+/// writes the result to `out`. Returns 0, or 1 when the program stops, after recording
+/// the error, or after a panic. A slow effect may wait, as in `rt_extern`: the code stores
+/// `x20` around every call.
 unsafe extern "C" fn rt_value_extern(
     raw: *mut RawContext,
     site: u64,
@@ -3103,9 +3148,8 @@ unsafe extern "C" fn rt_value_extern(
     // consecutive slots from `args`, and `out` is apart from both (see `SlotPtr`).
     let r = unsafe {
         with_context(raw, |cx| {
-            let taken = f.take();
             let ws = cx.rust.ws;
-            let ValueTarget::Extern(func) = vm::value_target(ws, func_value(&taken)) else {
+            let ValueTarget::Extern(func) = vm::value_target(ws, func_value(f.borrow())) else {
                 unreachable!("`rt_value_target` found no value entry for a body");
             };
             let kind = ws.extern_kind(func);
@@ -3137,7 +3181,6 @@ unsafe extern "C" fn rt_value_extern(
                 )
             };
             values.clear();
-            drop(taken);
             match r {
                 Ok(v) => {
                     out.put(v);

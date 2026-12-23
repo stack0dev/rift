@@ -1858,6 +1858,7 @@ fn translate<'f>(
                             Part::Element(i) => ViewPart::Element(word_of(i)),
                             Part::Field(n) => ViewPart::Field(n),
                             Part::Payload(n) => ViewPart::Payload(n),
+                            Part::Entry(_) => unreachable!("only machine code reads an entry"),
                         },
                         word: words + view,
                     };
@@ -1878,7 +1879,8 @@ fn translate<'f>(
                         captures: code.lists.len() as u32 - 1,
                     }
                 }
-                Op::CallValue { f, args } => {
+                Op::CallValue { f, args, lent } => {
+                    debug_assert!(!lent, "only machine code lends a function value");
                     code.value_calls.push(ValueSite {
                         f: owned_of(*f),
                         args: args.iter().map(|&a| owned_of(a)).collect(),

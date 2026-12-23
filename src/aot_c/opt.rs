@@ -188,7 +188,7 @@ impl Plan {
                             plan.omit_drop.insert(d);
                         }
                     }
-                    Op::CallValue { f: fv, args } => {
+                    Op::CallValue { f: fv, args, .. } => {
                         let original = match facts.def(*fv) {
                             Some(Op::Dup { a }) => *a,
                             _ => *fv,

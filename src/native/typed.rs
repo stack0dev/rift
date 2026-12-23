@@ -95,8 +95,8 @@ use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Held, KeptList, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
-    self, ARGS, CALLS_LEFT, ENTRIES, MEMORY_ARGS, MEMORY_END, OPERANDS, RESULT_ADDRESS, RESULT_D,
-    RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
+    self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, MEMORY_ARGS, MEMORY_END, OPERANDS, RESULT_ADDRESS,
+    RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel, Src};
@@ -1186,11 +1186,18 @@ pub(super) fn value_entry_bytes(captures: u32) -> u32 {
 /// (`Linker`), whose last `captures` parameters are its captures: what a call of a
 /// function value calls. `x0` holds the address of the caller's argument area, one boxed
 /// value for each declared parameter; `x1` the address of the caller's slot that holds
-/// the function value; `x8` the address of the caller's slot for the boxed result, which
-/// holds `Unit`.
+/// the function value; `x2` 1 when the call only borrows it, else 0; `x8` the address of
+/// the caller's slot for the boxed result, which holds `Unit`.
 ///
-/// It takes the function value and copies its captures into its own slots
-/// (`rt_captures`), then passes each argument and capture as the target's normal code
+/// When the target borrows each owned capture (`reads_captures`), the entry passes the
+/// captures from where the function value holds them (`Context::captures`), with no copy
+/// and no reference added. The caller keeps the function value until the call returns, so
+/// they live that long, and nothing writes them: a function value never changes.
+/// Else it copies them into its own slots (`rt_captures`), which takes the function value
+/// first unless the call borrows it, so a target that changes a capture finds the last
+/// reference where there is one.
+///
+/// Then it passes each argument and capture as the target's normal code
 /// takes it: a number unboxed into its register or its word at `sp` (`args.rs`), which
 /// leaves `Unit` in its slot, and an owned value as the address of its slot, which the
 /// target's prologue empties, or, for a parameter the target borrows (`Func::borrows`),
@@ -1204,6 +1211,9 @@ pub(super) fn value_entry_bytes(captures: u32) -> u32 {
 fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures: u32) {
     let slot = layout::SIZE as u32;
     let declared = target.params.len() - captures as usize;
+    let in_place = args::reads_captures(target, captures);
+    // The captures the entry copies.
+    let captures = if in_place { 0 } else { captures };
     let passed = args::memory_bytes(args::words_taken(target));
     let area_word = (passed + captures * slot) / 8;
     let result_word = area_word + 1;
@@ -1220,28 +1230,40 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     for i in 0..captures {
         a.str_x(XZR, SP, (passed + i * slot) / 8 + TAG_WORD);
     }
-    // `x1` still names the caller's slot.
-    a.mov(X(0), CONTEXT);
-    a.add_imm(X(2), SP, passed);
-    a.mov_imm(X(3), captures as u64);
-    a.mov_imm(TARGET, typed_rt::captures_address());
-    a.blr(TARGET);
-    a.cbnz(X(0), stopped);
+    if in_place {
+        a.ldr_x(TARGET, CONTEXT, CAPTURES);
+    } else {
+        // `x1` still names the caller's slot.
+        a.mov(X(0), CONTEXT);
+        a.mov(X(4), X(2));
+        a.add_imm(X(2), SP, passed);
+        a.mov_imm(X(3), captures as u64);
+        a.mov_imm(TARGET, typed_rt::captures_address());
+        a.blr(TARGET);
+        a.cbnz(X(0), stopped);
+    }
     a.ldr_x(SCRATCH, SP, area_word);
     let kinds: Vec<Kind> = target.params.iter().map(|&p| target.kind(p)).collect();
     for (i, (&kind, place)) in kinds.iter().zip(args::places(&kinds)).enumerate() {
         let (base, at) = if i < declared {
             (SCRATCH, i as u32 * slot)
+        } else if in_place {
+            (TARGET, (i - declared) as u32 * slot)
         } else {
             (SP, passed + (i - declared) as u32 * slot)
         };
+        // The entry owns the arguments and its copies of the captures. A number holds no
+        // pointer, so writing `Unit` gives it up.
+        let owns = i < declared || !in_place;
         // A word for memory goes through `T0`.
         let r = match place {
             Place::Nowhere => continue,
             Place::General(r) => X(r),
             Place::Float(r) => {
                 a.ldr_d(D(r), base, at / 8 + PAYLOAD_WORD);
-                a.str_x(XZR, base, at / 8 + TAG_WORD);
+                if owns {
+                    a.str_x(XZR, base, at / 8 + TAG_WORD);
+                }
                 continue;
             }
             Place::Memory(_) => T0,
@@ -1254,11 +1276,9 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
         if let Place::Memory(k) = place {
             a.str_x(r, SP, k);
         }
-        if kind == Kind::Value {
-            continue;
+        if kind != Kind::Value && owns {
+            a.str_x(XZR, base, at / 8 + TAG_WORD);
         }
-        // A number holds no pointer, so writing `Unit` gives it up.
-        a.str_x(XZR, base, at / 8 + TAG_WORD);
     }
     if target.ret == Kind::Value {
         a.ldr_x(RESULT, SP, result_word);
@@ -1295,7 +1315,7 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
         if i < declared {
             a.ldr_x(SCRATCH, SP, area_word);
             give_up(a, SCRATCH, i as u32 * slot);
-        } else {
+        } else if !in_place {
             give_up(a, SP, passed + (i - declared) as u32 * slot);
         }
     }
@@ -4139,10 +4159,7 @@ impl<'g> FnGen<'g> {
             Op::Drop { a } if self.in_borrowed_slot(*a) => {}
             Op::Drop { a } => {
                 let at = self.owned(*a);
-                self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(at)]);
-                let slow = self.a.label();
-                self.count_down(at, slow);
-                self.slow_call(slow, typed_rt::drop_address(), vec![Arg::Slot(at)]);
+                self.drop_slot(at);
             }
             Op::ConstValue(i) if self.in_borrowed_slot(out()) => self.constant_in_place(out(), *i),
             Op::ConstValue(i) => {
@@ -4280,7 +4297,7 @@ impl<'g> FnGen<'g> {
                 self.address(X(5), to);
                 self.call_status(typed_rt::make_closure_address());
             }
-            Op::CallValue { f, args } => self.call_value(span, out(), *f, args),
+            Op::CallValue { f, args, lent } => self.call_value(span, out(), *f, args, *lent),
             Op::ListTakeAt { list, index } => self.list_take_at(span, out(), *list, *index),
             Op::ListPutAt { list, index, value } => {
                 self.list_put_at(out(), *list, *index, *value);
@@ -4489,15 +4506,22 @@ impl<'g> FnGen<'g> {
 
     /// `Borrow` at `span`, which defines borrowed value `v`: the part `part` of `holder`,
     /// with no reference added (the borrow rule of `tir`). A field or a case value is
-    /// `borrow_part`. An element of a list of kind `KIND_VALUES` inside it is its 16 bytes
-    /// (rule 6 of the lists, without the `count_up`); any other list goes to
-    /// `rt_borrow_index`, which stops the program for an index outside it and writes the
-    /// element of a list of numbers as a value without a pointer.
+    /// `borrow_part`. A value of a map is at the address that `Builtin::MapFind` gave,
+    /// which `verify` checks is still that of the map's entry. An element of a list of kind
+    /// `KIND_VALUES` inside it is its 16 bytes (rule 6 of the lists, without the
+    /// `count_up`); any other list goes to `rt_borrow_index`, which stops the program for
+    /// an index outside it and writes the element of a list of numbers as a value without a
+    /// pointer.
     fn borrow(&mut self, span: crate::span::Span, v: Val, holder: Val, part: Part) {
         let index = match part {
             Part::Field(n) => return self.borrow_part(v, holder, n, typed_rt::PartAccess::Field),
             Part::Payload(n) => {
                 return self.borrow_part(v, holder, n, typed_rt::PartAccess::Payload);
+            }
+            Part::Entry(at) => {
+                let base = self.read_x(at, T0);
+                self.define_borrowed(v, base, 0);
+                return self.check_borrowed(v);
             }
             Part::Element(index) => index,
         };
@@ -4543,6 +4567,7 @@ impl<'g> FnGen<'g> {
                 Part::Element(_) => (typed_rt::BORROW_ELEMENT, 0),
                 Part::Field(n) => (typed_rt::BORROW_FIELD, n),
                 Part::Payload(n) => (typed_rt::BORROW_PAYLOAD, n),
+                Part::Entry(_) => (typed_rt::BORROW_ENTRY, 0),
             };
             let args = [
                 Arg::Slot(self.owned(v)),
@@ -4739,6 +4764,14 @@ impl<'g> FnGen<'g> {
             self.slow_call(drop, typed_rt::drop_address(), vec![Arg::Slot(slot)]);
         }
         self.a.bind(back);
+    }
+
+    /// Gives up the value in the owned slot at `sp + at` and writes `Unit` there.
+    fn drop_slot(&mut self, at: u32) {
+        self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(at)]);
+        let slow = self.a.label();
+        self.count_down(at, slow);
+        self.slow_call(slow, typed_rt::drop_address(), vec![Arg::Slot(at)]);
     }
 
     /// Gives up the value in the owned slot at `sp + at` and writes `Unit` there, inline
@@ -5651,10 +5684,12 @@ impl<'g> FnGen<'g> {
     /// argument and the result is an owned value. Checks the nesting first, as
     /// `Op::Call` does, then moves the arguments to the argument area and asks
     /// `rt_value_target` for the target's value entry. A value entry is called with the
-    /// area in `x0`, the function value's slot in `x1`, and the result's slot in `x8`,
-    /// with one call fewer left while it runs; a prelude function the runtime implements
-    /// runs in `rt_value_extern`, out of line.
-    fn call_value(&mut self, span: crate::span::Span, v: Val, f: Val, args: &[Val]) {
+    /// area in `x0`, the function value's slot in `x1`, whether the call only borrows it
+    /// in `x2`, and the result's slot in `x8`, with one call fewer left while it runs; a
+    /// prelude function the runtime implements runs in `rt_value_extern`, out of line.
+    /// The function value stays in its slot while a target reads its captures there, so
+    /// a call that takes it gives it up after. A value entry that took it left `Unit`.
+    fn call_value(&mut self, span: crate::span::Span, v: Val, f: Val, args: &[Val], lent: bool) {
         let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
         self.a.cbz(CALLS, nesting);
         self.fill_area(args);
@@ -5678,6 +5713,7 @@ impl<'g> FnGen<'g> {
         self.a.mov(TARGET, X(1));
         self.address(X(0), self.frame.region);
         self.address(X(1), from);
+        self.a.mov_imm(X(2), lent as u64);
         self.address(RESULT, to);
         self.a.sub_imm(CALLS, CALLS, 1);
         self.a.blr(TARGET);
@@ -5687,6 +5723,9 @@ impl<'g> FnGen<'g> {
         self.cold.push((unwind, Cold::Frame { site: frame }));
         self.a.cbnz(STOP, unwind);
         self.a.bind(back);
+        if !lent {
+            self.drop_slot(from);
+        }
     }
 
     /// A record of `values`, or the case `tag` of them, built by the runtime function at
@@ -7509,7 +7548,7 @@ function fib(n: I64) -> I64 {
     }
 
     #[test]
-    fn a_call_of_a_function_value_makes_two_runtime_calls() {
+    fn a_value_entry_that_reads_its_captures_makes_no_runtime_call() {
         let symbol = body_symbol();
         let (caller, target) = (call_four_kinds(symbol, I), four_kinds(symbol, I));
         let g = generate(&[&caller, &target], &[], false).unwrap();
@@ -7517,15 +7556,16 @@ function fib(n: I64) -> I64 {
         let entry = &g.words[g.entries[&(symbol, None)]..];
         let (caller_calls, entry_calls) = (runtime_calls(caller_words), runtime_calls(entry));
         println!("caller: {caller_calls:?}\nvalue entry: {entry_calls:?}");
-        // On the path that returns: `value_target` in the caller and `captures` in the
-        // value entry. Out of line: the call of a prelude function, the caller's frame
-        // after a stop, the nesting stop, and the drops of the frame's slots.
+        // On the path that returns, the caller finds the target and, since this call takes
+        // the function value, drops it after. The entry calls nothing: it copies no
+        // capture, and it has no copy to drop when the target stops. Out of line: the call
+        // of a prelude function, the caller's frame after a stop, the nesting stop, and
+        // the drops of the frame's slots.
         let count = |calls: &[&str], name: &str| calls.iter().filter(|&&c| c == name).count();
         assert_eq!(count(&caller_calls, "value_target"), 1);
         assert_eq!(count(&caller_calls, "value_extern"), 1);
-        assert_eq!(count(&entry_calls, "captures"), 1);
-        // A value entry without captures drops nothing when the target stops.
-        assert_eq!(entry_calls, ["captures"]);
+        assert_eq!(count(&caller_calls, "drop"), 1);
+        assert!(entry_calls.is_empty(), "{entry_calls:?}");
     }
 
     /// The typed form and the code of each function and function value of `main` of
@@ -9286,6 +9326,7 @@ function run(p: P, steps: I64) -> P {
                 Op::CallValue {
                     f: Val(4),
                     args: vec![Val(5), Val(6), Val(7), Val(3)],
+                    lent: false,
                 },
             ),
         ];
@@ -9409,6 +9450,7 @@ function run(p: P, steps: I64) -> P {
                         Op::CallValue {
                             f: Val(7),
                             args: vec![Val(9)],
+                            lent: false,
                         },
                     ),
                     inst(None, Op::Drop { a: Val(11) }),
@@ -9483,6 +9525,7 @@ function run(p: P, steps: I64) -> P {
                     Op::CallValue {
                         f: Val(1),
                         args: vec![Val(2)],
+                        lent: false,
                     },
                 ),
             ],
@@ -9497,6 +9540,7 @@ function run(p: P, steps: I64) -> P {
             Op::CallValue {
                 f: Val(3),
                 args: vec![Val(0), Val(4), Val(5)],
+                lent: false,
             },
         );
         call.span = at;
@@ -9538,6 +9582,7 @@ function run(p: P, steps: I64) -> P {
                     Op::CallValue {
                         f: Val(0),
                         args: Vec::new(),
+                        lent: false,
                     },
                 ),
             ],

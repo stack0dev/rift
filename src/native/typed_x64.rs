@@ -28,8 +28,8 @@ use std::sync::Arc;
 use super::args::{self, Place};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
-    self, ARGS, CALLS_LEFT, ENTRIES, MEMORY_ARGS, MEMORY_END, OPERANDS, RESULT_ADDRESS, RESULT_D,
-    RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
+    self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, MEMORY_ARGS, MEMORY_END, OPERANDS, RESULT_ADDRESS,
+    RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use super::x64::{
     Asm, Cond, Label, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP,
@@ -1391,9 +1391,14 @@ fn emit_stub(a: &mut Asm) {
 }
 
 /// Emits the value entry for `target` (called via `Op::CallValue`).
-/// Inputs: `rdi = arg_area`, `rsi = f_slot`, `rax = out_slot`.
+/// Inputs: `rdi = arg_area`, `rsi = f_slot`, `rdx` = 1 when the call only borrows the
+/// function value, else 0, `rax = out_slot`. `typed::value_entry` has the rules of the
+/// captures.
 fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures: u32) {
     let declared = target.params.len() - captures as usize;
+    let in_place = args::reads_captures(target, captures);
+    // The captures the entry copies.
+    let captures = if in_place { 0 } else { captures };
     // The arguments passed in memory are at `rsp`, and the captures above them.
     let passed = args::memory_bytes(args::words_taken(target));
     let room = passed + align16(captures * VALUE_SIZE + 32);
@@ -1422,21 +1427,17 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
         a.mov_mi(RSP, captures_off + (i * VALUE_SIZE) as i32 + TAG_OFF, 0);
     }
 
-    // `rt_captures(cx, f_slot, captures_slots, captures) -> u64`
-    if captures > 0 {
-        // `rsi` still holds `f_slot`.
+    if in_place {
+        // Every other caller-saved register gets an argument or the area. The stop flag
+        // is 0 here and is written again below.
+        a.mov_rm(STOP, CX, cx_off(CAPTURES));
+    } else {
+        // `rt_captures(cx, f_slot, captures_slots, captures, lent) -> u64`. `rsi` still
+        // holds `f_slot`.
         a.mov_rr(RDI, CX);
+        a.mov_rr(R8, RDX);
         slots(a, RDX);
         a.mov_imm(RCX, captures as u64);
-        a.mov_imm(RAX, typed_rt::captures_address());
-        a.call_r(RAX);
-        a.test_rr(RAX, RAX);
-        a.jcc(Cond::Ne, stopped);
-    } else {
-        // Still must drop/take the function value slot (`rt_captures(..., 0)` takes and drops it!).
-        a.mov_rr(RDI, CX);
-        slots(a, RDX);
-        a.xor32_rr(RCX, RCX);
         a.mov_imm(RAX, typed_rt::captures_address());
         a.call_r(RAX);
         a.test_rr(RAX, RAX);
@@ -1456,19 +1457,24 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
     for p_idx in first.into_iter().chain(then) {
         let (base, slot_off) = if p_idx < declared {
             (RAX, (p_idx as u32 * VALUE_SIZE) as i32)
+        } else if in_place {
+            (STOP, ((p_idx - declared) as u32 * VALUE_SIZE) as i32)
         } else {
             (
                 RSP,
                 captures_off + ((p_idx - declared) as u32 * VALUE_SIZE) as i32,
             )
         };
+        let owns = p_idx < declared || !in_place;
         let dst = match places[p_idx] {
             // `Unit` stays in its slot.
             Place::Nowhere => continue,
             Place::General(i) => INT_ARGS[i as usize],
             Place::Float(i) => {
                 a.movsd_xm(F64_ARGS[i as usize], base, slot_off + PAYLOAD_OFF);
-                a.mov_mi(base, slot_off + TAG_OFF, 0);
+                if owns {
+                    a.mov_mi(base, slot_off + TAG_OFF, 0);
+                }
                 continue;
             }
             Place::Memory(_) => RDI,
@@ -1482,9 +1488,12 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
             a.mov_mr(RSP, 8 * k as i32, dst);
         }
         // A number holds no pointer, so writing `Unit` gives it up.
-        if kinds[p_idx] != Kind::Value {
+        if kinds[p_idx] != Kind::Value && owns {
             a.mov_mi(base, slot_off + TAG_OFF, 0);
         }
+    }
+    if in_place {
+        a.xor32_rr(STOP, STOP);
     }
     if target.ret == Kind::Value {
         a.mov_rm(RAX, RSP, out_off);
@@ -4601,6 +4610,24 @@ impl<'a, 'f> FnGen<'a, 'f> {
                             other => panic!("unexpected borrow dst loc {other:?}"),
                         }
                     }
+                    Part::Entry(at) => {
+                        self.load_int(RDI, at);
+                        let (off, held) = match dst_loc {
+                            ValLoc::BorrowedReg(rd, off) => (off, Some(rd)),
+                            ValLoc::Borrowed(off) => (off, None),
+                            other => panic!("unexpected borrow dst loc {other:?}"),
+                        };
+                        // The slot of a value held in a register is only for the checks.
+                        if held.is_none() || cfg!(debug_assertions) {
+                            for word in [TAG_OFF, PAYLOAD_OFF] {
+                                self.a.mov_rm(RAX, RDI, word);
+                                self.a.mov_mr(RSP, off + word, RAX);
+                            }
+                        }
+                        if let Some(rd) = held {
+                            self.a.mov_rm(rd, RDI, PAYLOAD_OFF);
+                        }
+                    }
                     Part::Element(index) => {
                         let known_inside = self.fact_inside(*holder, index);
                         let slow = self.list_slow_label();
@@ -4717,7 +4744,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
             }
-            Op::CallValue { f, args } => {
+            Op::CallValue { f, args, lent } => {
                 let d = dst.unwrap();
                 // Check nesting first.
                 self.a.test_rr(CALLS, CALLS);
@@ -4741,12 +4768,14 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.test_rr(RDX, RDX);
                 self.a.jcc(Cond::E, is_extern);
 
-                // Call value entry at `rdx` with `rdi = arg_area`, `rsi = f_slot`, `rax = out_slot`.
+                // Calls the value entry (`emit_value_entry`).
                 self.a.sub_ri(CALLS, 1);
                 self.a.lea(RDI, RSP, self.frame.arg_off(0));
                 self.a.lea(RSI, RSP, f_off);
+                self.a.mov_rr(RCX, RDX);
+                self.a.mov_imm(RDX, *lent as u64);
                 self.a.lea(RAX, RSP, out_off);
-                self.a.call_r(RDX);
+                self.a.call_r(RCX);
                 self.a.add_ri(CALLS, 1);
                 let frame_site = self.site(span, SiteKind::Frame, 0);
                 let frame_lbl = self.a.label();
@@ -4776,6 +4805,11 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
 
                 self.a.bind(done);
+                // The function value stays in its slot while the target reads its
+                // captures there. A value entry that took it left `Unit`.
+                if !lent {
+                    self.emit_drop(f_off);
+                }
             }
             Op::Spawn { func, args, .. } => {
                 let d = dst.unwrap();

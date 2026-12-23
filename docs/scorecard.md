@@ -381,6 +381,18 @@ Eight tasks on eight threads that each search a text for the same constant
 reference count that the tasks share), median of 3 runs. Measured 2026-12-23 on
 macOS arm64.
 
+Machine code reads values that tasks share with no change to their reference
+counts in three more places: a call of a function value and the captures it only
+reads, `match map_get(...)`, and the callbacks of `list_map`, `list_filter`, and
+`list_fold`. Nanoseconds per use, eight tasks on eight threads that read one value,
+against `5a8f787`: `list_map` 350 (7,163 before), `list_fold` 113 (7,100), `match
+map_get` 12.9 (1,187), a call of a function value with a capture 4.1 (2,527).
+`list_filter` takes 9,361 (11,023 before), because each element it keeps gets a
+reference. When each task has a value of its own: 346 (1,274), 115 (715), 12.5 (25),
+4.0 (10.9), and 426 (1,125) for `list_filter`. The programs of one thread are within
+0.3%, which is as much as one program varies, but for `json`, whose two runs differ
+(2.4% and 0.1% fewer). Measured 2026-12-23 on macOS arm64.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the

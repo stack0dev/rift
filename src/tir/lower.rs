@@ -988,7 +988,15 @@ impl<'a> Lowerer<'a> {
     fn call_callable(&mut self, f: Callable<'a>, args: Vec<Val>, span: Span) -> Val {
         let (id, l, index, captures) = match f {
             Callable::Value(f) => {
-                return self.value(Op::CallValue { f, args }, Kind::Value, span);
+                return self.value(
+                    Op::CallValue {
+                        f,
+                        args,
+                        lent: false,
+                    },
+                    Kind::Value,
+                    span,
+                );
             }
             Callable::Written {
                 id,
@@ -1262,7 +1270,15 @@ impl<'a> Lowerer<'a> {
             vals.push(self.boxed(v, span));
         }
         self.emit(Op::Step, None, span);
-        let v = self.value(Op::CallValue { f, args: vals }, Kind::Value, span);
+        let v = self.value(
+            Op::CallValue {
+                f,
+                args: vals,
+                lent: false,
+            },
+            Kind::Value,
+            span,
+        );
         self.unboxed(v, kind, span)
     }
 
