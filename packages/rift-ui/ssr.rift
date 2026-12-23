@@ -35,12 +35,16 @@ example text_contains(render_html(node.button("b1", "save", style.Tone.Primary, 
       if text_length(key) > 0 {
         open = open + " data-key=\"" + escape_html(key) + "\""
       }
+      const typed = option_unwrap_or(node.get_attr(attrs, "value"), "")
       for a in node.normalize_attrs(attrs) {
+        if tag == "textarea" && a.name == "value" { continue }
         open = open + " " + a.name + "=\"" + escape_html(a.value) + "\""
       }
       if is_void_tag(tag) {
         return open + " />"
       }
+      // The text of a text area is its content. A line break at its start does not count.
+      if tag == "textarea" { return open + ">\n" + escape_html(typed) + "</textarea>" }
       var inner_parts: List<Text> = []
       for c in children {
         inner_parts = list_push<Text>(inner_parts, render_html(c))
@@ -104,7 +108,7 @@ function render_a11y_lines(n: node.Node, depth: I64, acc: List<Text>) -> List<Te
         }
       }
       match node.get_attr(attrs, "value") {
-        Some(v) => desc = desc + " value=\"" + quote_a11y(v) + "\""
+        Some(v) => desc = desc + " value=\"" + (if node.get_attr(attrs, "type") == Some("password") { "(hidden)" } else { quote_a11y(v) }) + "\""
         None => {
         }
       }
@@ -232,6 +236,10 @@ function command_to_json(cmd: app.Command) -> Json {
       m = map_set<Text, Json>(m, "name", Json.Text(name))
       m = map_set<Text, Json>(m, "payload", Json.Text(payload))
     }
+    app.Command.ShowEnd(key) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("show_end"))
+      m = map_set<Text, Json>(m, "target", Json.Text(key))
+    }
     app.Command.Navigate(url) => {
       m = map_set<Text, Json>(m, "op", Json.Text("navigate"))
       m = map_set<Text, Json>(m, "url", Json.Text(url))
@@ -239,6 +247,15 @@ function command_to_json(cmd: app.Command) -> Json {
     app.Command.Copy(text) => {
       m = map_set<Text, Json>(m, "op", Json.Text("copy"))
       m = map_set<Text, Json>(m, "text", Json.Text(text))
+    }
+    app.Command.Start(id, request) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("start"))
+      m = map_set<Text, Json>(m, "id", Json.Text(id))
+      m = map_set<Text, Json>(m, "request", Json.Text(request))
+    }
+    app.Command.Stop(id) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("stop"))
+      m = map_set<Text, Json>(m, "id", Json.Text(id))
     }
     app.Command.Batch(cmds) => {
       var arr: List<Json> = []

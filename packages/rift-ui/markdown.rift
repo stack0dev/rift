@@ -1,0 +1,756 @@
+module markdown
+
+import node
+import style
+
+// Markdown as chat programs write it: the blocks and styles of CommonMark that a message uses, and
+// the tables and task lists of GitHub. HTML stays as it is written.
+
+type Block = union {
+  Heading(I64, List<node.Mark>)
+  Paragraph(List<node.Mark>)
+  /// The language, which can be empty, and the program text.
+  Code(Text, Text)
+  Items(Listing)
+  Quote(List<Block>)
+  /// The rows of a table. The first one is the head.
+  Table(List<List<List<node.Mark>>>)
+  Rule
+}
+
+type Listing = record {
+  ordered: Bool
+  /// The number of the first item.
+  first: I64
+  items: List<Item>
+}
+
+type Item = record {
+  /// None for an item without a checkbox.
+  done: Option<Bool>
+  blocks: List<Block>
+}
+
+/// How deep lists and quotes can be inside each other. Deeper ones are paragraphs.
+function most_nested() -> I64 {
+  return 12
+}
+
+/// Reads a text. While a text still arrives (`finished` is false), a style at its end that has no
+/// end mark yet counts as closed, so that the marks do not show for a moment.
+function parse(text: Text, finished: Bool) -> List<Block> {
+  const lines = text_split(text_replace(text_replace(text, "\r\n", "\n"), "\t", "    "), "\n")
+  return blocks_of(lines, 0, false, finished)
+}
+
+// --- Blocks ---
+
+function trim_left(line: Text) -> Text {
+  return text_slice(line, run_length(line, 32), text_length(line))
+}
+
+function trim_right(line: Text) -> Text {
+  // The mark at the start keeps the spaces there.
+  const kept = text_trim("|" + line)
+  return text_slice(kept, 1, text_length(kept))
+}
+
+function indent_of(line: Text) -> I64
+example indent_of("  a") == 2
+example indent_of("") == 0
+{
+  return run_length(line, 32)
+}
+
+function rest(line: Text, from: I64) -> Text {
+  return text_slice(line, int_min(from, text_length(line)), text_length(line))
+}
+
+/// How often `mark` stands at the start.
+function run_length(line: Text, mark: I64) -> I64
+example run_length("## a", 35) == 2
+{
+  var n = 0
+  for code in text_codes(line) {
+    if code != mark { break }
+    n += 1
+  }
+  return n
+}
+
+/// The mark of a fence with its length, such as "```", or empty.
+function fence_of(line: Text) -> Text
+example fence_of("```rift") == "```"
+example fence_of("  ~~~~") == "~~~~"
+example fence_of("`` a") == "" && fence_of("```a``` b") == ""
+{
+  const start = trim_left(line)
+  const ticks = run_length(start, 96)
+  if ticks >= 3 { return if text_contains(rest(start, ticks), "`") { "" } else { text_slice(start, 0, ticks) } }
+  const waves = run_length(start, 126)
+  return if waves >= 3 { text_slice(start, 0, waves) } else { "" }
+}
+
+function heading_level(line: Text) -> I64
+example heading_level("### Three") == 3
+example heading_level("#tag") == 0
+example heading_level("####### seven") == 0
+{
+  const start = trim_left(line)
+  const n = run_length(start, 35)
+  return if n >= 1 && n <= 6 && (text_length(start) == n || text_starts_with(rest(start, n), " ")) { n } else { 0 }
+}
+
+function is_rule(line: Text) -> Bool
+example is_rule("---") && is_rule(" * * *") && is_rule("___")
+example !is_rule("--") && !is_rule("- a") && !is_rule("-*-")
+{
+  const marks = text_codes(text_replace(line, " ", ""))
+  if list_length(marks) < 3 || marks[0] != 45 && marks[0] != 42 && marks[0] != 95 { return false }
+  for mark in marks { if mark != marks[0] { return false } }
+  return true
+}
+
+type Marker = record {
+  ordered: Bool
+  number: I64
+  /// Where the content of the item starts in the line.
+  content: I64
+}
+
+/// The marker of a list item at the start of a line.
+function marker_of(line: Text) -> Option<Marker>
+example marker_of("- a") == Some(Marker { ordered: false, number: 0, content: 2 })
+example marker_of("  12. a") == Some(Marker { ordered: true, number: 12, content: 6 })
+example marker_of("-a") == None && marker_of("1.5 a") == None && marker_of("**a**") == None
+{
+  const indent = indent_of(line)
+  const start = rest(line, indent)
+  const codes = text_codes(text_slice(start, 0, int_min(12, text_length(start))))
+  const n = list_length(codes)
+  var width = 0
+  var number = 0
+  while width < n && width < 9 && codes[width] >= 48 && codes[width] <= 57 {
+    number = number * 10 + codes[width] - 48
+    width += 1
+  }
+  const ordered = width > 0
+  if width == n { return None }
+  const mark = codes[width]
+  if !(ordered && (mark == 46 || mark == 41) || !ordered && (mark == 45 || mark == 42 || mark == 43)) { return None }
+  width += 1
+  if width == n { return Some(Marker { ordered: ordered, number: number, content: indent + width + 1 }) }
+  if codes[width] != 32 { return None }
+  const gap = indent_of(rest(start, width))
+  // More than four spaces belong to the content.
+  return Some(Marker { ordered: ordered, number: number, content: indent + width + (if gap > 4 { 1 } else { gap }) })
+}
+
+function is_quote(line: Text) -> Bool {
+  return text_starts_with(trim_left(line), ">")
+}
+
+function without_quote(line: Text) -> Text
+example without_quote("> a") == "a"
+example without_quote(">  a") == " a"
+{
+  const inside = rest(trim_left(line), 1)
+  return if text_starts_with(inside, " ") { rest(inside, 1) } else { inside }
+}
+
+/// The cells of a row of a table.
+function cells_of(line: Text) -> List<Text>
+example cells_of("| a | b |") == ["a", "b"]
+example cells_of("a|`x|y`") == ["a", "`x|y`"]
+example cells_of("a \\| b | c") == ["a | b", "c"]
+{
+  const inside = text_trim(line)
+  var out: List<Text> = []
+  var cell: List<I64> = []
+  var code = false
+  var escaped = false
+  for c in text_codes(if text_starts_with(inside, "|") { rest(inside, 1) } else { inside }) {
+    if c == 124 && escaped {
+      cell = list_push(list_slice(cell, 0, list_length(cell) - 1), c)
+    } else if c == 124 && !code {
+      out = list_push(out, text_trim(text_of_codes(cell)))
+      cell = []
+    } else {
+      cell = list_push(cell, c)
+    }
+    if c == 96 { code = !code }
+    escaped = c == 92 && !escaped
+  }
+  const last = text_trim(text_of_codes(cell))
+  return if last == "" && text_ends_with(inside, "|") { out } else { list_push(out, last) }
+}
+
+/// Whether a line is the one below the head of a table, with `columns` cells.
+function is_delimiter(line: Text, columns: I64) -> Bool
+example is_delimiter("|---|:-:|", 2)
+example !is_delimiter("---", 2) && !is_delimiter("| a | - |", 2)
+{
+  if !text_contains(line, "-") || !text_contains(line, "|") && columns != 1 { return false }
+  const cells = cells_of(line)
+  if list_length(cells) != columns { return false }
+  for cell in cells {
+    for code in text_codes(cell) { if code != 45 && code != 58 { return false } }
+    if !text_contains(cell, "-") { return false }
+  }
+  return true
+}
+
+function starts_table(lines: List<Text>, at: I64) -> Bool {
+  return at + 1 < list_length(lines) && text_contains(lines[at], "|") && is_delimiter(lines[at + 1], list_length(cells_of(lines[at])))
+}
+
+/// Whether a line ends the paragraph before it. `in_list` says whether that is in a list item.
+function interrupts(lines: List<Text>, at: I64, in_list: Bool) -> Bool {
+  const line = lines[at]
+  if text_trim(line) == "" || fence_of(line) != "" || heading_level(line) > 0 || is_quote(line) || is_rule(line) { return true }
+  match marker_of(line) {
+    // Outside a list, a number at the start of a line in a paragraph is a list only when it is 1.
+    Some(m) => return in_list || !m.ordered || m.number == 1
+    None => return starts_table(lines, at)
+  }
+}
+
+function blocks_of(lines: List<Text>, depth: I64, in_list: Bool, finished: Bool) -> List<Block> {
+  const n = list_length(lines)
+  var out: List<Block> = []
+  var at = 0
+  while at < n {
+    const line = lines[at]
+    const fence = fence_of(line)
+    const level = heading_level(line)
+    if text_trim(line) == "" {
+      at += 1
+    } else if fence != "" {
+      const indent = indent_of(line)
+      const language = text_trim(rest(trim_left(line), text_length(fence)))
+      var body: List<Text> = []
+      at += 1
+      while at < n && !closes(lines[at], fence) {
+        body = list_push(body, rest(lines[at], int_min(indent, indent_of(lines[at]))))
+        at += 1
+      }
+      at += 1
+      out = list_push(out, Block.Code(first_word(language), text_join(body, "\n")))
+    } else if level > 0 {
+      var title = text_trim(rest(trim_left(line), level))
+      // A heading can have marks at its end too.
+      const bare = trim_marks(title)
+      if bare == "" || text_ends_with(bare, " ") { title = text_trim(bare) }
+      out = list_push(out, Block.Heading(level, inline(title, finished || at + 1 < n)))
+      at += 1
+    } else if is_rule(line) {
+      out = list_push(out, Block.Rule)
+      at += 1
+    } else if is_quote(line) && depth < most_nested() {
+      var inside: List<Text> = []
+      while at < n && (is_quote(lines[at]) || !interrupts(lines, at, in_list)) {
+        inside = list_push(inside, if is_quote(lines[at]) { without_quote(lines[at]) } else { lines[at] })
+        at += 1
+      }
+      out = list_push(out, Block.Quote(blocks_of(inside, depth + 1, false, finished || at < n)))
+    } else if marker_of(line) != None && depth < most_nested() {
+      out = list_push(out, Block.Items(list_at(lines, inout at, depth, finished)))
+    } else if starts_table(lines, at) {
+      const head = cells_of(line)
+      const columns = list_length(head)
+      var rows: List<List<List<node.Mark>>> = [list_map(head, inline_done)]
+      at += 2
+      while at < n && text_contains(lines[at], "|") {
+        var cells = cells_of(lines[at])
+        while list_length(cells) < columns { cells = list_push(cells, "") }
+        rows = list_push(rows, list_map(list_slice(cells, 0, columns), inline_done))
+        at += 1
+      }
+      out = list_push(out, Block.Table(rows))
+    } else {
+      var text = trim_left(line)
+      at += 1
+      while at < n && !interrupts(lines, at, in_list) {
+        const next = trim_left(lines[at])
+        const breaks = text_ends_with(text, "  ") || text_ends_with(text, "\\")
+        text = if breaks { trim_right(if text_ends_with(text, "\\") { text_slice(text, 0, text_length(text) - 1) } else { text }) + "\n" + next } else { trim_right(text) + " " + next }
+        at += 1
+      }
+      out = list_push(out, Block.Paragraph(inline(trim_right(text), finished || at < n)))
+    }
+  }
+  return out
+}
+
+function closes(line: Text, fence: Text) -> Bool {
+  const end = text_trim(line)
+  const mark = text_codes(fence)[0]
+  return run_length(end, mark) >= text_length(fence) && run_length(end, mark) == text_length(end)
+}
+
+function first_word(text: Text) -> Text {
+  return text_split(text, " ")[0]
+}
+
+function trim_marks(text: Text) -> Text {
+  var end = text_length(text)
+  const codes = text_codes(text)
+  while end > 0 && codes[end - 1] == 35 { end -= 1 }
+  return text_slice(text, 0, end)
+}
+
+/// Reads the list that starts at the line `at`, and leaves `at` after it.
+function list_at(lines: List<Text>, inout at: I64, depth: I64, finished: Bool) -> Listing {
+  const n = list_length(lines)
+  const no_marker = Marker { ordered: false, number: 0, content: 0 }
+  const first = option_unwrap_or(marker_of(lines[at]), no_marker)
+  const base = indent_of(lines[at])
+  var items: List<Item> = []
+  while at < n {
+    const found = marker_of(lines[at])
+    if found == None { break }
+    const marker = option_unwrap_or(found, no_marker)
+    if marker.ordered != first.ordered || indent_of(lines[at]) < base || is_rule(lines[at]) { break }
+    var inside = [rest(lines[at], marker.content)]
+    at += 1
+    while at < n {
+      const line = lines[at]
+      const blank = text_trim(line) == ""
+      if blank {
+        // The item goes on after an empty line only with an indent.
+        var next = at + 1
+        while next < n && text_trim(lines[next]) == "" { next += 1 }
+        if next == n || indent_of(lines[next]) <= base { break }
+        inside = list_push(inside, "")
+      } else if indent_of(line) > base {
+        inside = list_push(inside, rest(line, int_min(marker.content, indent_of(line))))
+      } else if !interrupts(lines, at, true) && text_trim(inside[list_length(inside) - 1]) != "" {
+        inside = list_push(inside, trim_left(line))
+      } else {
+        break
+      }
+      at += 1
+    }
+    const box = text_lower_ascii(text_slice(inside[0], 0, int_min(4, text_length(inside[0]))))
+    const done = if box == "[ ] " { Some(false) } else if box == "[x] " { Some(true) } else { None }
+    if done != None { inside = list_set(inside, 0, rest(inside[0], 4)) }
+    items = list_push(items, Item { done: done, blocks: blocks_of(inside, depth + 1, true, finished || at < n) })
+    // Empty lines between two items of the same list.
+    var next = at
+    while next < n && text_trim(lines[next]) == "" { next += 1 }
+    if next < n && marker_of(lines[next]) != None && indent_of(lines[next]) >= base { at = next }
+  }
+  return Listing { ordered: first.ordered, first: first.number, items: items }
+}
+
+// --- Styles in a line ---
+
+function inline_done(text: Text) -> List<node.Mark> {
+  return inline(text, true)
+}
+
+/// What is known about the rest of a text, so that a mark without an end is looked for only once.
+type Missing = record {
+  /// The first position after which there is no end for `*`, `**`, `***`, and the same for `_`.
+  star: List<I64>
+  line: List<I64>
+}
+
+function inline(text: Text, finished: Bool) -> List<node.Mark>
+example inline("a **b** c", true) == [node.plain_mark("a "), node.Mark { ..node.plain_mark("b"), strong: true }, node.plain_mark(" c")]
+example inline("`a*b*`", true) == [node.Mark { ..node.plain_mark("a*b*"), code: true }]
+example inline("2 * 3 * 4 and snake_case_name", true) == [node.plain_mark("2 * 3 * 4 and snake_case_name")]
+example inline("**open", true) == [node.plain_mark("**open")]
+example inline("**open", false) == [node.Mark { ..node.plain_mark("open"), strong: true }]
+example inline("[a](https://b.c/d_(e))", true) == [node.Mark { ..node.plain_mark("a"), link: "https://b.c/d_(e)" }]
+example inline("see https://b.c.", true) == [node.plain_mark("see "), node.Mark { ..node.plain_mark("https://b.c"), link: "https://b.c" }, node.plain_mark(".")]
+example inline("\\*a\\* &amp; ~~b~~", true) == [node.plain_mark("*a* & b")]
+{
+  const codes = text_codes(text)
+  var out: List<node.Mark> = []
+  walk(codes, 0, list_length(codes), node.plain_mark(""), finished, inout out)
+  return out
+}
+
+function emit(inout out: List<node.Mark>, look: node.Mark, text: Text) -> Unit {
+  if text == "" { return }
+  const n = list_length(out)
+  const next = node.Mark { ..look, text: text }
+  if n > 0 && (node.Mark { ..out[n - 1], text: text }) == next {
+    out = list_set(out, n - 1, node.Mark { ..look, text: out[n - 1].text + text })
+  } else {
+    out = list_push(out, next)
+  }
+}
+
+function part(codes: List<I64>, from: I64, to: I64) -> Text {
+  return text_of_codes(list_slice(codes, from, to))
+}
+
+function same_run(codes: List<I64>, at: I64, to: I64) -> I64 {
+  var end = at
+  while end < to && codes[end] == codes[at] { end += 1 }
+  return end - at
+}
+
+function is_space(code: I64) -> Bool {
+  return code == 32 || code == 10 || code == 160
+}
+
+function is_letter(code: I64) -> Bool {
+  return code >= 48 && code <= 57 || code >= 65 && code <= 90 || code >= 97 && code <= 122 || code >= 192
+}
+
+function is_sign(code: I64) -> Bool {
+  return code >= 33 && code <= 47 || code >= 58 && code <= 64 || code >= 91 && code <= 96 || code >= 123 && code <= 126
+}
+
+/// The end of a code span whose marks start at `at`, or -1.
+function code_end(codes: List<I64>, at: I64, to: I64) -> I64 {
+  const width = same_run(codes, at, to)
+  var i = at + width
+  while i < to {
+    if codes[i] == 96 {
+      const n = same_run(codes, i, to)
+      if n == width { return i }
+      i += n
+    } else {
+      i += 1
+    }
+  }
+  return -1
+}
+
+/// Where a style that starts with `width` marks at `at` ends, or -1.
+function style_end(codes: List<I64>, at: I64, to: I64, width: I64) -> I64 {
+  const mark = codes[at]
+  var i = at + width
+  while i < to {
+    const code = codes[i]
+    if code == 92 {
+      i += 2
+    } else if code == 96 {
+      const end = code_end(codes, i, to)
+      i = if end < 0 { i + same_run(codes, i, to) } else { end + same_run(codes, i, to) }
+    } else if code == mark {
+      const n = same_run(codes, i, to)
+      const inside = mark == 95 && i + n < to && is_letter(codes[i + n])
+      const fits = if width == 1 { n != 2 } else { n >= width }
+      // The extra marks of a longer run close a style inside of this one.
+      if fits && !is_space(codes[i - 1]) && !inside { return i + n - width }
+      i += n
+    } else {
+      i += 1
+    }
+  }
+  return -1
+}
+
+/// The `)` that ends the address of a link, or -1.
+function address_end(codes: List<I64>, at: I64, to: I64) -> I64 {
+  var open = 0
+  var i = at
+  while i < int_min(to, at + 4000) && codes[i] != 10 {
+    if codes[i] == 40 { open += 1 }
+    if codes[i] == 41 {
+      if open == 0 { return i }
+      open -= 1
+    }
+    i += 1
+  }
+  return -1
+}
+
+/// The `]` that ends the text of a link that starts at `at`, or -1.
+function label_end(codes: List<I64>, at: I64, to: I64) -> I64 {
+  var open = 0
+  var i = at + 1
+  // A link in a message has a short text. The bound keeps the work of many `[` small.
+  while i < int_min(to, at + 1000) {
+    if codes[i] == 92 { i += 1 } else if codes[i] == 91 { open += 1 } else if codes[i] == 93 {
+      if open == 0 { return i }
+      open -= 1
+    }
+    i += 1
+  }
+  return -1
+}
+
+/// The end of an address that stands in the text. Signs at its end belong to the sentence.
+function bare_address_end(codes: List<I64>, at: I64, to: I64) -> I64 {
+  var end = at
+  var open = 0
+  while end < to && !is_space(codes[end]) && codes[end] != 60 && codes[end] != 62 && codes[end] != 34 && codes[end] != 96 && codes[end] < 12288 {
+    if codes[end] == 40 { open += 1 }
+    if codes[end] == 41 {
+      if open == 0 { break }
+      open -= 1
+    }
+    end += 1
+  }
+  while end > at && (is_sign(codes[end - 1]) && codes[end - 1] != 47 && codes[end - 1] != 41 && codes[end - 1] != 38 && codes[end - 1] != 61 && codes[end - 1] != 45) { end -= 1 }
+  return end
+}
+
+function starts(codes: List<I64>, at: I64, to: I64, word: Text) -> Bool {
+  const n = text_length(word)
+  return at + n <= to && part(codes, at, at + n) == word
+}
+
+/// The character of an HTML entity at `at` and its length.
+function entity(codes: List<I64>, at: I64, to: I64) -> Option<Text> {
+  for name in ["&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&nbsp;"] { if starts(codes, at, to, name) { return Some(name) } }
+  return None
+}
+
+function entity_text(name: Text) -> Text {
+  return match name {
+    "&amp;" => "&"
+    "&lt;" => "<"
+    "&gt;" => ">"
+    "&quot;" => "\""
+    "&#39;" => "'"
+    _ => " "
+  }
+}
+
+/// Adds the marks of the codes from `from` to `to`, on top of the style `look`.
+function walk(codes: List<I64>, from: I64, to: I64, look: node.Mark, finished: Bool, inout out: List<node.Mark>) -> Unit {
+  // The first position from which no style of 1, 2, or 3 marks ends, for `*` and `_`.
+  var none = Missing { star: [to, to, to], line: [to, to, to] }
+  var none_code = to
+  var none_label = to
+  var plain = from
+  var at = from
+  while at < to {
+    const code = codes[at]
+    var next = -1
+    if code == 92 && at + 1 < to && is_sign(codes[at + 1]) {
+      emit(inout out, look, part(codes, plain, at))
+      plain = at + 1
+      at += 2
+      continue
+    }
+    if code == 96 {
+      const width = same_run(codes, at, to)
+      const found = if at >= none_code { -1 } else { code_end(codes, at, to) }
+      if found < 0 && width == 1 && finished { none_code = int_min(none_code, at) }
+      const end = if found < 0 && !finished && at + width < to { to } else { found }
+      if end < 0 {
+        at += width
+        continue
+      }
+      emit(inout out, look, part(codes, plain, at))
+      const body = text_replace(part(codes, at + width, end), "\n", " ")
+      const padded = text_length(body) > 2 && text_starts_with(body, " ") && text_ends_with(body, " ") && text_trim(body) != ""
+      emit(inout out, node.Mark { ..look, code: true }, if padded { text_slice(body, 1, text_length(body) - 1) } else { body })
+      next = int_min(to, end + width)
+    } else if code == 42 || code == 95 {
+      const run = same_run(codes, at, to)
+      const before = at > 0 && is_letter(codes[at - 1])
+      const opens = at + run < to && !is_space(codes[at + run]) && !(code == 95 && before)
+      var width = int_min(run, 3)
+      while opens && width > 0 && next < 0 {
+        const missing = if code == 42 { none.star } else { none.line }
+        var end = if at >= missing[width - 1] { -1 } else { style_end(codes, at, to, width) }
+        if end < 0 {
+          const noted = list_set(missing, width - 1, int_min(at, missing[width - 1]))
+          none = if code == 42 { Missing { ..none, star: noted } } else { Missing { ..none, line: noted } }
+          if !finished && width == int_min(run, 3) { end = to }
+        }
+        if end > at + width {
+          emit(inout out, look, part(codes, plain, at))
+          const inner = node.Mark { ..look, strong: look.strong || width >= 2, italic: look.italic || width != 2 }
+          walk(codes, at + width, end, inner, finished, inout out)
+          next = int_min(to, end + width)
+        }
+        width -= 1
+      }
+      if next < 0 {
+        at += run
+        continue
+      }
+    } else if code == 126 && starts(codes, at, to, "~~") {
+      // There is no style for deleted text, so only the marks go.
+      emit(inout out, look, part(codes, plain, at))
+      next = at + 2
+    } else if code == 91 || code == 33 && starts(codes, at, to, "![") {
+      const open = if code == 33 { at + 1 } else { at }
+      const close = if at >= none_label { -1 } else { label_end(codes, open, to) }
+      if close < 0 && to <= open + 1000 { none_label = int_min(none_label, at) }
+      const end = if close > 0 && close + 1 < to && codes[close + 1] == 40 { address_end(codes, close + 2, to) } else { -1 }
+      if end < 0 || look.link != "" {
+        at += 1
+        continue
+      }
+      emit(inout out, look, part(codes, plain, at))
+      walk(codes, open + 1, close, node.Mark { ..look, link: first_word(text_trim(part(codes, close + 2, end))) }, true, inout out)
+      next = end + 1
+    } else if code == 104 && look.link == "" && (at == from || !is_letter(codes[at - 1])) && (starts(codes, at, to, "https://") || starts(codes, at, to, "http://")) {
+      const end = bare_address_end(codes, at, to)
+      const address = part(codes, at, end)
+      if text_ends_with(address, "//") {
+        at = int_max(at + 1, end)
+        continue
+      }
+      const angle = at > plain && codes[at - 1] == 60 && end < to && codes[end] == 62
+      emit(inout out, look, part(codes, plain, if angle { at - 1 } else { at }))
+      emit(inout out, node.Mark { ..look, link: address }, address)
+      next = if angle { end + 1 } else { end }
+    } else if code == 38 {
+      match entity(codes, at, to) {
+        Some(name) => {
+          emit(inout out, look, part(codes, plain, at) + entity_text(name))
+          next = at + text_length(name)
+        }
+        None => {}
+      }
+    } else if code == 60 && starts(codes, at, to, "<br>") {
+      emit(inout out, look, part(codes, plain, at) + "\n")
+      next = at + 4
+    }
+    if next < 0 {
+      at += 1
+    } else {
+      at = next
+      plain = next
+    }
+  }
+  emit(inout out, look, part(codes, plain, to))
+}
+
+// --- The view ---
+
+/// The program texts in a document, in the order of the Copy buttons.
+function codes_in(blocks: List<Block>) -> List<Text> {
+  var out: List<Text> = []
+  for block in blocks {
+    match block {
+      Block.Code(_, text) => out = list_push(out, text)
+      Block.Quote(inside) => out = list_concat(out, codes_in(inside))
+      Block.Items(listing) => { for item in listing.items { out = list_concat(out, codes_in(item.blocks)) } }
+      _ => {}
+    }
+  }
+  return out
+}
+
+/// The size of the text of a document.
+function text_px() -> I64 {
+  return 15
+}
+
+/// Shows a document. A click on the Copy button of the program text `n` of `codes_in` gives the
+/// action `copy` with `n` after it.
+function view(key: Text, blocks: List<Block>, copy: Text) -> node.Node {
+  var count = 0
+  return blocks_view(key, blocks, style.Space.Md, copy, inout count)
+}
+
+function blocks_view(key: Text, blocks: List<Block>, gap: style.Space, copy: Text, inout count: I64) -> node.Node {
+  var out: List<node.Node> = []
+  for i in list_range(0, list_length(blocks)) { out = list_push(out, block_view(f"{key}-{i}", blocks[i], copy, inout count)) }
+  return node.stack(key, gap, style.Space.None, out)
+}
+
+function block_view(key: Text, block: Block, copy: Text, inout count: I64) -> node.Node {
+  match block {
+    Block.Heading(level, marks) => return node.prose_heading(key, int_min(6, level + 1), if level == 1 { 22 } else if level == 2 { 19 } else if level == 3 { 17 } else { text_px() }, marks)
+    Block.Paragraph(marks) => return node.prose(key, text_px(), marks)
+    Block.Code(language, text) => {
+      const n = count
+      count += 1
+      return node.code_panel(key, if language == "" { "text" } else { language }, text, f"{copy}{n}")
+    }
+    Block.Items(listing) => {
+      var items: List<node.Node> = []
+      const last = listing.first + list_length(listing.items) - 1
+      const side = if !listing.ordered { 24 } else if last >= 100 { 38 } else if last >= 10 { 30 } else { 24 }
+      for i in list_range(0, list_length(listing.items)) {
+        const item = listing.items[i]
+        const name = f"{key}-{i}m"
+        const marker = match item.done {
+          Some(done) => node.task_mark(name, text_px(), done)
+          None => node.prose(name, text_px(), [node.plain_mark(if listing.ordered { f"{listing.first + i}." } else { "•" })])
+        }
+        items = list_push(items, node.indent(f"{key}-{i}i", side, marker, blocks_view(f"{key}-{i}", item.blocks, style.Space.Xs, copy, inout count)))
+      }
+      return node.stack(key, style.Space.Xs, style.Space.None, items)
+    }
+    Block.Quote(inside) => return node.indent(key, 16, node.quote_bar(key + "-bar"), blocks_view(key + "-q", inside, style.Space.Sm, copy, inout count))
+    Block.Table(rows) => {
+      var out: List<List<node.Node>> = []
+      for r in list_range(0, list_length(rows)) {
+        var cells: List<node.Node> = []
+        for c in list_range(0, list_length(rows[r])) {
+          const marks = if r == 0 { list_map(rows[r][c], fn(m: node.Mark) -> node.Mark { return node.Mark { ..m, strong: true } }) } else { rows[r][c] }
+          cells = list_push(cells, node.prose(f"{key}-{r}-{c}", 14, marks))
+        }
+        out = list_push(out, cells)
+      }
+      return node.table(key, out)
+    }
+    Block.Rule => return node.divider(key)
+  }
+}
+
+// --- Checks of blocks ---
+
+function plain_paragraph(text: Text) -> Block {
+  return Block.Paragraph([node.plain_mark(text)])
+}
+
+function reads_blocks() -> Bool
+example reads_blocks()
+{
+  const text = "# Title #\none\ntwo\n\n```rift\na\n\n  b\n```\n- x\n- y\n  1. z\n\n  more\n- [x] w\n\n> q\n> r\n\n---\n| a | b |\n|---|---|\n| 1 | 2 |\nend"
+  const listing = Listing {
+    ordered: false,
+    first: 0,
+    items: [
+      Item { done: None, blocks: [plain_paragraph("x")] },
+      Item {
+        done: None,
+        blocks: [
+          plain_paragraph("y"),
+          Block.Items(Listing { ordered: true, first: 1, items: [Item { done: None, blocks: [plain_paragraph("z")] }] }),
+          plain_paragraph("more"),
+        ],
+      },
+      Item { done: Some(true), blocks: [plain_paragraph("w")] },
+    ],
+  }
+  const cell = fn(t: Text) -> List<node.Mark> { return [node.plain_mark(t)] }
+  return parse(text, true) == [
+    Block.Heading(1, [node.plain_mark("Title")]),
+    plain_paragraph("one two"),
+    Block.Code("rift", "a\n\n  b"),
+    Block.Items(listing),
+    Block.Quote([plain_paragraph("q r")]),
+    Block.Rule,
+    Block.Table([[cell("a"), cell("b")], [cell("1"), cell("2")]]),
+    plain_paragraph("end"),
+  ]
+}
+
+/// The numbers after the first one start items too, also after a nested list.
+function reads_numbered_lists() -> Bool
+example reads_numbered_lists()
+{
+  const item = fn(blocks: List<Block>) -> Item { return Item { done: None, blocks: blocks } }
+  const nested = Block.Items(Listing { ordered: false, first: 0, items: [item([plain_paragraph("c")]), item([plain_paragraph("d")])] })
+  const want = Listing { ordered: true, first: 1, items: [item([plain_paragraph("a")]), item([plain_paragraph("b"), nested]), item([plain_paragraph("e")])] }
+  return parse("1. a\n2. b\n   - c\n   - d\n3. e", true) == [Block.Items(want)] && parse("In\n2020. It", true) == [plain_paragraph("In 2020. It")]
+}
+
+/// A text that is not complete, and marks that would take long to read.
+function reads_any_text() -> Bool
+example reads_any_text()
+{
+  if parse("```js\nlet a", false) != [Block.Code("js", "let a")] { return false }
+  if parse("", true) != [] || parse("-", true) == [] { return false }
+  for part in ["*", "_a ", "[", "`` ` ", "> ", "**a", "- "] {
+    const _ = parse(text_join(list_map(list_range(0, 400), fn(_: I64) -> Text { return part }), ""), true)
+  }
+  return codes_in(parse("> ```\n> a\n> ```\n\n1. b\n   ```\n   c\n   ```", true)) == ["a", "c"]
+}

@@ -63,6 +63,13 @@ function glyph(inout frame: List<F64>, at: Rect, source: Rect, clip: Rect, color
   push(inout frame, Quad { ..solid(at, clip, color), border: place }, 1.0)
 }
 
+/// As `glyph`, for a glyph with its own colours. `source` has four pixels of the atlas for each
+/// pixel in a row.
+function colors(inout frame: List<F64>, at: Rect, source: Rect, clip: Rect) -> Unit {
+  const place = Color { r: source.x, g: source.y, b: source.w, a: source.h }
+  push(inout frame, Quad { ..solid(at, clip, rgb(0.0, 0.0, 0.0)), border: place }, 4.0)
+}
+
 /// Adds a box that shows the picture of the last `mesh.draw`. Its fill and its colour do not
 /// count, and `opacity` is 1 for a picture that covers what is under it.
 function picture(inout frame: List<F64>, q: Quad, opacity: F64) -> Unit {

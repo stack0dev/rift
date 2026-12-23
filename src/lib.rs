@@ -295,6 +295,7 @@ pub const STD_MODULES: &[(&str, &str)] = &[
         include_str!("../packages/rift-web/web_http.rift"),
     ),
     ("web_mw", include_str!("../packages/rift-web/web_mw.rift")),
+    ("web_sse", include_str!("../packages/rift-web/web_sse.rift")),
     (
         "web_webhook",
         include_str!("../packages/rift-web/web_webhook.rift"),

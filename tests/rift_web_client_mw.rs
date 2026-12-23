@@ -932,3 +932,133 @@ effects { net, clock, fs, io }
         );
     }
 }
+
+/// Accepts one connection, reads the head of the request, and returns both.
+fn accept_request(listener: &TcpListener) -> (std::net::TcpStream, String) {
+    let (stream, _) = common::bounded("a request", || listener.accept().unwrap());
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    stream.set_write_timeout(Some(TIMEOUT)).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut head).unwrap(), 0, "{head:?}");
+    }
+    (stream, head)
+}
+
+#[test]
+fn a_streamed_body_reaches_the_program_before_the_response_ends() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let client = r#"module client
+import web_client
+import web_sse
+
+type State = record {
+  reader: web_sse.Reader
+  events: I64
+}
+
+function show(state: State, part: Bytes) -> Result<State, Text>
+effects { io }
+{
+  var events: List<web_sse.Event> = []
+  const next = web_sse.feed(state.reader, part, inout events)?
+  for e in events { print(e.name + " " + e.data) }
+  return Ok(State { reader: next, events: state.events + list_length(events) })
+}
+
+function stream(path: Text, timeout_ms: I64, limit: I64) -> Result<web_client.Streamed<State>, Text>
+effects { net, clock, fs, io }
+{
+  const cfg = web_client.ClientConfig { ..web_client.default_config(), timeout_ms: timeout_ms, max_body_bytes: limit }
+  const headers = map_set<Text, Text>(map_empty<Text, Text>(), "x-api-key", "secret")
+  const req = web_client.ClientRequest { method: "GET", url: "http://ADDRESS" + path, headers: headers, body: b"" }
+  return web_client.request_stream(req, cfg, State { reader: web_sse.reader(1000), events: 0 }, show)
+}
+
+function outcome(result: Result<web_client.Streamed<State>, Text>) -> Text {
+  return match result {
+    Ok(s) => f"{s.response.status} {s.state.events} {text_of_bytes_lossy(s.response.body)}"
+    Err(e) => "error " + e
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { net, clock, fs, io }
+{
+  print(outcome(stream("/moved", 20000, 1000)))
+  print(outcome(stream("/busy", 20000, 1000)))
+  print(outcome(stream("/silent", 100, 1000)))
+  print(outcome(stream("/long", 20000, 10)))
+  print(outcome(stream("/cut", 20000, 1000)))
+  return Ok(())
+}
+"#
+    .replace("ADDRESS", &address);
+    let dir = TestDir::with_files("web-client-stream", &[("client.rift", &client)]);
+    let mut process = Process(
+        rift()
+            .arg("run")
+            .arg(&*dir)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut lines = BufReader::new(process.0.stdout.take().unwrap());
+    let mut line = move || {
+        let mut text = String::new();
+        common::bounded("a line of the client", || {
+            lines.read_line(&mut text).unwrap()
+        });
+        text.trim_end().to_owned()
+    };
+
+    let (mut moved, _) = accept_request(&listener);
+    moved
+        .write_all(
+            b"HTTP/1.1 302 Found\r\nLocation: /events\r\nContent-Length: 9\r\n\r\ndata: no\n",
+        )
+        .unwrap();
+    let (mut events, head) = accept_request(&listener);
+    assert!(head.starts_with("GET /events "), "{head}");
+    assert!(
+        head.to_ascii_lowercase().contains("x-api-key: secret"),
+        "{head}"
+    );
+    events
+        .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n16\r\nevent: one\ndata: a\n\nda\r\n")
+        .unwrap();
+    // The rest is sent after the client printed the first event.
+    assert_eq!(line(), "one a");
+    events.write_all(b"6\r\nta: b\n\r\n1\r\n\n\r\n").unwrap();
+    assert_eq!(line(), "message b");
+    events.write_all(b"0\r\n\r\n").unwrap();
+    assert_eq!(line(), "200 2");
+
+    let (mut busy, _) = accept_request(&listener);
+    busy.write_all(b"HTTP/1.1 529 Overloaded\r\nContent-Length: 13\r\n\r\ndata: later\n\n")
+        .unwrap();
+    assert_eq!(line(), "529 0 data: later");
+    assert_eq!((line(), line()), (String::new(), String::new()));
+
+    let (mut silent, _) = accept_request(&listener);
+    silent
+        .write_all(b"HTTP/1.1 200 OK\r\n\r\ndata: first\n\n")
+        .unwrap();
+    assert_eq!(line(), "message first");
+    assert_eq!(line(), "error timed out");
+
+    let (mut long, _) = accept_request(&listener);
+    long.write_all(b"HTTP/1.1 200 OK\r\n\r\ndata: 0123456789\n\n")
+        .unwrap();
+    assert_eq!(line(), "error response body exceeds limit");
+
+    let (mut cut, _) = accept_request(&listener);
+    cut.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\ndata: x\n\n")
+        .unwrap();
+    drop(cut);
+    assert_eq!(line(), "message x");
+    assert_eq!(line(), "error unexpected end of response body");
+    process.finish();
+}

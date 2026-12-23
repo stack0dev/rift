@@ -2518,6 +2518,15 @@ effects { net, fs, clock }
   `tls_protocol(conn)` and `tls_group(conn)` (returning `""` on plain TCP or closed sockets).
   TLS loads the system OpenSSL (`libssl`, preferring OpenSSL 4 / 3.x) dynamically on first use
   (`RIFT_LIBSSL` overrides the library path) and supports full deterministic record/replay.
+  On macOS without OpenSSL, and always on iOS, client connections use the TLS of the system
+  (macOS 12.3 or iOS 15.4 and later). On macOS `RIFT_TLS=apple` chooses it when OpenSSL is
+  installed too, and `RIFT_TLS=openssl` allows only OpenSSL. The system TLS has these limits:
+  - `tls_accept` and `tls_accept_within` need OpenSSL, so iOS has no TLS servers.
+  - The certificate of the server must allow server use (`serverAuth`), also with a CA file.
+  - `SSL_CERT_FILE` names a CA file as with OpenSSL. `SSL_CERT_DIR` is not read.
+  - `net_close_write` sends no TLS end marker, so the other side reads a connection that was cut.
+  - When the other side ends the connection with a TLS error, data that it sent just before can
+    be lost. The program gets the error.
 - **Unix domain sockets**: on Unix platforms (macOS and Linux), `unix_listen` binds a
   non-blocking `AF_UNIX` stream `Listener` at `path`, and `unix_connect` / `unix_connect_within`
   connect to `path` and return a regular `Conn`. All existing `net_accept`, `net_accept_within`,
@@ -2659,7 +2668,7 @@ effects { io, net }
 
 ## Built-in standard modules
 
-Fifteen pure-Rift standard modules are embedded in the compiler and loaded lazily on `import <module>` with zero package setup. A local file or installed `rift pkg` dependency declaring the same module name shadows the built-in module.
+Sixteen pure-Rift standard modules are embedded in the compiler and loaded lazily on `import <module>` with zero package setup. A local file or installed `rift pkg` dependency declaring the same module name shadows the built-in module.
 
 | Module | What it provides | Key entry points |
 | --- | --- | --- |
@@ -2672,10 +2681,11 @@ Fifteen pure-Rift standard modules are embedded in the compiler and loaded lazil
 | `std_toml` | TOML v1.0 parser and typed value lookup | `parse`, `get_path`, `get_text`, `get_int`, `get_float`, `get_bool`, `get_array`, `get_table` |
 | `std_json` | Typed JSON extraction, dot-path navigation, and object builders | `parse`, `stringify`, `parse_object`, `parse_array`, `get`, `at`, `get_text`/`get_int`/`get_float`/`get_bool`/`get_array`/`get_object`, `req_text`/`req_int`/`req_float`/`req_bool`/`req_array`/`req_object`, `get_path`, `field`, `object`, `array`, `set`, `merge` |
 | `web_http` | HTTP/1.1 & HTTPS server, routing, cookies, SSE | `ServeConfig`, `Request`, `Response`, `serve_on`, `serve_tls_on`, `match_route`, `read_request`, `parse_request`, `body_text`, `body_json`, `json_response`, `text_response`, `html_response`, `bytes_response`, `with_header`, `with_cookie`, `bad_request`, `unauthorized`, `forbidden`, `not_found`, `no_content`, `redirect`, `sse_event`, `sse_response` |
-| `web_client` | HTTP/HTTPS client with retries, chunked decoding, redirects | `ClientConfig`, `ClientRequest`, `ClientResponse`, `RetryConfig`, `default_config`, `default_retry_config`, `request`, `request_with_retry`, `get`, `get_json`, `post_json`, `put_json`, `patch_json`, `delete_req`, `response_text`, `response_json`, `header`, `with_header`, `with_bearer` |
+| `web_client` | HTTP/HTTPS client with retries, chunked decoding, redirects | `ClientConfig`, `ClientRequest`, `ClientResponse`, `RetryConfig`, `default_config`, `default_retry_config`, `request`, `request_stream`, `request_with_retry`, `get`, `get_json`, `post_json`, `put_json`, `patch_json`, `delete_req`, `response_text`, `response_json`, `header`, `with_header`, `with_bearer` |
 | `web_html` | Auto-escaping SSR HTML builder | `doc`, `render`, `el`, `t`, `raw`, `frag`, `attr`, `escape_html`, `div`, `h1`, `p`, `a`, `ul`, `li`, `form`, `input`, `button`, `table` |
 | `web_auth` | Signed session tokens, bearer parsing, tenant/role scoping | `AuthSession`, `TenantScope`, `sign_session`, `verify_session`, `bearer_token`, `scope_for`, `require_role`, `bounded_limit`, `debit_balance` |
 | `web_mw` | CORS, CSRF, rate limiting, access logs, static file serving | `CorsConfig`, `default_cors`, `cors_preflight`, `with_cors`, `csrf_token`, `verify_csrf`, `new_rate_limiter`, `allow`, `close_rate_limiter`, `format_access_log`, `safe_static_relpath`, `serve_static` |
+| `web_sse` | Reader of `text/event-stream` bodies, for use with `web_client.request_stream` | `Event`, `Reader`, `reader`, `feed` |
 | `web_webhook` | Timestamped HMAC-SHA256 webhook signing & verification | `sign_payload`, `parse_signature_header`, `verify_signature`, `verify_sha256_header`, `deliver_webhook` |
 | `web_ws` | RFC 6455 WebSocket upgrade, framing, and messaging | `WsMessage`, `WsConn`, `is_upgrade`, `accept`, `send_text`, `send_binary`, `send_ping`, `send_pong`, `recv`, `close` |
 
@@ -3455,6 +3465,14 @@ effects { ffi }
 - Every call goes through the run's `Host` under effect name `ffi:<lib>:<symbol>`, so
   `--record` and `--replay` reproduce C FFI calls deterministically without loading or
   calling the C library during replay.
+- A C function keeps its thread until it returns, and the other tasks run and make effects
+  on the other threads meanwhile. With `--tasks 1` they wait for it. Two tasks can be in C
+  at the same time, so call a library that is not safe for threads from one task. `cancel`
+  waits for a C function to return.
+- `main` starts on the main thread of the process. Some libraries, such as those for windows,
+  need that thread. A task that waits (`receive`, `wait`, `cancel`, a slow effect) can go on
+  with another thread, so a `main` that calls such a library polls with `select` and
+  `otherwise` instead.
 - For stateful C libraries that use opaque pointers, out-pointers (`T**`), or raw buffers
   (such as SQLite, zlib, TLS, or ggml), the prelude provides `ffi`-effected C memory
   helpers (passing opaque C pointers as `U64`, where `0` is `NULL`):

@@ -1,0 +1,77 @@
+module message
+
+import claude
+import markdown
+import node
+import style
+
+// A message of a chat and the elements that show it.
+
+type Said = union {
+  User(Text)
+  /// The blocks of a reply as the server gave them.
+  Claude(List<Json>)
+}
+
+type Turn = record {
+  id: I64
+  said: Said
+  /// What the user should know about a reply, such as that its end is missing.
+  note: Text
+}
+
+function is_reply(t: Turn) -> Bool {
+  match t.said {
+    Said.User(_) => return false
+    Said.Claude(_) => return true
+  }
+}
+
+function text_of(t: Turn) -> Text {
+  match t.said {
+    Said.User(text) => return text
+    Said.Claude(content) => return claude.shown_text(content)
+  }
+}
+
+/// The key of the list of messages of a chat, which keeps its place.
+function feed_key(chat: I64) -> Text {
+  return f"chat{chat}"
+}
+
+function page_width() -> I64 {
+  return 720
+}
+
+/// The entry of a message that is complete.
+function entry(t: Turn) -> node.Node {
+  const key = f"m{t.id}"
+  match t.said {
+    Said.User(text) => {
+      return in_page(key, 1, node.bubble(key + "-box", node.prose(key + "-text", markdown.text_px(), [node.plain_mark(text)])))
+    }
+    Said.Claude(_) => {
+      var parts = [document(t.id, text_of(t), true)]
+      if t.note != "" { parts = list_push(parts, node.paragraph(key + "-note", style.Tone.Muted, t.note)) }
+      const tools = node.row(key + "-tools", style.Space.Xs, style.Align.Center, style.Justify.Start, [
+        node.icon_button(key + "-copy", f"copy:{t.id}", "copy", "Copy the reply", false),
+      ])
+      return in_page(key, 1, node.stack(key + "-parts", style.Space.Xs, style.Space.None, list_push(parts, tools)))
+    }
+  }
+}
+
+/// The entry of a reply that arrives. It gets the place of the entry with the same id later.
+function live_entry(id: I64, text: Text) -> node.Node {
+  const key = f"m{id}"
+  const content = if text == "" { node.paragraph(key + "-wait", style.Tone.Muted, "Claude is thinking…") } else { document(id, text, false) }
+  return in_page(key, text_length(text) + 2, content)
+}
+
+function document(id: I64, text: Text, finished: Bool) -> node.Node {
+  return markdown.view(f"m{id}-doc", markdown.parse(text, finished), f"code:{id}:")
+}
+
+function in_page(key: Text, revision: I64, content: node.Node) -> node.Node {
+  return node.entry(key, revision, node.centered(key + "-page", page_width(), content))
+}

@@ -96,7 +96,7 @@ function shapes() -> display.DisplayList {
       display.DrawCmd.ClipPush(10, 10, 90, 60),
       display.DrawCmd.FillRoundedRect(4.5, 4.25, 60.5, 40.75, 9.0, ink, 0.5),
       display.DrawCmd.ClipPush(20, 0, 200, 40),
-      display.DrawCmd.DrawText(12.0, 24.0, "Clipped text that is long", 17, 600, ink, 180.0),
+      display.DrawCmd.DrawText(12.0, 24.0, "Clipped text that is long", 17, ttf.sans(600), ink, 180.0),
       display.DrawCmd.ClipPop,
       display.DrawCmd.StrokeRoundedRect(60.0, 40.0, 60.0, 50.0, 12.0, 3.5, ink, 0.8),
       display.DrawCmd.ClipPop,
@@ -121,7 +121,7 @@ function every_glyph(px: I64) -> display.DisplayList {
     width: 100,
     height: 100,
     bg: display.rgb(255, 255, 255),
-    commands: [display.DrawCmd.DrawText(0.0, 0.0, text_of_codes(codes), px, 400, ink, 1000000.0)],
+    commands: [display.DrawCmd.DrawText(0.0, 0.0, text_of_codes(codes), px, ttf.sans(400), ink, 1000000.0)],
   }
 }
 
@@ -230,19 +230,19 @@ example a_scroll_stops_at_the_ends()
   var hs = headless.start(40, view, layout.card_viewport(300, 200), false, None)
   const limit = layout.scroll_limit(headless.current_layout(hs))
   var input = desktop.no_input()
-  const half = window.Event.Scroll(10.0, 10.0, 0.0, -0.5)
+  const half = window.Event.Scroll(40.0, 40.0, 0.0, -0.5)
   const first = desktop.handle(hs, inout input, half, update, view)
   const nothing = match first {
     Some(_) => false
     None => true
   }
   hs = option_unwrap_or(desktop.handle(hs, inout input, half, update, view), hs)
-  const one = hs.scroll_y
-  hs = option_unwrap_or(desktop.handle(hs, inout input, window.Event.Scroll(10.0, 10.0, 0.0, -100000.0), update, view), hs)
+  const one = headless.scroll_of(hs, "rows")
+  hs = option_unwrap_or(desktop.handle(hs, inout input, window.Event.Scroll(40.0, 40.0, 0.0, -100000.0), update, view), hs)
   const same = layout.scroll_limit(headless.current_layout(hs)) == limit
-  const end = hs.scroll_y
-  hs = option_unwrap_or(desktop.handle(hs, inout input, window.Event.Scroll(10.0, 10.0, 0.0, 100000.0), update, view), hs)
-  return nothing && one == 1 && limit > 0 && same && end == limit && hs.scroll_y == 0
+  const end = headless.scroll_of(hs, "rows")
+  hs = option_unwrap_or(desktop.handle(hs, inout input, window.Event.Scroll(40.0, 40.0, 0.0, 100000.0), update, view), hs)
+  return nothing && one == 1 && limit > 0 && same && end == limit && headless.scroll_of(hs, "rows") == 0
 }
 
 function main() -> Result<Unit, Text>

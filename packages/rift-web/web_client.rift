@@ -367,32 +367,55 @@ effects { ..read }
   return Ok(data)
 }
 
-function read_to_eof(inout buf: Buf, limit: I64, read: fn(I64) -> Result<Bytes, Text>) -> Result<Bytes, Text>
+/// At most `want` bytes of the body, as soon as some are there. The result is empty at the end.
+function read_part(inout buf: Buf, want: I64, read: fn(I64) -> Result<Bytes, Text>) -> Result<Bytes, Text>
 effects { ..read }
 {
   const available = bytes_length(buf.data) - buf.pos
-  if available > limit { return Err("response body exceeds limit") }
-  var data = buf_take(inout buf, available)
-  while true {
-    const remaining = limit - bytes_length(data)
-    const part = read(int_min(65536, remaining + 1))?
-    if part == b"" { return Ok(data) }
-    if bytes_length(part) > remaining { return Err("response body exceeds limit") }
-    data = bytes_concat(data, part)
-  }
-  return Ok(data)
+  if available > 0 { return Ok(buf_take(inout buf, int_min(want, available))) }
+  return read(int_min(65536, want))
 }
 
-function decode_chunked_stream(inout buf: Buf, limit: I64, read: fn(I64) -> Result<Bytes, Text>) -> Result<Bytes, Text>
-effects { ..read }
+function fold_to_eof<S>(inout buf: Buf, limit: I64, state: S, on_part: fn(S, Bytes) -> Result<S, Text>, read: fn(I64) -> Result<Bytes, Text>) -> Result<S, Text>
+effects { ..on_part, ..read }
 {
-  var body = b""
+  var next = state
+  var remaining = limit
+  while true {
+    const part = read_part(inout buf, remaining + 1, read)?
+    if part == b"" { return Ok(next) }
+    remaining = remaining - bytes_length(part)
+    if remaining < 0 { return Err("response body exceeds limit") }
+    next = on_part(next, part)?
+  }
+  return Ok(next)
+}
+
+function fold_exact<S>(inout buf: Buf, size: I64, state: S, on_part: fn(S, Bytes) -> Result<S, Text>, read: fn(I64) -> Result<Bytes, Text>) -> Result<S, Text>
+effects { ..on_part, ..read }
+{
+  var next = state
+  var remaining = size
+  while remaining > 0 {
+    const part = read_part(inout buf, remaining, read)?
+    if part == b"" { return Err("unexpected end of response body") }
+    remaining = remaining - bytes_length(part)
+    next = on_part(next, part)?
+  }
+  return Ok(next)
+}
+
+function fold_chunked<S>(inout buf: Buf, limit: I64, state: S, on_part: fn(S, Bytes) -> Result<S, Text>, read: fn(I64) -> Result<Bytes, Text>) -> Result<S, Text>
+effects { ..on_part, ..read }
+{
+  var next = state
+  var remaining = limit
   while true {
     const line = read_delimited(inout buf, b"\r\n", 8192, read)?
-    const size_part = bytes_split(line, b";")[0]
-    const n = parse_hex_size(size_part, limit - bytes_length(body))?
+    const n = parse_hex_size(bytes_split(line, b";")[0], remaining)?
     if n == 0 { break }
-    body = bytes_concat(body, read_exact(inout buf, n, read)?)
+    remaining = remaining - n
+    next = fold_exact(inout buf, n, next, on_part, read)?
     if read_exact(inout buf, 2, read)? != b"\r\n" { return Err("invalid chunk terminator") }
   }
   var trailer_budget = 16384
@@ -402,7 +425,22 @@ effects { ..read }
     trailer_budget = trailer_budget - bytes_length(trailer) - 2
     if trailer_budget <= 0 { return Err("response trailer exceeds limit") }
   }
-  return Ok(body)
+  return Ok(next)
+}
+
+/// Gives the body after `head` to `on_part`, in parts as they arrive.
+function fold_body<S>(inout buf: Buf, head: ResponseHead, limit: I64, state: S, on_part: fn(S, Bytes) -> Result<S, Text>, read: fn(I64) -> Result<Bytes, Text>) -> Result<S, Text>
+effects { ..on_part, ..read }
+{
+  if is_chunked(head.headers) { return fold_chunked(inout buf, limit, state, on_part, read) }
+  match map_get<Text, Text>(head.headers, "content-length") {
+    Some(length) => return fold_exact(inout buf, parse_dec_size(bytes_of_text(length), limit)?, state, on_part, read)
+    None => return fold_to_eof(inout buf, limit, state, on_part, read)
+  }
+}
+
+function append_part(body: Bytes, part: Bytes) -> Result<Bytes, Text> {
+  return Ok(bytes_concat(body, part))
 }
 
 /// Decode a complete chunked transfer-encoded payload.
@@ -415,7 +453,7 @@ example decode_chunked(b"z\r\n\r\n", 64) == Err("invalid chunk size")
 {
   var buf = Buf { data: data, pos: 0 }
   const eof = fn(_n: I64) -> Result<Bytes, Text> { return Ok(b"") }
-  return decode_chunked_stream(inout buf, max_body_bytes, eof)
+  return fold_chunked(inout buf, max_body_bytes, b"", append_part, eof)
 }
 
 function parse_status_code(s: Text) -> Result<I64, Text> {
@@ -487,31 +525,49 @@ function is_chunked(headers: Map<Text, Text>) -> Bool {
   return false
 }
 
-function read_response_stream(inout buf: Buf, method: Text, final_url: Text, max_body_bytes: I64, read: fn(I64) -> Result<Bytes, Text>) -> Result<ClientResponse, Text>
-effects { ..read }
+/// A response, and the state that `on_part` of `request_stream` made of its body.
+type Streamed<S> = record {
+  response: ClientResponse
+  state: S
+}
+
+/// Reads a response. A body with a 2xx status goes to `on_part`, and any other to `response.body`.
+function read_response<S>(
+  inout buf: Buf,
+  method: Text,
+  final_url: Text,
+  limit: I64,
+  state: S,
+  on_part: fn(S, Bytes) -> Result<S, Text>,
+  read: fn(I64) -> Result<Bytes, Text>
+) -> Result<Streamed<S>, Text>
+effects { ..on_part, ..read }
 {
-  const head_bytes = read_delimited(inout buf, b"\r\n\r\n", 65536, read)?
-  const head = parse_response_head(head_bytes)?
-  const no_body = method == "HEAD" || (head.status >= 100 && head.status < 200) || head.status == 204 || head.status == 304
+  const head = parse_response_head(read_delimited(inout buf, b"\r\n\r\n", 65536, read)?)?
+  const no_body = method == "HEAD" || head.status < 200 || head.status == 204 || head.status == 304
+  var next = state
   var body = b""
   if !no_body {
-    if is_chunked(head.headers) {
-      body = decode_chunked_stream(inout buf, max_body_bytes, read)?
-    } else if map_has<Text, Text>(head.headers, "content-length") {
-      const cl = map_get_or<Text, Text>(head.headers, "content-length", "0")
-      const n = parse_dec_size(bytes_of_text(cl), max_body_bytes)?
-      body = read_exact(inout buf, n, read)?
+    if head.status < 300 {
+      next = fold_body(inout buf, head, limit, next, on_part, read)?
     } else {
-      body = read_to_eof(inout buf, max_body_bytes, read)?
+      body = fold_body(inout buf, head, limit, body, append_part, read)?
     }
   }
-  return Ok(ClientResponse {
+  const response = ClientResponse {
     status: head.status,
     headers: head.headers,
     set_cookies: head.set_cookies,
     body: body,
     final_url: final_url
-  })
+  }
+  return Ok(Streamed<S> { response: response, state: next })
+}
+
+/// The response with its body, for a request that was sent with `append_part`.
+function whole_response(streamed: Streamed<Bytes>) -> ClientResponse {
+  if streamed.state == b"" { return streamed.response }
+  return ClientResponse { ..streamed.response, body: streamed.state }
 }
 
 /// Parse a complete HTTP response from bytes (supports Content-Length, chunked, and EOF bodies).
@@ -535,7 +591,7 @@ example match parse_response(b"HTTP/1.1 204 No Content\r\n\r\n", "GET", 64) {
 {
   var buf = Buf { data: data, pos: 0 }
   const eof = fn(_n: I64) -> Result<Bytes, Text> { return Ok(b"") }
-  return read_response_stream(inout buf, method, "", max_body_bytes, eof)
+  return Ok(whole_response(read_response(inout buf, method, "", max_body_bytes, b"", append_part, eof)?))
 }
 
 function serialize_request(u: ParsedUrl, method: Text, headers: Map<Text, Text>, body: Bytes) -> Result<Bytes, Text>
@@ -583,75 +639,88 @@ function strip_headers(headers: Map<Text, Text>, blocked: List<Text>) -> Map<Tex
 
 /// Remove sensitive headers when following a cross-origin redirect.
 function strip_cross_origin_headers(headers: Map<Text, Text>) -> Map<Text, Text>
+example !map_has<Text, Text>(strip_cross_origin_headers(map_set<Text, Text>(map_empty<Text, Text>(), "x-api-key", "k")), "x-api-key")
 example !map_has<Text, Text>(strip_cross_origin_headers(map_set<Text, Text>(map_set<Text, Text>(map_empty<Text, Text>(), "Authorization", "Bearer x"), "X-Trace", "1")), "Authorization")
 example !map_has<Text, Text>(strip_cross_origin_headers(map_set<Text, Text>(map_empty<Text, Text>(), "X-Webhook-Signature", "t=1,v1=aa")), "X-Webhook-Signature")
 example map_get<Text, Text>(strip_cross_origin_headers(map_set<Text, Text>(map_set<Text, Text>(map_empty<Text, Text>(), "Cookie", "sid=1"), "X-Trace", "1")), "X-Trace") == Some("1")
 {
-  return strip_headers(headers, ["authorization", "proxy-authorization", "cookie", "host", "x-webhook-signature"])
+  return strip_headers(headers, ["authorization", "proxy-authorization", "cookie", "host", "x-api-key", "x-webhook-signature"])
 }
 
 function is_redirect_status(status: I64) -> Bool {
   return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
 }
 
-function send_once(u: ParsedUrl, method: Text, headers: Map<Text, Text>, body: Bytes, started: I64, timeout_ms: I64, max_body_bytes: I64, ca_file: Text) -> Result<ClientResponse, Text>
-effects { net, clock, fs }
-{
-  const elapsed0 = int_max(0, now_ms() - started)
-  if elapsed0 >= timeout_ms { return Err(timed_out()) }
-  const wire = serialize_request(u, method, headers, body)?
-  const addr = dial_address(u)
-  const conn = if u.scheme == "http" {
-    net_connect_within(addr, timeout_ms - elapsed0)?
-  } else if ca_file == "" {
-    tls_connect_within(addr, u.host, timeout_ms - elapsed0)?
-  } else {
-    tls_connect_with_ca(addr, u.host, ca_file)?
-  }
-  const elapsed1 = int_max(0, now_ms() - started)
-  if elapsed1 >= timeout_ms {
-    net_close(conn)
-    return Err(timed_out())
-  }
-  match net_write_within(conn, wire, timeout_ms - elapsed1) {
-    Ok(_) => {}
-    Err(e) => {
-      net_close(conn)
-      return Err(e)
-    }
-  }
-  const read = fn(n: I64) -> Result<Bytes, Text> effects { net, clock } {
-    const elapsed = int_max(0, now_ms() - started)
-    if elapsed >= timeout_ms { return Err(timed_out()) }
-    return net_read_within(conn, n, timeout_ms - elapsed)
-  }
-  var buf = Buf { data: b"", pos: 0 }
-  const result = read_response_stream(inout buf, method, format_url(u), max_body_bytes, read)
-  net_close(conn)
-  return result
+/// How long a request can take. With `whole`, `timeout_ms` is for all of it, from `started`. Else it
+/// is for each step: the connection, the request, and each wait for a part of the response.
+type Clock = record {
+  started: I64
+  timeout_ms: I64
+  whole: Bool
 }
 
-/// Send an HTTP or HTTPS request, following redirects up to `cfg.max_redirects`.
-function request(req: ClientRequest, cfg: ClientConfig) -> Result<ClientResponse, Text>
+function time_left(clock: Clock) -> Result<I64, Text>
+effects { clock }
+{
+  if !clock.whole { return Ok(clock.timeout_ms) }
+  const elapsed = int_max(0, now_ms() - clock.started)
+  return if elapsed >= clock.timeout_ms { Err(timed_out()) } else { Ok(clock.timeout_ms - elapsed) }
+}
+
+function exchange<S>(
+  conn: Conn,
+  wire: Bytes,
+  method: Text,
+  final_url: Text,
+  limit: I64,
+  clock: Clock,
+  state: S,
+  on_part: fn(S, Bytes) -> Result<S, Text>
+) -> Result<Streamed<S>, Text>
+effects { net, clock, ..on_part }
+{
+  net_write_within(conn, wire, time_left(clock)?)?
+  const read = fn(n: I64) -> Result<Bytes, Text> effects { net, clock } {
+    return net_read_within(conn, n, time_left(clock)?)
+  }
+  var buf = Buf { data: b"", pos: 0 }
+  return read_response(inout buf, method, final_url, limit, state, on_part, read)
+}
+
+function connect(u: ParsedUrl, clock: Clock, ca_file: Text) -> Result<Conn, Text>
 effects { net, clock, fs }
+{
+  const addr = dial_address(u)
+  const left = time_left(clock)?
+  if u.scheme == "http" { return net_connect_within(addr, left) }
+  if ca_file == "" { return tls_connect_within(addr, u.host, left) }
+  return tls_connect_with_ca(addr, u.host, ca_file)
+}
+
+/// Sends a request and follows redirects up to `cfg.max_redirects`.
+function send_request<S>(req: ClientRequest, cfg: ClientConfig, whole: Bool, state: S, on_part: fn(S, Bytes) -> Result<S, Text>) -> Result<Streamed<S>, Text>
+effects { net, clock, fs, ..on_part }
 {
   var current = parse_url(req.url)?
   var method = req.method
   var headers = req.headers
   var body = req.body
   const max_redirects = int_max(0, cfg.max_redirects)
-  const timeout_ms = int_max(1, cfg.timeout_ms)
   const max_body = int_max(0, cfg.max_body_bytes)
-  const started = now_ms()
+  const clock = Clock { started: now_ms(), timeout_ms: int_max(1, cfg.timeout_ms), whole: whole }
   var redirects = 0
   while true {
-    const resp = send_once(current, method, headers, body, started, timeout_ms, max_body, cfg.ca_file)?
-    if !is_redirect_status(resp.status) { return Ok(resp) }
-    const loc = match header(resp, "location") {
+    const wire = serialize_request(current, method, headers, body)?
+    const conn = connect(current, clock, cfg.ca_file)?
+    const result = exchange(conn, wire, method, format_url(current), max_body, clock, state, on_part)
+    net_close(conn)
+    const streamed = result?
+    if !is_redirect_status(streamed.response.status) { return Ok(streamed) }
+    const loc = match header(streamed.response, "location") {
       Some(v) => v
-      None => { return Ok(resp) }
+      None => { return Ok(streamed) }
     }
-    if loc == "" || max_redirects == 0 { return Ok(resp) }
+    if loc == "" || max_redirects == 0 { return Ok(streamed) }
     if redirects >= max_redirects { return Err("too many redirects") }
     const next_url = resolve_location(current, loc)?
     if !same_origin(current, next_url) {
@@ -659,7 +728,8 @@ effects { net, clock, fs }
     } else {
       headers = strip_headers(headers, ["host"])
     }
-    if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && method == "POST") {
+    const status = streamed.response.status
+    if status == 303 || ((status == 301 || status == 302) && method == "POST") {
       method = "GET"
       body = b""
       headers = strip_headers(headers, ["content-type", "content-length", "transfer-encoding"])
@@ -668,6 +738,25 @@ effects { net, clock, fs }
     redirects = redirects + 1
   }
   return Err("too many redirects")
+}
+
+/// Send an HTTP or HTTPS request, following redirects up to `cfg.max_redirects`.
+function request(req: ClientRequest, cfg: ClientConfig) -> Result<ClientResponse, Text>
+effects { net, clock, fs }
+{
+  return Ok(whole_response(send_request(req, cfg, true, b"", append_part)?))
+}
+
+/// Sends a request and gives each part of a 2xx body to `on_part` as soon as it arrives. `on_part`
+/// gets `state`, then what it returned for the part before. An error from it ends the request.
+///
+/// A body with any other status is in `response.body`, and `on_part` is not called.
+/// `cfg.timeout_ms` limits each wait for the server, and not the whole response.
+/// `cfg.max_body_bytes` limits the whole body.
+function request_stream<S>(req: ClientRequest, cfg: ClientConfig, state: S, on_part: fn(S, Bytes) -> Result<S, Text>) -> Result<Streamed<S>, Text>
+effects { net, clock, fs, ..on_part }
+{
+  return send_request(req, cfg, false, state, on_part)
 }
 
 /// Send an HTTP or HTTPS GET request.

@@ -1,0 +1,402 @@
+module chat
+
+import app
+import claude
+import markdown
+import message
+import node
+
+// The state of the app and what each event does.
+
+type Chat = record {
+  id: I64
+  title: Text
+  turns: List<message.Turn>
+}
+
+/// A reply that arrives now.
+type Live = record {
+  /// The id that its turn gets.
+  turn: I64
+  text: Text
+}
+
+/// Where the key comes from.
+type Access = union {
+  /// The app looks for a key.
+  Unknown
+  Missing
+  /// The name of the place, for the settings.
+  From(Text)
+}
+
+type Asks = union {
+  Nothing
+  Settings
+  Delete
+}
+
+type State = record {
+  /// The newest is the first.
+  chats: List<Chat>
+  /// The id of the chat that shows, or 0 for a new one.
+  current: I64
+  next_id: I64
+  /// The finished turns of the chat that shows, as elements. A document is read once.
+  entries: List<node.Node>
+  live: Map<I64, Live>
+  /// Why the last message of a chat has no reply.
+  problems: Map<I64, claude.Problem>
+  draft: Text
+  access: Access
+  key_draft: Text
+  key_problem: Text
+  effort: Text
+  asks: Asks
+  /// Whether the list of chats shows.
+  sidebar: Bool
+  /// Whether the app has no room for the list beside a chat, as on a phone. Then Enter starts a line,
+  /// and a button sends the message.
+  narrow: Bool
+  /// Changes with each change that the file must have.
+  revision: I64
+}
+
+function empty(narrow: Bool) -> State {
+  return State {
+    chats: [],
+    current: 0,
+    next_id: 1,
+    entries: [],
+    live: map_empty(),
+    problems: map_empty(),
+    draft: "",
+    access: Access.Unknown,
+    key_draft: "",
+    key_problem: "",
+    effort: "medium",
+    asks: Asks.Nothing,
+    sidebar: !narrow,
+    narrow: narrow,
+    revision: 0,
+  }
+}
+
+function find(s: State, id: I64) -> Option<Chat> {
+  for c in s.chats {
+    if c.id == id { return Some(c) }
+  }
+  return None
+}
+
+function shown(s: State) -> Option<Chat> {
+  return find(s, s.current)
+}
+
+function turns(s: State) -> List<message.Turn> {
+  match shown(s) {
+    Some(c) => return c.turns
+    None => return []
+  }
+}
+
+function title(s: State) -> Text {
+  match shown(s) {
+    Some(c) => return c.title
+    None => return "New chat"
+  }
+}
+
+function put(s: State, c: Chat) -> State {
+  const chats = list_map(s.chats, fn(each: Chat) -> Chat { return if each.id == c.id { c } else { each } })
+  return State { ..s, chats: chats, revision: s.revision + 1 }
+}
+
+/// Shows a chat, with 0 for a new one.
+function show(s: State, id: I64) -> State {
+  const next = State { ..s, current: id, sidebar: s.sidebar && !s.narrow, revision: s.revision + 1 }
+  return State { ..next, entries: list_map(turns(next), message.entry) }
+}
+
+function title_of(text: Text) -> Text
+example title_of("  How do I sort?\nI have a list.") == "How do I sort?"
+example title_of("one two three four five six seven eight nine ten") == "one two three four five six seven eight…"
+{
+  const line = text_split(text_trim(text), "\n")[0]
+  if text_length(line) <= 42 { return line }
+  const cut = text_slice(line, 0, 40)
+  const words = text_split(cut, " ")
+  const n = list_length(words)
+  return (if n > 1 { text_join(list_slice(words, 0, n - 1), " ") } else { cut }) + "…"
+}
+
+function reply_job(id: I64) -> Text {
+  return f"reply:{id}"
+}
+
+/// The number after `kind` and a colon in an id.
+function number_after(id: Text, kind: Text) -> Option<I64>
+example number_after("chat:12", "chat") == Some(12) && number_after("chats:12", "chat") == None
+{
+  if !text_starts_with(id, kind + ":") { return None }
+  return int_of_text(text_slice(id, text_length(kind) + 1, text_length(id)))
+}
+
+/// The request of a job that asks for a reply.
+function request(turns: List<message.Turn>, effort: Text) -> Text {
+  const messages = list_map(turns, fn(t: message.Turn) -> Json {
+    match t.said {
+      message.Said.User(text) => return claude.user_message(text)
+      message.Said.Claude(content) => return claude.assistant_message(content)
+    }
+  })
+  return json_text(claude.object([claude.field("effort", Json.Text(effort)), claude.field("messages", Json.Array(messages))]))
+}
+
+/// Asks for the reply to the last message of a chat.
+function ask(s: State, c: Chat) -> app.Step<State> {
+  const next = State {
+    ..s,
+    next_id: s.next_id + 1,
+    live: map_set(s.live, c.id, Live { turn: s.next_id, text: "" }),
+    problems: map_remove(s.problems, c.id),
+  }
+  const start = app.Command.Start(reply_job(c.id), request(c.turns, s.effort))
+  return app.step_with(next, app.Command.Batch([start, app.Command.ShowEnd(message.feed_key(c.id)), draft_focus(s)]))
+}
+
+/// Adds a turn to the end of a chat.
+function add_turn(s: State, c: Chat, turn: message.Turn) -> State {
+  const next = put(s, Chat { ..c, turns: list_push(c.turns, turn) })
+  return if s.current == c.id { State { ..next, entries: list_push(s.entries, message.entry(turn)) } } else { next }
+}
+
+/// Removes the last turn of a chat that shows.
+function drop_turn(s: State, c: Chat) -> State {
+  const n = list_length(c.turns)
+  const next = put(s, Chat { ..c, turns: list_slice(c.turns, 0, n - 1) })
+  return State { ..next, entries: list_slice(s.entries, 0, n - 1) }
+}
+
+function can_send(s: State) -> Bool {
+  return text_trim(s.draft) != "" && !map_has(s.live, s.current) && s.access != Access.Missing
+}
+
+function send_draft(s0: State) -> app.Step<State> {
+  if !can_send(s0) { return app.pure_step(s0) }
+  const text = text_trim(s0.draft)
+  var s = State { ..s0, draft: "" }
+  const c = match shown(s) {
+    Some(found) => found
+    None => {
+      const made = Chat { id: s.next_id, title: title_of(text), turns: [] }
+      s = State { ..s, next_id: s.next_id + 1, chats: list_concat([made], s.chats), current: made.id, entries: [] }
+      made
+    }
+  }
+  s = add_turn(State { ..s, next_id: s.next_id + 1 }, c, message.Turn { id: s.next_id, said: message.Said.User(text), note: "" })
+  // The chat goes to the top of the list.
+  const now = option_unwrap_or(shown(s), c)
+  const others = list_filter(s.chats, fn(each: Chat) -> Bool { return each.id != c.id })
+  return ask(State { ..s, chats: list_concat([now], others) }, now)
+}
+
+/// Asks again. A reply at the end of the chat goes away first.
+function retry(s: State) -> app.Step<State> {
+  match shown(s) {
+    Some(c) => {
+      const n = list_length(c.turns)
+      if n == 0 || map_has(s.live, c.id) { return app.pure_step(s) }
+      const next = if message.is_reply(c.turns[n - 1]) { drop_turn(s, c) } else { s }
+      return ask(next, option_unwrap_or(shown(next), c))
+    }
+    None => return app.pure_step(s)
+  }
+}
+
+/// Puts the last message back into the text area when it has no reply.
+function edit_last(s: State) -> app.Step<State> {
+  match shown(s) {
+    Some(c) => {
+      const n = list_length(c.turns)
+      if n == 0 || map_has(s.live, c.id) { return app.pure_step(s) }
+      match c.turns[n - 1].said {
+        message.Said.User(text) => {
+          const next = State { ..drop_turn(s, c), problems: map_remove(s.problems, c.id), draft: text }
+          return app.step_with(next, app.Command.Focus("draft"))
+        }
+        message.Said.Claude(_) => return app.pure_step(s)
+      }
+    }
+    None => return app.pure_step(s)
+  }
+}
+
+/// Ends a reply that is not complete. The text that arrived stays, with a note.
+function cut_off(s: State, id: I64, why: claude.Problem) -> State {
+  const live = option_unwrap_or(map_get(s.live, id), Live { turn: 0, text: "" })
+  const next = State { ..s, live: map_remove(s.live, id) }
+  match find(s, id) {
+    Some(c) => {
+      if text_trim(live.text) == "" { return State { ..next, problems: map_set(s.problems, id, why) } }
+      const block = claude.text_block(live.text)
+      return add_turn(next, c, message.Turn { id: live.turn, said: message.Said.Claude([block]), note: why.text })
+    }
+    None => return next
+  }
+}
+
+function finish(s: State, id: I64, outcome: claude.Outcome) -> State {
+  match outcome {
+    claude.Outcome.Answer(content, stop) => {
+      match find(s, id) {
+        Some(c) => {
+          const live = option_unwrap_or(map_get(s.live, id), Live { turn: s.next_id, text: "" })
+          const note = match stop {
+            "max_tokens" => "The reply is longer than the limit, so its end is missing."
+            "model_context_window_exceeded" => "The chat is too long. Start a new chat."
+            _ => ""
+          }
+          const turn = message.Turn { id: live.turn, said: message.Said.Claude(content), note: note }
+          return add_turn(State { ..s, live: map_remove(s.live, id) }, c, turn)
+        }
+        None => return State { ..s, live: map_remove(s.live, id) }
+      }
+    }
+    claude.Outcome.Refused(p) => {
+      // The text that a model wrote before it declined does not count.
+      return State { ..s, live: map_remove(s.live, id), problems: map_set(s.problems, id, p) }
+    }
+    claude.Outcome.Problem(p) => {
+      const next = cut_off(s, id, p)
+      return if p.needs_key { State { ..next, access: Access.Missing, key_problem: p.text } } else { next }
+    }
+  }
+}
+
+function delete_shown(s: State) -> app.Step<State> {
+  const id = s.current
+  const next = State {
+    ..s,
+    chats: list_filter(s.chats, fn(c: Chat) -> Bool { return c.id != id }),
+    live: map_remove(s.live, id),
+    problems: map_remove(s.problems, id),
+    asks: Asks.Nothing,
+  }
+  const after = if s.narrow { State { ..show(next, 0), sidebar: true } } else { show(next, 0) }
+  return app.step_with(after, app.Command.Stop(reply_job(id)))
+}
+
+/// Copies a message, or a program text in it: `copy:turn` or `code:turn:number`.
+function copy(s: State, id: Text) -> app.Step<State> {
+  const parts = text_split(id, ":")
+  if list_length(parts) < 2 { return app.pure_step(s) }
+  const text = text_of_turn(s, option_unwrap_or(int_of_text(parts[1]), 0))
+  if parts[0] == "copy" { return app.step_with(s, app.Command.Copy(text)) }
+  const codes = markdown.codes_in(markdown.parse(text, true))
+  const at = if list_length(parts) == 3 { option_unwrap_or(int_of_text(parts[2]), -1) } else { -1 }
+  return if at >= 0 && at < list_length(codes) { app.step_with(s, app.Command.Copy(codes[at])) } else { app.pure_step(s) }
+}
+
+function text_of_turn(s: State, id: I64) -> Text {
+  for t in turns(s) {
+    if t.id == id { return message.text_of(t) }
+  }
+  match map_get(s.live, s.current) {
+    Some(live) => return if live.turn == id { live.text } else { "" }
+    None => return ""
+  }
+}
+
+function focus_draft(s: State) -> app.Step<State> {
+  return app.step_with(s, draft_focus(s))
+}
+
+/// Gives the focus to the text area. On a phone that opens the keyboard, so there only a tap does it.
+function draft_focus(s: State) -> app.Command {
+  return if s.narrow { app.Command.NoOp } else { app.Command.Focus("draft") }
+}
+
+function save_key(s: State) -> app.Step<State> {
+  const key = text_trim(s.key_draft)
+  if key == "" { return app.pure_step(s) }
+  if list_any(text_codes(key), fn(code: I64) -> Bool { return code <= 32 || code >= 127 }) {
+    return app.pure_step(State { ..s, key_problem: "A key has only letters, digits, and signs." })
+  }
+  return app.step_with(State { ..s, key_draft: "", key_problem: "" }, app.Command.Start("save_key", key))
+}
+
+function click(s: State, id: Text) -> app.Step<State> {
+  match id {
+    "send" => return send_draft(s)
+    "stop" => {
+      const why = claude.Problem { text: "You stopped the reply.", needs_key: false }
+      const next = if map_has(s.live, s.current) { cut_off(s, s.current, why) } else { s }
+      return app.step_with(next, app.Command.Batch([app.Command.Stop(reply_job(s.current)), draft_focus(s)]))
+    }
+    "new" => return focus_draft(show(s, 0))
+    "retry" => return retry(s)
+    "edit" => return edit_last(s)
+    "sidebar" => return app.pure_step(State { ..s, sidebar: !s.sidebar })
+    "delete" => return app.pure_step(if shown(s) == None { s } else { State { ..s, asks: Asks.Delete } })
+    "delete:yes" => return delete_shown(s)
+    "settings" => return app.pure_step(State { ..s, asks: Asks.Settings, key_draft: "", key_problem: "" })
+    "close" => return app.pure_step(State { ..s, asks: Asks.Nothing, key_draft: "", key_problem: "" })
+    "key:save" => return save_key(s)
+    "key:remove" => return app.step_with(s, app.Command.Start("remove_key", ""))
+    "key:look" => return app.step_with(State { ..s, access: Access.Unknown, key_problem: "" }, app.Command.Start("access", ""))
+    "effort:low" | "effort:medium" | "effort:high" => {
+      return app.pure_step(State { ..s, effort: text_slice(id, 7, text_length(id)), revision: s.revision + 1 })
+    }
+    _ => {}
+  }
+  match number_after(id, "chat") {
+    Some(chat) => return focus_draft(show(s, chat))
+    None => return copy(s, id)
+  }
+}
+
+/// The result of a job that looked for a key: the name of its place, or an empty text.
+function found_access(s: State, result: Result<Text, Text>) -> State {
+  match result {
+    Ok("") => return State { ..s, access: Access.Missing }
+    Ok(place) => return State { ..s, access: Access.From(place), key_problem: "" }
+    Err(problem) => return State { ..s, access: Access.Missing, key_problem: problem }
+  }
+}
+
+function rename(s: State, text: Text) -> State {
+  match shown(s) {
+    Some(c) => return put(s, Chat { ..c, title: text })
+    None => return s
+  }
+}
+
+function update(s: State, event: app.UiEvent) -> app.Step<State> {
+  match event {
+    app.UiEvent.Click(id) => return click(s, id)
+    app.UiEvent.Input("draft", text) => return app.pure_step(State { ..s, draft: text })
+    app.UiEvent.Input("key", text) => return app.pure_step(State { ..s, key_draft: text, key_problem: "" })
+    app.UiEvent.Input("title", text) => return app.pure_step(rename(s, text))
+    app.UiEvent.KeyDown("draft", "Enter") => return if s.narrow { app.pure_step(s) } else { send_draft(s) }
+    app.UiEvent.KeyDown("key", "Enter") => return save_key(s)
+    app.UiEvent.KeyDown("title", "Enter") => return focus_draft(s)
+    app.UiEvent.Progress(job, text) => {
+      const id = option_unwrap_or(number_after(job, "reply"), 0)
+      match map_get(s.live, id) {
+        Some(live) => return app.pure_step(State { ..s, live: map_set(s.live, id, Live { ..live, text: live.text + text }) })
+        None => return app.pure_step(s)
+      }
+    }
+    app.UiEvent.Done(job, result) => {
+      if list_contains(["access", "save_key", "remove_key"], job) { return app.pure_step(found_access(s, result)) }
+      const id = option_unwrap_or(number_after(job, "reply"), 0)
+      if !map_has(s.live, id) { return app.pure_step(s) }
+      match result {
+        Ok(text) => return app.pure_step(finish(s, id, claude.outcome_from(text)))
+        Err(problem) => return app.pure_step(cut_off(s, id, claude.Problem { text: problem, needs_key: false }))
+      }
+    }
+    _ => return app.pure_step(s)
+  }
+}

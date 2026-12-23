@@ -1,0 +1,63 @@
+module bench_chat
+
+import app
+import chat
+import chat_session
+import chat_view
+import claude
+import desktop
+import fake_claude
+import gpu
+import headless
+import layout
+import message
+
+// Measures the work of one frame while a reply arrives in a long chat.
+
+function long_chat(turns: I64) -> chat.State {
+  const text = text_join(list_slice(fake_claude.long_words(), 0, 90), "")
+  const block = claude.text_block(text)
+  const said = list_map(list_range(0, turns), fn(i: I64) -> message.Turn {
+    return message.Turn { id: 10 + i, said: if i % 2 == 0 { message.Said.User(f"Question {i}") } else { message.Said.Claude([block]) }, note: "" }
+  })
+  const first = chat.State {
+    ..chat.empty(false),
+    chats: [chat.Chat { id: 1, title: "Long", turns: said }],
+    next_id: 100000,
+    access: chat.Access.From("a test"),
+  }
+  return chat.show(first, 1)
+}
+
+function main() -> Result<Unit, Text>
+effects { clock, ffi, fs, io }
+{
+  const font = desktop.system_font()?
+  var atlas = gpu.new_atlas()?
+  const start = headless.start(long_chat(1001), chat_view.view, layout.card_viewport(1040, 760), false, Some(font))
+  var hs = headless.HeadlessSession<chat.State> { ..start, app_session: app.Session<chat.State> { ..start.app_session, records: false } }
+  hs = chat_session.steps(hs, ["@retry"])
+  const words = fake_claude.long_words()
+  const n = f64_of_int(list_length(words))
+  const mean = fn(ms: I64) -> Text { return text_of_f64_fixed(f64_of_int(ms) / n, 2) }
+  var length = 0
+  for _ in list_range(0, 5) {
+    var layout_ms = 0
+    var draw_ms = 0
+    var longest = 0
+    for word in words {
+      length += text_length(word)
+      const t0 = now_ms()
+      hs = headless.dispatch_all(hs, [app.UiEvent.Progress(chat.reply_job(1), word)], chat.update, chat_view.view)
+      hs = headless.settle(hs, chat.update, chat_view.view)
+      const t1 = now_ms()
+      const _ = gpu.frame_of(font, inout atlas, headless.current_display_list(hs, false), 2.0)?
+      const t2 = now_ms()
+      layout_ms += t1 - t0
+      draw_ms += t2 - t1
+      longest = int_max(longest, t2 - t0)
+    }
+    print(f"a reply of {length} characters: {mean(layout_ms + draw_ms)} ms a frame (view and layout {mean(layout_ms)}, drawing {mean(draw_ms)}, longest {longest})")
+  }
+  return Ok(())
+}

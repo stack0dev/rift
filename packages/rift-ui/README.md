@@ -47,6 +47,17 @@ zero-dependency WebAssembly deployment:
   that show, each at a point (`node.place`). Headless sessions and macOS windows have surfaces.
   `runtime/dom.mjs` and `runtime/expo.mjs` draw them but do not scroll them. In the browser,
   `packages/rift-ui-native/web/page.mjs` draws them with WebGPU and scrolls them.
+- **Formatted text (`markdown.rift`, `rich.rift`)**: `markdown.view(key, markdown.parse(text, finished),
+  copy)` gives the elements of a Markdown text: headings, lists, quotes, tables, links, and code with a
+  button that copies it. `finished` is false while the text arrives, so half of a mark does not show
+  as signs. HTML in the text shows as text. The signs of strikethrough are dropped.
+- **Feeds (`node.feed`)**: A long list that stays at its end while entries come, until the user scrolls
+  up. `runtime/dom.mjs` has no button that goes back to the end. `runtime/expo.mjs` does not draw feeds,
+  text areas, and formatted text as such, and does nothing for `ShowEnd`.
+- **Jobs (`app.Command.Start` and `Stop`)**: `update` starts work that runs beside the app and gets
+  `Progress` and `Done` events. Windows run a job as a Rift task (`packages/rift-ui-native`), and
+  the JavaScript hosts call `options.jobs` (`runtime/jobs.mjs`). In a headless session the test or
+  the agent answers a job: `answer_job`, the op `job`, or the MCP tool `ui_job`.
 - **Automatic state-space crawler (`explore.rift`)**: `explore_app` automatically
   discovers every enabled action/input/toggle from rendered trees and BFS-explores
   reachable states, verifying `audit_tree`, VDOM patch soundness, and multi-viewport
@@ -61,7 +72,7 @@ zero-dependency WebAssembly deployment:
   Diff-Highlight contact sheets (`compose_diff_sheet`).
 - **Native JSON-RPC 2.0 MCP server (`mcp.rift`)**: Run
   `rift run packages/rift-ui --entry mcp.run_demo_mcp` to expose `ui_inspect`,
-  `ui_click`, `ui_type`, `ui_key`, `ui_explore`, `ui_render`, and `ui_diff` to
+  `ui_click`, `ui_type`, `ui_key`, `ui_job`, `ui_explore`, `ui_render`, and `ui_diff` to
   coding agents over stdio.
 - **macOS window**: `packages/rift-ui-native` draws the same `DisplayList` on the GPU and runs
   an app in a window.

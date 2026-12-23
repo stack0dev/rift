@@ -65,7 +65,7 @@ type Field = record {
   /// The part that an input method still composes, which has a line below it.
   marked_start: I64
   marked_end: I64
-  /// How far the text is moved to the left, so that the caret shows.
+  /// How far the text is moved to the left, or up in a text area, so that the caret shows.
   scroll: F64
   caret_shown: Bool
 }
@@ -85,8 +85,8 @@ type DrawCmd = union {
   FillRoundedRect(F64, F64, F64, F64, F64, Color, F64)
   StrokeRoundedRect(F64, F64, F64, F64, F64, F64, Color, F64)
   DropShadow(F64, F64, F64, F64, F64, F64, F64, Color, F64)
-  /// The left, the top, the text, the size, the weight, the colour, and the width.
-  DrawText(F64, F64, Text, I64, I64, Color, F64)
+  /// The left, the top, the text, the size, the typeface, the colour, and the width.
+  DrawText(F64, F64, Text, I64, ttf.Typeface, Color, F64)
   DrawLine(F64, F64, F64, F64, F64, Color, F64)
   ClipPush(I64, I64, I64, I64)
   ClipPop
@@ -252,7 +252,7 @@ function text_top(top: F64, height: F64, px: I64, font: Option<ttf.Font>) -> F64
 /// Adds the text of a control in the middle of its height, `left` from its left edge.
 function add_text(inout cmds: List<DrawCmd>, at: Area, left: F64, b: layout.LayoutBox, color: Color, look: Look) -> Unit {
   const y = text_top(at.y, at.h, b.font_px, look.font)
-  add(inout cmds, DrawCmd.DrawText(at.x + left, y, b.text, b.font_px, b.weight, color, at.w))
+  add(inout cmds, DrawCmd.DrawText(at.x + left, y, b.text, b.font_px, ttf.sans(b.weight), color, at.w))
 }
 
 function add_centered_text(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, color: Color, look: Look) -> Unit {
@@ -266,8 +266,61 @@ function add_lines(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, lef
   var y = at.y + top
   for line in b.lines {
     const text_y = text_top(y, height, b.font_px, look.font)
-    add(inout cmds, DrawCmd.DrawText(at.x + left, text_y, line, b.font_px, b.weight, color, at.w - left + 1.0))
+    add(inout cmds, DrawCmd.DrawText(at.x + left, text_y, line, b.font_px, ttf.sans(b.weight), color, at.w - left + 1.0))
     y += height
+  }
+}
+
+/// Adds the lines of a text with styles.
+function add_prose(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const pal = look.colors
+  const height = f64_of_int(layout.prose_line_height(b.font_px))
+  var y = at.y
+  for line in b.prose {
+    // The upright letters of a line give the place of its other letters.
+    const base = text_top(y, height, b.font_px, look.font)
+    for piece in line.pieces {
+      const span = piece.span
+      if span.text == "" { continue }
+      const px = layout.piece_px(span.look, b.font_px)
+      const x = at.x + piece.x
+      if span.filled {
+        const box = Area { x: x - 3.0, y: y + 2.0, w: piece.width + 6.0, h: height - 4.0, radius: 5.0 }
+        add_fill(inout cmds, box, mix(pal.bg, pal.text, if look.dark { 0.13 } else { 0.07 }), 1.0)
+      }
+      const ink = if span.link != "" { pal.highlight } else { tone_text(pal, if span.tone == "" { b.tone } else { span.tone }) }
+      const top = if px == b.font_px { base } else { text_top(y, height, px, look.font) }
+      add(inout cmds, DrawCmd.DrawText(x, top, span.text, px, span.look, ink, piece.width + 1.0))
+      if span.link != "" { add_fill(inout cmds, Area { x: x, y: y + height * 0.5 + f64_of_int(px) * 0.5 + 1.0, w: piece.width, h: 1.0, radius: 0.0 }, ink, 0.4) }
+    }
+    y += height
+  }
+}
+
+function add_code_panel(inout cmds: List<DrawCmd>, at: Area, look: Look) -> Unit {
+  add_fill(inout cmds, at, if look.dark { mix(look.colors.bg, look.colors.text, 0.06) } else { look.colors.side }, 1.0)
+  add_border(inout cmds, at, 1.0, look.colors.border, 1.0)
+}
+
+function add_code(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const pal = look.colors
+  if b.variant != "plain" { add_code_panel(inout cmds, at, look) }
+  const pad = f64_of_int(layout.code_pad())
+  const height = f64_of_int(layout.code_line_height())
+  var y = at.y + pad
+  for line in b.lines {
+    if line != "" { add(inout cmds, DrawCmd.DrawText(at.x + pad, text_top(y, height, b.font_px, look.font), line, b.font_px, layout.mono(), pal.text, at.w - pad)) }
+    y += height
+  }
+}
+
+/// The lines of a table: one below its head, and lighter ones between its other rows.
+function add_table(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const n = list_length(b.rows)
+  for i in list_range(0, n) {
+    if i < n - 1 {
+      add_fill(inout cmds, Area { ..at, y: at.y + f64_of_int(b.rows[i]) - 1.0, h: 1.0, radius: 0.0 }, look.colors.border, if i == 0 { 1.0 } else { 0.7 })
+    }
   }
 }
 
@@ -287,6 +340,14 @@ function add_button(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, lo
   const pressed = !b.disabled && b.action_id != "" && b.action_id == look.pointer.pressed
   const over = pressed || (!b.disabled && b.action_id != "" && b.action_id == look.pointer.hover)
 
+  if b.variant == "icon" && b.tone == "primary" && b.icon != "dot" {
+    const disc = Area { ..at, radius: at.w * 0.5 }
+    const strength = if b.disabled { 0.75 } else if pressed { 0.2 } else if over { 0.1 } else { 0.0 }
+    add_fill(inout cmds, disc, mix(pal.primary, pal.surface, strength), 1.0)
+    add_icon(inout cmds, b.icon, at.x + at.w * 0.5 - 8.0, at.y + at.h * 0.5 - 8.0, pal.text_on_primary)
+    if has_focus(look, b) { add_focus_ring(inout cmds, disc, look) }
+    return ()
+  }
   if b.variant == "icon" || b.variant == "nav" {
     const lit = over || b.selected
     if lit { add_fill(inout cmds, at, mix(pal.bg, pal.text, if b.selected { 0.08 } else { 0.05 }), 1.0) }
@@ -356,7 +417,7 @@ function add_button(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, lo
 function icon_names() -> List<Text>
 example list_all(icon_names(), fn(name: Text) -> Bool { return list_length(icon_lines(name)) > 0 })
 {
-  return ["plus", "sidebar", "table", "bold", "left", "center", "right", "sum", "undo", "redo", "percent", "trash", "fill"]
+  return ["plus", "sidebar", "table", "bold", "left", "center", "right", "sum", "undo", "redo", "percent", "trash", "fill", "send", "stop", "down", "copy", "check", "gear", "menu", "retry", "chat"]
 }
 
 /// The lines of an icon in a box of 16 points: x0, y0, x1, y1 of each. Unknown names have none.
@@ -375,6 +436,15 @@ function icon_lines(name: Text) -> List<List<F64>> {
     "percent" => return [[12.0, 3.5, 4.0, 12.5], [3.0, 4.6, 4.6, 3.0], [4.6, 3.0, 6.2, 4.6], [6.2, 4.6, 4.6, 6.2], [4.6, 6.2, 3.0, 4.6], [9.8, 11.4, 11.4, 9.8], [11.4, 9.8, 13.0, 11.4], [13.0, 11.4, 11.4, 13.0], [11.4, 13.0, 9.8, 11.4]]
     "trash" => return [[3.0, 4.5, 13.0, 4.5], [6.2, 4.5, 6.2, 2.8], [6.2, 2.8, 9.8, 2.8], [9.8, 2.8, 9.8, 4.5], [4.2, 4.5, 4.8, 13.2], [4.8, 13.2, 11.2, 13.2], [11.2, 13.2, 11.8, 4.5]]
     "fill" => return [[8.0, 2.8, 4.6, 7.4], [4.6, 7.4, 4.0, 9.6], [4.0, 9.6, 5.2, 12.2], [5.2, 12.2, 8.0, 13.2], [8.0, 13.2, 10.8, 12.2], [10.8, 12.2, 12.0, 9.6], [12.0, 9.6, 11.4, 7.4], [11.4, 7.4, 8.0, 2.8]]
+    "send" => return [[8.0, 13.0, 8.0, 3.2], [8.0, 3.2, 3.8, 7.4], [8.0, 3.2, 12.2, 7.4]]
+    "stop" => return [[4.5, 4.5, 11.5, 4.5], [11.5, 4.5, 11.5, 11.5], [11.5, 11.5, 4.5, 11.5], [4.5, 11.5, 4.5, 4.5]]
+    "down" => return [[8.0, 3.0, 8.0, 12.8], [8.0, 12.8, 3.8, 8.6], [8.0, 12.8, 12.2, 8.6]]
+    "copy" => return [[5.5, 5.5, 13.0, 5.5], [13.0, 5.5, 13.0, 13.0], [13.0, 13.0, 5.5, 13.0], [5.5, 13.0, 5.5, 5.5], [3.0, 10.5, 3.0, 3.0], [3.0, 3.0, 10.5, 3.0]]
+    "check" => return [[3.2, 8.4, 6.6, 11.8], [6.6, 11.8, 12.8, 4.6]]
+    "gear" => return [[2.5, 5.0, 13.5, 5.0], [2.5, 11.0, 13.5, 11.0], [10.2, 3.2, 10.2, 6.8], [5.8, 9.2, 5.8, 12.8]]
+    "menu" => return [[2.5, 4.5, 13.5, 4.5], [2.5, 8.0, 13.5, 8.0], [2.5, 11.5, 13.5, 11.5]]
+    "retry" => return [[12.8, 3.2, 12.8, 6.4], [12.8, 6.4, 9.6, 6.4], [12.8, 6.4, 10.8, 4.0], [10.8, 4.0, 8.0, 3.2], [8.0, 3.2, 5.0, 4.2], [5.0, 4.2, 3.2, 7.0], [3.2, 7.0, 3.6, 10.0], [3.6, 10.0, 5.6, 12.2], [5.6, 12.2, 8.4, 12.8], [8.4, 12.8, 11.2, 11.6], [11.2, 11.6, 12.6, 9.6]]
+    "chat" => return [[3.0, 3.5, 13.0, 3.5], [13.0, 3.5, 13.0, 10.8], [13.0, 10.8, 7.6, 10.8], [7.6, 10.8, 5.0, 13.2], [5.0, 13.2, 5.0, 10.8], [5.0, 10.8, 3.0, 10.8], [3.0, 10.8, 3.0, 3.5]]
     _ => return []
   }
 }
@@ -405,8 +475,25 @@ function add_cell(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look
   const cut = width > room
   if cut { add(inout cmds, DrawCmd.ClipPush(b.rect.x, b.rect.y, int_max(0, b.rect.w - 2), b.rect.h)) }
   const y = text_top(at.y, at.h - 1.0, b.font_px, look.font)
-  add(inout cmds, DrawCmd.DrawText(at.x + 6.0 + left, y, b.text, b.font_px, b.weight, tone_text(pal, b.tone), width + 2.0))
+  add(inout cmds, DrawCmd.DrawText(at.x + 6.0 + left, y, b.text, b.font_px, ttf.sans(b.weight), tone_text(pal, b.tone), width + 2.0))
   if cut { add(inout cmds, DrawCmd.ClipPop) }
+}
+
+/// The box of a task in a text.
+function add_task_mark(inout cmds: List<DrawCmd>, line: Area, done: Bool, look: Look) -> Unit {
+  const pal = look.colors
+  const at = Area { x: line.x, y: line.y + (line.h - line.w) * 0.5, w: line.w, h: line.w, radius: 4.0 }
+  if done {
+    add_fill(inout cmds, at, pal.primary, 1.0)
+    add_check(inout cmds, at, pal.text_on_primary)
+  } else {
+    add_border(inout cmds, at, 1.0, mix(pal.input_border, pal.text, 0.3), 1.0)
+  }
+}
+
+function add_check(inout cmds: List<DrawCmd>, at: Area, color: Color) -> Unit {
+  add(inout cmds, DrawCmd.DrawLine(at.x + 4.3, at.y + 8.3, at.x + 6.9, at.y + 10.9, 1.6, color, 1.0))
+  add(inout cmds, DrawCmd.DrawLine(at.x + 6.9, at.y + 10.9, at.x + 11.8, at.y + 5.4, 1.6, color, 1.0))
 }
 
 function add_checkbox(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
@@ -415,8 +502,7 @@ function add_checkbox(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, 
   add_shadow(inout cmds, at, 2.0, 1.0, look, 0.06)
   if b.checked {
     add_fill(inout cmds, at, if over { mix(pal.primary, pal.surface, 0.10) } else { pal.primary }, 1.0)
-    add(inout cmds, DrawCmd.DrawLine(at.x + 4.3, at.y + 8.3, at.x + 6.9, at.y + 10.9, 1.6, pal.text_on_primary, 1.0))
-    add(inout cmds, DrawCmd.DrawLine(at.x + 6.9, at.y + 10.9, at.x + 11.8, at.y + 5.4, 1.6, pal.text_on_primary, 1.0))
+    add_check(inout cmds, at, pal.text_on_primary)
   } else {
     add_fill(inout cmds, at, if look.dark { mix(pal.surface, pal.text, 0.05) } else { pal.surface }, 1.0)
     add_border(inout cmds, at, 1.0, if over { pal.focus_ring } else { mix(pal.input_border, pal.text, 0.12) }, 1.0)
@@ -445,6 +531,55 @@ function add_input(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, loo
   add(inout cmds, DrawCmd.ClipPop)
 }
 
+/// A text area has no border, so that the box around it can have one. The focus shows as a caret.
+function add_area(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
+  const pal = look.colors
+  const focused = b.action_id != "" && b.action_id == look.pointer.focus
+  const height = f64_of_int(layout.area_line_height())
+  const pad = f64_of_int(layout.area_pad())
+  const n = text_length(b.text)
+  const field = match look.pointer.field {
+    Some(given) => given
+    None => Field { anchor: n, caret: n, marked_start: 0, marked_end: 0, scroll: layout.area_scroll(b, 0.0, n), caret_shown: true }
+  }
+  add(inout cmds, DrawCmd.ClipPush(b.rect.x, b.rect.y, b.rect.w, b.rect.h))
+  const top = at.y + pad - (if focused { field.scroll } else { 0.0 })
+  const x_of = fn(line: I64, position: I64) -> F64 {
+    const until = int_clamp(position - b.starts[line], 0, text_length(b.lines[line]))
+    return at.x + pad + layout.text_width(text_slice(b.lines[line], 0, until), b.font_px, b.weight, look.font)
+  }
+  const from = int_min(field.anchor, field.caret)
+  const to = int_max(field.anchor, field.caret)
+  for i in list_range(0, list_length(b.lines)) {
+    const y = top + f64_of_int(i) * height
+    if y + height < at.y || y > at.y + at.h { continue }
+    const line = b.lines[i]
+    const start = b.starts[i]
+    const end = start + text_length(line)
+    if focused && to > from && from <= end && to > start {
+      // A selected line break shows as a little width.
+      const more = if to > end { 5.0 } else { 0.0 }
+      const left = x_of(i, from)
+      add_fill(inout cmds, Area { x: left, y: y, w: x_of(i, to) - left + more, h: height, radius: 0.0 }, pal.selection, 1.0)
+    }
+    if line != "" {
+      add(inout cmds, DrawCmd.DrawText(at.x + pad, text_top(y, height, b.font_px, look.font), line, b.font_px, ttf.sans(b.weight), pal.text, at.w + 40.0))
+    }
+    if focused && field.marked_end > field.marked_start && field.marked_start < end && field.marked_end > start {
+      const left = x_of(i, field.marked_start)
+      add_fill(inout cmds, Area { x: left, y: y + height - 2.0, w: x_of(i, field.marked_end) - left, h: 1.0, radius: 0.0 }, pal.text, 1.0)
+    }
+  }
+  if b.text == "" {
+    add(inout cmds, DrawCmd.DrawText(at.x + pad, text_top(at.y + pad, height, b.font_px, look.font), b.placeholder, b.font_px, ttf.sans(b.weight), pal.text_muted, at.w - 2.0 * pad))
+  }
+  if focused && field.caret_shown && field.anchor == field.caret {
+    const line = layout.area_line_of(b, field.caret)
+    add_fill(inout cmds, Area { x: x_of(line, field.caret), y: top + f64_of_int(line) * height + 2.0, w: 1.0, h: height - 4.0, radius: 0.0 }, pal.text, 1.0)
+  }
+  add(inout cmds, DrawCmd.ClipPop)
+}
+
 function add_input_text(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, scroll: F64, look: Look) -> Unit {
   const pad = f64_of_int(layout.input_pad(b))
   if b.text == "" {
@@ -452,25 +587,27 @@ function add_input_text(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox
     return ()
   }
   const y = text_top(at.y, at.h, b.font_px, look.font)
-  const width = layout.text_width(b.text, b.font_px, b.weight, look.font)
-  add(inout cmds, DrawCmd.DrawText(at.x + pad - scroll, y, b.text, b.font_px, b.weight, look.colors.text, width + 2.0))
+  const shown = layout.shown_text(b)
+  const width = layout.text_width(shown, b.font_px, b.weight, look.font)
+  add(inout cmds, DrawCmd.DrawText(at.x + pad - scroll, y, shown, b.font_px, ttf.sans(b.weight), look.colors.text, width + 2.0))
 }
 
 /// The text of the input that has the focus, with its selection and its caret.
 function add_edited_text(inout cmds: List<DrawCmd>, at: Area, b: layout.LayoutBox, look: Look) -> Unit {
   const room = at.w - 2.0 * f64_of_int(layout.input_pad(b))
   const n = text_length(b.text)
+  const shown = layout.shown_text(b)
   const field = match look.pointer.field {
     Some(given) => given
     None => {
       // The end of a long text shows, because that is where typing goes on.
-      const width = layout.text_width(b.text, b.font_px, b.weight, look.font)
+      const width = layout.text_width(shown, b.font_px, b.weight, look.font)
       Field { anchor: n, caret: n, marked_start: 0, marked_end: 0, scroll: f64_max(0.0, width + 1.0 - room), caret_shown: true }
     }
   }
   const left = at.x + f64_of_int(layout.input_pad(b)) - field.scroll
   const x_of = fn(position: I64) -> F64 {
-    return left + layout.text_width(text_slice(b.text, 0, int_clamp(position, 0, n)), b.font_px, b.weight, look.font)
+    return left + layout.text_width(text_slice(shown, 0, int_clamp(position, 0, n)), b.font_px, b.weight, look.font)
   }
   const middle = at.y + at.h * 0.5
   const from = x_of(int_min(field.anchor, field.caret))
@@ -554,6 +691,26 @@ function add_box(inout cmds: List<DrawCmd>, b: layout.LayoutBox, look: Look) -> 
     add_badge(inout cmds, at, b, look)
   } else if b.role == "progress" {
     add_progress(inout cmds, at, b, look)
+  } else if b.role == "prose" {
+    add_prose(inout cmds, at, b, look)
+  } else if b.role == "code" {
+    add_code(inout cmds, at, b, look)
+  } else if b.role == "code-panel" {
+    add_code_panel(inout cmds, at, look)
+  } else if b.role == "mark" {
+    add_task_mark(inout cmds, at, b.variant == "done", look)
+  } else if b.role == "table" {
+    add_table(inout cmds, at, b, look)
+  } else if b.role == "bar" {
+    add_fill(inout cmds, Area { ..at, radius: 1.5 }, look.colors.border, 1.0)
+  } else if b.role == "bubble" {
+    add_fill(inout cmds, at, look.colors.muted, 1.0)
+  } else if b.role == "jump" {
+    add_float_shadow(inout cmds, at, look)
+    add_surface(inout cmds, at, look)
+    add_icon(inout cmds, b.icon, at.x + 8.0, at.y + 8.0, look.colors.text)
+  } else if b.tag == "textarea" {
+    add_area(inout cmds, at, b, look)
   } else if b.tag == "button" {
     add_button(inout cmds, at, b, look)
   } else if layout.is_checkbox(b) {
@@ -610,7 +767,7 @@ function walk_emit(inout cmds: List<DrawCmd>, tree: layout.LayoutTree, box_id: I
     walk_emit(inout cmds, tree, cid, look, skip_modals)
   }
   if b.scrolls_y { add_scroll_thumb(inout cmds, tree, b, look) }
-  if b.role == "surface" { add_surface_thumbs(inout cmds, b, look) }
+  if b.role == "surface" || b.role == "feed" { add_surface_thumbs(inout cmds, b, look) }
   if clips { add(inout cmds, DrawCmd.ClipPop) }
 }
 
@@ -716,13 +873,15 @@ function cmd_to_json(cmd: DrawCmd) -> Json {
       std_json.field("color", color_to_json(col)),
       std_json.field("alpha", Json.Float(a)),
     ])
-    DrawCmd.DrawText(x, y, txt, px, weight, col, mw) => return std_json.object([
+    DrawCmd.DrawText(x, y, txt, px, look, col, mw) => return std_json.object([
       std_json.field("op", Json.Text("text")),
       std_json.field("x", Json.Float(x)),
       std_json.field("y", Json.Float(y)),
       std_json.field("text", Json.Text(txt)),
       std_json.field("px", Json.Int(px)),
-      std_json.field("weight", Json.Int(weight)),
+      std_json.field("weight", Json.Int(look.weight)),
+      std_json.field("italic", Json.Bool(look.italic)),
+      std_json.field("mono", Json.Bool(look.mono)),
       std_json.field("color", color_to_json(col)),
       std_json.field("max_w", Json.Float(mw)),
     ])

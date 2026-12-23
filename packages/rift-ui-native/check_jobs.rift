@@ -1,0 +1,229 @@
+module check_jobs
+
+import app
+import desktop
+import node
+import style
+import window
+
+// Runs jobs of each kind in a window, and closes it. `test_window.sh` runs it on macOS, and
+// `test_ios.sh` on iOS, where the window stays open.
+
+extern "C" "libwindow_closer" function check_close_window() -> Unit
+effects { ffi }
+
+/// What the job `flood` sends.
+function flood_size() -> I64 {
+  return 20000
+}
+
+type State = record {
+  /// The texts of the job that runs.
+  got: List<Text>
+  flood: I64
+  report: List<Text>
+}
+
+function init_state() -> State {
+  return State { got: [], flood: 0, report: [] }
+}
+
+function next(s: State, ok: Bool, claim: Text, command: app.Command) -> app.Step<State> {
+  const line = (if ok { "ok: " } else { "FAILED: " }) + claim
+  return app.step_with(State { ..s, got: [], report: list_push(s.report, line) }, command)
+}
+
+function update(s: State, event: app.UiEvent) -> app.Step<State> {
+  match event {
+    app.UiEvent.Progress("flood", text) => {
+      return app.pure_step(if text == text_of_int(s.flood + 1) { State { ..s, flood: s.flood + 1 } } else { s })
+    }
+    app.UiEvent.Progress("endless", _) => {
+      const command = app.Command.Batch([app.Command.Stop("endless"), app.Command.Start("fail", "")])
+      return next(s, true, "an endless job sends a text", command)
+    }
+    app.UiEvent.Progress("again", "first") => return app.step_with(s, app.Command.Start("again", "second"))
+    app.UiEvent.Progress(_, text) => return app.pure_step(State { ..s, got: list_push(s.got, text) })
+    app.UiEvent.Done("count", result) => {
+      return next(s, result == Ok("done") && s.got == ["1", "2", "3"], "a job sends texts and a result", app.Command.Start("echo", "hello"))
+    }
+    app.UiEvent.Done("echo", result) => {
+      return next(s, result == Ok("hello"), "a job uses the network", app.Command.Start("endless", ""))
+    }
+    app.UiEvent.Done("fail", result) => {
+      const ok = result == Err("no such page") && s.got == []
+      return next(s, ok, "a stopped job sends nothing, and a job gives an error", app.Command.Start("flood", ""))
+    }
+    app.UiEvent.Done("flood", _) => {
+      return next(s, s.flood == flood_size(), f"{s.flood} texts come in order", app.Command.Start("again", "first"))
+    }
+    app.UiEvent.Done("again", result) => {
+      // The window must stop the second `ticks` when it closes.
+      const last = next(s, result == Ok("second"), "a job takes the place of the one with its id", app.Command.NoOp)
+      const report = app.Command.Start("report", text_join(last.state.report, "\n"))
+      return app.step_with(last.state, app.Command.Batch([app.Command.Start("ticks", ""), report]))
+    }
+    app.UiEvent.Done("report", _) => return app.step_with(s, app.Command.Start("close", ""))
+    _ => return app.pure_step(s)
+  }
+}
+
+function view(s: State) -> node.Node {
+  var lines: List<node.Node> = [node.heading("title", 2, "Jobs"), node.label("flood", style.Tone.Muted, f"{s.flood} texts")]
+  var i = 0
+  for line in s.report {
+    lines = list_push(lines, node.paragraph(f"line-{i}", style.Tone.Neutral, line))
+    i += 1
+  }
+  return node.safe_area("app", style.Space.Lg, [node.stack("lines", style.Space.Sm, style.Space.None, lines)])
+}
+
+function count(progress: Channel<Text>) -> Result<Text, Text>
+effects { clock }
+{
+  for text in ["1", "2", "3"] {
+    sleep_ms(20)
+    send(progress, text)
+  }
+  return Ok("done")
+}
+
+function answer(listener: Listener) -> Result<Unit, Text>
+effects { net }
+{
+  const conn = net_accept(listener)?
+  net_write(conn, net_read(conn, 100)?)?
+  net_close(conn)
+  return Ok(())
+}
+
+function echo(text: Text) -> Result<Text, Text>
+effects { net }
+{
+  const listener = net_listen("127.0.0.1:0")?
+  const server = spawn answer(listener)
+  const conn = net_connect(net_listener_address(listener))?
+  net_write(conn, bytes_of_text(text))?
+  const got = net_read(conn, 100)?
+  net_close(conn)
+  wait<Result<Unit, Text>>(server)?
+  return Ok(option_unwrap_or(text_of_bytes(got), ""))
+}
+
+function endless(text: Text, progress: Channel<Text>) -> Result<Text, Text>
+effects { clock }
+{
+  while true {
+    send(progress, text)
+    sleep_ms(1)
+  }
+  return Ok("")
+}
+
+function again(name: Text, progress: Channel<Text>) -> Result<Text, Text>
+effects { clock }
+{
+  if name == "first" { return endless(name, progress) }
+  return Ok(name)
+}
+
+function flood(progress: Channel<Text>) -> Result<Text, Text> {
+  for i in list_range(1, flood_size() + 1) { send(progress, text_of_int(i)) }
+  return Ok("")
+}
+
+function report(text: Text) -> Result<Text, Text>
+effects { io }
+{
+  print(text)
+  return Ok("")
+}
+
+function close_window() -> Result<Text, Text>
+effects { ffi }
+{
+  check_close_window()
+  return Ok("")
+}
+
+function fail(message: Text) -> Result<Text, Text> {
+  return Err(message)
+}
+
+function start_job(id: Text, request: Text, progress: Channel<Text>) -> Task<Result<Text, Text>>
+effects { clock, net }
+{
+  match id {
+    "count" => return spawn count(progress)
+    "echo" => return spawn echo(request)
+    "endless" | "ticks" => return spawn endless(id, progress)
+    "flood" => return spawn flood(progress)
+    "again" => return spawn again(request, progress)
+    _ => return spawn fail("no such page")
+  }
+}
+
+/// On iOS, where nothing shows what an app prints, the report goes to a file.
+function write_report(text: Text) -> Result<Text, Text>
+effects { env, fs }
+{
+  const home = option_unwrap_or(env_get("HOME"), "")
+  file_write(home + "/Documents/report.txt", text + "\n")?
+  return Ok("")
+}
+
+function start_on_phone(id: Text, request: Text, progress: Channel<Text>) -> Task<Result<Text, Text>>
+effects { clock, env, fs, net }
+{
+  if id == "report" { return spawn write_report(request) }
+  return start_job(id, request, progress)
+}
+
+function start(id: Text, request: Text, progress: Channel<Text>) -> Task<Result<Text, Text>>
+effects { clock, ffi, io, net }
+{
+  if id == "report" { return spawn report(request) }
+  if id == "close" { return spawn close_window() }
+  return start_job(id, request, progress)
+}
+
+function checks() -> desktop.Desktop<State> {
+  return desktop.Desktop<State> {
+    title: "Jobs",
+    width: 420,
+    height: 360,
+    theme: desktop.Theme.System,
+    full_size_content: false,
+    file: None,
+    menus: fn(_: State) -> List<window.Menu> { return [] },
+    update: update,
+    view: view,
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { clock, ffi, fs, io, net }
+{
+  return desktop.run_app_with_jobs(checks(), app.step_with(init_state(), app.Command.Start("count", "")), start)
+}
+
+function phone() -> Result<Unit, Text>
+effects { clock, env, ffi, fs, net }
+{
+  return desktop.run_app_with_jobs(checks(), app.step_with(init_state(), app.Command.Start("count", "")), start_on_phone)
+}
+
+function divide(by: I64) -> Result<Text, Text> {
+  return Ok(text_of_int(1 / by))
+}
+
+function start_broken(id: Text, _request: Text, _progress: Channel<Text>) -> Task<Result<Text, Text>> {
+  return spawn divide(text_length(id) - 6)
+}
+
+/// A job that stops with a run-time error must stop the program.
+function broken() -> Result<Unit, Text>
+effects { ffi, fs }
+{
+  return desktop.run_app_with_jobs(checks(), app.step_with(init_state(), app.Command.Start("broken", "")), start_broken)
+}

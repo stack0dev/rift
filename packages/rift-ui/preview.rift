@@ -486,6 +486,18 @@ function draw_bitmap_text(
   return Canvas { ..c, rgb: buf }
 }
 
+/// Where a line of text goes, in pixels. `y` is the top of the line, and text after `max_x` is left
+/// out.
+type TextLine = record {
+  x: F64
+  y: F64
+  px_size: I64
+  /// The space after each character.
+  spacing: F64
+  color: display.Color
+  max_x: F64
+}
+
 /// Renders anti-aliased TrueType `.ttf` text using a shared glyph cache. `spacing` is the space
 /// after each glyph, in pixels.
 function draw_ttf_text(
@@ -493,21 +505,21 @@ function draw_ttf_text(
   clip: ClipRect,
   font: ttf.Font,
   inout cache: Map<Text, ttf.RasterGlyph>,
-  x: F64,
-  y: F64,
   text: Text,
-  px_size: I64,
-  spacing: F64,
-  col: display.Color,
-  max_x: F64
+  line: TextLine
 ) -> Canvas {
+  if ttf.needs_runs(font, text) { return draw_runs(c, clip, font, inout cache, text, line) }
+  const x = line.x
+  const y = line.y
+  const px_size = line.px_size
+  const col = line.color
   const baseline_y = y + ttf.ascent_px(font, f64_of_int(px_size))
   var cursor_x = x
   var buf = c.rgb
   for cp in text_codes(text) {
     const at = ttf.pen(cursor_x)
     const g = ttf.cached_glyph(font, inout cache, cp, px_size, at.quarter)
-    if cursor_x + g.advance_px > max_x + 2.0 {
+    if cursor_x + g.advance_px > line.max_x + 2.0 {
       break
     }
     if g.width > 0 && g.height > 0 {
@@ -534,9 +546,28 @@ function draw_ttf_text(
         gy += 1
       }
     }
-    cursor_x += g.advance_px + spacing
+    cursor_x += g.advance_px + line.spacing
   }
   return Canvas { ..c, rgb: buf }
+}
+
+/// Draws a text with characters that the font does not have. Each of them, and each word in another
+/// script, is an empty box of the right width.
+function draw_runs(c: Canvas, clip: ClipRect, font: ttf.Font, inout cache: Map<Text, ttf.RasterGlyph>, text: Text, line: TextLine) -> Canvas {
+  var out = c
+  var x = line.x
+  for run in ttf.drawn_runs(font, text) {
+    const px = f64_of_int(line.px_size)
+    const width = ttf.measure_text(font, run.text, px)
+    if x + width > line.max_x + 2.0 { break }
+    out = if run.kind == ttf.RunKind.Own {
+      draw_ttf_text(out, clip, font, inout cache, run.text, TextLine { ..line, x: x })
+    } else {
+      draw_stroke_rrect(out, clip, x + 1.0, line.y + px * 0.25, width - 2.0, px * 0.7, 2.0, 1.0, line.color, 0.7)
+    }
+    x += width
+  }
+  return out
 }
 
 /// Rasterizes a `display.DisplayList` into a `Canvas` at integer DPI `scale` (`1` = 1x, `2` = Retina 2x).
@@ -583,11 +614,12 @@ function rasterize_with_cache(
       display.DrawCmd.DrawLine(x0, y0, x1, y1, th, col, a) => {
         c = draw_aa_line(c, cur_clip, x0 * fsc, y0 * fsc, x1 * fsc, y1 * fsc, th * fsc, col, a)
       }
-      display.DrawCmd.DrawText(x, y, txt, px, weight, col, mw) => {
+      display.DrawCmd.DrawText(x, y, txt, px, look, col, mw) => {
         match font_opt {
           Some(font) => {
             const spacing = ttf.tracking(font, f64_of_int(px)) * ttf.scale_for_px(font, f64_of_int(px * sc))
-            c = draw_ttf_text(c, cur_clip, ttf.face(font, weight, px), inout cache, x * fsc, y * fsc, txt, px * sc, spacing, col, (x + mw) * fsc)
+            const line = TextLine { x: x * fsc, y: y * fsc, px_size: px * sc, spacing: spacing, color: col, max_x: (x + mw) * fsc }
+            c = draw_ttf_text(c, cur_clip, ttf.styled_face(font, look, px), inout cache, txt, line)
           }
           None => {
             const bsc = if px >= 20 { 2 * sc } else { sc }
@@ -676,7 +708,15 @@ function compose_sheet_with_font(
   for p in panels {
     match font_opt {
       Some(font) => {
-        out = draw_ttf_text(out, full_clip, font, inout cache, f64_of_int(cx + 2), f64_of_int(outer + 4), p.title, 18, 0.0, pal.text, f64_of_int(cx + p.canvas.width))
+        const line = TextLine {
+          x: f64_of_int(cx + 2),
+          y: f64_of_int(outer + 4),
+          px_size: 18,
+          spacing: 0.0,
+          color: pal.text,
+          max_x: f64_of_int(cx + p.canvas.width),
+        }
+        out = draw_ttf_text(out, full_clip, font, inout cache, p.title, line)
       }
       None => {
         out = draw_bitmap_text(out, full_clip, cx + 2, outer + 10, p.title, 1, pal.text, cx + p.canvas.width)

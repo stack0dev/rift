@@ -75,6 +75,11 @@ function tools_list_json() -> Json {
       tool_def("ui_key", "Dispatch keyboard navigation (`Tab`, `Shift+Tab`, `Enter`, `Escape`).", [
         std_json.field("key", prop_str("Key name")),
       ], ["key"]),
+      tool_def("ui_job", "Answer a job that the app started, in place of the host that runs it. `jobs` of `ui_inspect` lists them.", [
+        std_json.field("id", prop_str("The id of the job")),
+        std_json.field("event", prop_str("progress, done, or failed")),
+        std_json.field("text", prop_str("The text that the job sends, its result, or its error")),
+      ], ["id", "event"]),
       tool_def("ui_explore", "Run automatic BFS state-space exploration across all reachable UI screens and audit LAY001-LAY007.", [], []),
       tool_def("ui_render", "Render the current UI to a Retina PNG (scale 1 or 2) with optional issue highlights.", [
         std_json.field("path", prop_str("Output PNG file path")),
@@ -197,6 +202,21 @@ effects { fs }
       const next_sess = McpUiSession<S> { hs: next_hs, prev_canvas: Some(before_c) }
       return RpcStep<S> { session: next_sess, response: Some(wrap_tool_reply(id, headless.snapshot_json(next_hs), false)) }
     }
+    if tool_name == "ui_job" {
+      const before_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
+      const kind = option_unwrap_or(std_json.get_text(args, "event"), "")
+      const job = option_unwrap_or(std_json.get_text(args, "id"), "")
+      const text = option_unwrap_or(std_json.get_text(args, "text"), "")
+      match headless.answer_job(sess0.hs, kind, job, text, update, view) {
+        Ok(next_hs) => {
+          const next_sess = McpUiSession<S> { hs: next_hs, prev_canvas: Some(before_c) }
+          return RpcStep<S> { session: next_sess, response: Some(wrap_tool_reply(id, headless.snapshot_json(next_hs), false)) }
+        }
+        Err(err) => {
+          return RpcStep<S> { session: sess0, response: Some(wrap_tool_reply(id, std_json.object([std_json.field("error", Json.Text(err))]), true)) }
+        }
+      }
+    }
     if tool_name == "ui_explore" {
       const rep = explore.explore_app(initial, update, view, explore.default_config())
       const payload = std_json.object([
@@ -305,7 +325,7 @@ function test_rift_ui_mcp_tools_list() -> Bool
 example test_rift_ui_mcp_tools_list()
 {
   match std_json.get_array(tools_list_json(), "tools") {
-    Some(arr) => { return list_length(arr) == 7 }
+    Some(arr) => { return list_length(arr) == 8 }
     None => { return false }
   }
 }

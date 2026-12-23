@@ -1,0 +1,502 @@
+module claude
+
+import web_client
+import web_sse
+
+// Asks Claude with the Messages API, and reads the reply while it arrives.
+
+function model() -> Text {
+  return "claude-opus-5-6"
+}
+
+function api_url() -> Text {
+  return "https://api.anthropic.com/v1/messages"
+}
+
+/// What shows the server whose account pays.
+type Access = union {
+  Key(Text)
+  /// A token of a sign-in, which ends after some time.
+  Token(Text)
+}
+
+type Server = record {
+  url: Text
+  access: Access
+}
+
+/// How a request ended.
+type Outcome = union {
+  /// The blocks of the reply as the server gave them, and why the reply stopped.
+  Answer(List<Json>, Text)
+  /// The safety checks declined the message. Text that arrived before does not count.
+  Refused(Problem)
+  Problem(Problem)
+}
+
+type Problem = record {
+  /// For the user.
+  text: Text
+  /// Whether another key can solve it.
+  needs_key: Bool
+}
+
+// --- The request ---
+
+type Field = record {
+  name: Text
+  value: Json
+}
+
+function field(name: Text, value: Json) -> Field {
+  return Field { name: name, value: value }
+}
+
+function object(fields: List<Field>) -> Json {
+  var out = map_empty<Text, Json>()
+  for f in fields { out = map_set(out, f.name, f.value) }
+  return Json.Object(out)
+}
+
+/// A block of a reply that is only text.
+function text_block(text: Text) -> Json {
+  return object([field("type", Json.Text("text")), field("text", Json.Text(text))])
+}
+
+function user_message(text: Text) -> Json {
+  return object([field("role", Json.Text("user")), field("content", Json.Text(text))])
+}
+
+function assistant_message(content: List<Json>) -> Json {
+  return object([field("role", Json.Text("assistant")), field("content", Json.Array(content))])
+}
+
+/// The body of a request. `effort` is how much Claude thinks: `low`, `medium`, or `high`.
+///
+/// `fallbacks` lets another model answer when the safety checks of the first one decline a message.
+/// `cache_control` makes the start of a long chat cheaper from its second message on.
+function body(messages: List<Json>, effort: Text) -> Json {
+  return object([
+    field("model", Json.Text(model())),
+    field("max_tokens", Json.Int(64000)),
+    field("stream", Json.Bool(true)),
+    field("fallbacks", Json.Text("default")),
+    field("cache_control", object([field("type", Json.Text("ephemeral"))])),
+    field("output_config", object([field("effort", Json.Text(effort))])),
+    field("messages", Json.Array(messages)),
+  ])
+}
+
+function headers(access: Access) -> Map<Text, Text> {
+  var out = map_empty<Text, Text>()
+  out = map_set(out, "content-type", "application/json")
+  out = map_set(out, "accept", "text/event-stream")
+  out = map_set(out, "anthropic-version", "2026-10-21")
+  out = map_set(out, "anthropic-beta", "server-side-fallback-2026-07-01")
+  match access {
+    Access.Key(key) => return map_set(out, "x-api-key", key)
+    Access.Token(token) => return map_set(out, "authorization", "Bearer " + token)
+  }
+}
+
+// --- The reply ---
+
+/// A block of the reply whose text arrives in parts.
+type Part = record {
+  fields: Map<Text, Json>
+  texts: List<Text>
+  thinking: List<Text>
+}
+
+type Reply = record {
+  events: web_sse.Reader
+  parts: List<Part>
+  stop: Text
+  ended: Bool
+  /// The error that the server sent after the reply started.
+  error: Option<Json>
+}
+
+function start() -> Reply {
+  return Reply { events: web_sse.reader(16777216), parts: [], stop: "", ended: false, error: None }
+}
+
+function member(value: Json, name: Text) -> Json {
+  match value {
+    Json.Object(fields) => return map_get_or(fields, name, Json.Null)
+    _ => return Json.Null
+  }
+}
+
+function text_member(value: Json, name: Text) -> Text {
+  match member(value, name) {
+    Json.Text(text) => return text
+    _ => return ""
+  }
+}
+
+function part_of(block: Json) -> Part {
+  return Part {
+    fields: match block {
+      Json.Object(fields) => fields
+      _ => map_empty()
+    },
+    texts: [text_member(block, "text")],
+    thinking: [text_member(block, "thinking")],
+  }
+}
+
+/// Adds a delta to its block. The API can add kinds of deltas, and unknown ones have no effect.
+function add_delta(part: Part, delta: Json) -> Part {
+  match text_member(delta, "type") {
+    "text_delta" => return Part { ..part, texts: list_push(part.texts, text_member(delta, "text")) }
+    "thinking_delta" => return Part { ..part, thinking: list_push(part.thinking, text_member(delta, "thinking")) }
+    "signature_delta" => return Part { ..part, fields: map_set(part.fields, "signature", member(delta, "signature")) }
+    "citations_delta" => {
+      const before = match map_get(part.fields, "citations") {
+        Some(Json.Array(items)) => items
+        _ => []
+      }
+      return Part { ..part, fields: map_set(part.fields, "citations", Json.Array(list_push(before, member(delta, "citation")))) }
+    }
+    _ => return part
+  }
+}
+
+/// Reads an event, and adds the text that it brings to `shown`.
+function read_event(reply: Reply, event: web_sse.Event, inout shown: Text) -> Result<Reply, Text> {
+  const data = json_parse(event.data)?
+  match text_member(data, "type") {
+    "content_block_start" => {
+      const part = part_of(member(data, "content_block"))
+      if kind_of(part) == "text" { shown = shown + part.texts[0] }
+      return Ok(Reply { ..reply, parts: list_push(reply.parts, part) })
+    }
+    "content_block_delta" => {
+      const at = match member(data, "index") {
+        Json.Int(index) => index
+        _ => -1
+      }
+      if at < 0 || at >= list_length(reply.parts) { return Err("the reply has a part that did not start") }
+      const delta = member(data, "delta")
+      shown = shown + (if text_member(delta, "type") == "text_delta" { text_member(delta, "text") } else { "" })
+      return Ok(Reply { ..reply, parts: list_set(reply.parts, at, add_delta(reply.parts[at], delta)) })
+    }
+    "message_delta" => {
+      const stop = text_member(member(data, "delta"), "stop_reason")
+      return Ok(if stop == "" { reply } else { Reply { ..reply, stop: stop } })
+    }
+    "message_stop" => return Ok(Reply { ..reply, ended: true })
+    "error" => return Ok(Reply { ..reply, error: Some(member(data, "error")) })
+    _ => return Ok(reply)
+  }
+}
+
+/// Reads the next part of the body and gives its text to `progress`.
+function read_part(reply: Reply, part: Bytes, progress: Channel<Text>) -> Result<Reply, Text> {
+  var shown = ""
+  const next = read_bytes(reply, part, inout shown)?
+  if shown != "" { send(progress, shown) }
+  return Ok(next)
+}
+
+function read_bytes(reply: Reply, part: Bytes, inout shown: Text) -> Result<Reply, Text> {
+  var events: List<web_sse.Event> = []
+  const reader = web_sse.feed(reply.events, part, inout events)?
+  var next = Reply { ..reply, events: reader }
+  for event in events { next = read_event(next, event, inout shown)? }
+  return Ok(next)
+}
+
+function kind_of(part: Part) -> Text {
+  return text_member(Json.Object(part.fields), "type")
+}
+
+function block_of(part: Part) -> Json {
+  match kind_of(part) {
+    "text" => return Json.Object(map_set(part.fields, "text", Json.Text(text_join(part.texts, ""))))
+    "thinking" => return Json.Object(map_set(part.fields, "thinking", Json.Text(text_join(part.thinking, ""))))
+    _ => return Json.Object(part.fields)
+  }
+}
+
+/// The blocks of the reply that the next request must have. They stay as they are, and in their
+/// order: the server checks that the thinking belongs to the messages before it. When a second
+/// model went on with the reply, a `fallback` block is at that place, and only the text of the
+/// model before it counts.
+function content_of(reply: Reply) -> List<Json> {
+  var last = -1
+  for i in list_range(0, list_length(reply.parts)) {
+    if kind_of(reply.parts[i]) == "fallback" { last = i }
+  }
+  var out: List<Json> = []
+  for i in list_range(0, list_length(reply.parts)) {
+    const kind = kind_of(reply.parts[i])
+    if i >= last || kind == "text" || kind == "fallback" { out = list_push(out, block_of(reply.parts[i])) }
+  }
+  return out
+}
+
+/// The text of the blocks of a reply.
+function shown_text(content: List<Json>) -> Text {
+  return text_join(list_map(content, fn(block: Json) -> Text {
+    return if text_member(block, "type") == "text" { text_member(block, "text") } else { "" }
+  }), "")
+}
+
+/// Whether the rest of the connection cannot change the reply.
+function is_settled(reply: Reply) -> Bool {
+  return reply.ended || reply.error != None
+}
+
+function outcome_of(reply: Reply) -> Outcome {
+  match reply.error {
+    Some(error) => return Outcome.Problem(problem_of(0, error))
+    None => {}
+  }
+  if !reply.ended { return plain_problem("The connection ended before the reply was complete.") }
+  const content = content_of(reply)
+  if reply.stop == "refusal" {
+    return Outcome.Refused(Problem { text: "Claude cannot answer this message. Change the message and try again.", needs_key: false })
+  }
+  if shown_text(content) == "" { return plain_problem("The reply has no text. Try again.") }
+  return Outcome.Answer(content, reply.stop)
+}
+
+// --- Errors ---
+
+function plain_problem(text: Text) -> Outcome {
+  return Outcome.Problem(Problem { text: text, needs_key: false })
+}
+
+/// What an error of the API means for the user. `status` is 0 for an error inside of a reply.
+function problem_of(status: I64, error: Json) -> Problem
+example problem_of(401, Json.Null).needs_key && !problem_of(529, Json.Null).needs_key
+example problem_of(0, object([field("type", Json.Text("overloaded_error"))])) == problem_of(529, Json.Null)
+example problem_of(400, object([field("message", Json.Text("too big"))])).text == "Claude did not accept the request: too big"
+{
+  const kind = text_member(error, "type")
+  const says = text_member(error, "message")
+  const detail = if says == "" { "." } else { ": " + says }
+  if status == 401 || kind == "authentication_error" {
+    return Problem { text: "The API key does not work. Enter another key.", needs_key: true }
+  }
+  if status == 403 || kind == "permission_error" {
+    return Problem { text: "This API key cannot use the model " + model() + detail, needs_key: true }
+  }
+  const text = if status == 402 || kind == "billing_error" {
+    "The account has a problem with its payment" + detail
+  } else if status == 413 || kind == "request_too_large" {
+    "The chat is too long. Start a new chat."
+  } else if status == 429 || kind == "rate_limit_error" {
+    "The account reached a limit" + detail
+  } else if status >= 500 || kind == "overloaded_error" || kind == "api_error" {
+    "Claude is busy. Wait a moment and try again."
+  } else {
+    "Claude did not accept the request" + detail
+  }
+  return Problem { text: text, needs_key: false }
+}
+
+/// Whether the same request can work a little later.
+function can_retry(response: web_client.ClientResponse) -> Bool {
+  match web_client.header(response, "x-should-retry") {
+    Some("true") => return true
+    Some("false") => return false
+    _ => return response.status == 408 || response.status == 409 || response.status == 429 || response.status >= 500
+  }
+}
+
+/// How long to wait before another try, in milliseconds. `None` when the server asks for more than
+/// a minute, which is too long to wait without a word.
+function pause_ms(attempt: I64, asked: Option<Text>) -> Option<I64>
+example pause_ms(0, None) == Some(500) && pause_ms(1, None) == Some(1000)
+example pause_ms(0, Some("7")) == Some(7000) && pause_ms(0, Some("3600")) == None
+example pause_ms(1, Some("Wed, 21 Oct 2026 07:28:00 GMT")) == Some(1000)
+{
+  match int_of_text(option_unwrap_or(asked, "")) {
+    Some(seconds) => return if seconds < 0 || seconds > 60 { None } else { Some(seconds * 1000) }
+    None => return Some(if attempt == 0 { 500 } else { 1000 })
+  }
+}
+
+// --- One question ---
+
+/// Sends the messages and gives the text of the reply to `progress` while it arrives. A request that
+/// fails before any text arrived is sent again, at most twice.
+function ask(server: Server, messages: List<Json>, effort: Text, progress: Channel<Text>) -> Outcome
+effects { clock, fs, net, random }
+{
+  const request = web_client.ClientRequest {
+    method: "POST",
+    url: server.url,
+    headers: headers(server.access),
+    body: bytes_of_text(json_text(body(messages, effort))),
+  }
+  // The server sends an event at least every few seconds, also while Claude thinks. A redirect could
+  // take the key to another server, so none is followed.
+  const config = web_client.ClientConfig { ..web_client.default_config(), timeout_ms: 90000, max_body_bytes: 67108864, max_redirects: 0 }
+  // What a connection that fails leaves: whether the reply began, and the reply when it had its end or
+  // an error of the server before the connection failed.
+  const began = channel<Unit>(1)
+  const settled = channel<Reply>(1)
+  var attempt = 0
+  while true {
+    const result = web_client.request_stream(request, config, start(), fn(reply: Reply, part: Bytes) -> Result<Reply, Text> {
+      const next = read_part(reply, part, progress)?
+      if list_length(reply.parts) == 0 && list_length(next.parts) > 0 { send(began, ()) }
+      if is_settled(next) && !is_settled(reply) { send(settled, next) }
+      return Ok(next)
+    })
+    var pause: Option<I64> = None
+    const outcome = match result {
+      Ok(streamed) => {
+        const response = streamed.response
+        if response.status >= 200 && response.status < 300 {
+          outcome_of(streamed.state)
+        } else {
+          if can_retry(response) { pause = pause_ms(attempt, web_client.header(response, "retry-after")) }
+          Outcome.Problem(problem_of(response.status, error_of(response.body)))
+        }
+      }
+      Err(reason) => {
+        select {
+          receive<Reply>(settled) as reply => {
+            match reply {
+              Some(found) => return outcome_of(found)
+              None => {}
+            }
+          }
+          receive<Unit>(began) as _ => {}
+          otherwise => pause = pause_ms(attempt, None)
+        }
+        plain_problem("The connection to Claude failed: " + reason)
+      }
+    }
+    match pause {
+      Some(ms) => {
+        if attempt == 2 { return outcome }
+        sleep_ms(ms + random_below(250))
+      }
+      None => return outcome
+    }
+    attempt += 1
+  }
+  return plain_problem("")
+}
+
+function error_of(body: Bytes) -> Json {
+  match json_parse(option_unwrap_or(text_of_bytes(body), "")) {
+    Ok(value) => return member(value, "error")
+    Err(_) => return Json.Null
+  }
+}
+
+// --- The outcome as the result of a job ---
+
+function outcome_text(outcome: Outcome) -> Text {
+  match outcome {
+    Outcome.Answer(content, stop) => return json_text(object([field("content", Json.Array(content)), field("stop", Json.Text(stop))]))
+    Outcome.Refused(p) => return json_text(object([field("refused", Json.Text(p.text))]))
+    Outcome.Problem(p) => return json_text(object([field("problem", Json.Text(p.text)), field("needs_key", Json.Bool(p.needs_key))]))
+  }
+}
+
+function outcome_from(text: Text) -> Outcome
+example outcome_from(outcome_text(Outcome.Answer([Json.Int(1)], "end_turn"))) == Outcome.Answer([Json.Int(1)], "end_turn")
+example outcome_from(outcome_text(Outcome.Problem(problem_of(401, Json.Null)))) == Outcome.Problem(problem_of(401, Json.Null))
+{
+  const value = match json_parse(text) {
+    Ok(json) => json
+    Err(_) => Json.Null
+  }
+  const refused = text_member(value, "refused")
+  if refused != "" { return Outcome.Refused(Problem { text: refused, needs_key: false }) }
+  match member(value, "content") {
+    Json.Array(content) => return Outcome.Answer(content, text_member(value, "stop"))
+    _ => return Outcome.Problem(Problem { text: text_member(value, "problem"), needs_key: member(value, "needs_key") == Json.Bool(true) })
+  }
+}
+
+// --- Checks ---
+
+type Whole = record {
+  shown: Text
+  outcome: Outcome
+}
+
+/// Reads a stream that is cut into parts of `size` bytes.
+function read_all(stream: Text, size: I64) -> Result<Whole, Text> {
+  const bytes = bytes_of_text(stream)
+  var reply = start()
+  var shown = ""
+  var at = 0
+  while at < bytes_length(bytes) {
+    const end = int_min(bytes_length(bytes), at + size)
+    reply = read_bytes(reply, bytes_slice(bytes, at, end), inout shown)?
+    at = end
+  }
+  return Ok(Whole { shown: shown, outcome: outcome_of(reply) })
+}
+
+function events(data: List<Text>) -> Text {
+  return text_join(list_map(data, fn(line: Text) -> Text { return "data: " + line + "\n\n" }), "")
+}
+
+function reads_a_reply() -> Bool
+example reads_a_reply()
+{
+  const stream = events([
+    "{\"type\":\"message_start\",\"message\":{\"content\":[]}}",
+    "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}",
+    "{\"type\":\"ping\"}",
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"abc\"}}",
+    "{\"type\":\"content_block_stop\",\"index\":0}",
+    "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"Zwölf \"}}",
+    "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"new_delta\",\"x\":1}}",
+    "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"😀\"}}",
+    "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}",
+    "{\"type\":\"message_stop\"}",
+  ])
+  const thinking = object([field("type", Json.Text("thinking")), field("thinking", Json.Text("")), field("signature", Json.Text("abc"))])
+  const text = text_block("Zwölf 😀")
+  const want: Result<Whole, Text> = Ok(Whole { shown: "Zwölf 😀", outcome: Outcome.Answer([thinking, text], "end_turn") })
+  return list_all([1, 7, 100000], fn(size: I64) -> Bool { return read_all(stream, size) == want })
+}
+
+/// The end of a reply that is not complete, that the model declined, or that has an error.
+function reads_a_bad_end() -> Bool
+example reads_a_bad_end()
+{
+  const text = [
+    "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+    "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}",
+  ]
+  const says = fn(more: List<Text>, want: Text) -> Bool {
+    match read_all(events(list_concat(text, more)), 50) {
+      Ok(whole) => {
+        match whole.outcome {
+          Outcome.Problem(p) => return text_contains(p.text, want)
+          Outcome.Refused(p) => return text_contains(p.text, want)
+          _ => return false
+        }
+      }
+      Err(_) => return false
+    }
+  }
+  return says([], "before the reply was complete") &&
+  says(["{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}", "{\"type\":\"message_stop\"}"], "cannot answer") &&
+  says(["{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"], "busy")
+}
+
+/// After a second model went on, only the text of the first model stays.
+function keeps_what_a_fallback_needs() -> Bool
+example keeps_what_a_fallback_needs()
+{
+  const block = fn(kind: Text) -> Json { return object([field("type", Json.Text(kind))]) }
+  const parts = list_map(["thinking", "text", "fallback", "thinking", "text"], fn(kind: Text) -> Part { return part_of(block(kind)) })
+  const kinds = list_map(content_of(Reply { ..start(), parts: parts }), fn(b: Json) -> Text { return text_member(b, "type") })
+  return kinds == ["text", "fallback", "thinking", "text"]
+}

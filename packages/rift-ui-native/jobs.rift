@@ -1,0 +1,177 @@
+module jobs
+
+import app
+import window
+
+/// The jobs of an app that run beside its window. The task that shows the window owns this, and no
+/// function that it calls here makes it wait: a task that waits can go on with another thread, and
+/// the window needs the main thread of the process.
+type Jobs = record {
+  running: Map<Text, Job>
+  /// The number of jobs that were started.
+  started: I64
+  messages: Channel<Message>
+  /// The tasks that stop jobs.
+  stopping: List<Task<Unit>>
+}
+
+type Job = record {
+  number: I64
+  task: Task<Result<Text, Text>>
+  relay: Task<Unit>
+}
+
+/// An event of the job with this number.
+type Message = record {
+  number: I64
+  id: Text
+  event: app.UiEvent
+}
+
+function no_jobs() -> Jobs {
+  return Jobs { running: map_empty(), started: 0, messages: channel<Message>(256), stopping: [] }
+}
+
+/// How long the window waits at most while jobs run, in milliseconds. Then it looks for a job that
+/// stopped with a run-time error (`check`).
+function check_ms() -> F64 {
+  return 1000.0
+}
+
+function tell(messages: Channel<Message>, number: I64, id: Text, event: app.UiEvent) -> Unit
+effects { ffi }
+{
+  send(messages, Message { number: number, id: id, event: event })
+  window.wake()
+}
+
+/// Gives what a job sends to the window, then its result.
+function relay(number: I64, id: Text, task: Task<Result<Text, Text>>, progress: Channel<Text>, messages: Channel<Message>) -> Unit
+effects { ffi }
+{
+  var open = true
+  while open {
+    select {
+      receive<Text>(progress) as got => {
+        match got {
+          Some(text) => tell(messages, number, id, app.UiEvent.Progress(id, text))
+          None => open = false
+        }
+      }
+      wait<Result<Text, Text>>(task) as _ => break
+    }
+  }
+  // The job can send its last texts right before it ends.
+  while open {
+    select {
+      receive<Text>(progress) as got => {
+        match got {
+          Some(text) => tell(messages, number, id, app.UiEvent.Progress(id, text))
+          None => open = false
+        }
+      }
+      otherwise => open = false
+    }
+  }
+  tell(messages, number, id, app.UiEvent.Done(id, wait<Result<Text, Text>>(task)))
+}
+
+/// The relay waits for the job, so it stops first.
+function halt(job: Job) -> Unit {
+  const _ = cancel<Unit>(job.relay)
+  const _ = cancel<Result<Text, Text>>(job.task)
+}
+
+/// Starts the job `id`. `start` spawns its task.
+function start_job(
+  jobs: Jobs,
+  id: Text,
+  request: Text,
+  start: fn(Text, Text, Channel<Text>) -> Task<Result<Text, Text>>
+) -> Jobs
+effects { ffi, ..start }
+{
+  const ready = stop_job(jobs, id)
+  const number = ready.started
+  const progress = channel<Text>(64)
+  const task = start(id, request, progress)
+  const job = Job { number: number, task: task, relay: spawn relay(number, id, task, progress, ready.messages) }
+  return Jobs { ..ready, running: map_set(ready.running, id, job), started: number + 1 }
+}
+
+/// Stops the job `id` when it runs. Its events that were not taken yet are dropped.
+function stop_job(jobs: Jobs, id: Text) -> Jobs {
+  match map_get(jobs.running, id) {
+    Some(job) => {
+      return Jobs { ..jobs, running: map_remove(jobs.running, id), stopping: list_push(jobs.stopping, spawn halt(job)) }
+    }
+    None => return jobs
+  }
+}
+
+/// The events of the jobs since the last call, at most as many as the channel holds. `wake` is
+/// called for the ones that are left.
+function take(jobs: Jobs, inout events: List<app.UiEvent>) -> Jobs
+effects { ffi }
+{
+  var next = jobs
+  for _ in list_range(0, 256) {
+    select {
+      receive<Message>(jobs.messages) as got => {
+        match got {
+          Some(message) => next = accept(next, message, inout events)
+          None => return next
+        }
+      }
+      otherwise => return next
+    }
+  }
+  window.wake()
+  return next
+}
+
+function accept(jobs: Jobs, message: Message, inout events: List<app.UiEvent>) -> Jobs {
+  match map_get(jobs.running, message.id) {
+    // Another job with this id can have taken the place of the one that sent it.
+    Some(job) => { if job.number != message.number { return jobs } }
+    None => return jobs
+  }
+  events = list_push(events, message.event)
+  match message.event {
+    app.UiEvent.Done(_, _) => return Jobs { ..jobs, running: map_remove(jobs.running, message.id) }
+    _ => return jobs
+  }
+}
+
+/// Stops the program with the run-time error of a job, when a job stopped with one.
+function check(jobs: Jobs) -> Jobs {
+  for job in map_values(jobs.running) {
+    select {
+      wait<Unit>(job.relay) as _ => {}
+      otherwise => {}
+    }
+  }
+  var stopping: List<Task<Unit>> = []
+  for task in jobs.stopping {
+    select {
+      wait<Unit>(task) as _ => {}
+      otherwise => stopping = list_push(stopping, task)
+    }
+  }
+  return Jobs { ..jobs, stopping: stopping }
+}
+
+/// Stops every job and waits until all have ended. Call it after the window closed.
+function finish(jobs: Jobs) -> Unit {
+  for job in map_values(jobs.running) { halt(job) }
+  for task in jobs.stopping { wait<Unit>(task) }
+}
+
+/// The job of a window that was opened without jobs.
+function refuse(id: Text) -> Result<Text, Text> {
+  return Err(f"this window runs no jobs, so `{id}` cannot start")
+}
+
+function start_none(id: Text, _request: Text, _progress: Channel<Text>) -> Task<Result<Text, Text>> {
+  return spawn refuse(id)
+}

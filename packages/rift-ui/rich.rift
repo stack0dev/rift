@@ -1,0 +1,216 @@
+module rich
+
+import edit
+import ttf
+
+// Text with more than one style, cut into lines.
+
+/// A part of a text in one style.
+type Span = record {
+  text: Text
+  look: ttf.Typeface
+  /// The name of a tone (`style.tone_name`), or empty for the tone of the whole text.
+  tone: Text
+  /// The address that a click opens, or empty.
+  link: Text
+  /// Whether the text has a fill behind it, as code inside a sentence has.
+  filled: Bool
+}
+
+function plain(text: Text, look: ttf.Typeface) -> Span {
+  return Span { text: text, look: look, tone: "", link: "", filled: false }
+}
+
+/// A span, or a part of one, at its place in a line.
+type Piece = record {
+  span: Span
+  x: F64
+  width: F64
+}
+
+type Line = record {
+  pieces: List<Piece>
+  width: F64
+}
+
+/// The line that `wrap` fills, and the word that comes next.
+type Fill = record {
+  lines: List<Line>
+  pieces: List<Piece>
+  width: F64
+  /// Spaces after the last piece. They count only when a word follows on the same line.
+  gap: List<Span>
+  gap_width: F64
+  /// A word can have parts in several styles, such as a bold word with a comma after it.
+  word: List<Piece>
+  word_width: F64
+}
+
+/// The space at each side of a filled text, which its fill covers in part.
+function fill_side() -> F64 {
+  return 5.0
+}
+
+/// The space beside a filled text, as a part of its word.
+function side_of(span: Span) -> Piece {
+  return Piece { span: plain("", span.look), x: 0.0, width: fill_side() }
+}
+
+/// Whether a line can end before and after this character, as in Chinese and Japanese.
+function stands_alone(code: I64) -> Bool {
+  return code >= 11904 && code <= 12255 || code >= 12352 && code <= 40959 || code >= 63744 && code <= 64255 || code >= 131072 && code <= 205743
+}
+
+/// Punctuation that must not start a line.
+function closes(code: I64) -> Bool {
+  return code >= 12289 && code <= 12290 || code == 12297 || code == 12299 || code == 12301 || code == 12303 || code == 12305 ||
+  code == 65281 || code == 65289 || code == 65292 || code == 65306 || code == 65307 || code == 65311
+}
+
+function same_style(a: Span, b: Span) -> Bool {
+  return a.look == b.look && a.tone == b.tone && a.link == b.link && a.filled == b.filled
+}
+
+function push_piece(inout pieces: List<Piece>, span: Span, x: F64, width: F64) -> Unit {
+  const n = list_length(pieces)
+  if n > 0 && pieces[n - 1].span.text != "" && span.text != "" && same_style(pieces[n - 1].span, span) {
+    const last = pieces[n - 1]
+    pieces = list_set(pieces, n - 1, Piece { span: Span { ..span, text: last.span.text + span.text }, x: last.x, width: x + width - last.x })
+  } else {
+    pieces = list_push(pieces, Piece { span: span, x: x, width: width })
+  }
+}
+
+function end_line(f: Fill) -> Fill {
+  return Fill { ..f, lines: list_push(f.lines, Line { pieces: f.pieces, width: f.width }), pieces: [], width: 0.0, gap: [], gap_width: 0.0 }
+}
+
+/// Puts the word on the line, or on the next one when it does not fit.
+function end_word(f0: Fill, room: F64, measure: fn(Text, ttf.Typeface) -> F64) -> Fill {
+  if list_length(f0.word) == 0 { return f0 }
+  var f = f0
+  if list_length(f.pieces) > 0 && f.width + f.gap_width + f.word_width > room { f = end_line(f) }
+  if list_length(f.pieces) > 0 {
+    var pieces = f.pieces
+    var x = f.width
+    for span in f.gap {
+      const width = measure(span.text, span.look)
+      push_piece(inout pieces, span, x, width)
+      x += width
+    }
+    f = Fill { ..f, pieces: pieces, width: x }
+  }
+  f = Fill { ..f, gap: [], gap_width: 0.0, word: [], word_width: 0.0 }
+  for part in f0.word {
+    f = if f0.word_width > room && part.span.text != "" { put_letters(f, part.span, room, measure) } else { put(f, part.span, part.width) }
+  }
+  return f
+}
+
+function put(f: Fill, span: Span, width: F64) -> Fill {
+  var pieces = f.pieces
+  push_piece(inout pieces, span, f.width, width)
+  return Fill { ..f, pieces: pieces, width: f.width + width }
+}
+
+/// Puts a part of a word that is longer than a line, and breaks it between two characters.
+function put_letters(f0: Fill, span: Span, room: F64, measure: fn(Text, ttf.Typeface) -> F64) -> Fill {
+  var f = f0
+  const n = text_length(span.text)
+  var from = 0
+  while from < n {
+    const to = edit.character(span.text, from, true)
+    const letter = Span { ..span, text: text_slice(span.text, from, to) }
+    const width = measure(letter.text, span.look)
+    if list_length(f.pieces) > 0 && f.width + width > room { f = end_line(f) }
+    f = put(f, letter, width)
+    from = to
+  }
+  return f
+}
+
+function with_side(f: Fill, span: Span) -> Fill {
+  return Fill { ..f, word: list_push(f.word, side_of(span)), word_width: f.word_width + fill_side() }
+}
+
+/// Cuts a text into lines that are at most `room` wide. A line ends at a space, at a line break in
+/// the text, or next to a Chinese or Japanese character. A longer word is cut.
+function wrap(spans: List<Span>, room: F64, measure: fn(Text, ttf.Typeface) -> F64) -> List<Line> {
+  var f = Fill { lines: [], pieces: [], width: 0.0, gap: [], gap_width: 0.0, word: [], word_width: 0.0 }
+  for span in spans {
+    const filled = span.filled && span.text != ""
+    if filled { f = with_side(f, span) }
+    var from = 0
+    var at = 0
+    var kind = -1
+    // One more pass, after the last character, ends the last part.
+    for code in list_push(text_codes(span.text), -1) {
+      const next = if code == 10 { 3 } else if code == 32 || code == 9 { 1 } else if stands_alone(code) { 2 } else { 0 }
+      if at > from && (code < 0 || next != kind || next >= 2) && !(kind == 2 && closes(code)) {
+        const part = Span { ..span, text: text_slice(span.text, from, at) }
+        if kind == 1 {
+          f = end_word(f, room, measure)
+          f = Fill { ..f, gap: list_push(f.gap, part), gap_width: f.gap_width + measure(part.text, part.look) }
+        } else if kind == 3 {
+          f = end_line(end_word(f, room, measure))
+        } else {
+          if kind == 2 { f = end_word(f, room, measure) }
+          const width = measure(part.text, part.look)
+          f = Fill { ..f, word: list_push(f.word, Piece { span: part, x: 0.0, width: width }), word_width: f.word_width + width }
+          if kind == 2 { f = end_word(f, room, measure) }
+        }
+        from = at
+        kind = next
+      } else if at == from {
+        kind = next
+      }
+      at += 1
+    }
+    if filled { f = with_side(f, span) }
+  }
+  f = end_word(f, room, measure)
+  if list_length(f.pieces) > 0 || list_length(f.lines) == 0 { f = end_line(f) }
+  return f.lines
+}
+
+function text_of(line: Line) -> Text {
+  return text_join(list_map(line.pieces, fn(p: Piece) -> Text { return p.span.text }), "")
+}
+
+/// The lines of `text` when each character is one wide.
+function lines_of(text: Text, room: F64) -> List<Text>
+example lines_of("one two three", 7.0) == ["one two", "three"]
+example lines_of("one  two", 8.0) == ["one  two"]
+example lines_of("a\n\nb\n", 9.0) == ["a", "", "b"]
+example lines_of("abcdefg hi", 3.0) == ["abc", "def", "g", "hi"]
+example lines_of("中文字。好", 3.0) == ["中文", "字。好"]
+example lines_of("", 3.0) == [""]
+{
+  return list_map(wrap([plain(text, ttf.sans(400))], room, one_wide), text_of)
+}
+
+function one_wide(text: Text, _: ttf.Typeface) -> F64 {
+  return f64_of_int(text_length(text))
+}
+
+/// A filled text has space at each side, also at the start of a line.
+function leaves_space_beside_a_fill() -> Bool
+example leaves_space_beside_a_fill()
+{
+  const code = Span { ..plain("b", ttf.sans(400)), filled: true }
+  const line = wrap([plain("a ", ttf.sans(400)), code, plain(" c", ttf.sans(400))], 99.0, one_wide)[0]
+  const shown = list_filter(line.pieces, fn(p: Piece) -> Bool { return p.span.text != "" })
+  return list_map(shown, fn(p: Piece) -> F64 { return p.x }) == [0.0, 7.0, 13.0] && line.width == 15.0 &&
+  text_of(line) == "a b c" && text_of(wrap([code], 99.0, one_wide)[0]) == "b"
+}
+
+/// A word whose parts have two styles stays on one line.
+function keeps_words_of_two_styles() -> Bool
+example keeps_words_of_two_styles()
+{
+  const strong = ttf.sans(600)
+  const spans = [plain("say ", ttf.sans(400)), plain("hello", strong), plain(", you", ttf.sans(400))]
+  const lines = wrap(spans, 8.0, one_wide)
+  return list_map(lines, text_of) == ["say", "hello,", "you"] && list_length(lines[1].pieces) == 2 &&
+  lines[1].pieces[1].x == 5.0 && lines[1].pieces[0].span.look == strong && lines[1].width == 6.0
+}

@@ -2,6 +2,8 @@
 // Works with Expo Go, Expo Prebuild, React Native, React Native Web, and Node test harnesses
 // via dependency injection of `(React, RN)` — zero external package imports required.
 
+import { createJobs } from "./jobs.mjs";
+
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export const DEFAULT_LIGHT_THEME = Object.freeze({
@@ -276,7 +278,7 @@ function getToneColors(theme, toneName) {
 }
 
 function runCommand(cmd, handlers) {
-  if (!cmd || cmd.op === "noop") return;
+  if (!cmd || cmd.op === "noop" || handlers.jobs.runCommand(cmd)) return;
   if (cmd.op === "focus" && cmd.target) {
     handlers.focus(cmd.target);
     return;
@@ -355,6 +357,8 @@ export function createRiftUiStore(sdk, options = {}) {
     }
   }
 
+  const jobs = createJobs(options.jobs, dispatch);
+
   function drainCommands() {
     if (drainingCmds) return;
     drainingCmds = true;
@@ -362,6 +366,7 @@ export function createRiftUiStore(sdk, options = {}) {
       while (cmdQueue.length > 0) {
         const nextCmd = cmdQueue.shift();
         runCommand(nextCmd, {
+          jobs,
           focus: focusTarget,
           onNavigate: options.onNavigate,
           onCopy: options.onCopy,

@@ -91,7 +91,7 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
   in AOT output, tests `law`s with constraint-aware input sampling, and enforces `proved`
   modules and `.rift/policy.json` commit gates.
 - **Batteries-included ergonomics**: local call-site generic inference (`list_length(xs)`),
-  `f"..."` string interpolation, compound assignment (`+=`, `-=`, `*=`), and 15 built-in
+  `f"..."` string interpolation, compound assignment (`+=`, `-=`, `*=`), and 16 built-in
   lazy `std_*` / `web_*` modules embedded directly in the compiler with zero install.
 - [**Refined integers**](docs/guide.md#refined-integers) check an inclusive range on
   `I64`, `I32`, `U32` or `U8`. A generic helper can check an index against a list length.
@@ -102,8 +102,9 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
   replays identically across thread counts with no live I/O.
 - **Structured concurrency & post-quantum TLS**: multi-threaded `spawn`/`wait`, typed
   channels, `select`, TCP (`net_*`), UDP (`udp_*`), Unix domain sockets (`unix_*`), and
-  TLS 1.2/1.3 (`tls_*` via dynamic OpenSSL 4/3.x) with automatic hybrid post-quantum key
-  exchange (`X25519MLKEM768`) and `tls_protocol` / `tls_group` inspection.
+  TLS 1.2/1.3 (`tls_*` via dynamic OpenSSL 4/3.x, or the system TLS on macOS and iOS) with
+  automatic hybrid post-quantum key exchange (`X25519MLKEM768`) and `tls_protocol` /
+  `tls_group` inspection.
 - **Standalone AOT & WebAssembly**: full-runtime bundles, specialized TIR → C99 (`--aot-c`),
   pure-Rust WebAssembly 1.0 + WASI preview1 + RC-driven power-of-2 free-list allocator +
   zero-dependency ESM/TypeScript bindings (`--wasm --js`), and zero-libc / zero-heap
@@ -116,7 +117,7 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 ## Packages and editor support
 
 - **Web & database stack** ([packages/rift-web](packages/rift-web/)): HTTP/1.1 and HTTPS servers, RFC 6455 WebSockets, signed sessions, auto-escaping HTML, SQLite, PostgreSQL over TLS with SCRAM-SHA-256 and `LISTEN`/`NOTIFY`, checksum-verified migrations, HTTP client & middleware (`web_client`, `web_mw`), batteries (`web_query`, `web_cache`, `web_jobs`, `web_mail`, `web_storage`), and stateless serverless Web Fetch WASM deployment (`web_edge` + `edge/` for Stack0, Vercel, Cloudflare Workers, Deno, Bun, and Node).
-- **Agent-native UI** ([packages/rift-ui](packages/rift-ui/)): deterministic Elm-style state/view UI framework compiling to a ~66 KB constant-memory WebAssembly bundle with browser DOM + Expo runtimes, plus a native/headless verification stack with a pure-Rift TrueType `.ttf` rasterizer, Flexbox+Grid layout engine & `LAY001`–`LAY007` auditor, 2× Retina SDF PNG renderer, composable widget kit (`data_table`, `bar_chart`, `kpi_strip`, cursor-based text editing), pixel-level visual regression diff engine, closed-form analytic springs, BFS state-space explorer, 7-tool MCP server (`mcp.run_demo_mcp`), and a macOS window that draws the UI on the GPU ([packages/rift-ui-native](packages/rift-ui-native/)). [packages/rift-sheet](packages/rift-sheet/) is a spreadsheet app made with it.
+- **Agent-native UI** ([packages/rift-ui](packages/rift-ui/)): deterministic Elm-style state/view UI framework compiling to a ~66 KB constant-memory WebAssembly bundle with browser DOM + Expo runtimes, plus a native/headless verification stack with a pure-Rift TrueType `.ttf` rasterizer, Flexbox+Grid layout engine & `LAY001`–`LAY007` auditor, 2× Retina SDF PNG renderer, composable widget kit (`data_table`, `bar_chart`, `kpi_strip`, cursor-based text editing), pixel-level visual regression diff engine, closed-form analytic springs, BFS state-space explorer, 7-tool MCP server (`mcp.run_demo_mcp`), and a macOS window that draws the UI on the GPU ([packages/rift-ui-native](packages/rift-ui-native/)). [packages/rift-sheet](packages/rift-sheet/) is a spreadsheet app and [packages/rift-chat](packages/rift-chat/) is a chat app made with it.
 - **Agent browser, layout auditor & JS runtime** ([packages/rift-browser](packages/rift-browser/)): pure-Rift headless browser & parallel UI/accessibility/visual verifier with an Arena DOM, HTML5 parser, CSS selector engine, CSS cascade + Flexbox/Grid layout & WCAG 2.1 contrast auditor, zero-Chromium PNG renderer with violation overlays, parallel external CSS/JS subresource loading, QuickJS-NG ES2023 + cooperative `fetch()` hydration (with zero-dep `rift-lite` fallback), persistent stdio server (`serve`), and 10-tool MCP server (`mcp`).
 - **Agent-native 2D/3D game engine** ([packages/rift-engine](packages/rift-engine/)): deterministic pure-Rift 2D/3D engine with immutable ECS, fixed-timestep swept AABB physics, JSON scene serialization & Wavefront `.obj` mesh import, 3D raycasting & deterministic grid A* pathfinding, 2D tilemaps/sprites, software Z-buffer triangle rasterizer, procedural 16-bit PCM `.wav` synthesizer, multi-scenario soft-lock & beatability prover, and a macOS window that draws the world on the GPU ([packages/rift-engine-native](packages/rift-engine-native/)).
 - **Coding agent** ([packages/rift-agent](packages/rift-agent/)): general-purpose multi-provider coding agent written in Rift with provider adapters, structured tool execution, and session orchestration.
@@ -284,7 +285,7 @@ unstarted jobs left on a queue when a run stops are freed with their arguments.
 | `src/daemon.rs`, `src/mcp.rs`, `src/tools.rs` | Per-project daemon (Unix sockets / authenticated Windows loopback) and MCP server |
 | `src/format.rs`, `src/report.rs`, `src/prelude.rift` | Formatter, JSON diagnostics, built-in prelude |
 | `packages/rift-std/`, `packages/rift-web/`, `packages/rift-ui/`, `packages/rift-react/` | Pure-Rift standard library, web/DB/serverless stack, deterministic WASM/Retina/Metal UI framework, and React bridge |
-| `packages/rift-native/`, `packages/rift-ui-native/`, `packages/rift-engine-native/`, `packages/rift-sheet/` | macOS window, input, and GPU drawing for `rift-ui` and `rift-engine`, and a spreadsheet app |
+| `packages/rift-native/`, `packages/rift-ui-native/`, `packages/rift-engine-native/`, `packages/rift-sheet/`, `packages/rift-chat/` | macOS and iOS window, input, and GPU drawing for `rift-ui` and `rift-engine`, a spreadsheet app, and a chat app |
 | `packages/rift-browser/`, `packages/rift-engine/`, `packages/rift-agent/`, `packages/rift-3d/`, `packages/rift-vision/` | Pure-Rift agent browser, deterministic 3D game engine, coding agent, 3D SDF/CAD/roof-mesh/PNG/STL/OBJ/GLB engine (+ validator & live studio), and computer vision package |
 | `tools/rift-coder/`, `site/` | Local model training/eval/MCP harness (`rift-coder`) and Pylon website (`rift.stack0.app`) |
 | `docs/guide.md`, `docs/guide-brief.md`, `docs/plan.md` | Embedded agent guides and roadmap |

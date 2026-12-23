@@ -54,7 +54,7 @@ static void check_text_input(void) {
             view = (NSView<NSTextInputClient> *)window.contentView;
 
     // The emoji is one code point and two UTF-16 units.
-    rn_text_input("a\xF0\x9F\x98\x80" "e", 3, 3, 10, 20, 1, 16);
+    rn_text_input("a\xF0\x9F\x98\x80" "e", 3, 3, 10, 20, 1, 16, RN_FIELD);
     expect(NSEqualRanges(view.selectedRange, NSMakeRange(4, 0)), "the selection is in UTF-16 units");
     expect([[view attributedSubstringForProposedRange:NSMakeRange(3, 9) actualRange:NULL].string isEqual:@"e"],
            "an input method reads the text");
@@ -89,6 +89,37 @@ static void check_text_input(void) {
     expect(!rn_set_menus("[{\"title\":\"A\",\"items\":[{\"id\":\"b\",\"title\":\"B\",\"shortcut\":\"Hyper+b\"}]}]"),
            "an unknown shortcut is an error");
     expect(rn_cursor(RN_TEXT_CURSOR) && !rn_cursor(99), "a pointer shape is set");
+}
+
+static void wake_later(int times) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        for (int i = 0; i < times; i++) rn_wake();
+    });
+}
+
+static void check_wake(void) {
+    wake_later(1000);
+    int woken = 0;
+    for (int i = 0; i < 10; i++)
+        for (NSArray *event in frame(false, 50)[@"events"]) woken += [event isEqual:@[ @"wake" ]];
+    printf("events of 1000 wakes: %d\n", woken);
+    expect(woken >= 1 && woken < 100, "another thread makes a frame due");
+
+    rn_wake();
+    expect([event_of(@"wake") isEqual:@[ @"wake" ]], "a wake before the wait counts");
+
+    [NSApp.windows.firstObject orderOut:nil];
+    while ([frame(false, 300)[@"reason"] isEqual:@"frame"]) {}
+    for (int i = 0; i < 5; i++) {
+        wake_later(1);
+        NSDictionary *hidden = frame(false, 1000);
+        double start = CACurrentMediaTime();
+        bool drawn = rn_submit(NULL, 0, 1, 1, 1);
+        expect([hidden[@"events"] isEqual:@[ @[ @"wake" ] ]] && drawn && CACurrentMediaTime() - start < 0.1,
+               "a hidden window gets a wake and does not wait for the display");
+    }
+    [NSApp.windows.firstObject makeKeyAndOrderFront:nil];
+    expect([event_of(@"resize") isEqual:@[ @"resize" ]], "a window that shows again draws the frame that was lost");
 }
 
 // The app draws the title bar, so a press there must reach its view.
@@ -148,6 +179,7 @@ int main(void) {
     expect([frame(false, 200)[@"reason"] isEqual:@"timeout"], "an idle app gets no frame");
 
     check_text_input();
+    check_wake();
 
     later(0.05, ^{ [NSApp.windows.firstObject setContentSize:NSMakeSize(400, 250)]; });
     NSDictionary *resized = frame(false, 1000);

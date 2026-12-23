@@ -64,6 +64,15 @@ effects { ffi }
   })
 }
 
+/// Runs a command when the page opens, such as one that starts a job.
+function opening<S>(p: Page<S>, command: app.Command) -> Page<S> {
+  return Page<S> { ..p, reply: reply_of([], command) }
+}
+
+function reply_of(patches: List<diff.Patch>, command: app.Command) -> Text {
+  return "{\"patches\":" + json_text(ssr.patches_to_json(patches)) + ",\"cmd\":" + json_text(ssr.command_to_json(command)) + "}"
+}
+
 /// The elements of the page as JSON.
 function elements<S>(p: Page<S>) -> Text {
   return json_text(ssr.node_to_json(p.shown))
@@ -136,8 +145,7 @@ function event<S>(p: Page<S>, e: app.UiEvent, update: fn(S, app.UiEvent) -> app.
   const next = update(p.state, e)
   const tree = view(next.state)
   const shown = without_content(tree)
-  const patches = diff.diff_nodes(p.shown, shown)
-  const reply = "{\"patches\":" + json_text(ssr.patches_to_json(patches)) + ",\"cmd\":" + json_text(ssr.command_to_json(next.cmd)) + "}"
+  const reply = reply_of(diff.diff_nodes(p.shown, shown), next.cmd)
   return Page<S> { ..p, state: next.state, tree: tree, shown: shown, laid: map_empty(), reply: reply }
 }
 
@@ -261,6 +269,11 @@ effects { ffi }
     Some(tree) => {
       const none = display.Interaction { focus: "", focus_visible: false, hover: "", pressed: "", field: None }
       const list = display.build_with_interaction(tree, p.dark, none, false, Some(p.font))
+      match gpu.with_words(p.font, list, "") {
+        // The browser told the widths, so the next layout knows them all.
+        Some(font) => return draw(Page<S> { ..p, font: font, laid: map_empty() }, id)
+        None => {}
+      }
       var atlas = p.atlas
       window.submit(gpu.frame_of(p.font, inout atlas, list, p.scale)?, gpu.background(list))?
       return Ok(Page<S> { ..p, atlas: atlas })

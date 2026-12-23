@@ -1,0 +1,380 @@
+module app
+
+type Try = record {
+  name: Text
+  ca: Text
+}
+
+function echo(l: Listener) -> Result<Unit, Text>
+effects { net, fs, clock }
+{
+  const c = tls_accept_within(l, "server.crt", "server.key", 5000)?
+  while true {
+    const part = net_read_within(c, 65536, 5000)?
+    if bytes_length(part) == 0 {
+      break
+    }
+    net_write_within(c, part, 5000)?
+  }
+  net_close(c)
+  return Ok(())
+}
+
+function refuse(l: Listener) -> Bool
+effects { net, fs }
+{
+  match tls_accept(l, "server.crt", "server.key") {
+    Ok(_) => return false
+    Err(_) => return true
+  }
+}
+
+// Sends `size` bytes, then ends the stream as TLS does.
+
+function speak(l: Listener, size: I64) -> Result<Unit, Text>
+effects { net, fs, clock }
+{
+  const c = tls_accept_within(l, "server.crt", "server.key", 5000)?
+  net_write_within(c, pattern(size), 5000)?
+  net_close(c)
+  return Ok(())
+}
+
+// Accepts, and reads only after a byte comes on `go`.
+
+function slow(l: Listener, go: Channel<Unit>) -> Result<I64, Text>
+effects { net, fs, clock }
+{
+  const c = tls_accept_within(l, "server.crt", "server.key", 5000)?
+  const _go = receive<Unit>(go)
+  var size = 0
+  while true {
+    const part = net_read_within(c, 65536, 5000)?
+    if bytes_length(part) == 0 {
+      break
+    }
+    size = size + bytes_length(part)
+  }
+  net_close(c)
+  return Ok(size)
+}
+
+// Reads until the stream ends or is cut, and answers with what it saw.
+
+function until_cut(l: Listener) -> Result<Unit, Text>
+effects { net, fs, clock }
+{
+  const c = tls_accept_within(l, "server.crt", "server.key", 5000)?
+  while true {
+    match net_read_within(c, 65536, 5000) {
+      Ok(part) => {
+        if bytes_length(part) == 0 {
+          return Err("half-close sent the end of the stream")
+        }
+        net_write(c, part)?
+      }
+      Err(_) => break
+    }
+  }
+  net_close(c)
+  return Ok(())
+}
+
+function pump(from: Conn, to: Conn, limit: I64) -> Unit
+effects { net }
+{
+  var left = limit
+  while left > 0 {
+    match net_read(from, int_min(left, 65536)) {
+      Ok(part) => {
+        if bytes_length(part) == 0 {
+          break
+        }
+        left = left - bytes_length(part)
+        match net_write(to, part) {
+          Ok(_) => {}
+          Err(_) => break
+        }
+      }
+      Err(_) => break
+    }
+  }
+  net_close(from)
+  net_close(to)
+}
+
+// Carries one connection to `server` and cuts it after `limit` bytes to the client.
+
+function relay(l: Listener, server: Text, limit: I64) -> Result<Unit, Text>
+effects { net }
+{
+  const client = net_accept(l)?
+  const peer = net_connect(server)?
+  const up = spawn pump(client, peer, 1000000000)
+  pump(peer, client, limit)
+  wait<Unit>(up)
+  return Ok(())
+}
+
+function pattern(size: I64) -> Bytes {
+  var data = b"0123456789abcde"
+  while bytes_length(data) < size {
+    data = bytes_concat(data, data)
+  }
+  return bytes_slice(data, 0, size)
+}
+
+function handshake(addr: Text) -> Result<Conn, Text>
+effects { net }
+{
+  return tls_connect(addr, "localhost")
+}
+
+function reader(c: Conn) -> Result<Bytes, Text>
+effects { net }
+{
+  return net_read(c, 1)
+}
+
+function writer(c: Conn, data: Bytes) -> Result<Unit, Text>
+effects { net }
+{
+  return net_write(c, data)
+}
+
+function read_exactly(c: Conn, size: I64) -> Result<Bytes, Text>
+effects { net, clock }
+{
+  var got = b""
+  while bytes_length(got) < size {
+    const part = net_read_within(c, 65536, 5000)?
+    if bytes_length(part) == 0 {
+      return Err("the stream ended after " + text_of_int(bytes_length(got)) + " bytes")
+    }
+    got = bytes_concat(got, part)
+  }
+  return Ok(got)
+}
+
+function waits() -> Result<Unit, Text>
+effects { net, clock }
+{
+  const l = net_listen("127.0.0.1:0")?
+  const addr = net_listener_address(l)
+  const pending = spawn handshake(addr)
+  const peer = net_accept(l)?
+  // The first byte of the client's hello: the handshake has started.
+  const _hello = net_read_within(peer, 1, 5000)?
+  match cancel<Result<Conn, Text>>(pending) {
+    Some(_) => return Err("the handshake ended before it was cancelled")
+    None => {}
+  }
+  net_close(peer)
+  match tls_connect_within(addr, "localhost", 100) {
+    Ok(_) => return Err("connected to a server that says nothing")
+    Err(e) => {
+      if e != timed_out() {
+        return Err(e)
+      }
+    }
+  }
+  const refused = spawn handshake(addr)
+  const first = net_accept(l)?
+  net_close(first)
+  const second = net_accept(l)?
+  const _second = net_read_within(second, 1, 5000)?
+  net_write(second, b"HTTP/1.1 400 Bad Request\r\n\r\n")?
+  match wait<Result<Conn, Text>>(refused) {
+    Ok(_) => return Err("connected to a server without TLS")
+    Err(e) => {
+      if !text_starts_with(e, "TLS handshake failed: ") {
+        return Err("no TLS: " + e)
+      }
+    }
+  }
+  net_close(second)
+  net_close_listener(l)
+  return Ok(())
+}
+
+function refusals(l: Listener) -> Result<Unit, Text>
+effects { net, fs }
+{
+  const addr = net_listener_address(l)
+  for try in [
+    Try { name: "wrong.example", ca: "ca.crt" },
+    Try { name: "localhost", ca: "other.crt" },
+    Try { name: "127.0.0.2", ca: "ca.crt" },
+    Try { name: "::1", ca: "ca.crt" },
+  ] {
+    const task = spawn refuse(l)
+    match tls_connect_with_ca(addr, try.name, try.ca) {
+      Ok(_) => return Err("accepted the certificate for " + try.name)
+      Err(e) => {
+        if !text_starts_with(e, "TLS certificate verification failed: ") {
+          return Err(try.name + ": " + e)
+        }
+      }
+    }
+    if !wait<Bool>(task) {
+      return Err("the server finished a refused handshake")
+    }
+  }
+  // These connect and then close, so they have a listener of their own.
+  const unused = net_listen("127.0.0.1:0")?
+  for file in ["server.key", "missing.crt"] {
+    match tls_connect_with_ca(net_listener_address(unused), "localhost", file) {
+      Ok(_) => return Err("connected with the CA file " + file)
+      Err(e) => {
+        if !text_starts_with(e, "cannot load CA file") {
+          return Err(e)
+        }
+      }
+    }
+  }
+  net_close_listener(unused)
+  return Ok(())
+}
+
+function transfers(l: Listener, host: Text) -> Result<Unit, Text>
+effects { net, fs, clock }
+{
+  const addr = net_listener_address(l)
+  const task = spawn echo(l)
+  const c = tls_connect_with_ca(addr, host, "ca.crt")?
+  if net_peer_address(c) != addr {
+    return Err("wrong peer")
+  }
+  if tls_protocol(c) != "TLSv1.3" || tls_group(c) == "" {
+    return Err("wrong session: " + tls_protocol(c) + " " + tls_group(c))
+  }
+  match net_read_within(c, 1, 10) {
+    Ok(_) => return Err("read before the server wrote")
+    Err(e) => {
+      if e != timed_out() {
+        return Err(e)
+      }
+    }
+  }
+  const reading = spawn reader(c)
+  sleep_ms(5)
+  match cancel<Result<Bytes, Text>>(reading) {
+    Some(_) => return Err("the read ended before it was cancelled")
+    None => {}
+  }
+  // Both directions at once, with more than every buffer between the two holds.
+  const data = pattern(5000000)
+  const writing = spawn writer(c, data)
+  if read_exactly(c, bytes_length(data))? != data {
+    return Err("wrong echo")
+  }
+  wait<Result<Unit, Text>>(writing)?
+  net_close(c)
+  if tls_protocol(c) != "" {
+    return Err("a closed connection has a protocol")
+  }
+  return wait<Result<Unit, Text>>(task)
+}
+
+function ends(l: Listener) -> Result<Unit, Text>
+effects { net, fs, clock }
+{
+  const addr = net_listener_address(l)
+  // The other side ends the stream: every byte comes, then the end.
+  const spoken = spawn speak(l, 700000)
+  const c = tls_connect_with_ca(addr, "localhost", "ca.crt")?
+  if read_exactly(c, 700000)? != pattern(700000) {
+    return Err("wrong bytes")
+  }
+  if net_read_within(c, 10, 5000)? != b"" {
+    return Err("bytes after the end")
+  }
+  wait<Result<Unit, Text>>(spoken)?
+  net_close(c)
+  // The network cuts it: the end is an error, never an empty read.
+  const r = net_listen("127.0.0.1:0")?
+  const speaks = spawn speak(l, 700000)
+  const carried = spawn relay(r, addr, 300000)
+  const cut = tls_connect_with_ca(net_listener_address(r), "localhost", "ca.crt")?
+  var got = 0
+  while true {
+    match net_read_within(cut, 65536, 5000) {
+      Ok(part) => {
+        if bytes_length(part) == 0 {
+          return Err("a cut stream ended as if it was whole")
+        }
+        got = got + bytes_length(part)
+      }
+      Err(e) => {
+        if !text_starts_with(e, "TLS read failed: ") {
+          return Err("cut: " + e)
+        }
+        break
+      }
+    }
+  }
+  if got < 200000 {
+    return Err("lost bytes before the cut: " + text_of_int(got))
+  }
+  net_close(cut)
+  wait<Result<Unit, Text>>(carried)?
+  const _cut = wait<Result<Unit, Text>>(speaks)
+  net_close_listener(r)
+  return Ok(())
+}
+
+function closes(l: Listener) -> Result<Unit, Text>
+effects { net, fs, clock }
+{
+  const addr = net_listener_address(l)
+  // A write waits while the other side does not read, and what it wrote arrives.
+  const go = channel<Unit>(1)
+  const sink = spawn slow(l, go)
+  const c = tls_connect_with_ca(addr, "localhost", "ca.crt")?
+  match net_write_within(c, pattern(20000000), 200) {
+    Ok(_) => return Err("20 MB fit in a socket")
+    Err(e) => {
+      if e != timed_out() {
+        return Err(e)
+      }
+    }
+  }
+  send<Unit>(go, ())
+  net_write_within(c, b"last", 5000)?
+  net_close(c)
+  if wait<Result<I64, Text>>(sink)? < 4 {
+    return Err("the server got nothing")
+  }
+  // Half-close: the other side sees the stream cut, and this one takes no more writes.
+  const task = spawn until_cut(l)
+  const h = tls_connect_with_ca(addr, "localhost", "ca.crt")?
+  net_write(h, b"question")?
+  if read_exactly(h, 8)? != b"question" {
+    return Err("wrong answer")
+  }
+  net_close_write(h)
+  if net_write(h, b"more") != Err("the connection is closed for writing") {
+    return Err("wrote after a half-close")
+  }
+  net_close(h)
+  return wait<Result<Unit, Text>>(task)
+}
+
+function main() -> Result<Unit, Text>
+effects { net, fs, clock, io }
+{
+  waits()?
+  print("waits")
+  const l = net_listen("127.0.0.1:0")?
+  refusals(l)?
+  print("refusals")
+  transfers(l, "localhost")?
+  transfers(l, "127.0.0.1")?
+  print("transfers")
+  ends(l)?
+  print("ends")
+  closes(l)?
+  print("closes")
+  net_close_listener(l)
+  return Ok(())
+}

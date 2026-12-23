@@ -12,7 +12,7 @@
 //!
 //! Limits: up to 6 integer/pointer arguments and 8 `F64` arguments (non-variadic),
 //! matching the register-only calling convention on both arm64 and x86_64 so no stack
-//! arguments are required. Every call goes through `Host::ffi_call`, so `--record` and
+//! arguments are required. Every call goes through `Host::begin_ffi`, so `--record` and
 //! `--replay` record and replay C FFI results deterministically without re-executing C.
 
 use std::collections::HashMap;

@@ -1,6 +1,8 @@
 // Zero-dependency DOM reconciler for `rift-ui` Wasm apps (`rift build --wasm --js`).
 // Works in any browser DOM or lightweight test DOM (`document` passed via options).
 
+import { createJobs } from "./jobs.mjs";
+
 export function createDomNode(doc, vnode) {
   if (!vnode || vnode.t === "empty") {
     return doc.createComment("rift-empty");
@@ -146,8 +148,37 @@ export function findFocusTarget(node, targetId) {
   return null;
 }
 
-function runCommand(rootNode, cmd) {
-  if (!cmd || cmd.op === "noop") return;
+function openAddress(rootNode, address) {
+  // Other schemes, such as `javascript`, can run a program.
+  if (/^(https?:\/\/|mailto:)/i.test(address)) {
+    rootNode.ownerDocument?.defaultView?.open(address, "_blank", "noopener,noreferrer");
+  }
+}
+
+function eachFeed(node, visit) {
+  if (!node || !node.getAttribute) return;
+  if (node.getAttribute("data-role") === "feed") visit(node);
+  for (const child of node.childNodes || []) eachFeed(child, visit);
+}
+
+/** The keys of the feeds that the user scrolled away from their end. */
+function feedsAwayFromEnd(rootNode) {
+  const away = new Set();
+  eachFeed(rootNode, (feed) => {
+    if (feed.scrollHeight - feed.scrollTop - feed.clientHeight > 2) away.add(feed.getAttribute("data-key"));
+  });
+  return away;
+}
+
+/** A feed shows its end until the user scrolls up, as in a native window. */
+function followEnds(rootNode, away) {
+  eachFeed(rootNode, (feed) => {
+    if (!away.has(feed.getAttribute("data-key"))) feed.scrollTop = feed.scrollHeight;
+  });
+}
+
+function runCommand(rootNode, cmd, jobs) {
+  if (!cmd || cmd.op === "noop" || jobs.runCommand(cmd)) return;
   if (cmd.op === "focus" && cmd.target) {
     const targetEl = findFocusTarget(rootNode, cmd.target);
     if (targetEl && typeof targetEl.focus === "function") {
@@ -159,9 +190,19 @@ function runCommand(rootNode, cmd) {
     rootNode.ownerDocument?.defaultView?.navigator?.clipboard?.writeText(cmd.text ?? "").catch((e) => console.error("copy failed", e));
     return;
   }
+  if (cmd.op === "navigate") {
+    openAddress(rootNode, cmd.url ?? "");
+    return;
+  }
+  if (cmd.op === "show_end") {
+    eachFeed(rootNode, (feed) => {
+      if (feed.getAttribute("data-key") === cmd.target) feed.scrollTop = feed.scrollHeight;
+    });
+    return;
+  }
   if (cmd.op === "batch" && Array.isArray(cmd.commands)) {
     for (const sub of cmd.commands) {
-      runCommand(rootNode, sub);
+      runCommand(rootNode, sub, jobs);
     }
   }
 }
@@ -281,7 +322,8 @@ export function tabForKey(rootNode, el, key) {
 
 /**
  * Mounts a `--wasm --js` `rift-ui` app into `container`, reconciling DOM patches
- * incrementally on every event without re-instantiating the Wasm module.
+ * incrementally on every event without re-instantiating the Wasm module. `options.jobs` runs the
+ * jobs that the app starts (`run` of jobs.mjs).
  */
 export function mountRiftUi(sdk, container, options = {}) {
   const doc = options.document || globalThis.document;
@@ -289,16 +331,20 @@ export function mountRiftUi(sdk, container, options = {}) {
   let stateJson = JSON.stringify(initRes.state);
   let rootNode = createDomNode(doc, initRes.tree);
   const syncDialogs = dialogSync((action) => dispatch("click", action, ""));
+  const jobs = createJobs(options.jobs, dispatch);
 
   container.appendChild(rootNode);
   syncDialogs(rootNode);
+  followEnds(rootNode, new Set());
 
   function dispatch(kind, targetId, payload = "") {
     const res = JSON.parse(sdk.wasm_step(stateJson, kind, targetId, String(payload)));
     stateJson = JSON.stringify(res.state);
+    const away = feedsAwayFromEnd(rootNode);
     rootNode = applyDomPatches(doc, rootNode, res.patches || []);
     syncDialogs(rootNode);
-    runCommand(rootNode, res.cmd);
+    followEnds(rootNode, away);
+    runCommand(rootNode, res.cmd, jobs);
     return res;
   }
 
@@ -328,6 +374,11 @@ export function mountRiftUi(sdk, container, options = {}) {
     const el = ev.target;
     if (!el || !isInside(rootNode, el) || !el.getAttribute) return;
     if (el.getAttribute("data-input")) {
+      if (ev.key === "Enter" && el.getAttribute("data-sends") !== null) {
+        // Enter starts a line in a text area, except in one that sends its text.
+        if (el.getAttribute("data-sends") !== "true" || ev.shiftKey || ev.altKey) return;
+        if (typeof ev.preventDefault === "function") ev.preventDefault();
+      }
       dispatch("keydown", el.getAttribute("data-input"), ev.key || "");
       return;
     }
@@ -352,6 +403,7 @@ export function mountRiftUi(sdk, container, options = {}) {
     getState: () => JSON.parse(stateJson),
     getRoot: () => rootNode,
     unmount() {
+      jobs.stopAll();
       if (container.removeEventListener) {
         container.removeEventListener("click", onClick);
         container.removeEventListener("input", onInput);

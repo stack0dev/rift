@@ -1,7 +1,7 @@
 # `rift-sheet`
 
-A spreadsheet app for macOS and the browser, written in Rift with `rift-ui` and drawn on the GPU
-by `rift-ui-native`.
+A spreadsheet app for macOS, iOS, and the browser, written in Rift with `rift-ui` and drawn on the
+GPU by `rift-ui-native`.
 
 - `formula.rift` reads and evaluates a formula. The functions are ABS, AND, AVERAGE, CONCAT,
   COUNT, COUNTA, EXP, IF, IFERROR, INT, ISBLANK, LEN, LOWER, MAX, MIN, MOD, NOT, OR, ROUND, SQRT,
@@ -48,6 +48,21 @@ rift run --entry bench_grid.main $packages             # calculation times
 
 The app saves to `~/Library/Application Support/Rift Sheets/sheets.json`.
 
+## On an iPhone or an iPad
+
+```sh
+packages="packages/rift-ui packages/rift-native packages/rift-ui-native packages/rift-sheet"
+RIFT=target/release/rift sh packages/rift-native/build_ios.sh Sheets com.example.sheets sheets.phone $packages
+xcrun simctl install booted target/ios/Sheets.app
+xcrun simctl launch booted com.example.sheets
+
+RIFT=target/release/rift sh packages/rift-sheet/test_ios.sh  # starts it in a new simulator
+```
+
+A tap selects a cell, and two taps edit it. Hold a cell and move the finger to select more, and to
+cut, copy, and paste. An app less than 600 points wide shows the sidebar and the grid one at a
+time.
+
 ## In the browser
 
 `build_web.sh` writes a folder that any web server can give out:
@@ -63,4 +78,4 @@ storage of the browser. One tab at a time can have them open.
 
 `test_web.sh` builds the page and uses its functions in Node.js, with a limit on the memory. It
 also writes `check.html` in the folder. Open that page to compare the pixels of WebGPU with
-those of the CPU renderer.
+those of the CPU renderer, and to see that the browser draws emoji, Arabic, Hindi, and Chinese.

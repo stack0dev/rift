@@ -1,0 +1,212 @@
+module chat_view
+
+import chat
+import claude
+import markdown
+import message
+import node
+import style
+
+function side_width() -> I64 {
+  return 240
+}
+
+/// The list of the chats. `room` is the width that the buttons of the window take.
+function side(s: chat.State, room: I64) -> node.Node {
+  var items: List<node.Node> = []
+  for c in s.chats { items = list_push(items, node.nav_item(f"open{c.id}", f"chat:{c.id}", "chat", name_of(c.title), c.id == s.current && !s.narrow)) }
+  if list_length(items) == 0 { items = [node.paragraph("none", style.Tone.Muted, "There are no chats.")] }
+  const actions = node.row("side-actions", style.Space.Xs, style.Align.Center, style.Justify.Start, [
+    if s.narrow { node.icon_button("settings", "settings", "gear", "Settings", false) } else { node.icon_button("sidebar", "sidebar", "sidebar", "Hide the chats", false) },
+    node.icon_button("new", "new", "plus", "New chat", false),
+  ])
+  const start = if s.narrow {
+    node.row("side-title", style.Space.None, style.Align.Center, style.Justify.Start, [node.space("side-edge", 8), node.heading("chats-title", 3, "Chats")])
+  } else {
+    node.space("side-room", room)
+  }
+  return node.pane("side", if s.narrow { style.Tone.Neutral } else { style.Tone.Muted }, style.Space.None, style.Space.None, [
+    node.stack("side-head", style.Space.None, style.Space.Sm, [
+      node.row("side-buttons", style.Space.Xs, style.Align.Center, style.Justify.Between, [start, actions]),
+    ]),
+    node.scroll_view("chats", style.Space.None, style.Space.Sm, items),
+  ])
+}
+
+function name_of(title: Text) -> Text {
+  return if text_trim(title) == "" { "Untitled" } else { title }
+}
+
+function tools(s: chat.State, room: I64) -> node.Node {
+  var out: List<node.Node> = []
+  if s.narrow {
+    out = [node.icon_button("sidebar", "sidebar", "menu", "Show the chats", false)]
+  } else if !s.sidebar {
+    out = [
+      node.space("room", room),
+      node.icon_button("sidebar", "sidebar", "sidebar", "Show the chats", false),
+      node.icon_button("new", "new", "plus", "New chat", false),
+    ]
+  }
+  if chat.shown(s) == None {
+    out = list_push(out, node.title_input("title", "", "New chat", "New chat"))
+  } else {
+    out = list_concat(out, [
+      node.title_input("title", "title", chat.title(s), "Untitled"),
+      node.icon_button("delete", "delete", "trash", "Delete the chat", false),
+    ])
+  }
+  if !s.narrow { out = list_push(out, node.icon_button("settings", "settings", "gear", "Settings", false)) }
+  return node.toolbar("tools", "Tools", out)
+}
+
+/// What the end of the chat shows after its last message.
+function tail(s: chat.State) -> Option<node.Node> {
+  match map_get(s.live, s.current) {
+    Some(live) => return Some(message.live_entry(live.turn, live.text))
+    None => {}
+  }
+  const turns = chat.turns(s)
+  const n = list_length(turns)
+  if n == 0 || message.is_reply(turns[n - 1]) { return None }
+  const text = match map_get(s.problems, s.current) {
+    Some(problem) => problem.text
+    None => "This message has no reply."
+  }
+  // The number changes with the text, so that the list measures the entry again.
+  const revision = list_fold(text_codes(text), 0, fn(sum: I64, code: I64) -> I64 { return (sum * 31 + code) % 1000003 })
+  const actions = node.row("problem-actions", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+    node.button("retry", "retry", style.Tone.Neutral, "Try again", false),
+    node.button("edit", "edit", style.Tone.Neutral, "Change the message", false),
+  ])
+  return Some(message.in_page(f"p{turns[n - 1].id}", revision, node.stack("problem", style.Space.Sm, style.Space.None, [
+    node.paragraph("problem-text", if map_has(s.problems, s.current) { style.Tone.Danger } else { style.Tone.Muted }, text),
+    actions,
+  ])))
+}
+
+function messages(s: chat.State) -> node.Node {
+  const entries = match tail(s) {
+    Some(last) => list_push(s.entries, last)
+    None => s.entries
+  }
+  return node.feed(message.feed_key(s.current), style.Space.Lg, style.Space.Lg, entries)
+}
+
+/// A text with links and commands in it, as Markdown.
+function words(key: Text, text: Text) -> node.Node {
+  return markdown.view(key, markdown.parse(text, true), key + ":")
+}
+
+/// Asks for a key when there is none.
+function connect(s: chat.State) -> List<node.Node> {
+  var out = [
+    node.heading("connect-title", 3, "Connect to Claude"),
+    node.paragraph("connect-text", style.Tone.Muted, "The app sends your messages to the Claude API. The owner of the API key pays for them."),
+  ]
+  if !s.narrow {
+    out = list_concat(out, [
+      words("connect-login", "To sign in with a browser, run `ant auth login` in Terminal. Then select Look again. To get the command `ant`, see [the instructions](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)."),
+      node.row("connect-look", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+        node.button("look", "key:look", style.Tone.Neutral, "Look again", false),
+      ]),
+    ])
+  }
+  return list_concat(out, key_form(s, (if s.narrow { "Enter" } else { "Or enter" }) + " an API key from the [Claude Console](https://platform.claude.com)."))
+}
+
+function key_form(s: chat.State, title: Text) -> List<node.Node> {
+  const where = if s.narrow { "The app keeps the key in the keychain of this device." } else { "The app keeps the key in the keychain of this Mac." }
+  var out = [
+    words("key-title", title),
+    node.secret_input("key", "key", s.key_draft, "sk-ant-…", "API key"),
+  ]
+  if s.key_problem != "" { out = list_push(out, node.paragraph("key-problem", style.Tone.Danger, s.key_problem)) }
+  return list_concat(out, [
+    node.paragraph("key-where", style.Tone.Muted, where),
+    node.row("key-actions", style.Space.Sm, style.Align.Center, style.Justify.End, [
+      node.button("key-save", "key:save", style.Tone.Primary, "Save the key", text_trim(s.key_draft) == ""),
+    ]),
+  ])
+}
+
+function start(s: chat.State) -> node.Node {
+  const content = if s.access == chat.Access.Missing {
+    node.card("connect", style.Space.Lg, connect(s))
+  } else {
+    node.stack("welcome", style.Space.Xs, style.Space.None, [
+      node.heading("welcome-title", 2, "What do you want to know?"),
+      node.paragraph("welcome-text", style.Tone.Muted, "Write a message to start a chat with Claude."),
+    ])
+  }
+  return node.scroll_view("start", style.Space.None, style.Space.Lg, [node.centered("start-page", message.page_width(), content)])
+}
+
+function composer(s: chat.State) -> node.Node {
+  const busy = map_has(s.live, s.current)
+  const button = if busy { node.main_icon_button("stop", "stop", "stop", "Stop the reply", false) } else {
+    node.main_icon_button("send", "send", "send", "Send the message", !chat.can_send(s))
+  }
+  const effort = fn(id: Text, title: Text) -> node.Node { return node.segment("effort-" + id, "effort:" + id, title, s.effort == id) }
+  return node.stack("composer-place", style.Space.None, style.Space.Md, [
+    node.centered("composer-page", message.page_width(), node.card("composer", style.Space.Sm, [
+      node.text_area("draft", "draft", s.draft, "Write a message", if s.narrow { 5 } else { 10 }, !s.narrow),
+      node.row("composer-actions", style.Space.Sm, style.Align.Center, style.Justify.Between, [
+        node.segments("effort", "How much Claude thinks", [effort("low", "Fast"), effort("medium", "Balanced"), effort("high", "Thorough")]),
+        button,
+      ]),
+    ])),
+  ])
+}
+
+function main_pane(s: chat.State, room: I64) -> node.Node {
+  const empty = list_length(s.entries) == 0
+  // With no key, the page shows how to get one also in a chat that has messages.
+  const parts = if empty || s.access == chat.Access.Missing { [start(s)] } else { [messages(s)] }
+  const last: List<node.Node> = if s.access == chat.Access.Missing { [] } else { [composer(s)] }
+  return node.pane("main", style.Tone.Neutral, style.Space.None, style.Space.None, list_concat([tools(s, room)], list_concat(parts, last)))
+}
+
+function settings(s: chat.State) -> node.Node {
+  const source = match s.access {
+    chat.Access.From(place) => "The app uses " + place + "."
+    chat.Access.Missing => "The app has no key."
+    chat.Access.Unknown => "The app looks for a key."
+  }
+  var actions = [node.button("settings-close", "close", style.Tone.Neutral, "Close", false)]
+  if s.access == chat.Access.From(keychain()) {
+    actions = list_concat([node.button("key-remove", "key:remove", style.Tone.Neutral, "Remove the key", false)], actions)
+  }
+  const parts = list_concat([
+    node.heading("settings-title", 3, "Settings"),
+    node.paragraph("settings-model", style.Tone.Muted, "The model is " + claude.model() + ". " + source),
+  ], key_form(s, "Enter another API key."))
+  return node.modal("settings-box", "Settings", "close", s.asks == chat.Asks.Settings, list_push(parts, node.row("settings-actions", style.Space.Sm, style.Align.Center, style.Justify.End, actions)))
+}
+
+/// The name of the place of a key that the user entered.
+function keychain() -> Text {
+  return "the API key in the keychain"
+}
+
+function delete_box(s: chat.State) -> node.Node {
+  return node.modal("ask", "Delete this chat?", "close", s.asks == chat.Asks.Delete, [
+    node.stack("ask-text", style.Space.Sm, style.Space.None, [
+      node.heading("ask-title", 3, "Delete this chat?"),
+      node.paragraph("ask-detail", style.Tone.Muted, "You cannot get \"" + name_of(chat.title(s)) + "\" back."),
+    ]),
+    node.row("ask-actions", style.Space.Sm, style.Align.Center, style.Justify.End, [
+      node.button("ask-no", "close", style.Tone.Neutral, "Cancel", false),
+      node.button("ask-yes", "delete:yes", style.Tone.Danger, "Delete", false),
+    ]),
+  ])
+}
+
+/// The app. A narrow app shows the chats and a chat one at a time.
+function view(s: chat.State) -> node.Node {
+  const room = 70
+  const content = if !s.sidebar { main_pane(s, room) } else if s.narrow { side(s, 0) } else {
+    node.split("split", side_width(), side(s, room), main_pane(s, room))
+  }
+  return node.safe_area("chat", style.Space.None, [content, settings(s), delete_box(s)])
+}

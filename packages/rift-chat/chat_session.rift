@@ -1,0 +1,213 @@
+module chat_session
+
+import app
+import chat
+import chat_file
+import chat_view
+import claude
+import headless
+import layout
+import message
+
+// Sessions of a user, on the same path as in the window but with no window and no server.
+
+function opened(narrow: Bool) -> headless.HeadlessSession<chat.State> {
+  const size = if narrow { layout.card_viewport(393, 760) } else { layout.card_viewport(1040, 760) }
+  const first = chat.State { ..chat.empty(narrow), access: chat.Access.From("a test") }
+  return headless.settle(headless.start(first, chat_view.view, size, false, None), chat.update, chat_view.view)
+}
+
+/// Does the steps of a user. `>` is text that the user types, `@` is a click on the control with
+/// that id, and others are keys.
+function steps(start: headless.HeadlessSession<chat.State>, all: List<Text>) -> headless.HeadlessSession<chat.State> {
+  var hs = start
+  for step in all {
+    const rest = text_slice(step, 1, text_length(step))
+    hs = if text_starts_with(step, ">") {
+      headless.insert_text(hs, rest, chat.update, chat_view.view)
+    } else if text_starts_with(step, "@") {
+      headless.click_id(hs, rest, chat.update, chat_view.view)
+    } else {
+      headless.press_key(hs, step, chat.update, chat_view.view)
+    }
+    hs = headless.settle(hs, chat.update, chat_view.view)
+  }
+  return hs
+}
+
+function state(hs: headless.HeadlessSession<chat.State>) -> chat.State {
+  return hs.app_session.state
+}
+
+/// Gives the app an event of the job that asks for a reply: `progress`, `done`, or `error`.
+function answered(hs: headless.HeadlessSession<chat.State>, kind: Text, text: Text) -> headless.HeadlessSession<chat.State> {
+  const job = chat.reply_job(state(hs).current)
+  match headless.answer_job(hs, kind, job, text, chat.update, chat_view.view) {
+    Ok(next) => return headless.settle(next, chat.update, chat_view.view)
+    Err(_) => return hs
+  }
+}
+
+function reply(text: Text) -> Text {
+  const block = claude.text_block(text)
+  return claude.outcome_text(claude.Outcome.Answer([block], "end_turn"))
+}
+
+/// The messages of the chat that shows, each with a mark for its writer and its note.
+function said(hs: headless.HeadlessSession<chat.State>) -> List<Text> {
+  return list_map(chat.turns(state(hs)), fn(t: message.Turn) -> Text {
+    return (if message.is_reply(t) { "< " } else { "> " }) + message.text_of(t) + (if t.note == "" { "" } else { " (" + t.note + ")" })
+  })
+}
+
+/// The request of the job that a session started last.
+function asked(hs: headless.HeadlessSession<chat.State>) -> Text {
+  match map_get(hs.jobs, chat.reply_job(state(hs).current)) {
+    Some(app.Command.Start(_, request)) => return request
+    _ => return ""
+  }
+}
+
+function sends_a_message() -> Bool
+example sends_a_message()
+{
+  var hs = steps(opened(false), ["@draft", ">Hello", "Shift+Enter", ">you", "Enter"])
+  if said(hs) != ["> Hello\nyou"] || state(hs).draft != "" || !text_contains(asked(hs), "Hello\\nyou") { return false }
+  hs = answered(hs, "progress", "Good ")
+  hs = answered(hs, "progress", "day")
+  match map_get(state(hs).live, state(hs).current) {
+    Some(live) => { if live.text != "Good day" { return false } }
+    None => return false
+  }
+  // A second message waits for the end of the reply.
+  hs = steps(hs, [">More", "Enter"])
+  if state(hs).draft != "More" || list_length(said(hs)) != 1 { return false }
+  hs = answered(hs, "done", reply("Good day."))
+  if said(hs) != ["> Hello\nyou", "< Good day."] || map_size(state(hs).live) != 0 { return false }
+  hs = steps(hs, ["Enter"])
+  return text_contains(asked(hs), "Good day.") && list_length(said(hs)) == 3
+}
+
+function stops_a_reply() -> Bool
+example stops_a_reply()
+{
+  var hs = steps(opened(false), ["@draft", ">Hello", "Enter"])
+  hs = steps(answered(hs, "progress", "Good"), ["@stop"])
+  if said(hs) != ["> Hello", "< Good (You stopped the reply.)"] || map_get(hs.jobs, chat.reply_job(state(hs).current)) != Some(app.Command.Stop(chat.reply_job(state(hs).current))) {
+    return false
+  }
+  if hs.focus_action != "draft" { return false }
+  // With no text yet, the message stays without a reply.
+  hs = steps(opened(false), ["@draft", ">Hello", "Enter", "@stop"])
+  if said(hs) != ["> Hello"] { return false }
+  hs = steps(hs, ["@edit"])
+  return said(hs) == [] && state(hs).draft == "Hello" && hs.focus_action == "draft"
+}
+
+function tries_again_after_a_problem() -> Bool
+example tries_again_after_a_problem()
+{
+  var hs = steps(opened(false), ["@draft", ">Hello", "Enter"])
+  hs = answered(hs, "done", claude.outcome_text(claude.Outcome.Problem(claude.problem_of(529, Json.Null))))
+  if map_size(state(hs).problems) != 1 || map_size(state(hs).live) != 0 { return false }
+  hs = steps(hs, ["@retry"])
+  if map_size(state(hs).problems) != 0 || !text_contains(asked(hs), "Hello") { return false }
+  // A key that does not work brings up the form for another one, and the message stays.
+  hs = answered(hs, "done", claude.outcome_text(claude.Outcome.Problem(claude.problem_of(401, Json.Null))))
+  if state(hs).access != chat.Access.Missing || said(hs) != ["> Hello"] { return false }
+  hs = steps(hs, ["@key", ">sk-1", "@key:save"])
+  if map_get(hs.jobs, "save_key") != Some(app.Command.Start("save_key", "sk-1")) || state(hs).key_draft != "" { return false }
+  match headless.answer_job(hs, "done", "save_key", "the keychain", chat.update, chat_view.view) {
+    Ok(next) => return state(steps(next, ["@retry"])).access == chat.Access.From("the keychain")
+    Err(_) => return false
+  }
+}
+
+function keeps_chats_apart() -> Bool
+example keeps_chats_apart()
+{
+  var hs = steps(opened(false), ["@draft", ">One", "Enter"])
+  const first = state(hs).current
+  hs = steps(hs, ["@new", ">Two", "Enter"])
+  // The reply to the first chat comes while the second one shows.
+  match headless.answer_job(hs, "done", chat.reply_job(first), reply("1"), chat.update, chat_view.view) {
+    Ok(next) => { hs = next }
+    Err(_) => return false
+  }
+  if said(hs) != ["> Two"] { return false }
+  hs = steps(hs, [f"@chat:{first}"])
+  if said(hs) != ["> One", "< 1"] { return false }
+  hs = steps(hs, ["@delete", "@delete:yes"])
+  return list_length(state(hs).chats) == 1 && chat.shown(state(hs)) == None
+}
+
+function a_phone_shows_one_part() -> Bool
+example a_phone_shows_one_part()
+{
+  var hs = steps(opened(true), ["@draft", ">Hello", "Enter"])
+  // Enter makes a new line on a phone, where the keyboard has no other key for it.
+  if state(hs).draft != "Hello\n" { return false }
+  hs = steps(hs, ["@send"])
+  hs = steps(answered(hs, "done", reply("Hi")), ["@sidebar"])
+  const id = state(hs).current
+  if !state(hs).sidebar { return false }
+  hs = steps(hs, [f"@chat:{id}"])
+  return !state(hs).sidebar && said(hs) == ["> Hello", "< Hi"]
+}
+
+function no_key_in_the_file() -> Bool
+example no_key_in_the_file()
+{
+  const hs = steps(opened(false), ["@settings", "@key", ">sk-secret"])
+  return state(hs).key_draft == "sk-secret" && !text_contains(chat_file.text_of(state(hs)), "sk-secret")
+}
+
+/// A long chat stays at its end while a reply arrives, until the user scrolls up.
+function follows_the_reply() -> Bool
+example follows_the_reply()
+{
+  var hs = steps(opened(false), ["@draft", ">Hello", "Enter"])
+  const key = message.feed_key(state(hs).current)
+  hs = answered(hs, "progress", text_join(list_map(list_range(0, 60), fn(i: I64) -> Text { return f"Line {i}\n\n" }), ""))
+  const end = headless.scroll_of(hs, key)
+  hs = answered(hs, "progress", "One\n\nTwo\n\nThree")
+  const later = headless.scroll_of(hs, key)
+  if end <= 0 || later <= end { return false }
+  const up = option_unwrap_or(headless.scroll_at(hs, 600, 300, -400), hs)
+  const place = headless.scroll_of(up, key)
+  hs = answered(up, "progress", "\n\nFour\n\nFive")
+  return place < later && headless.scroll_of(hs, key) == place
+}
+
+function tab_keeps_the_draft() -> Bool
+example tab_keeps_the_draft()
+{
+  const hs = steps(opened(false), ["@draft", ">Keep", "Shift+Tab", "Tab", ">it"])
+  return hs.focus_action == "draft" && state(hs).draft == "Keepit"
+}
+
+/// Clicks each link of the messages, and gives the addresses that the app opens.
+function opened_links(start: headless.HeadlessSession<chat.State>) -> List<Text> {
+  var hs = start
+  for b in headless.current_layout(start).boxes {
+    for i in list_range(0, list_length(b.prose)) {
+      for piece in b.prose[i].pieces {
+        if piece.span.link != "" {
+          const x = b.rect.x + int_of_f64(piece.x + piece.width / 2.0)
+          const y = b.rect.y + layout.prose_line_height(b.font_px) * i + 5
+          hs = headless.click_xy(hs, x, y, chat.update, chat_view.view)
+        }
+      }
+    }
+  }
+  return hs.links
+}
+
+/// A reply can have a link to anything, and the app opens only the addresses of pages and mail.
+function opens_only_safe_links() -> Bool
+example opens_only_safe_links()
+{
+  const text = "See [a page](https://example.com/a), [mail](mailto:a@example.com), [a script](javascript:alert(1)), [a file](file:///etc/passwd), and [an app](ssh://host)."
+  const hs = answered(steps(opened(false), ["@draft", ">Hello", "Enter"]), "done", reply(text))
+  return opened_links(hs) == ["https://example.com/a", "mailto:a@example.com"]
+}

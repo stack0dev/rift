@@ -6,6 +6,7 @@
 
 import { applyDomPatches, createDomNode, dialogSync, findFocusTarget, isInside, tabForKey } from "./dom.mjs";
 import { createGpu } from "./gpu.mjs";
+import { createJobs } from "./jobs.mjs";
 
 const SAVE_AFTER = 600; // milliseconds after the last change
 const DOUBLE_CLICK = 500; // milliseconds
@@ -27,9 +28,10 @@ const SURFACE_KEYS = new Set(["a", "c", "x", "z", "Shift+z"]);
  * - `font`: the bytes of a TrueType font, which the page and the canvas use.
  * - `gpu`: for tests, in place of the one of `createGpu`.
  * - `store`: `load()` and `save(text)`, or nothing for an app that keeps nothing.
+ * - `jobs`: runs the jobs that the app starts (`run` of jobs.mjs).
  * - `onFail`: gets the error that stopped the app. The text that was saved last stays.
  */
-export async function runApp({ container, instantiate, wasm, font, gpu, store, onFail = (e) => console.error(e) }) {
+export async function runApp({ container, instantiate, wasm, font, gpu, store, jobs: runJob, onFail = (e) => console.error(e) }) {
   const doc = container.ownerDocument;
   const view = doc.defaultView;
   const mac = /Mac|iPhone|iPad/.test(view.navigator.platform);
@@ -74,6 +76,11 @@ export async function runApp({ container, instantiate, wasm, font, gpu, store, o
   /** Calls a function of the app that gives the next state of the page. */
   function call(name, ...args) {
     page = app[name](app.$give(page), ...args);
+    follow();
+  }
+
+  /** Does what the last call replied. */
+  function follow() {
     const text = app.reply(page);
     if (text === "") return;
     const reply = JSON.parse(text);
@@ -92,7 +99,13 @@ export async function runApp({ container, instantiate, wasm, font, gpu, store, o
   const send = (tag, ...values) => call("event", values.length === 1 ? { tag, value: values[0] } : { tag, values });
   const syncDialogs = dialogSync((action) => guarded(() => send("Click", action)));
 
+  const jobs = createJobs(runJob, (kind, id, text) => guarded(() => {
+    if (kind === "progress") send("Progress", id, text);
+    else send("Done", id, kind === "done" ? { ok: true, value: text } : { ok: false, error: text });
+  }));
+
   function runCommand(cmd) {
+    if (jobs.runCommand(cmd)) return;
     if (cmd.op === "focus") {
       const found = findFocusTarget(root, cmd.target);
       if (found) focusOn(surfaces.get(found)?.typing ?? found);
@@ -507,6 +520,7 @@ export async function runApp({ container, instantiate, wasm, font, gpu, store, o
     if (stopped) return;
     stopped = true;
     stop.abort();
+    jobs.stopAll();
     sizes.disconnect();
     view.cancelAnimationFrame(frame);
     view.clearTimeout(saveTimer);
@@ -520,6 +534,7 @@ export async function runApp({ container, instantiate, wasm, font, gpu, store, o
   container.replaceChildren(root);
   syncDialogs(root);
   syncSurfaces();
+  guarded(follow);
   on(container, "pointerdown", onPointerDown);
   on(container, "pointermove", onPointerMove);
   on(container, "pointerup", onPointerUp);

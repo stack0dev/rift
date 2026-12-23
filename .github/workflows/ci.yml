@@ -77,6 +77,7 @@ jobs:
           t_3d=false
           t_agent=false
           t_browser=false
+          t_chat=false
           t_engine=false
           t_react=false
           t_sheet=false
@@ -99,18 +100,27 @@ jobs:
               packages/rift-browser/*|tests/rift_browser.rs)
                 t_browser=true
                 ;;
+              packages/rift-chat/*|tests/rift_chat.rs)
+                t_chat=true
+                t_ui=true
+                ;;
               packages/rift-engine/*|packages/rift-engine-native/*|tests/rift_engine.rs)
                 t_engine=true
                 ;;
               packages/rift-native/*)
                 t_engine=true
+                t_chat=true
                 t_sheet=true
                 ;;
               packages/rift-react/*|packages/rift-react-examples/*|tests/rift_react.rs)
                 t_react=true
                 needs_bun=true
                 ;;
-              packages/rift-sheet/*|packages/rift-ui-native/*|tests/rift_sheet.rs)
+              packages/rift-ui-native/*)
+                t_chat=true
+                t_sheet=true
+                ;;
+              packages/rift-sheet/*|tests/rift_sheet.rs)
                 t_sheet=true
                 ;;
               packages/rift-tui/*|tests/rift_tui.rs)
@@ -118,6 +128,7 @@ jobs:
                 ;;
               packages/rift-ui/*|tests/rift_ui.rs)
                 t_ui=true
+                t_chat=true
                 t_sheet=true
                 ;;
               packages/rift-vision/*|tests/rift_vision.rs)
@@ -126,6 +137,7 @@ jobs:
               packages/rift-web/*|packages/rift-web-examples/*|tests/rift_web_*.rs|tests/web.rs)
                 t_web=true
                 t_browser=true
+                t_chat=true
                 t_react=true
                 needs_bun=true
                 ;;
@@ -136,6 +148,7 @@ jobs:
                 t_browser=true
                 t_engine=true
                 t_react=true
+                t_chat=true
                 t_sheet=true
                 t_tui=true
                 t_ui=true
@@ -163,6 +176,7 @@ jobs:
           if [ "$t_3d" = true ]; then add_test rift_3d; fi
           if [ "$t_agent" = true ]; then add_test rift_agent; fi
           if [ "$t_browser" = true ]; then add_test rift_browser; fi
+          if [ "$t_chat" = true ]; then add_test rift_chat; fi
           if [ "$t_engine" = true ]; then add_test rift_engine; fi
           if [ "$t_react" = true ]; then add_test rift_react; fi
           if [ "$t_sheet" = true ]; then add_test rift_sheet; fi
@@ -186,7 +200,7 @@ jobs:
           tests="${tests# }"
 
           packages=false
-          if [ "$full" = false ] && { [ "$t_3d" = true ] || [ "$t_agent" = true ] || [ "$t_browser" = true ] || [ "$t_engine" = true ] || [ "$t_react" = true ] || [ "$t_sheet" = true ] || [ "$t_std" = true ] || [ "$t_tui" = true ] || [ "$t_ui" = true ] || [ "$t_vision" = true ] || [ "$t_web" = true ]; }; then
+          if [ "$full" = false ] && { [ "$t_3d" = true ] || [ "$t_agent" = true ] || [ "$t_browser" = true ] || [ "$t_chat" = true ] || [ "$t_engine" = true ] || [ "$t_react" = true ] || [ "$t_sheet" = true ] || [ "$t_std" = true ] || [ "$t_tui" = true ] || [ "$t_ui" = true ] || [ "$t_vision" = true ] || [ "$t_web" = true ]; }; then
             packages=true
           fi
 

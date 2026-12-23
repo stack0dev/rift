@@ -1,0 +1,312 @@
+module fake_claude
+
+import claude
+
+// A server for tests that answers as the Claude API does, with no model. The first word of the last
+// message chooses the answer. The server checks each request, so a chat that sends its history
+// wrong gets an error.
+
+type Server = record {
+  /// How long the server waits between two events, in milliseconds.
+  pause: I64
+  /// A cell with the number of requests whose message starts with `busy`.
+  busy: Channel<I64>
+  /// Gets a value when an app closes the connection of a reply that has no end.
+  closed: Channel<Unit>
+}
+
+function new_server(pause: I64) -> Server {
+  const busy = channel<I64>(1)
+  send(busy, 0)
+  return Server { pause: pause, busy: busy, closed: channel<Unit>(16) }
+}
+
+type Request = record {
+  head: Text
+  body: Json
+}
+
+function read_request(conn: Conn) -> Result<Request, Text>
+effects { clock, net }
+{
+  var got = bytes_of_text("")
+  while true {
+    match bytes_find(got, b"\r\n\r\n", 0) {
+      Some(at) => {
+        const head = text_lower_ascii(option_unwrap_or(text_of_bytes(bytes_slice(got, 0, at)), ""))
+        const size = option_unwrap_or(int_of_text(header(head, "content-length")), 0)
+        while bytes_length(got) < at + 4 + size { got = bytes_concat(got, next_bytes(conn)?) }
+        const body = option_unwrap_or(text_of_bytes(bytes_slice(got, at + 4, at + 4 + size)), "")
+        return Ok(Request { head: head, body: json_parse(body)? })
+      }
+      None => got = bytes_concat(got, next_bytes(conn)?)
+    }
+  }
+  return Err("")
+}
+
+function next_bytes(conn: Conn) -> Result<Bytes, Text>
+effects { clock, net }
+{
+  const part = net_read_within(conn, 65536, 10000)?
+  return if bytes_length(part) == 0 { Err("the request has no end") } else { Ok(part) }
+}
+
+/// The value of a header in a head in lower case.
+function header(head: Text, name: Text) -> Text {
+  for line in text_split(head, "\r\n") {
+    if text_starts_with(line, name + ":") { return text_trim(text_slice(line, text_length(name) + 1, text_length(line))) }
+  }
+  return ""
+}
+
+function messages_of(request: Request) -> List<Json> {
+  match claude.member(request.body, "messages") {
+    Json.Array(messages) => return messages
+    _ => return []
+  }
+}
+
+/// The signature of the thinking in the reply to a message.
+function signature(asked: Text) -> Text {
+  return f"signed:{text_length(asked)}:" + asked
+}
+
+/// What is wrong with a request, or an empty text.
+function fault(request: Request) -> Text {
+  if !text_starts_with(request.head, "post /v1/messages http/1.1") { return "the path is wrong" }
+  if header(request.head, "content-type") != "application/json" { return "the type of the body is wrong" }
+  if header(request.head, "anthropic-version") == "" { return "the version of the API is missing" }
+  if claude.text_member(request.body, "model") != claude.model() { return "the model is wrong" }
+  if claude.member(request.body, "stream") != Json.Bool(true) { return "the request does not ask for a stream" }
+  const messages = messages_of(request)
+  const n = list_length(messages)
+  if n == 0 || claude.text_member(messages[n - 1], "role") != "user" { return "the last message is not from the user" }
+  var asked = ""
+  for message in messages {
+    match claude.member(message, "content") {
+      Json.Text(text) => asked = text
+      Json.Array(blocks) => {
+        for block in blocks {
+          if claude.text_member(block, "type") == "thinking" && claude.text_member(block, "signature") != signature(asked) {
+            return "the thinking does not belong to the message before it"
+          }
+        }
+      }
+      _ => return "a message has no content"
+    }
+  }
+  return ""
+}
+
+function answer_error(conn: Conn, status: I64, kind: Text, text: Text, headers: Text) -> Result<Unit, Text>
+effects { net }
+{
+  const error = claude.object([claude.field("type", Json.Text(kind)), claude.field("message", Json.Text(text))])
+  const body = json_text(claude.object([claude.field("type", Json.Text("error")), claude.field("error", error)]))
+  const size = bytes_length(bytes_of_text(body))
+  return net_write(conn, bytes_of_text(f"HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\n{headers}content-length: {size}\r\nconnection: close\r\n\r\n" + body))
+}
+
+/// Sends a part of the body in two chunks, so that a character or a line can be in both.
+function write_part(conn: Conn, text: Text) -> Result<Unit, Text>
+effects { net }
+{
+  const bytes = bytes_of_text(text)
+  const n = bytes_length(bytes)
+  for part in [bytes_slice(bytes, 0, n / 2), bytes_slice(bytes, n / 2, n)] {
+    const size = bytes_of_text(hex(bytes_length(part)) + "\r\n")
+    net_write(conn, bytes_concat(bytes_concat(size, part), b"\r\n"))?
+  }
+  return Ok(())
+}
+
+function hex(n: I64) -> Text
+example hex(0) == "0" && hex(255) == "ff" && hex(4096) == "1000"
+{
+  const digits = "0123456789abcdef"
+  const last = text_slice(digits, n % 16, n % 16 + 1)
+  return if n < 16 { last } else { hex(n / 16) + last }
+}
+
+/// Sends an event. `fields` is JSON.
+function event(conn: Conn, kind: Text, fields: Text) -> Result<Unit, Text>
+effects { net }
+{
+  const more = if fields == "" { "" } else { "," + fields }
+  return write_part(conn, "event: " + kind + "\ndata: {\"type\":\"" + kind + "\"" + more + "}\n\n")
+}
+
+function start_block(conn: Conn, at: I64, block: Text) -> Result<Unit, Text>
+effects { net }
+{
+  return event(conn, "content_block_start", f"\"index\":{at},\"content_block\":" + block)
+}
+
+function delta(conn: Conn, at: I64, kind: Text, name: Text, value: Text) -> Result<Unit, Text>
+effects { net }
+{
+  const fields = "{\"type\":\"" + kind + "\",\"" + name + "\":" + json_text(Json.Text(value)) + "}"
+  return event(conn, "content_block_delta", f"\"index\":{at},\"delta\":" + fields)
+}
+
+function end_block(conn: Conn, at: I64) -> Result<Unit, Text>
+effects { net }
+{
+  return event(conn, "content_block_stop", f"\"index\":{at}")
+}
+
+function text_block(conn: Conn, server: Server, at: I64, words: List<Text>) -> Result<Unit, Text>
+effects { clock, net }
+{
+  start_block(conn, at, "{\"type\":\"text\",\"text\":\"\"}")?
+  for word in words {
+    delta(conn, at, "text_delta", "text", word)?
+    sleep_ms(server.pause)
+  }
+  return end_block(conn, at)
+}
+
+/// Text that has each kind of content, for messages that start with `long`.
+function long_words() -> List<Text> {
+  var words: List<Text> = []
+  for i in list_range(1, 41) {
+    words = list_concat(words, [
+      f"## Part {i}\n\n",
+      "This part has **bold** text, ",
+      "`code`, and a [link](https://example.com). ",
+      "It is long enough to go ",
+      "over the end of a line in a narrow window. 😀\n\n",
+      "```rust\nfn part() -> i32 {\n",
+      f"    {i}\n",
+      "}\n```\n\n",
+      "- one\n- two\n\n",
+    ])
+  }
+  return words
+}
+
+function answer_text(conn: Conn, server: Server, asked: Text, kind: Text) -> Result<Unit, Text>
+effects { clock, net }
+{
+  net_write(conn, bytes_of_text("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n"))?
+  event(conn, "message_start", "\"message\":{\"role\":\"assistant\",\"content\":[]}")?
+  start_block(conn, 0, "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}")?
+  event(conn, "ping", "")?
+  delta(conn, 0, "thinking_delta", "thinking", "")?
+  sleep_ms(server.pause)
+  delta(conn, 0, "signature_delta", "signature", signature(asked))?
+  end_block(conn, 0)?
+  var stop = "end_turn"
+  match kind {
+    "refuse" => {
+      text_block(conn, server, 1, ["I "])?
+      stop = "refusal"
+    }
+    "cut" => return text_block(conn, server, 1, ["Half ", "of a reply"])
+    "error" => {
+      text_block(conn, server, 1, ["Half ", "of a reply"])?
+      return event(conn, "error", "\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}")
+    }
+    "fallback" => {
+      text_block(conn, server, 1, ["One ", "model, "])?
+      start_block(conn, 2, "{\"type\":\"fallback\",\"from\":{\"model\":\"a\"},\"to\":{\"model\":\"b\"}}")?
+      end_block(conn, 2)?
+      text_block(conn, server, 3, ["then another."])?
+    }
+    "endless" => {
+      start_block(conn, 1, "{\"type\":\"text\",\"text\":\"\"}")?
+      while true {
+        delta(conn, 1, "text_delta", "text", "more ")?
+        sleep_ms(int_max(server.pause, 5))
+      }
+    }
+    "limit" => {
+      text_block(conn, server, 1, ["A long ", "text"])?
+      stop = "max_tokens"
+    }
+    "long" => text_block(conn, server, 1, long_words())?
+    _ => {
+      // The message comes back in parts of three characters.
+      var words = ["You said: "]
+      var from = 0
+      while from < text_length(asked) {
+        const to = int_min(from + 3, text_length(asked))
+        words = list_push(words, text_slice(asked, from, to))
+        from = to
+      }
+      text_block(conn, server, 1, words)?
+    }
+  }
+  event(conn, "message_delta", "\"delta\":{\"stop_reason\":\"" + stop + "\"},\"usage\":{\"output_tokens\":5}")?
+  event(conn, "message_stop", "")?
+  return net_write(conn, b"0\r\n\r\n")
+}
+
+function answer(conn: Conn, server: Server) -> Result<Unit, Text>
+effects { clock, net }
+{
+  const request = read_request(conn)?
+  const key = header(request.head, "x-api-key")
+  if key != "test" { return answer_error(conn, 401, "authentication_error", "invalid x-api-key", "") }
+  const wrong = fault(request)
+  if wrong != "" { return answer_error(conn, 400, "invalid_request_error", wrong, "") }
+  const messages = messages_of(request)
+  const asked = claude.text_member(messages[list_length(messages) - 1], "content")
+  const kind = text_split(asked, " ")[0]
+  match kind {
+    "key" => return answer_error(conn, 401, "authentication_error", "invalid x-api-key", "")
+    "overloaded" => return answer_error(conn, 529, "overloaded_error", "Overloaded", "x-should-retry: false\r\n")
+    "busy" => {
+      const count = option_unwrap_or(receive<I64>(server.busy), 0) + 1
+      send(server.busy, count)
+      if count % 3 != 0 { return answer_error(conn, 529, "overloaded_error", "Overloaded", "retry-after: 0\r\n") }
+    }
+    _ => {}
+  }
+  const result = answer_text(conn, server, asked, kind)
+  if kind == "endless" && result != Ok(()) { send(server.closed, ()) }
+  return result
+}
+
+function serve_one(conn: Conn, server: Server) -> Unit
+effects { clock, net }
+{
+  // An app can close its connection at each point.
+  const _ = answer(conn, server)
+  net_close(conn)
+}
+
+/// Answers until the listener closes.
+function serve(listener: Listener, server: Server) -> Unit
+effects { clock, net }
+{
+  var answers: List<Task<Unit>> = []
+  while true {
+    match net_accept(listener) {
+      Ok(conn) => answers = list_push(answers, spawn serve_one(conn, server))
+      Err(_) => break
+    }
+  }
+  for task in answers { wait<Unit>(task) }
+}
+
+function url(listener: Listener) -> Text
+effects { net }
+{
+  return "http://" + net_listener_address(listener) + "/v1/messages"
+}
+
+/// Runs the server until a signal ends it. The first argument is a file that gets its URL, and the
+/// second is the time between two events in milliseconds.
+function main() -> Result<Unit, Text>
+effects { clock, env, fs, net }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("expected a file and a time in milliseconds") }
+  const pause = option_unwrap_or(int_of_text(args[1]), 0)
+  const listener = net_listen("127.0.0.1:0")?
+  file_write(args[0], url(listener))?
+  serve(listener, new_server(pause))
+  return Ok(())
+}

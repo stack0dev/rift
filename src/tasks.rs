@@ -432,7 +432,7 @@ pub trait Effects {
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String>;
 
-    /// Performs a C FFI call for the task that runs (`Host::ffi_call`).
+    /// Performs a C FFI call for the task that runs (`Host::begin_ffi`).
     fn ffi_call(
         &mut self,
         effect_name: &str,
@@ -737,6 +737,12 @@ fn stopped_a_wait(message: &str) -> bool {
         STOPPED_SLEEPING,
     ]
     .contains(&message)
+}
+
+/// Whether `message` is the error of a wait that did not end itself: the task was
+/// cancelled, or the run stopped. Such a call has no result, so it has no line in a trace.
+fn left_a_wait(message: &str) -> bool {
+    message == TASK_CANCELLED || stopped_a_wait(message)
 }
 
 /// The steps a task takes from the budget at a time. Taking a chunk is one atomic
@@ -2579,6 +2585,8 @@ pub struct Run<'h> {
     flights: Mutex<Vec<Arc<Flight>>>,
     /// How many flights are in that list, for a thread that looks for work (`spin`).
     flying: AtomicUsize,
+    /// How many threads are in a C function that the program called.
+    in_c: AtomicUsize,
     /// How many tasks wait in a call that never ends, in a replay of a run that did not
     /// end well: an effect (`Begun::Never`), a `select` (`SelectTurn::Never`), a
     /// `receive_within` (`TimedReceive::Never`), a channel operation (`Turn::Never` in
@@ -2733,6 +2741,7 @@ impl<'h> Run<'h> {
             scheduler: AtomicPtr::new(std::ptr::null_mut()),
             flights: Mutex::new(Vec::new()),
             flying: AtomicUsize::new(0),
+            in_c: AtomicUsize::new(0),
             never: AtomicUsize::new(0),
             sockets_made: Mutex::new((Vec::new(), 0)),
             cycles: crate::cycle::Cycles::new(),
@@ -3387,7 +3396,8 @@ impl<'h> Run<'h> {
             // may wait for the world with nothing else to do, so the output tasks wrote
             // goes out first (`flush_before_sleep`). Once per sleep, then the thread looks
             // again.
-            if !flushed && self.waits_for_world() {
+            // A C function can wait for the world too, such as one that shows a window.
+            if !flushed && (self.waits_for_world() || self.in_c.load(Ordering::Relaxed) > 0) {
                 drop(p);
                 self.flush_before_sleep();
                 flushed = true;
@@ -6188,19 +6198,7 @@ impl Here<'_, '_> {
                 let mut at = 0;
                 let res = if c.is_tls() {
                     self.tls_drive(name, c, Dir::Write, deadline, unused, |s| {
-                        while at < data.len() {
-                            match s.write(&data[at..]) {
-                                crate::tls::TlsIo::Done(n) => at += n,
-                                crate::tls::TlsIo::WantRead => return crate::tls::TlsIo::WantRead,
-                                crate::tls::TlsIo::WantWrite => {
-                                    return crate::tls::TlsIo::WantWrite;
-                                }
-                                crate::tls::TlsIo::Failed(e) => {
-                                    return crate::tls::TlsIo::Failed(e);
-                                }
-                            }
-                        }
-                        crate::tls::TlsIo::Done(())
+                        s.write_all(data, &mut at)
                     })?
                 } else {
                     let write = |fd| {
@@ -6241,7 +6239,7 @@ impl Here<'_, '_> {
             }
             _ => self.net_other(call, name, args, deadline, unused),
         };
-        if record {
+        if record && !matches!(&result, Err(e) if left_a_wait(e)) {
             self.record_net_end(name, args, &result);
         }
         result
@@ -6910,7 +6908,7 @@ impl Here<'_, '_> {
             // so far goes out before this thread sleeps in the system.
             let _ = self.run.host(|h| h.flush());
             match waiting {
-                SocketWait::Ready(_) => net::wait_fd(socket.fd(), dir, deadline),
+                SocketWait::Ready(_) => net::wait_fd(socket.wait_fd(dir), dir, deadline),
                 SocketWait::Turn(ticket) => {
                     socket.wait_turn(dir, ticket, deadline);
                 }
@@ -7885,11 +7883,27 @@ impl Effects for Here<'_, '_> {
         if self.is_cancelled() {
             return Err(TASK_CANCELLED.into());
         }
+        // The call can keep the thread for as long as it wants, so another thread gets the
+        // tasks that this one kept for itself.
+        self.publish();
         self.publish_ready();
         let id = self.kept_id();
-        let (result, ended) = self.run.host(|h| {
-            let r = h.ffi_call(&id, effect_name, spec, args);
-            (r, h.ended())
+        let (begun, ended) = self
+            .run
+            .host(|h| (h.begin_ffi(&id, effect_name, args), h.ended()));
+        if ended {
+            self.run.stop_by(self.token);
+        }
+        if let Some(result) = begun {
+            return result;
+        }
+        // Without the host's lock, so that other tasks print, read, and write meanwhile.
+        self.run.in_c.fetch_add(1, Ordering::Relaxed);
+        let result = crate::ffi::call(spec, args);
+        self.run.in_c.fetch_sub(1, Ordering::Relaxed);
+        let ended = self.run.host(|h| {
+            h.end(&id, effect_name, args, &result);
+            h.ended()
         });
         if ended {
             self.run.stop_by(self.token);

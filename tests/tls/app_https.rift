@@ -1,0 +1,138 @@
+module app_https
+
+import app
+import desktop
+import node
+import style
+import web_client
+import window
+
+// An app whose jobs load pages over HTTPS. `packages/rift-ui-native/test_window.sh` runs it on
+// macOS, where it closes its window, and `test_ios.sh` on iOS, where the window stays open.
+// RIFT_CHECK_URL is a page to load, and RIFT_CHECK_WRONG_URL one whose server has a certificate for
+// another name.
+
+extern "C" "libwindow_closer" function check_close_window() -> Unit
+effects { ffi }
+
+type State = record {
+  report: List<Text>
+}
+
+function next(s: State, line: Text, id: Text) -> app.Step<State> {
+  const report = list_push(s.report, line)
+  return app.step_with(State { report: report }, app.Command.Start(id, text_join(report, "\n")))
+}
+
+function update(s: State, event: app.UiEvent) -> app.Step<State> {
+  match event {
+    app.UiEvent.Done("page", Ok(text)) => return next(s, "ok: " + text, "wrong")
+    app.UiEvent.Done("page", Err(e)) => return next(s, "FAILED: " + e, "wrong")
+    app.UiEvent.Done("wrong", Ok(_)) => return next(s, "FAILED: the wrong name was accepted", "report")
+    app.UiEvent.Done("wrong", Err(e)) => return next(s, "ok: refused: " + e, "report")
+    app.UiEvent.Done("report", _) => return app.step_with(s, app.Command.Start("close", ""))
+    _ => return app.pure_step(s)
+  }
+}
+
+function view(s: State) -> node.Node {
+  var lines: List<node.Node> = [node.heading("title", 2, "HTTPS")]
+  var i = 0
+  for line in s.report {
+    lines = list_push(lines, node.paragraph(f"line-{i}", style.Tone.Neutral, line))
+    i += 1
+  }
+  return node.safe_area("app", style.Space.Lg, [node.stack("lines", style.Space.Sm, style.Space.None, lines)])
+}
+
+function load(variable: Text) -> Result<Text, Text>
+effects { clock, env, fs, net }
+{
+  const url = option_unwrap_or(env_get(variable), "")
+  const page = web_client.get(url, web_client.default_config())?
+  const text = web_client.response_text(page)?
+  return Ok(f"{page.status} {text_trim(text_split(text, "\n")[0])}")
+}
+
+function start_load(id: Text) -> Task<Result<Text, Text>>
+effects { clock, env, fs, net }
+{
+  return spawn load(if id == "page" { "RIFT_CHECK_URL" } else { "RIFT_CHECK_WRONG_URL" })
+}
+
+function show_report(text: Text) -> Result<Text, Text>
+effects { io }
+{
+  print(text)
+  return Ok("")
+}
+
+/// On iOS, where nothing shows what an app prints, the report goes to a file.
+function write_report(text: Text) -> Result<Text, Text>
+effects { env, fs }
+{
+  const home = option_unwrap_or(env_get("HOME"), "")
+  file_write(home + "/Documents/report.txt", text + "\n")?
+  return Ok("")
+}
+
+function close_window() -> Result<Text, Text>
+effects { ffi }
+{
+  check_close_window()
+  return Ok("")
+}
+
+function stay_open() -> Result<Text, Text> {
+  return Ok("")
+}
+
+function start(id: Text, request: Text, _progress: Channel<Text>) -> Task<Result<Text, Text>>
+effects { clock, env, ffi, fs, io, net }
+{
+  match id {
+    "report" => return spawn show_report(request)
+    "close" => return spawn close_window()
+    _ => return start_load(id)
+  }
+}
+
+function start_on_phone(id: Text, request: Text, _progress: Channel<Text>) -> Task<Result<Text, Text>>
+effects { clock, env, fs, net }
+{
+  match id {
+    "report" => return spawn write_report(request)
+    "close" => return spawn stay_open()
+    _ => return start_load(id)
+  }
+}
+
+function checks() -> desktop.Desktop<State> {
+  return desktop.Desktop<State> {
+    title: "HTTPS",
+    width: 420,
+    height: 360,
+    theme: desktop.Theme.System,
+    full_size_content: false,
+    file: None,
+    menus: fn(_: State) -> List<window.Menu> { return [] },
+    update: update,
+    view: view,
+  }
+}
+
+function first() -> app.Step<State> {
+  return app.step_with(State { report: [] }, app.Command.Start("page", ""))
+}
+
+function main() -> Result<Unit, Text>
+effects { clock, env, ffi, fs, io, net }
+{
+  return desktop.run_app_with_jobs(checks(), first(), start)
+}
+
+function phone() -> Result<Unit, Text>
+effects { clock, env, ffi, fs, net }
+{
+  return desktop.run_app_with_jobs(checks(), first(), start_on_phone)
+}

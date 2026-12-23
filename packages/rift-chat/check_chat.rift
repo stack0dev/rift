@@ -1,0 +1,128 @@
+module check_chat
+
+import chat
+import claude
+import fake_claude
+import message
+
+// Asks a server for tests as the app does, over the network.
+
+type Got = record {
+  text: Text
+  parts: I64
+  outcome: claude.Outcome
+}
+
+/// Counts the texts that arrive before the outcome.
+function collect(progress: Channel<Text>) -> List<Text> {
+  var texts: List<Text> = []
+  while true {
+    match receive<Text>(progress) {
+      Some(text) => texts = list_push(texts, text)
+      None => return texts
+    }
+  }
+  return texts
+}
+
+function ask(url: Text, key: Text, turns: List<message.Turn>) -> Result<Got, Text>
+effects { clock, fs, net, random }
+{
+  const request = json_parse(chat.request(turns, "low"))?
+  const messages = match claude.member(request, "messages") {
+    Json.Array(found) => found
+    _ => { return Err("the request has no messages") }
+  }
+  const progress = channel<Text>(64)
+  const texts = spawn collect(progress)
+  const outcome = claude.ask(claude.Server { url: url, access: claude.Access.Key(key) }, messages, "low", progress)
+  close<Text>(progress)
+  const got = wait<List<Text>>(texts)
+  return Ok(Got { text: text_join(got, ""), parts: list_length(got), outcome: outcome })
+}
+
+function user(id: I64, text: Text) -> message.Turn {
+  return message.Turn { id: id, said: message.Said.User(text), note: "" }
+}
+
+function check(ok: Bool, claim: Text) -> Result<Unit, Text>
+effects { io }
+{
+  if !ok { return Err("failed: " + claim) }
+  print("ok: " + claim)
+  return Ok(())
+}
+
+function problem(got: Got) -> Text {
+  match got.outcome {
+    claude.Outcome.Problem(p) => return p.text
+    claude.Outcome.Refused(p) => return "refused: " + p.text
+    claude.Outcome.Answer(_, _) => return ""
+  }
+}
+
+function run_checks(url: Text, server: fake_claude.Server) -> Result<Unit, Text>
+effects { clock, fs, io, net, random }
+{
+  const asked = "Zoë 😀 旅行 مرحبا"
+  const first = ask(url, "test", [user(1, asked)])?
+  check(first.text == "You said: " + asked && first.parts > 3, "a reply comes in parts, also with characters of more than one byte")?
+  const content = match first.outcome {
+    claude.Outcome.Answer(blocks, "end_turn") => blocks
+    _ => { return Err("failed: the reply has an end: " + problem(first)) }
+  }
+  check(claude.shown_text(content) == first.text, "the reply is the same as its parts")?
+  const reply = message.Turn { id: 2, said: message.Said.Claude(content), note: "" }
+  const second = ask(url, "test", [user(1, asked), reply, user(3, "And?")])?
+  check(second.text == "You said: And?", "the server accepts the reply in the next request")?
+  const moved = ask(url, "test", [user(1, "Other"), reply, user(3, "And?")])?
+  check(text_contains(problem(moved), "the thinking does not belong"), "the server of the test refuses a changed history")?
+
+  const busy = ask(url, "test", [user(1, "busy now")])?
+  check(busy.text == "You said: busy now", "a request goes out again when the server is busy")?
+  const overloaded = ask(url, "test", [user(1, "overloaded")])?
+  check(problem(overloaded) == "Claude is busy. Wait a moment and try again.", "a server that stays busy is a problem")?
+  const denied = ask(url, "wrong", [user(1, "Hello")])?
+  check(denied.outcome == claude.Outcome.Problem(claude.problem_of(401, Json.Null)), "a wrong key asks for another key")?
+  const refused = ask(url, "test", [user(1, "refuse")])?
+  check(text_starts_with(problem(refused), "refused: "), "a refusal is not an answer")?
+  const cut = ask(url, "test", [user(1, "cut")])?
+  check(cut.text == "Half of a reply" && text_contains(problem(cut), "connection"), "a reply without its end is a problem, and is not asked for again")?
+  const failed = ask(url, "test", [user(1, "error")])?
+  check(failed.text == "Half of a reply" && text_contains(problem(failed), "busy"), "an error in a reply is a problem")?
+  const other = ask(url, "test", [user(1, "fallback")])?
+  match other.outcome {
+    claude.Outcome.Answer(blocks, _) => {
+      const kinds = list_map(blocks, fn(block: Json) -> Text { return claude.text_member(block, "type") })
+      check(kinds == ["text", "fallback", "text"] && other.text == "One model, then another.", "a second model goes on with a reply")?
+    }
+    _ => return Err("failed: a second model goes on with a reply")
+  }
+  match ask(url, "test", [user(1, "limit")])?.outcome {
+    claude.Outcome.Answer(_, stop) => check(stop == "max_tokens", "a reply at the limit says so")?
+    _ => return Err("failed: a reply at the limit says so")
+  }
+  const nobody = ask("http://127.0.0.1:1/v1/messages", "test", [user(1, "Hello")])?
+  check(text_starts_with(problem(nobody), "The connection to Claude failed"), "a server that is not there is a problem")?
+
+  const endless = spawn ask(url, "test", [user(1, "endless")])
+  sleep_ms(200)
+  const _ = cancel<Result<Got, Text>>(endless)
+  const closed = match receive_within<Unit>(server.closed, 5000) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  return check(closed, "a stopped reply closes its connection")
+}
+
+function main() -> Result<Unit, Text>
+effects { clock, fs, io, net, random }
+{
+  const listener = net_listen("127.0.0.1:0")?
+  const server = fake_claude.new_server(1)
+  const serving = spawn fake_claude.serve(listener, server)
+  const result = run_checks(fake_claude.url(listener), server)
+  net_close_listener(listener)
+  wait<Unit>(serving)
+  return result
+}

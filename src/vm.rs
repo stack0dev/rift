@@ -1547,7 +1547,7 @@ pub(crate) enum Extern {
     Effect,
     /// `cancel<T>(task)`: cancels `task`'s subtree and waits for it to end.
     Cancel,
-    /// A C FFI function (`extern "C"`): the host invokes it via `ffi_call` (or replays it).
+    /// A C FFI function (`extern "C"`): the run calls it, or a replay gives its result (`Host::begin_ffi`).
     Ffi,
     Builtin(Builtin),
     /// No implementation; calling it is an error.

@@ -134,12 +134,13 @@ Pure-Rift batteries embedded in the compiler and loaded lazily on `import` (loca
 - `std_toml`: `parse`, `get_path`, `get_text`, `get_int`, `get_float`, `get_bool`, `get_array`, `get_table`.
 - `std_json`: `parse`, `stringify`, `get`, `at`, `get_*`/`req_*` (`text`/`int`/`float`/`bool`/`array`/`object`), `get_path`, `field`, `object`, `array`, `set`, `merge`.
 - `web_http`: HTTP/1.1+HTTPS (`ServeConfig`, `Request`, `Response`, `serve_on`, `serve_tls_on`, `match_route`, `read_request`, `body_text`, `body_json`, `json_response`, `text_response`, `html_response`, `bytes_response`, `with_header`, `bad_request`, `unauthorized`, `not_found`, `no_content`).
-- `web_client`: HTTP/HTTPS client (`ClientConfig`, `ClientRequest`, `ClientResponse`, `default_config`, `default_retry_config`, `request`, `request_with_retry`, `get`, `get_json`, `post_json`, `put_json`, `patch_json`, `delete_req`, `response_text`, `response_json`, `header`, `with_header`, `with_bearer`).
+- `web_client`: client (`ClientConfig`, `ClientRequest`, `ClientResponse`, `default_config`, `default_retry_config`, `request`, `request_stream`, `request_with_retry`, `get`, `get_json`, `post_json`, `put_json`, `patch_json`, `delete_req`, `response_text`, `response_json`, `header`, `with_header`, `with_bearer`).
 - `web_html`: HTML (`doc`, `render`, `el`, `t`, `raw`, `attr`, `escape_html`, `div`, `p`, `a`, `ul`, `li`).
 - `web_auth`: sessions & scopes (`AuthSession`, `TenantScope`, `sign_session`, `verify_session`, `bearer_token`, `scope_for`, `require_role`).
 - `web_mw`: middleware (`default_cors`, `cors_preflight`, `with_cors`, `csrf_token`, `verify_csrf`, `new_rate_limiter`, `allow`, `serve_static`).
-- `web_webhook`: webhooks (`sign_payload`, `verify_signature`, `verify_sha256_header`, `deliver_webhook`).
-- `web_ws`: WebSockets (`WsMessage`, `WsConn`, `is_upgrade`, `accept`, `send_text`, `send_binary`, `recv`, `close`).
+- `web_sse`: event streams (`reader`, `feed`).
+- `web_webhook`: `sign_payload`, `verify_signature`, `verify_sha256_header`, `deliver_webhook`.
+- `web_ws`: `WsMessage`, `WsConn`, `is_upgrade`, `accept`, `send_text`, `send_binary`, `recv`, `close`.
 
 ## Common Gotchas
 - Write type arguments when nothing else fixes them, as in `const m = map_empty<Text, I64>()`.

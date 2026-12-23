@@ -25,6 +25,15 @@
     lines.push(`${largest <= 2 ? "ok" : "failed"}: ${name}: largest difference ${largest} of 255, ${pixels} of ${width * height} pixels differ by more than 2`);
   }
 
+  /** Shows the top left corner of a picture on the page. */
+  async function show(what, { width }, { height, data }) {
+    const picture = document.createElement("canvas");
+    Object.assign(picture, { width: 1100, height: 700, title: what });
+    picture.style.width = "550px";
+    picture.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(data.buffer), width, height), 0, 0);
+    document.body.append(picture);
+  }
+
   async function check(dark) {
     const errors = [];
     let restored;
@@ -46,6 +55,27 @@
     await back;
     page = ok(app.draw(ok(app.restart(page)), "grid"));
     compare(`${name}, on a new device`, rgb, await gpu.pixels());
+    // The font has no characters for these texts, so the browser draws them.
+    for (const [what, text, colors] of [["an emoji", "😀", true], ["Arabic", "مرحبا", false], ["Hindi", "नमस्ते", false], ["Chinese", "你好", false]]) {
+      const send = (tag, values) => { page = app.event(app.$give(page), { tag, values }); };
+      const before = (page = ok(app.draw(page, "grid")), await gpu.pixels());
+      send("Input", ["grid", text]);
+      send("KeyDown", ["cell", "Enter"]);
+      send("KeyDown", ["grid", "ArrowUp"]);
+      const after = (page = ok(app.draw(page, "grid")), await gpu.pixels());
+      let changed = 0;
+      let colorful = 0;
+      for (let i = 0; i < after.data.length; i += 4) {
+        const [r, g, b] = after.data.subarray(i, i + 3);
+        if (before.data[i] === r && before.data[i + 1] === g && before.data[i + 2] === b) continue;
+        changed++;
+        if (Math.max(r, g, b) - Math.min(r, g, b) > 100) colorful++;
+      }
+      const good = changed > 100 && (colors ? colorful > 200 : colorful === 0);
+      lines.push(`${good ? "ok" : "failed"}: ${name}: ${what}: ${changed} pixels changed, ${colorful} of them with strong colours`);
+      if (what !== "Chinese") send("KeyDown", ["grid", "Command+z"]);
+      if (dark) await show(what, canvas, after);
+    }
     if (errors.length > 0) lines.push(`failed: ${errors.join("; ")}`);
     gpu.destroy();
   }

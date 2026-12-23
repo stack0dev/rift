@@ -1738,7 +1738,8 @@ fn a_process_that_ran_at_the_step_limit_waits_in_the_replay() {
 }
 
 #[test]
-fn a_sleep_and_an_accept_that_waited_at_the_step_limit_wait_in_the_replay() {
+fn a_sleep_an_accept_and_a_receive_of_a_datagram_that_waited_at_the_step_limit_wait_in_the_replay()
+{
     let sleeps = beside_a_slow_effect(&slow("sleep_ms(60000)", "clock"), "io, clock");
     let accepts = "function slow(c: Channel<I64>) -> I64
 effects { net }
@@ -1756,8 +1757,16 @@ effects { net }
   }
 }
 ";
+    let datagrams = accepts
+        .replace("net_listen", "udp_bind")
+        .replace("net_accept(l)", "udp_recv(l, 64)");
     let accepts = beside_a_slow_effect(accepts, "io, net");
-    for (name, src) in [("sleep_ms", sleeps), ("net_accept", accepts)] {
+    let datagrams = beside_a_slow_effect(&datagrams, "io, net");
+    for (name, src) in [
+        ("sleep_ms", sleeps),
+        ("net_accept", accepts),
+        ("udp_recv", datagrams),
+    ] {
         let ws = workspace(&[("t.rift", &src)]);
         for mode in MODES {
             let (recorded, trace) = record(&ws, mode, Some(LIMIT), 1);

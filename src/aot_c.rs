@@ -6229,6 +6229,9 @@ fn rel_op(rel: Rel) -> &'static str {
     }
 }
 
+/// TLS clients by Apple's Network framework, which `POSIX_RUNTIME` uses without OpenSSL.
+const APPLE_TLS_RUNTIME: &str = include_str!("aot_c/tls_apple.c");
+
 const POSIX_RUNTIME: &str = r#"
 #ifndef _WIN32
 static int64_t rift_mono_ms(void) {
@@ -6667,7 +6670,7 @@ static void rift_load_ssl(void) {
   "/opt/homebrew/lib/" n ".dylib", "/usr/local/opt/openssl@4/lib/" n ".4.dylib", \
   "/usr/local/lib/" n ".4.dylib", "/usr/local/opt/openssl@3/lib/" n ".3.dylib", \
   "/usr/local/opt/openssl/lib/" n ".dylib", "/usr/local/lib/" n ".dylib", \
-  n ".4.dylib", n ".3.dylib", n ".dylib", NULL
+  n ".4.dylib", n ".3.dylib", NULL /* macOS ends a program that loads n ".dylib" of its own */
 #else
 #define RIFT_LIBS(n) n ".so.4", n ".so.3", n ".so.1.1", n ".so", NULL
 #endif
@@ -6735,7 +6738,17 @@ typedef struct {
   SSL *ssl;
   SSL_CTX *ctx;
   bool notify;
+#ifdef RIFT_NW_TLS
+  RiftNwTls *nw;
+#endif
 } RiftSocket;
+
+static bool rift_is_tls(RiftSocket *s) {
+#ifdef RIFT_NW_TLS
+  if (s->nw) return true;
+#endif
+  return s->ssl != NULL;
+}
 
 static RiftVal rift_net_error(const char *message) {
   return rift_val_result_err(rift_text_new(message, strlen(message)));
@@ -6752,7 +6765,7 @@ static const char *rift_closed(RiftSocket *s) {
 }
 
 static void rift_tls_shutdown(RiftSocket *s) {
-  if (s->notify) {
+  if (s->notify && s->ssl) {
     RiftPipeMask mask;
     rift_tls_begin(&mask);
     tls.SSL_shutdown(s->ssl);
@@ -6763,6 +6776,10 @@ static void rift_tls_shutdown(RiftSocket *s) {
 
 static void rift_socket_dispose(RiftSocket *s) {
   rift_tls_shutdown(s);
+#ifdef RIFT_NW_TLS
+  if (s->nw) rift_nw_close(s->nw, s->notify);
+  s->nw = NULL;
+#endif
   if (s->ssl) tls.SSL_free(s->ssl);
   if (s->ctx) tls.SSL_CTX_free(s->ctx);
   s->ssl = NULL;
@@ -7036,16 +7053,71 @@ static RiftVal rift_tls_error(SSL *ssl, const char *message) {
   return rift_net_error(buf);
 }
 
+enum { RIFT_TLS_CONNECT = RIFT_SENDTO + 1, RIFT_TLS_ACCEPT, RIFT_TLS_UPGRADE };
+
+static const char *rift_tls_stopped(RiftSocket *s, bool write) {
+  if (rift_cancelled()) return "task cancelled";
+  if (s->closed) return rift_closed(s);
+  return write && s->half_closed ? "the connection is closed for writing" : NULL;
+}
+
+/* Half-close must wake a writer even when it waits to read. Reads can still wait for
+   the peer after the local write side closes. */
+static int rift_tls_wake(RiftSocket *s, bool write, int *wake) {
+  int err = write && s->write_wake[0] < 0 ? rift_wake_pipe(s->write_wake) : 0;
+  *wake = write && !err ? s->write_wake[0] : s->wake[0];
+  return err;
+}
+
+#ifdef RIFT_NW_TLS
+/* As `rift_tls_drive`, with a session of `tls_apple.c`. */
+static RiftVal rift_nw_drive(RiftSocket *s, int op, void *buf, size_t len, int64_t end) {
+  bool read = op == RIFT_READ, write = op == RIFT_WRITE;
+  size_t at = 0;
+  for (;;) {
+    char why[600];
+    int wake = -1, err = 0;
+    ssize_t n = -1;
+    pthread_mutex_lock(&rift_task_lock);
+    const char *stopped = rift_tls_stopped(s, write);
+    if (stopped) {
+      pthread_mutex_unlock(&rift_task_lock);
+      return rift_net_error(stopped);
+    }
+    if (read) n = rift_nw_read(s->nw, buf, len, why, sizeof(why));
+    else if (!write) n = rift_nw_handshake(s->nw, why, sizeof(why));
+    else if (at < len) n = rift_nw_write(s->nw, (uint8_t *)buf + at, len - at, why, sizeof(why));
+    else n = rift_nw_flushed(s->nw) ? 0 : (errno = EAGAIN, -1);
+    int code = errno;
+    if (n >= 0 && !read && !write) s->notify = true;
+    if (n < 0 && !code) s->notify = false;
+    if (n < 0 && code) err = rift_tls_wake(s, write, &wake);
+    int fd = write ? s->fd : s->nw->plain[0];
+    pthread_mutex_unlock(&rift_task_lock);
+    if (n >= 0 && read) return rift_val_result_ok(rift_bytes_from_slice(buf, n));
+    if (n >= 0 && (!write || at == len)) return rift_val_result_ok(rift_val_unit());
+    if (n < 0 && !code) return rift_net_error(why);
+    if (err) return rift_os_error(err);
+    if (end >= 0 && rift_mono_ms() >= end) return rift_net_error("timed out");
+    if (n >= 0) { at += (size_t)n; continue; }
+    if (code != EAGAIN) return rift_os_error(code);
+    err = rift_ready(fd, write ? POLLOUT : POLLIN, wake, end);
+    if (err) return err == ETIMEDOUT ? rift_net_error("timed out") : rift_os_error(err);
+  }
+}
+#endif
+
 /* Serialize one OpenSSL call with close and with the other direction. Never
    hold the lock during poll. The busy direction keeps the descriptor alive. */
-enum { RIFT_TLS_CONNECT = RIFT_SENDTO + 1, RIFT_TLS_ACCEPT, RIFT_TLS_UPGRADE };
 static RiftVal rift_tls_drive(RiftSocket *s, int op, void *buf, size_t len, int64_t end) {
+#ifdef RIFT_NW_TLS
+  if (s->nw) return rift_nw_drive(s, op, buf, len, end);
+#endif
   bool read = op == RIFT_READ, write = op == RIFT_WRITE;
   size_t at = 0;
   for (;;) {
     pthread_mutex_lock(&rift_task_lock);
-    const char *closed = rift_cancelled() ? "task cancelled" : s->closed ? rift_closed(s) :
-        write && s->half_closed ? "the connection is closed for writing" : NULL;
+    const char *closed = rift_tls_stopped(s, write);
     if (closed || (write && at == len)) {
       pthread_mutex_unlock(&rift_task_lock);
       return closed ? rift_net_error(closed) : rift_val_result_ok(rift_val_unit());
@@ -7076,14 +7148,9 @@ static RiftVal rift_tls_drive(RiftSocket *s, int op, void *buf, size_t len, int6
       result = error == RIFT_SSL_SYSCALL && os_error ? rift_os_error(os_error) :
           rift_tls_error(s->ssl, read ? "TLS read failed" : write ? "TLS write failed" : "TLS handshake failed");
     }
-    /* Half-close must wake a writer even when SSL_write needs POLLIN.
-       Reads can still wait for the peer after the local write side closes. */
-    int wake = s->wake[0];
-    if (write && events) {
-      int err = s->write_wake[0] < 0 ? rift_wake_pipe(s->write_wake) : 0;
-      if (err) result = rift_os_error(err);
-      wake = s->write_wake[0];
-    }
+    int wake = -1;
+    int wake_error = events ? rift_tls_wake(s, write, &wake) : 0;
+    if (wake_error) result = rift_os_error(wake_error);
     pthread_mutex_unlock(&rift_task_lock);
     if (result.tag != RK_UNIT) return result;
     if (end >= 0 && rift_mono_ms() >= end) return rift_net_error("timed out");
@@ -7099,7 +7166,7 @@ static RiftVal rift_transfer(RiftSocket *s, int op, int64_t max, RiftVal bytes,
   size_t offset = 0;
   size_t len = (size_t)rift_bytes_len(bytes);
   uint8_t buffer[65536];
-  if (s->ssl) {
+  if (rift_is_tls(s)) {
     if (op == RIFT_READ)
       return rift_tls_drive(s, op, buffer, max < (int64_t)sizeof(buffer) ? (size_t)max : sizeof(buffer), end);
     return rift_tls_drive(s, op, (void *)rift_bytes_ptr(bytes), len, end);
@@ -7202,7 +7269,7 @@ static RiftVal rift_take_for_tls(RiftSocket *s) {
   const char *error = s->closed ? rift_closed(s) :
       s->half_closed ? "the connection is closed for writing" :
       s->waiters || s->busy[0] || s->busy[1] ? "the connection is in use" :
-      s->ssl ? "the connection already uses TLS" : NULL;
+      rift_is_tls(s) ? "the connection already uses TLS" : NULL;
   int fd = -1, err = 0;
   if (!error) {
     fd = fcntl(s->fd, F_DUPFD_CLOEXEC, 0);
@@ -7218,14 +7285,38 @@ static RiftVal rift_take_for_tls(RiftSocket *s) {
   return fd < 0 ? rift_os_error(err) : rift_socket_result(fd, RIFT_CONN);
 }
 
-static RiftVal rift_tls_setup(RiftSocket *s, bool server, RiftVal name, RiftVal file) {
+#ifdef RIFT_NW_TLS
+/* OpenSSL is preferred on macOS, where it can send the end of a stream and go on reading.
+   A server needs it, since the framework takes a server's key from a keychain only. */
+static bool rift_tls_uses_nw(void) {
+#if TARGET_OS_IPHONE
+  return true;
+#else
+  const char *chosen = getenv("RIFT_TLS");
+  if (chosen && !strcmp(chosen, "apple")) return true;
+  if (chosen && !strcmp(chosen, "openssl")) return false;
   pthread_once(&rift_ssl_once, rift_load_ssl);
-  if (rift_ssl_load_error) return rift_net_error(rift_ssl_load_error);
+  return rift_ssl_load_error != NULL;
+#endif
+}
+#endif
+
+static RiftVal rift_tls_setup(RiftSocket *s, bool server, RiftVal name, RiftVal file) {
   const char *first = rift_text_str(name);
   const char *path = file.tag == RK_UNIT ? NULL : rift_text_str(file);
   if (strlen(first) != (size_t)rift_text_byte_len(name) ||
       (path && strlen(path) != (size_t)rift_text_byte_len(file)))
     return rift_net_error("TLS name or path contains a NUL byte");
+  if (!server && !*first) return rift_net_error("TLS server name cannot be empty");
+#ifdef RIFT_NW_TLS
+  if (!server && rift_tls_uses_nw()) {
+    const char *error;
+    s->nw = rift_nw_client(s->fd, first, path, &error);
+    return s->nw ? rift_val_unit() : rift_net_error(error);
+  }
+#endif
+  pthread_once(&rift_ssl_once, rift_load_ssl);
+  if (rift_ssl_load_error) return rift_net_error(rift_ssl_load_error);
   tls.ERR_clear_error();
   s->ctx = tls.SSL_CTX_new(server ? tls.TLS_server_method() : tls.TLS_client_method());
   if (!s->ctx) return rift_tls_error(NULL, "failed to create TLS context");
@@ -7242,7 +7333,6 @@ static RiftVal rift_tls_setup(RiftSocket *s, bool server, RiftVal name, RiftVal 
     if (tls.SSL_CTX_use_PrivateKey_file(s->ctx, path, RIFT_SSL_FILETYPE_PEM) != 1 || tls.SSL_CTX_check_private_key(s->ctx) != 1)
       return rift_tls_error(NULL, "cannot load TLS private key");
   } else {
-    if (!*first) return rift_net_error("TLS server name cannot be empty");
     tls.SSL_CTX_set_verify(s->ctx, RIFT_SSL_VERIFY_PEER, NULL);
     int ok = path ? tls.SSL_CTX_load_verify_locations(s->ctx, path, NULL) :
                     tls.SSL_CTX_set_default_verify_paths(s->ctx);
@@ -7270,6 +7360,9 @@ static RiftVal rift_tls_info(RiftVal sock, bool want_group) {
   RiftSocket *s = sock.data.p;
   pthread_mutex_lock(&rift_task_lock);
   const char *out = NULL;
+#ifdef RIFT_NW_TLS
+  if (!s->closed && s->nw) out = rift_nw_info(s->nw, want_group);
+#endif
   if (!s->closed && s->ssl) {
     if (!want_group) {
       out = tls.SSL_get_version(s->ssl);
@@ -8190,6 +8283,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     out.push_str(RUNTIME_HEADER);
     if needs_threads {
         let _ = writeln!(out, "#define RIFT_CAN_CANCEL {}", u8::from(can_cancel));
+        out.push_str(APPLE_TLS_RUNTIME);
         out.push_str(POSIX_RUNTIME);
     }
     out.push_str(STDIN_RUNTIME);

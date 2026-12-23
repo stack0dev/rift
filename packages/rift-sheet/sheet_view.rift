@@ -188,9 +188,9 @@ function side(s: sheet_app.State, room: I64) -> node.Node {
     }
   }
   if list_length(items) == 0 { items = [node.paragraph("none", style.Tone.Muted, "No sheet has this text.")] }
-  return node.pane("side", style.Tone.Muted, style.Space.None, style.Space.None, [
+  return node.pane("side", if s.narrow { style.Tone.Neutral } else { style.Tone.Muted }, style.Space.None, style.Space.None, [
     node.stack("side-head", style.Space.None, style.Space.Sm, [
-      node.row("side-buttons", style.Space.Xs, style.Align.Center, style.Justify.Between, [
+      node.row("side-buttons", style.Space.Xs, style.Align.Center, if s.narrow { style.Justify.Start } else { style.Justify.Between }, [
         node.space("side-room", room),
         node.row("side-actions", style.Space.Xs, style.Align.Center, style.Justify.Start, [
           node.icon_button("sidebar", "sidebar", "sidebar", "Hide the sidebar", false),
@@ -206,7 +206,6 @@ function side(s: sheet_app.State, room: I64) -> node.Node {
 }
 
 function tools(s: sheet_app.State, room: I64) -> node.Node {
-  const now = sheet_app.active_style(s)
   var out: List<node.Node> = []
   if !s.sidebar {
     out = [
@@ -219,7 +218,21 @@ function tools(s: sheet_app.State, room: I64) -> node.Node {
     node.title_input("title", "title", sheet_app.sheet(s).name, "Untitled"),
     node.icon_button("undo", "undo", "undo", "Undo", false),
     node.icon_button("redo", "redo", "redo", "Redo", false),
-    node.space("gap1", 6),
+  ])
+  if !formats_below(s) { out = list_concat(list_push(out, node.space("gap1", 6)), formats(s)) }
+  out = list_push(out, node.icon_button("delete", "delete", "trash", "Delete the sheet", false))
+  return node.toolbar("tools", "Tools", out)
+}
+
+/// Whether the top bar has no room for the controls for the style.
+function formats_below(s: sheet_app.State) -> Bool {
+  return s.w > 0 && s.w < 700
+}
+
+/// The controls for the style of the cells.
+function formats(s: sheet_app.State) -> List<node.Node> {
+  const now = sheet_app.active_style(s)
+  return [
     node.icon_button("bold", "bold", "bold", "Bold", now.bold),
     node.icon_button("left", "align:flex-start", "left", "Align left", now.align == "flex-start"),
     node.icon_button("center", "align:center", "center", "Align center", now.align == "center"),
@@ -232,9 +245,7 @@ function tools(s: sheet_app.State, room: I64) -> node.Node {
     node.space("gap3", 6),
     node.icon_button("percent", "format:percent", "percent", "Percent", now.format == "percent"),
     node.icon_button("sum", "sum", "sum", "Sum", false),
-    node.icon_button("delete", "delete", "trash", "Delete the sheet", false),
-  ])
-  return node.toolbar("tools", "Tools", out)
+  ]
 }
 
 function bar(s: sheet_app.State) -> node.Node {
@@ -288,18 +299,30 @@ function page_view(s: sheet_app.State) -> node.Node {
   return view_beside(s, 0)
 }
 
-function view_beside(s: sheet_app.State, room: I64) -> node.Node {
-  const main = node.pane("main", style.Tone.Neutral, style.Space.None, style.Space.None, [
+/// The grid with its bars.
+function main_pane(s: sheet_app.State, room: I64) -> node.Node {
+  var parts = [
     tools(s, room),
     bar(s),
     node.divider("bar-line"),
     node.pane("grid-pane", style.Tone.Neutral, style.Space.None, style.Space.None, [cells(s)]),
-    node.divider("status-line"),
-    status(s),
-  ])
+  ]
+  // While the user edits a cell, a phone needs the room for its keyboard.
+  if formats_below(s) && !(s.narrow && s.editing != None) {
+    parts = list_concat(parts, [node.divider("formats-line"), node.toolbar("formats", "Style of the cells", formats(s))])
+  }
+  if !s.narrow { parts = list_concat(parts, [node.divider("status-line"), status(s)]) }
+  return node.pane("main", style.Tone.Neutral, style.Space.None, style.Space.None, parts)
+}
+
+/// `room` is the width at the left of the top bar that the buttons of the window take.
+function view_beside(s: sheet_app.State, room: I64) -> node.Node {
+  const content = if !s.sidebar { main_pane(s, room) } else if s.narrow { side(s, room) } else {
+    node.split("split", sheet_app.side_width(), side(s, room), main_pane(s, room))
+  }
   const name = sheet_app.title(sheet_app.sheet(s))
   return node.safe_area("sheets", style.Space.None, [
-    if s.sidebar { node.split("split", 220, side(s, room), main) } else { main },
+    content,
     node.modal("ask", "Delete this sheet?", "delete:no", s.asks, [
       node.stack("ask-text", style.Space.Sm, style.Space.None, [
         node.heading("ask-title", 3, "Delete this sheet?"),
