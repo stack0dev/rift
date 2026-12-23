@@ -176,6 +176,20 @@ type Layer = record {
   line: F64
 }
 
+/// A place along a tube: its middle there, and half its width and half its depth.
+type Section = record {
+  at: Point
+  wide: F64
+  deep: F64
+}
+
+/// A tube along some places, with a smooth line between them. `tube` makes one.
+type Tube = record {
+  name: Text
+  sections: List<Section>
+  round: F64
+}
+
 /// The form of a solid.
 type Body = union {
   /// The face, the glyph, the depth, and how round the edges are, for a letter with a size of 1.
@@ -187,6 +201,7 @@ type Body = union {
   Ring(F64)
   /// A flat square that looks up, with a half side of 1.
   Ground
+  Tube(Tube)
 }
 
 type Material = record {
@@ -619,6 +634,19 @@ function glass(color: Color, rough: F64, spread: F64) -> Material {
 
 function lit(color: Color) -> Material {
   return Material { ..plastic(gray(0.0), 1.0), light: color }
+}
+
+function section(x: F64, y: F64, z: F64, wide: F64, deep: F64) -> Section {
+  return Section { at: point(x, y, z), wide: wide, deep: deep }
+}
+
+/// A tube whose thickness changes along its way, such as a bone, a bottle, a coin, or a cable. The
+/// width of a section goes to the side, and that of a tube that goes to the side goes up. `round` is
+/// how round the edges of its ends are: 0 for a flat end, and 1 for one like half a ball. Make it
+/// outside `draw` when it is the same in every frame.
+function tube(sections: List<Section>, round: F64) -> Body {
+  const numbers = list_flat_map(sections, fn(s: Section) -> List<F64> { return [s.at.x, s.at.y, s.at.z, s.wide, s.deep] })
+  return Body.Tube(Tube { name: f"tube {round} " + hex_of_bytes(bytes_pack_f32_le(numbers)), sections: sections, round: round })
 }
 
 function solid(body: Body, place: Place, material: Material) -> Solid {

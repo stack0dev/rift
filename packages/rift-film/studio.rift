@@ -122,7 +122,7 @@ function draft() -> Quality {
 }
 
 function good() -> Quality {
-  return Quality { steps: 16, samples: 128, bounces: 10, shutter: 0.5 }
+  return Quality { steps: 16, samples: 64, bounces: 10, shutter: 0.5 }
 }
 
 /// The form of a video file.
@@ -153,11 +153,13 @@ function scaled(side: I64, scale: F64) -> I64 {
 type Stock = record {
   faces: List<letters.Face>
   shapes: Map<Text, I64>
+  /// How long the paths of the strokes are, by their names.
+  lengths: Map<Text, F64>
   media: Map<Text, I64>
 }
 
 function stock(faces: List<letters.Face>) -> Stock {
-  return Stock { faces: faces, shapes: map_empty(), media: map_empty() }
+  return Stock { faces: faces, shapes: map_empty(), lengths: map_empty(), media: map_empty() }
 }
 
 function face_of(s: Stock, id: I64) -> Result<letters.Face, Text> {
@@ -177,7 +179,10 @@ effects { ffi }
     id = rn_film_mesh(bytes, bytes_length(bytes))
     if id == 0 { return window.failed<I64>() }
   }
-  s = Stock { ..s, shapes: map_set(s.shapes, key, id) }
+  // The map leaves the stock for a moment: one that two values hold is copied at each change.
+  const shapes = s.shapes
+  s = Stock { ..s, shapes: map_empty() }
+  s = Stock { ..s, shapes: map_set(shapes, key, id) }
   return Ok(id)
 }
 
@@ -214,6 +219,7 @@ effects { ffi }
     film.Body.Block(x, y, z, round) => f"block {x} {y} {z} {round}"
     film.Body.Ring(thick) => f"ring {thick}"
     film.Body.Ground => "ground"
+    film.Body.Tube(tube) => tube.name
   }
   match map_get(s.shapes, key) {
     Some(id) => return Ok(id)
@@ -225,6 +231,7 @@ effects { ffi }
     film.Body.Block(x, y, z, round) => form.block(x, y, z, round)
     film.Body.Ring(thick) => form.ring(thick)
     film.Body.Ground => form.ground()
+    film.Body.Tube(tube) => form.tube(tube.sections, tube.round)
   }
   return keep(inout s, key, points)
 }
@@ -267,14 +274,30 @@ effects { ffi }
     Some(id) => return Ok(id)
     None => {}
   }
-  const whole = pen.length(path)
   var rows: List<F64> = []
-  var done = 0.0
-  for e in pen.edges(path) {
-    const next = done + pen.long(e)
-    rows = list_concat(rows, [e.x0, e.y0, done / whole, e.x1, e.y1, next / whole])
-    done = next
+  var whole = 0.0
+  for l in path.lines {
+    const n = list_length(l.points)
+    for i in list_range(1, if l.closed { n + 1 } else { n }) {
+      const x0 = l.points[i - 1].x
+      const y0 = l.points[i - 1].y
+      const x1 = l.points[i % n].x
+      const y1 = l.points[i % n].y
+      if x0 != x1 || y0 != y1 {
+        rows = list_push(rows, x0)
+        rows = list_push(rows, y0)
+        rows = list_push(rows, whole)
+        whole += f64_sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0))
+        rows = list_push(rows, x1)
+        rows = list_push(rows, y1)
+        rows = list_push(rows, whole)
+      }
+    }
   }
+  for i in list_range(0, list_length(rows) / 3) { rows = list_set(rows, i * 3 + 2, rows[i * 3 + 2] / whole) }
+  const lengths = s.lengths
+  s = Stock { ..s, lengths: map_empty() }
+  s = Stock { ..s, lengths: map_set(lengths, path.name, whole) }
   return keep(inout s, key, rows)
 }
 
@@ -348,7 +371,7 @@ effects { ffi }
         film.Shape.Stroke(path, from, to, dash, gap) => {
           id = if to > from { stroke_id(inout s, path)? } else { -1 }
           kind = 4.0
-          const whole = f64_max(pen.length(path), 0.000001)
+          const whole = f64_max(map_get_or(s.lengths, path.name, 0.0), 0.000001)
           w = from * 2.0
           h = to * 2.0
           radius = dash / whole
@@ -499,7 +522,7 @@ effects { ffi }
 {
   if map_size(s.shapes) > 4000 {
     rn_film_forget()
-    s = Stock { ..s, shapes: map_empty() }
+    s = Stock { ..s, shapes: map_empty(), lengths: map_empty() }
   }
 }
 

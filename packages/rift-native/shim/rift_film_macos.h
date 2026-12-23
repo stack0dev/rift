@@ -10,17 +10,20 @@
 #import "film_shader.h"
 #import "rift_film.h"
 
-enum { FILM_MOST_STEPS = 256, FILM_GLOWS = 7, FILM_RATE = 48000, FILM_MOST_GROUPS = 64, FILM_MOST_SPARKS = 1000000, FILM_MOST_DEPTH = 16 };
+enum { FILM_MOST_STEPS = 256, FILM_GLOWS = 7, FILM_RATE = 48000, FILM_MOST_GROUPS = 64, FILM_MOST_SPARKS = 1000000, FILM_MOST_DEPTH = 16, FILM_TILE = 16, FILM_MOST_PATHS = 1 << 23, FILM_SHARED = 1 << 22 };
 
 typedef struct {
     uint32_t number, count, lamps, solids;
     float jitter[2];
+    uint32_t top, unused; // the first row that a part of a pass traces
 } FilmPass;
 
 @interface FilmShape : NSObject
-@property id<MTLBuffer> corners;
+@property id<MTLBuffer> corners; // small shapes share one
+@property NSUInteger offset, length; // of its rows there, in bytes
 @property id<MTLAccelerationStructure> tree; // nil until a solid needs it
 @property NSData *content; // a hash of the numbers
+@property simd_float3 low, high; // the corners of the box around it, once it has a tree
 @end
 @implementation FilmShape
 @end
@@ -209,6 +212,30 @@ static bool size_film(NSUInteger wide, NSUInteger high) {
 
 // --- Shapes and media ---
 
+// Puts the rows of a shape in a buffer. The system takes long to make one, and a film can have hundreds
+// of new paths in each frame, so small shapes go into one buffer after the other. A shared buffer goes
+// when all of its shapes have gone.
+static bool place_shape(FilmShape *shape, const uint8_t *points, NSUInteger length) {
+    static id<MTLBuffer> shared;
+    static NSUInteger used;
+    shape.length = length;
+    if (length > FILM_SHARED / 16) {
+        shape.corners = [g_device newBufferWithBytes:points length:length options:MTLResourceStorageModeShared];
+        return shape.corners != nil;
+    }
+    if (!shared || used + length > shared.length) {
+        shared = [g_device newBufferWithLength:FILM_SHARED options:MTLResourceStorageModeShared];
+        used = 0;
+    }
+    if (!shared) return false;
+    memcpy((uint8_t *)shared.contents + used, points, length);
+    shape.corners = shared;
+    shape.offset = used;
+    // The GPU reads a buffer from a multiple of 256 bytes.
+    used += (length + 255) / 256 * 256;
+    return true;
+}
+
 int64_t rn_film_mesh(const uint8_t *points, int64_t length) {
     @autoreleasepool {
         if (length < 24 || length > MAX_BYTES || length % 24 != 0 || !points) {
@@ -217,9 +244,8 @@ int64_t rn_film_mesh(const uint8_t *points, int64_t length) {
         }
         if (!start_film()) return 0;
         FilmShape *shape = [FilmShape new];
-        shape.corners = [g_device newBufferWithBytes:points length:(NSUInteger)length options:MTLResourceStorageModeShared];
         // A layer holds the number as a float.
-        if (!shape.corners || g_film_last_id == 1 << 24) {
+        if (g_film_last_id == 1 << 24 || !place_shape(shape, points, (NSUInteger)length)) {
             fail(@"cannot allocate the shape");
             return 0;
         }
@@ -542,9 +568,130 @@ static id<MTLAccelerationStructure> build_tree(id<MTLCommandBuffer> commands, MT
     return tree;
 }
 
+// The parts of the frame that the GPU got before its last one.
+static NSMutableArray<id<MTLCommandBuffer>> *g_film_sent;
+
+// Gives the GPU a part of the frame, and starts the next one. The screen of the Mac waits for the part
+// that runs, so a part is short, and only two of them wait.
+static bool send_part(id<MTLCommandBuffer> __strong *commands) {
+    [*commands commit];
+    [g_film_sent addObject:*commands];
+    *commands = [g_queue commandBuffer];
+    if (g_film_sent.count <= 2) return true;
+    id<MTLCommandBuffer> first = g_film_sent[0];
+    [g_film_sent removeObjectAtIndex:0];
+    [first waitUntilCompleted];
+    return !first.error || fail(first.error.localizedDescription);
+}
+
+// Waits for all parts of a frame.
+static bool end_parts(id<MTLCommandBuffer> last) {
+    [last commit];
+    [g_film_sent addObject:last];
+    bool good = true;
+    for (id<MTLCommandBuffer> part in g_film_sent) {
+        [part waitUntilCompleted];
+        if (part.error && good) good = fail(part.error.localizedDescription);
+    }
+    [g_film_sent removeAllObjects];
+    return good;
+}
+
+// Finds the box around a mesh.
+static void measure_shape(FilmShape *shape) {
+    const float *corner = (const float *)((const uint8_t *)shape.corners.contents + shape.offset);
+    simd_float3 low = INFINITY, high = -INFINITY;
+    for (NSUInteger i = 0; i < shape.length / 24; i++, corner += 6) {
+        simd_float3 at = simd_make_float3(corner[0], corner[1], corner[2]);
+        low = simd_min(low, at);
+        high = simd_max(high, at);
+    }
+    shape.low = low;
+    shape.high = high;
+}
+
+// The part of the frame, 0 to 1 from the left and from the top, in which the camera of a step can see
+// a solid, also out of focus: left, top, right, and bottom. It is the whole frame when the solid
+// reaches behind the camera.
+static simd_float4 seen_part(const RFStep *step, const RFSolid *solid, FilmShape *shape) {
+    simd_float3 eye = simd_make_float3(step->eye[0], step->eye[1], step->eye[2]);
+    simd_float3 right = simd_make_float3(step->right[0], step->right[1], step->right[2]);
+    simd_float3 up = simd_make_float3(step->up[0], step->up[1], step->up[2]);
+    simd_float3 forward = simd_make_float3(step->forward[0], step->forward[1], step->forward[2]);
+    float lens = step->eye[3], sharp = step->right[3], high = step->up[3], wide = high * (float)g_film_wide / (float)g_film_high;
+    const simd_float4 whole = {0, 0, 1, 1};
+    simd_float4 part = {1, 1, 0, 0};
+    for (int i = 0; i < 8; i++) {
+        simd_float3 at = simd_select(shape.low, shape.high, simd_make_int3(i & 1 ? -1 : 0, i & 2 ? -1 : 0, i & 4 ? -1 : 0));
+        simd_float3 world;
+        for (int row = 0; row < 3; row++)
+            world[row] = solid->place[row][0] * at.x + solid->place[row][1] * at.y + solid->place[row][2] * at.z + solid->place[row][3];
+        simd_float3 to = world - eye;
+        float far = simd_dot(to, forward);
+        if (!(far > 1e-2f)) return whole;
+        float x = simd_dot(to, right) / far, y = simd_dot(to, up) / far, blur = lens * fabsf(1 / sharp - 1 / far);
+        part[0] = MIN(part[0], ((x - blur) / wide + 1) / 2);
+        part[1] = MIN(part[1], (1 - (y + blur) / high) / 2);
+        part[2] = MAX(part[2], ((x + blur) / wide + 1) / 2);
+        part[3] = MAX(part[3], (1 - (y - blur) / high) / 2);
+    }
+    return part;
+}
+
+// Marks the tiles of the frame in which a ray of the camera can meet something in some step.
+static id<MTLBuffer> seen_tiles(void) {
+    NSUInteger across = (g_film_wide + FILM_TILE - 1) / FILM_TILE, down = (g_film_high + FILM_TILE - 1) / FILM_TILE;
+    id<MTLBuffer> buffer = [g_device newBufferWithLength:across * down options:MTLResourceStorageModeShared];
+    uint8_t *tiles = buffer.contents;
+    for (FilmStep *s in tiles ? g_film_steps : @[]) {
+        const RFStep *step = s.step.bytes;
+        const RFLamp *lamps = s.lamps.bytes;
+        bool all = step->forward[3] != 0;
+        for (NSUInteger k = 0; k < s.lamps.length / sizeof(RFLamp); k++) all = all || lamps[k].color[3] != 0;
+        if (all) {
+            memset(tiles, 1, across * down);
+            break;
+        }
+        const RFSolid *solids = s.solids.bytes;
+        for (NSUInteger k = 0; k < s.solids.length / sizeof(RFSolid); k++) {
+            simd_float4 part = seen_part(step, &solids[k], g_film_shapes[@(solids[k].mesh)]);
+            // One pixel more on each side takes care of the rounding.
+            float wide = (float)g_film_wide, high = (float)g_film_high;
+            NSInteger left = (NSInteger)simd_clamp(part[0] * wide - 1, 0, wide) / FILM_TILE, top = (NSInteger)simd_clamp(part[1] * high - 1, 0, high) / FILM_TILE;
+            NSInteger right = (NSInteger)simd_clamp(part[2] * wide + 1, -1, wide - 1), bottom = (NSInteger)simd_clamp(part[3] * high + 1, -1, high - 1);
+            if (right < 0 || bottom < 0) continue;
+            for (NSInteger y = top; y <= bottom / FILM_TILE; y++)
+                for (NSInteger x = left; x <= right / FILM_TILE; x++) tiles[(NSUInteger)y * across + (NSUInteger)x] = 1;
+        }
+    }
+    return buffer;
+}
+
 // Traces the solids of every step into g_film_light[0].
-static bool trace_steps(id<MTLCommandBuffer> commands) {
+static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
     NSUInteger count = g_film_steps.count;
+    // The shapes must have their boxes before the tiles are marked.
+    for (FilmStep *s in g_film_steps) {
+        const RFSolid *all = s.solids.bytes;
+        for (NSUInteger k = 0; k < s.solids.length / sizeof(RFSolid); k++) {
+            FilmShape *shape = g_film_shapes[@(all[k].mesh)];
+            if (!shape || shape.length % 72 != 0) return fail(@"a solid has a shape that does not exist");
+            if (shape.tree) continue;
+            MTLAccelerationStructureTriangleGeometryDescriptor *g = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+            g.vertexBuffer = shape.corners;
+            g.vertexStride = 24;
+            g.vertexBufferOffset = shape.offset;
+            g.triangleCount = shape.length / 72;
+            g.opaque = YES;
+            MTLPrimitiveAccelerationStructureDescriptor *d = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+            d.geometryDescriptors = @[ g ];
+            shape.tree = build_tree(*commands, d);
+            if (!shape.tree) return fail(@"cannot allocate the tree of a shape");
+            measure_shape(shape);
+        }
+    }
+    id<MTLBuffer> tiles = seen_tiles();
+    if (!tiles) return fail(@"cannot allocate the tiles of the frame");
     for (NSUInteger i = 0; i < count; i++) {
         FilmStep *s = g_film_steps[i];
         NSUInteger solids = s.solids.length / sizeof(RFSolid);
@@ -566,18 +713,6 @@ static bool trace_steps(id<MTLCommandBuffer> commands) {
         uint64_t *addresses = shapes.contents;
         for (NSUInteger k = 0; k < solids; k++) {
             FilmShape *shape = g_film_shapes[@(all[k].mesh)];
-            if (!shape || shape.corners.length % 72 != 0) return fail(@"a solid has a shape that does not exist");
-            if (!shape.tree) {
-                MTLAccelerationStructureTriangleGeometryDescriptor *g = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
-                g.vertexBuffer = shape.corners;
-                g.vertexStride = 24;
-                g.triangleCount = shape.corners.length / 72;
-                g.opaque = YES;
-                MTLPrimitiveAccelerationStructureDescriptor *d = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
-                d.geometryDescriptors = @[ g ];
-                shape.tree = build_tree(commands, d);
-                if (!shape.tree) return fail(@"cannot allocate the tree of a shape");
-            }
             NSNumber *place = places[@(all[k].mesh)];
             if (!place) {
                 place = @(trees.count);
@@ -592,30 +727,35 @@ static bool trace_steps(id<MTLCommandBuffer> commands) {
             instance[k].mask = 0xff;
             instance[k].intersectionFunctionTableOffset = 0;
             instance[k].accelerationStructureIndex = place.unsignedIntValue;
-            addresses[k] = shape.corners.gpuAddress;
+            addresses[k] = shape.corners.gpuAddress + shape.offset;
         }
         MTLInstanceAccelerationStructureDescriptor *d = [MTLInstanceAccelerationStructureDescriptor descriptor];
         d.instancedAccelerationStructures = trees;
         d.instanceCount = solids;
         d.instanceDescriptorBuffer = instances;
-        id<MTLAccelerationStructure> world = build_tree(commands, d);
+        id<MTLAccelerationStructure> world = build_tree(*commands, d);
         if (!world) return fail(@"cannot allocate the tree of the solids");
-        FilmPass pass = {(uint32_t)i, (uint32_t)count, (uint32_t)(s.lamps.length / sizeof(RFLamp)), (uint32_t)solids, {0, 0}};
-        id<MTLComputeCommandEncoder> e = [commands computeCommandEncoder];
-        [e setBytes:&g_film_look length:sizeof g_film_look atIndex:0];
-        [e setBytes:s.step.bytes length:s.step.length atIndex:1];
-        [e setBytes:&pass length:sizeof pass atIndex:2];
-        [e setBuffer:solid_buffer offset:0 atIndex:3];
-        [e setBuffer:shapes offset:0 atIndex:4];
-        [e setBuffer:lamps offset:0 atIndex:5];
-        [e setAccelerationStructure:world atBufferIndex:6];
-        for (id<MTLAccelerationStructure> tree in trees) [e useResource:tree usage:MTLResourceUsageRead];
-        for (id<MTLBuffer> buffer in corners) [e useResource:buffer usage:MTLResourceUsageRead];
-        [e setTexture:g_film_light[0] atIndex:0];
-        [e setTexture:g_film_guide atIndex:1];
-        [e setTexture:g_film_paint atIndex:2];
-        run_kernel(e, g_film_trace, g_film_wide, g_film_high);
-        [e endEncoding];
+        FilmPass pass = {(uint32_t)i, (uint32_t)count, (uint32_t)(s.lamps.length / sizeof(RFLamp)), (uint32_t)solids, {0, 0}, 0, 0};
+        NSUInteger rows = MAX(FILM_MOST_PATHS / (NSUInteger)((float)g_film_wide * g_film_look.samples), 8) / 8 * 8;
+        for (; pass.top < g_film_high; pass.top += rows) {
+            id<MTLComputeCommandEncoder> e = [*commands computeCommandEncoder];
+            [e setBytes:&g_film_look length:sizeof g_film_look atIndex:0];
+            [e setBytes:s.step.bytes length:s.step.length atIndex:1];
+            [e setBytes:&pass length:sizeof pass atIndex:2];
+            [e setBuffer:solid_buffer offset:0 atIndex:3];
+            [e setBuffer:shapes offset:0 atIndex:4];
+            [e setBuffer:lamps offset:0 atIndex:5];
+            [e setAccelerationStructure:world atBufferIndex:6];
+            [e setBuffer:tiles offset:0 atIndex:7];
+            for (id<MTLAccelerationStructure> tree in trees) [e useResource:tree usage:MTLResourceUsageRead];
+            for (id<MTLBuffer> buffer in corners) [e useResource:buffer usage:MTLResourceUsageRead];
+            [e setTexture:g_film_light[0] atIndex:0];
+            [e setTexture:g_film_guide atIndex:1];
+            [e setTexture:g_film_paint atIndex:2];
+            run_kernel(e, g_film_trace, g_film_wide, MIN(rows, g_film_high - pass.top));
+            [e endEncoding];
+            if (!send_part(commands)) return false;
+        }
     }
     struct { int apart, last; float strength; } wave;
     int waves = g_film_look.smooth > 0 ? 5 : 0;
@@ -623,8 +763,9 @@ static bool trace_steps(id<MTLCommandBuffer> commands) {
         wave.apart = i < waves ? 1 << i : 0;
         wave.last = i == waves;
         wave.strength = 3.0f / (float)(1 << MIN(i, 3));
-        id<MTLComputeCommandEncoder> e = [commands computeCommandEncoder];
+        id<MTLComputeCommandEncoder> e = [*commands computeCommandEncoder];
         [e setBytes:&wave length:sizeof wave atIndex:0];
+        [e setBuffer:tiles offset:0 atIndex:1];
         [e setTexture:g_film_light[0] atIndex:0];
         [e setTexture:g_film_light[1] atIndex:1];
         [e setTexture:g_film_guide atIndex:2];
@@ -756,8 +897,8 @@ static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLT
         [e setFragmentBufferOffset:k * sizeof(RFFlat) atIndex:1];
         int kind = (int)f->kind;
         FilmShape *shape = kind == RF_MESH || kind == RF_STROKE || kind == RF_SPARKS ? g_film_shapes[@(f->mesh)] : nil;
-        if (shape) [e setVertexBuffer:shape.corners offset:0 atIndex:0];
-        NSUInteger rows = shape.corners.length / 24;
+        if (shape) [e setVertexBuffer:shape.corners offset:shape.offset atIndex:0];
+        NSUInteger rows = shape.length / 24;
         switch (kind) {
         case RF_MESH:
             good = (shape && rows % 3 == 0) || fail(@"a layer has a shape that does not exist");
@@ -781,7 +922,7 @@ static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLT
             [e setDepthStencilState:g_film_free];
             break;
         case RF_SPARKS:
-            good = (shape.corners.length == sizeof(RFSparks) && f->line >= 1 && f->line <= FILM_MOST_SPARKS) ||
+            good = (shape.length == sizeof(RFSparks) && f->line >= 1 && f->line <= FILM_MOST_SPARKS) ||
                 fail(@"a layer has 1 to 1000000 sparks");
             if (!good) break;
             [e setRenderPipelineState:g_film_sparks];
@@ -824,7 +965,7 @@ static id<MTLTexture> draw_group(FilmLayers *all, NSUInteger from, NSUInteger to
 static bool draw_step(id<MTLCommandBuffer> commands, NSUInteger i) {
     FilmStep *s = g_film_steps[i];
     NSUInteger count = s.flats.length / sizeof(RFFlat);
-    FilmPass pass = {(uint32_t)i, (uint32_t)g_film_steps.count, 0, 0, {spread(i, 0.7548776662466927), spread(i, 0.5698402909980532)}};
+    FilmPass pass = {(uint32_t)i, (uint32_t)g_film_steps.count, 0, 0, {spread(i, 0.7548776662466927), spread(i, 0.5698402909980532)}, 0, 0};
     id<MTLBuffer> buffer = [g_device newBufferWithBytes:count ? s.flats.bytes : &(RFFlat){0}
                                                  length:MAX(s.flats.length, sizeof(RFFlat))
                                                 options:MTLResourceStorageModeShared];
@@ -885,14 +1026,13 @@ bool rn_film_end(void) {
             }
         }
         id<MTLCommandBuffer> commands = [g_queue commandBuffer];
-        if (traced && !trace_steps(commands)) return false;
+        g_film_sent = [NSMutableArray array];
+        if (traced && !trace_steps(&commands)) return false;
         for (NSUInteger i = 0; i < steps.count; i++)
-            if (!draw_step(commands, i)) return false;
+            if (!draw_step(commands, i) || !send_part(&commands)) return false;
         finish_film(commands);
-        [commands commit];
-        [commands waitUntilCompleted];
         g_film_steps = nil;
-        return !commands.error || fail(commands.error.localizedDescription);
+        return end_parts(commands);
     }
 }
 

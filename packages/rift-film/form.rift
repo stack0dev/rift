@@ -1,5 +1,6 @@
 module form
 
+import film
 import letters
 import ttf
 
@@ -414,4 +415,142 @@ function block(x: F64, y: F64, z: F64, round: F64) -> List<F64> {
 /// A flat square that looks up, with a half side of 1.
 function ground() -> List<F64> {
   return wrapped(1, 1, fn(u: F64, v: F64) -> Front { return point(u * 2.0 - 1.0, 0.0, 1.0 - v * 2.0, 0.0, 1.0, 0.0) })
+}
+
+// --- Tubes ---
+
+/// The slope of a smooth line at a point between two pieces of it, which are `h` and `k` long and have
+/// the slopes `a` and `b`.
+function slope(a: F64, b: F64, h: F64, k: F64) -> F64
+example slope(1.0, 4.0, 1.0, 2.0) == 2.0
+{
+  return (a * k + b * h) / (h + k)
+}
+
+/// As `slope`, for a line that never goes past its points: a side that is straight stays straight.
+function held_slope(a: F64, b: F64, h: F64, k: F64) -> F64
+example held_slope(0.0, 4.0, 1.0, 2.0) == 0.0
+example held_slope(2.0, 2.0, 1.0, 1.0) == 2.0
+{
+  if a * b <= 0.0 { return 0.0 }
+  return 3.0 * (h + k) / ((2.0 * k + h) / a + (k + 2.0 * h) / b)
+}
+
+/// The number at the part `t` of a piece from `a` to `b` that is `h` long and has a slope at each end.
+function between(a: F64, b: F64, from: F64, to: F64, h: F64, t: F64) -> F64
+example between(1.0, 2.0, 1.0, 1.0, 1.0, 0.5) == 1.5
+{
+  const u = 1.0 - t
+  return a * u * u * (1.0 + 2.0 * t) + b * t * t * (3.0 - 2.0 * t) + h * t * u * (from * u - to * t)
+}
+
+/// One number of each section, at `each` places in every piece. `steps` are the lengths of the pieces.
+/// `side` is for a width: it stays between its sections, and is level where it meets a round end.
+function smooth(all: List<F64>, steps: List<F64>, each: I64, side: Option<F64>) -> List<F64> {
+  const pieces = list_length(steps)
+  const slopes = list_map(list_range(0, pieces), fn(i: I64) -> F64 { return (all[i + 1] - all[i]) / steps[i] })
+  const level = match side {
+    Some(round) => 1.0 - round
+    None => 1.0
+  }
+  const at = list_map(list_range(0, pieces + 1), fn(i: I64) -> F64 {
+    if i == 0 { return slopes[0] * level }
+    if i == pieces { return slopes[pieces - 1] * level }
+    const of = if side == None { slope } else { held_slope }
+    return of(slopes[i - 1], slopes[i], steps[i - 1], steps[i])
+  })
+  return list_flat_map(list_range(0, pieces), fn(i: I64) -> List<F64> {
+    return list_map(list_range(0, each), fn(k: I64) -> F64 {
+      return between(all[i], all[i + 1], at[i], at[i + 1], steps[i], f64_of_int(k) / f64_of_int(each))
+    })
+  })
+}
+
+/// The sections of a tube with others between them, and the ones that close its ends.
+function sweep(sections: List<film.Section>, round: F64) -> List<film.Section> {
+  const last = list_length(sections) - 1
+  const each = 16
+  // How long a piece is: a step in the width at one place has a length too.
+  const steps = list_map(list_range(0, last), fn(i: I64) -> F64 {
+    const a = sections[i]
+    const b = sections[i + 1]
+    return f64_max(0.000001, f64_max(film.long(film.minus(b.at, a.at)), film.long(film.point(b.wide - a.wide, b.deep - a.deep, 0.0))))
+  })
+  const line = fn(of: fn(film.Section) -> F64, side: Option<F64>) -> List<F64> { return smooth(list_map(sections, of), steps, each, side) }
+  const x = line(fn(s: film.Section) -> F64 { return s.at.x }, None)
+  const y = line(fn(s: film.Section) -> F64 { return s.at.y }, None)
+  const z = line(fn(s: film.Section) -> F64 { return s.at.z }, None)
+  const wide = line(fn(s: film.Section) -> F64 { return s.wide }, Some(round))
+  const deep = line(fn(s: film.Section) -> F64 { return s.deep }, Some(round))
+  var way = list_map(list_range(0, last * each), fn(i: I64) -> film.Section { return film.section(x[i], y[i], z[i], wide[i], deep[i]) })
+  way = list_push(way, sections[last])
+  // An end goes on in its direction while it gets round, and then straight to its middle. `inward` are
+  // the sections from the end on.
+  const end = fn(inward: List<film.Section>) -> List<film.Section> {
+    const at = inward[0]
+    const before = option_unwrap_or(list_find(inward, fn(s: film.Section) -> Bool { return film.long(film.minus(s.at, at.at)) > 0.000001 }), at)
+    const out = film.unit(film.minus(at.at, before.at))
+    const by = f64_min(at.wide, at.deep) * f64_max(0.02, f64_min(1.0, round))
+    const bend = list_map(list_range(1, 13), fn(i: I64) -> film.Section {
+      const angle = f64_of_int(i) / 12.0 * turn() * 0.25
+      const less = by * (1.0 - f64_cos(angle))
+      return film.Section { at: film.plus(at.at, film.times(out, by * f64_sin(angle))), wide: at.wide - less, deep: at.deep - less }
+    })
+    return list_push(bend, film.Section { ..bend[11], wide: 0.0, deep: 0.0 })
+  }
+  return list_concat(list_concat(list_reverse(end(way)), way), end(list_reverse(way)))
+}
+
+/// A tube along some sections, as in `film.tube`. Fewer than two give nothing.
+function tube(sections: List<film.Section>, round: F64) -> List<F64> {
+  var mesh: List<F64> = []
+  if list_length(sections) < 2 { return mesh }
+  const way = sweep(sections, round)
+  const count = list_length(way)
+  const around = 64
+  const nothing = film.point(0.0, 0.0, 0.0)
+  // Where the tube goes at each section, and the side of its width, which turns as little as it can.
+  var ahead = nothing
+  var side = nothing
+  var points: List<film.Point> = []
+  for j in list_range(0, count) {
+    const next = film.minus(way[int_min(count - 1, j + 1)].at, way[int_max(0, j - 1)].at)
+    if film.long(next) > 0.000000001 { ahead = film.unit(next) }
+    if side == nothing { side = if f64_abs(ahead.x) > 0.9 { film.point(0.0, 1.0, 0.0) } else { film.point(1.0, 0.0, 0.0) } }
+    side = film.unit(film.minus(side, film.times(ahead, side.x * ahead.x + side.y * ahead.y + side.z * ahead.z)))
+    const front = film.cross(side, ahead)
+    for i in list_range(0, around) {
+      const angle = f64_of_int(i) / f64_of_int(around) * turn()
+      points = list_push(points, film.plus(way[j].at, film.plus(film.times(side, f64_sin(angle) * way[j].wide), film.times(front, f64_cos(angle) * way[j].deep))))
+    }
+  }
+  const all = points
+  const at = fn(i: I64, j: I64) -> film.Point { return all[j * around + (i + around) % around] }
+  var corners: List<Front> = []
+  for j in list_range(0, count) {
+    for i in list_range(0, around) {
+      const across = film.minus(at(i + 1, j), at(i - 1, j))
+      const along = film.minus(at(i, int_min(count - 1, j + 1)), at(i, int_max(0, j - 1)))
+      // The middle of an end looks out of it. The first 13 sections close the end, and so do the last.
+      const n = film.unit(if j == 0 {
+        film.minus(way[0].at, way[14].at)
+      } else if j == count - 1 {
+        film.minus(way[j].at, way[j - 14].at)
+      } else {
+        film.cross(across, along)
+      })
+      const p = at(i, j)
+      corners = list_push(corners, point(p.x, p.y, p.z, n.x, n.y, n.z))
+    }
+  }
+  for j in list_range(0, count - 1) {
+    for i in list_range(0, around) {
+      const a = corners[j * around + i]
+      const b = corners[j * around + (i + 1) % around]
+      const c = corners[(j + 1) * around + (i + 1) % around]
+      const d = corners[(j + 1) * around + i]
+      for p in [a, b, c, a, c, d] { place_front(inout mesh, p, 1.0) }
+    }
+  }
+  return mesh
 }

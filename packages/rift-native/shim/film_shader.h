@@ -14,7 +14,7 @@ struct Solid { float4 place[3]; float4 color, light; float clear, index, spread,
 struct Lamp { float4 center, u, v, color; };
 struct Corner { packed_float3 at, normal; };
 struct Shape { const device Corner *corners; };
-struct Pass { uint number, count, lamps, solids; float2 jitter; };
+struct Pass { uint number, count, lamps, solids; float2 jitter; uint top, unused; };
 
 // Numbers that look random and are the same for the same seeds.
 struct Random {
@@ -366,12 +366,25 @@ static float3 passes(instance_acceleration_structure world, const device Solid *
     return 0;
 }
 
-kernel void trace(uint2 pixel [[thread_position_in_grid]], constant Look &look [[buffer(0)]], constant Step &step [[buffer(1)]],
+// Whether a tile of the frame shows a solid. The number is FILM_TILE.
+static bool is_seen(const device uchar *tiles, uint2 pixel, uint wide) {
+    return tiles[pixel.y / 16 * ((wide + 15) / 16) + pixel.x / 16] != 0;
+}
+
+kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [[buffer(0)]], constant Step &step [[buffer(1)]],
                   constant Pass &pass [[buffer(2)]], const device Solid *solids [[buffer(3)]], const device Shape *shapes [[buffer(4)]],
                   const device Lamp *lamps [[buffer(5)]], instance_acceleration_structure world [[buffer(6)]],
-                  texture2d<float, access::read_write> sum [[texture(0)]], texture2d<float, access::read_write> guide [[texture(1)]],
+                  const device uchar *tiles [[buffer(7)]], texture2d<float, access::read_write> sum [[texture(0)]], texture2d<float, access::read_write> guide [[texture(1)]],
                   texture2d<float, access::read_write> paint [[texture(2)]]) {
+    uint2 pixel = place + uint2(0, pass.top);
     if (any(pixel >= uint2(look.size))) return;
+    if (!is_seen(tiles, pixel, uint(look.size.x))) {
+        if (pass.number > 0) return;
+        sum.write(float4(0), pixel);
+        guide.write(float4(0), pixel);
+        paint.write(float4(1, 1, 1, 0), pixel);
+        return;
+    }
     uint samples = uint(look.samples);
     float4 total = 0, guides = 0, paints = 0;
     for (uint s = 0; s < samples; s++) {
@@ -536,11 +549,15 @@ kernel void trace(uint2 pixel [[thread_position_in_grid]], constant Look &look [
 
 // Removes noise with wider and wider steps (Dammertz 2010), but not across edges.
 struct Wave { int apart; int last; float strength; };
-kernel void smooth_light(uint2 pixel [[thread_position_in_grid]], constant Wave &wave [[buffer(0)]],
+kernel void smooth_light(uint2 pixel [[thread_position_in_grid]], constant Wave &wave [[buffer(0)]], const device uchar *tiles [[buffer(1)]],
                          texture2d<float> from [[texture(0)]], texture2d<float, access::write> to [[texture(1)]],
                          texture2d<float> guide [[texture(2)]], texture2d<float> paint [[texture(3)]]) {
     int2 size = int2(from.get_width(), from.get_height()), at = int2(pixel);
     if (any(at >= size)) return;
+    if (!is_seen(tiles, pixel, uint(size.x))) {
+        to.write(float4(0), pixel);
+        return;
+    }
     float4 here = from.read(pixel), g = guide.read(pixel), p = paint.read(pixel);
     float4 mean = here;
     if (wave.apart > 0) {

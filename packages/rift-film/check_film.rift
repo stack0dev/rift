@@ -9,6 +9,7 @@ import reel
 import review
 import scene
 import score
+import solids
 import studio
 import window
 import words
@@ -128,6 +129,44 @@ effects { ffi, fs, io, env }
   const theme = scene.dark(480, 270, faces, film.hex("ff5a36"))
   ok(same(inout s, scene.say(theme, 2.0, "The same *frame*"), 1.0)?, "text gives the same bytes twice")?
   ok(same(inout s, scene.solid_word(theme, 2.0, "Ag", "", [film.glass(film.gray(1.0), 0.1, 0.03), film.metal(film.gray(0.9), 0.2)]), 1.0)?, "solids give the same bytes twice")?
+
+  // Solids in the lengths of the stage. A solid that gives green light also shows a little of the sky.
+  const wide_stage = film.stage(192, 108)
+  const s_at = film.section
+  const flask = film.tube([s_at(0.0, -1.0, 0.0, 0.5, 0.5), s_at(0.0, 0.0, 0.0, 0.5, 0.5), s_at(0.0, 0.0, 0.0, 0.2, 0.2), s_at(0.0, 1.0, 0.0, 0.2, 0.2)], 0.0)
+  const glowing = film.lit(film.rgb(0, 255, 0))
+  const shines = fn(p: Bytes, x: I64, y: I64) -> Bool { return int_of_u8(p[(y * 192 + x) * 4 + 1]) > 240 }
+  const solid_view = fn(all: List<film.Solid>) -> film.Film {
+    return film_of(192, 108, fn(t: F64) -> film.Frame {
+      return film.Frame { ..plain_frame([film.world_layer(1.0)]), world: Some(solids.world(wide_stage, film.gray(0.0), all)) }
+    })
+  }
+  const standing = pixels(inout s, solid_view([film.solid(flask, solids.place(-400.0, 100.0, 0.0, 300.0), glowing)]), 0.0, studio.good())?
+  // Its middle is at the pixel 56, 44. It is 15 pixels wide on each side in its lower half, and 6 above.
+  ok(shines(standing, 44, 60) && shines(standing, 68, 60) && !shines(standing, 38, 60) && !shines(standing, 74, 60), "a solid is where a layer would be, and as large")?
+  ok(shines(standing, 56, 20) && !shines(standing, 46, 30) && !shines(standing, 66, 30), "a tube has the width of its sections")?
+  ok(!shines(standing, 56, 8) && !shines(standing, 56, 80), "a tube ends at its ends")?
+  const cable = film.tube([s_at(-1.0, 0.0, 0.0, 0.1, 0.1), s_at(1.0, 0.0, 0.0, 0.1, 0.1)], 1.0)
+  const lying = pixels(inout s, solid_view([film.solid(cable, solids.place(0.0, 0.0, 300.0, 600.0), glowing)]), 0.0, studio.good())?
+  ok(shines(lying, 96, 54) && shines(lying, 40, 54) && !shines(lying, 24, 54) && !shines(lying, 96, 64), "a tube can go to the side, and a solid that is closer is not larger")?
+  // The corners of the view have solids too, and nothing else is there.
+  const corners = pixels(inout s, solid_view(list_map([film.point(-900.0, 480.0, 0.0), film.point(900.0, -480.0, 0.0)], fn(p: film.Point) -> film.Solid {
+    return film.solid(film.Body.Ball, solids.place(p.x, p.y, 0.0, 40.0), glowing)
+  })), 0.0, studio.good())?
+  ok(shines(corners, 6, 6) && shines(corners, 186, 102) && !shines(corners, 96, 54) && !shines(corners, 6, 102), "small solids in the corners are drawn")?
+
+  // The parts of a frame that no solid reaches are not worked out, but with a backdrop all are.
+  const dim = film.gray(0.0)
+  const soft = fn(behind: Bool) -> film.Film {
+    return film_of(192, 108, fn(t: F64) -> film.Frame {
+      const world = solids.world(wide_stage, dim, [film.solid(film.Body.Ball, solids.place(-500.0 + t * 900.0, 100.0, 1500.0, 60.0), glowing)])
+      return film.Frame { ..plain_frame([film.world_layer(1.0)]), world: Some(film.World { ..world, camera: film.Camera { ..world.camera, lens: 2.0 }, sky: dim, horizon: dim, ground: dim, backdrop: behind }) }
+    })
+  }
+  const in_parts = pixels(inout s, soft(false), 0.5, studio.good())?
+  const in_full = pixels(inout s, soft(true), 0.5, studio.good())?
+  const covered = fn(p: Bytes) -> List<I64> { return list_filter(list_range(0, 192 * 108), fn(i: I64) -> Bool { return int_of_u8(p[i * 4 + 1]) > 6 }) }
+  ok(list_length(covered(in_full)) > 400 && covered(in_parts) == covered(in_full), "a solid out of focus is whole")?
 
   // Paths, groups, and sparks.
   const red = film.rgb(255, 0, 0)
@@ -268,7 +307,6 @@ effects { ffi, fs, io, env }
   ok(shade_at(54) < 6 && shade_at(72) < shade_at(79) && shade_at(79) < shade_at(86) && shade_at(105) > 249, "a shadow gets soft at its edge")?
 
   // Parts for footage. Black with an alpha of 0.5 over white is 128 in a design tool.
-  const wide_stage = film.stage(192, 108)
   const fades = film_of(192, 108, fn(t: F64) -> film.Frame {
     return film.Frame { ..plain_frame(reel.shade_top(wide_stage, film.gray(0.0), 0.5, 1.0)), back_top: film.gray(1.0), back_low: film.gray(1.0) }
   })

@@ -17,12 +17,12 @@ function parts() -> I64 {
 /// One path from some lines. The name comes from the points, so equal paths share their shape on
 /// the GPU.
 function of(lines: List<film.Line>) -> film.Path {
-  var name = "path"
-  for l in lines {
-    name = name + (if l.closed { " z" } else { " m" })
-    for p in l.points { name = name + f" {p.x},{p.y}" }
-  }
-  return film.Path { name: name, lines: lines, even: false }
+  // The GPU gets 32 bits of each number, so the name has those too.
+  const names = list_map(lines, fn(l: film.Line) -> Text {
+    const numbers = list_flat_map(l.points, fn(p: film.Point) -> List<F64> { return [p.x, p.y] })
+    return (if l.closed { "z" } else { "m" }) + hex_of_bytes(bytes_pack_f32_le(numbers))
+  })
+  return film.Path { name: "path " + text_join(names, " "), lines: lines, even: false }
 }
 
 /// Straight lines from point to point.

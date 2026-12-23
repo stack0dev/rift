@@ -68,6 +68,7 @@ scene of three. The folder can be removed at any time.
   curves of movement.
 - `film.rift` has the parts of a frame: letters, boxes, pictures, solids, lamps, materials, and the
   camera. The short side of the stage is 1080 units, its middle is at 0, 0, and y goes up.
+- `solids.rift` puts solid letters and things over the layers of a frame, in the lengths of the stage.
 - `pen.rift` makes paths: lines, arcs, curves, letters, and the `d` of an SVG path. `svg.rift` reads
   whole SVG files, such as icons.
 - `fall.rift` works out how things fall, bounce, and push each other.
@@ -127,6 +128,7 @@ mask of a group counts as one more, and so does its blur. A layer can have 1,000
 reader has no text, gradients, clips, or `use`. A file with one of them is an error.
 
 A frame of full quality is the mean of 16 moments, which gives the motion blur. Solids are lit with
-128 paths of light for each pixel, then a filter removes the noise that is left.
+64 paths of light for each pixel, then a filter removes the noise that is left. Only the parts of a
+frame that a solid can reach are worked out, so small solids are cheaper than large ones.
 
 The fonts are Inter and JetBrains Mono. Their licences are next to them in `fonts/`.

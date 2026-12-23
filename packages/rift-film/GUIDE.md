@@ -1,8 +1,8 @@
 # Making a film
 
-This is all you need for a film of footage, photos, text, and sound, such as an ad. Copy `spot.rift`,
-a complete ad of 6 seconds, give its module another name, and change it. The other files of the
-package are only needed for more than this page has, such as solids, drawings, and particles
+This is all you need for a film of footage, photos, text, solid things, and sound, such as an ad.
+Copy `spot.rift`, a complete ad of 6 seconds, give its module another name, and change it. The other
+files of the package are only needed for more than this page has, such as drawings and particles
 (`README.md`).
 
 ## Commands
@@ -16,8 +16,8 @@ sh packages/rift-film/film.sh ad.rift render s.mp4 small     # 720 pixels, for a
 ```
 
 Each one checks the program first and prints its errors. An ad of 20 seconds renders in about 10
-seconds, so look at a `sheet`, run `check`, and render. Give the program the whole paths of its media,
-such as `/Users/me/ad/media/clip.mp4`.
+seconds, and in up to a minute with solids, so look at a `sheet`, run `check`, and render. Give the
+program the whole paths of its media, such as `/Users/me/ad/media/clip.mp4`.
 
 ## The form of a film
 
@@ -92,6 +92,45 @@ film.faded(layers, motion.part(t, 0.5, 0.4))             // fades in
 film.moved(layers, film.move(x, y, 0.0))                 // also film.spot(x, y, size)
 film.box(x, y, wide, high, radius, color)                // x, y is its middle
 ```
+
+## Solids
+
+Letters and things of metal, glass, or plastic, over the footage. Places are those of the stage: a
+solid is where a layer with the same `x` and `y` is.
+
+```rift
+const gold = solids.shiny(film.hex("f2b632"))                     // metal that stays easy to read
+const bottle = film.tube([film.section(0.0, -1.0, 0.0, 0.34, 0.34), film.section(0.0, 0.3, 0.0, 0.34, 0.34),
+  film.section(0.0, 0.6, 0.0, 0.11, 0.11), film.section(0.0, 1.0, 0.0, 0.11, 0.11)], 0.15) // in `main`, before the scenes
+
+cut.scene(3.0, fn(t: F64) -> film.Frame {
+  const size = wide / solids.width(heavy, "25.5%")                // the size at which it fills the width
+  const all = list_concat(solids.word(heavy, "25.5%", size, area.left, 200.0, 0.0, gold, t - 0.3), [ // comes in at 0.3 s
+    film.solid(bottle, film.within(solids.place(0.0, -300.0, 0.0, 260.0), film.turn_y(t * 40.0)), film.glass(film.hex("9fe0c0"), 0.02, 0.0)),
+  ])
+  const layers = [reel.footage(stage, s, t), film.world_layer(1.0)] // where the solids are among the layers
+  return film.Frame { ..film.frame(navy, layers), world: Some(solids.world(stage, blue, all)) } // blue is the light on the edges
+})
+```
+
+`solids.word(face, text, size, x, y, align, material, time)` stands on `y`, as `words.line` does.
+`solids.place(x, y, z, size)` is a place with a size, and `z` brings it in front of other solids. Put
+turns inside it: `film.turn_x`, `turn_y`, and `turn_z` in degrees, and more than one with
+`film.places([solids.place(...), film.turn_y(20.0), film.turn_x(10.0)])`.
+
+- `film.Body.Ball` has a radius of 1. `film.Body.Block(0.5, 0.3, 0.1, 0.02)` has half of each side,
+  and how round its edges are. `film.Body.Ring(0.1)` has a radius of 1, and this is how thick it is.
+- `film.tube(sections, round)` goes through its sections with a smooth line. A section is `x, y, z`,
+  and half of the width and of the depth there. It makes bones, bottles, cables, limbs, and coins
+  (two sections close to each other in `z`). `round` is 0 for flat ends and 1 for round ones. Two
+  sections at one place with other widths make a step.
+- `film.plastic(color, 0.3)`, `film.metal(color, 0.2)`, `film.glass(color, 0.02, 0.0)`, and
+  `film.lit(color)`, which gives light. The number is 0 for a mirror and 1 for matt.
+
+A scene with solids takes 40 to 100 milliseconds a frame to draw, so 3 seconds take 4 to 9. Use one
+tube and not many balls that overlap, which take up to ten times as long. A frame has one world, so
+put all its solids in one list. In a change of scenes only one of the two shows its solids. The
+footage does not show through glass.
 
 ## Sound
 
