@@ -87,6 +87,26 @@ type Sparks = record {
   streak: F64
 }
 
+/// Water that the camera looks at from a low place. What stands on it stands at y = 0 of the group,
+/// and the camera is in front of x = 0. Lengths are those of the picture where it stands.
+type Water = record {
+  /// How far the horizon is above the water line, and how far the camera is from the picture.
+  horizon: F64
+  far: F64
+  /// Waves that are always there: how steep they are (0.02 is calm), the length of one, and the time.
+  swell: F64
+  length: F64
+  time: F64
+  /// Rings that start at `count` places from `-across` to `across`, `near` in front of the water
+  /// line: how steep they are, the length of one, and how far the first has come.
+  ring: F64
+  ring_length: F64
+  front: F64
+  across: F64
+  near: F64
+  count: I64
+}
+
 /// What bends the picture of a group, in the lengths of the group.
 type Warp = union {
   Still
@@ -97,6 +117,9 @@ type Warp = union {
   Arch(F64, F64)
   /// Strips that jump to the side: how far, how high a strip is, and the number for chance.
   Tear(F64, F64, F64)
+  /// Under y = 0 the group shows what is above it as water does. Nothing shows where the water
+  /// looks past the picture.
+  Water(Water)
 }
 
 /// Layers that are drawn as one picture.
@@ -279,7 +302,7 @@ type Frame = record {
   view: Place
 }
 
-/// A sound file that starts at a time, such as a voice.
+/// A sound file that starts at a time: a voice, or a sound effect.
 type Voice = record {
   path: Text
   at: F64
@@ -327,6 +350,9 @@ type Sound = record {
   music: fn() -> List<F64>
   tracks: List<Track>
   voices: List<Voice>
+  /// Short sounds such as a hit or a whoosh. The voices do not make them less loud. A level of 1 is as
+  /// loud as the voices, at the loudest moment of the effect.
+  hits: List<Voice>
   /// How many decibels the music and the tracks are less loud than the voices while they speak. 18
   /// is easy to follow on a phone.
   below: F64
@@ -566,6 +592,11 @@ function warped(layers: List<Layer>, warp: Warp) -> Layer {
   return grouped(Group { ..group(layers), warp: warp })
 }
 
+/// Water with small waves and no rings.
+function calm_water(time: F64) -> Water {
+  return Water { horizon: 200.0, far: 1600.0, swell: 0.02, length: 160.0, time: time, ring: 0.0, ring_length: 120.0, front: 0.0, across: 0.0, near: 0.0, count: 1 }
+}
+
 function blurred(layers: List<Layer>, blur: F64) -> Layer {
   return grouped(Group { ..group(layers), blur: blur })
 }
@@ -668,12 +699,17 @@ function frame(back: Color, layers: List<Layer>) -> Frame {
 }
 
 function silence() -> Sound {
-  return Sound { music: fn() -> List<F64> { return [] }, tracks: [], voices: [], below: 18.0, loudness: Some(-14.0), cues: [] }
+  return Sound { music: fn() -> List<F64> { return [] }, tracks: [], voices: [], hits: [], below: 18.0, loudness: Some(-14.0), cues: [] }
 }
 
 /// A whole sound file, or the sound of a whole video, that starts at a time.
 function track(path: Text, at: F64, level: F64) -> Track {
   return Track { path: path, at: at, from: 0.0, seconds: 1000000.0, level: fn(t: F64) -> F64 { return level } }
+}
+
+/// A sound effect that starts at a time. At a level of 1 it is as loud as the voices.
+function effect(path: Text, at: F64, level: F64) -> Voice {
+  return Voice { path: path, at: at, level: level }
 }
 
 function cue(noise: Noise, at: F64, level: F64) -> Cue {

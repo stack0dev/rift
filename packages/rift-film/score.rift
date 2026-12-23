@@ -136,6 +136,20 @@ function loudness_when(powers: List<F64>, when: List<Bool>) -> F64 {
   return lufs(mean(list_map(heard, fn(i: I64) -> F64 { return powers[i] })))
 }
 
+/// The loudness of the voices while they speak, or that of the music when nobody speaks, in LUFS.
+function strength(voices: List<F64>, music: List<F64>) -> F64 {
+  const loud = powers(voices)
+  const when = speaking(loud)
+  return if list_any(when, fn(w: Bool) -> Bool { return w }) { loudness_when(loud, when) } else { loudness(music) }
+}
+
+/// The level at which the loudest tenth of a second of a sound has a loudness in LUFS. A sound stays
+/// as it is when it is silent, or when there is nothing to compare it with.
+function to_strength(sound: List<F64>, lufs_to: F64) -> F64 {
+  const most = lufs(list_fold(powers(sound), 0.0, f64_max))
+  return if lufs_to <= -70.0 || most <= -70.0 { 1.0 } else { gain(lufs_to - most) }
+}
+
 /// The music, `below` decibels less loud than the voices while they speak. It goes down before a
 /// voice starts, stays down in short pauses, and comes back after it.
 function under(music: List<F64>, voices: List<F64>, below: F64) -> List<F64> {

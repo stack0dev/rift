@@ -217,7 +217,44 @@ vertex Vary group_vertex(uint id [[vertex_id]], constant Flat &f [[buffer(1)]], 
     return to_stage((float2(id & 1, id >> 1) * 2 - 1) * 20000, f, step, pass, look);
 }
 
-constant int RIPPLE = 1, ARCH = 2, TEAR = 3;
+constant int RIPPLE = 1, ARCH = 2, TEAR = 3, WATER = 4;
+
+// How steep the water is at a place, to the right and to the camera.
+static float2 slope_of(constant Flat &f, float2 at) {
+    float swell = f.box.z, length_of = max(f.box.w, 1e-3), time = f.view.y, front = f.view.z, across = f.view.w;
+    float ring = f.grade.x, ring_length = max(f.grade.y, 1e-3);
+    int count = max(int(f.grade.z), 1);
+    float2 slope = 0;
+    // Long waves are faster than short ones, and no two of these go the same way.
+    for (int i = 0; i < 6; i++) {
+        float angle = 0.7 + float(i) * 2.4, part = pow(0.76, float(i));
+        float2 way = float2(cos(angle), sin(angle));
+        slope += way * swell * cos(6.2832 * (dot(way, at) / (length_of * part) + time / sqrt(part)) + float(i) * 1.9);
+    }
+    for (int i = 0; i < count && ring != 0; i++) {
+        float2 from = float2(count == 1 ? 0.0 : mix(-across, across, float(i) / float(count - 1)), f.grade.w);
+        float far = max(distance(at, from), 1e-3), behind = front - far;
+        if (behind > 0) slope += (at - from) / far * ring * smoothstep(0.0, ring_length, behind) * sin(6.2832 * behind / ring_length);
+    }
+    return slope;
+}
+
+// What water shows at a place under the line on which a flat picture stands. The camera is at the
+// height of the horizon.
+static float2 mirrored(constant Flat &f, float2 p) {
+    if (p.y >= 0) return p;
+    float high = max(f.box.x, 1e-3), far = max(f.box.y, 1e-3);
+    float3 ray = float3(p.x, p.y - high, -far);
+    float t = high / (high - p.y);
+    float3 at = float3(p.x * t, 0, far * (1 - t));
+    float2 slope = slope_of(f, at.xz);
+    ray = reflect(ray, normalize(float3(-slope.x, 1, -slope.y)));
+    // The light comes from the side of the camera, where there is no picture.
+    if (ray.z > -1e-3 * far) return float2(1e6);
+    float3 seen = at + ray * (at.z / -ray.z);
+    // A steep wave can send it down to the water again.
+    return float2(seen.x, abs(seen.y));
+}
 
 // Where the picture of a group has what shows at a place.
 static float2 warped(constant Flat &f, float2 p) {
@@ -235,6 +272,7 @@ static float2 warped(constant Flat &f, float2 p) {
         float far = random.one() * 2 - 1;
         return p - float2(f.box.x * far * far * far, 0);
     }
+    case WATER: return mirrored(f, p);
     }
     return p;
 }

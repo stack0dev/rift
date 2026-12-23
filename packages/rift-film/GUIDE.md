@@ -8,7 +8,7 @@ files of the package are only needed for more than this page has, such as drawin
 ## Commands
 
 ```sh
-sh packages/rift-film/film.sh ad.rift check                  # finds stutter, shakes, covered text, and the levels of the sound
+sh packages/rift-film/film.sh ad.rift check                  # finds stutter, shakes, text that is covered or hard to read, and the levels of the sound
 sh packages/rift-film/film.sh ad.rift sheet sheet.png 24     # 24 moments in one picture
 sh packages/rift-film/film.sh ad.rift still 4.8 still.png    # one frame, full size
 sh packages/rift-film/film.sh ad.rift render ad.mp4          # the video; later only what changed is drawn again
@@ -16,8 +16,9 @@ sh packages/rift-film/film.sh ad.rift render s.mp4 small     # 720 pixels, for a
 ```
 
 Each one checks the program first and prints its errors. An ad of 20 seconds renders in about 10
-seconds, and in up to a minute with solids, so look at a `sheet`, run `check`, and render. Give the
-program the whole paths of its media, such as `/Users/me/ad/media/clip.mp4`.
+seconds. Solid letters add up to a minute, and solids inside glass add more (see Solids). So look at
+a `sheet`, run `check`, and render. Give the program the whole paths of its media, such as
+`/Users/me/ad/media/clip.mp4`.
 
 ## The form of a film
 
@@ -83,6 +84,22 @@ letters are an error. A weight counts for a variable font. `film.hex("ff5a36")` 
 Make footage dark under light text: `reel.shade_low(stage, color, 0.8, 0.6)` from the bottom to 60%
 of the height, and `reel.shade_top`. Put them between the footage and the text.
 
+`check` says which text is hard to read. Give it another colour, or make what is behind it darker with
+a shade or with `film.soft(x, y, wide, high, radius, edge, film.fade(color, 0.8))`, a box whose edges
+fade over `edge`. For letters of dark metal with bright edges, trust your eyes and not `check`.
+
+## Photos and logos
+
+```rift
+film.moved([film.shown(film.picture("logo.png", 0.0, 620.0, 232.0))], film.move(x, y, 0.0)) // time in a clip, width, height; x, y is its middle
+film.shown(film.Picture { ..film.picture(path, 0.0, 800.0, 600.0), round: 40.0, zoom: 1.2, focus_x: 0.3 }) // round corners; which part shows
+film.masked([picture], [film.soft(0.0, 0.0, 600.0, 400.0, 0.0, 100.0, film.gray(1.0))]) // edges that fade over 100: the box is 200 smaller than the picture
+```
+
+A picture fills its box and keeps its form, so give a logo a box of its own form, or it loses its ends.
+A photo or a clip over the whole stage is a `reel.shot`. When you move one, its edge can show. Hide
+the edge with a mask that fades, as above.
+
 ## Movement
 
 ```rift
@@ -127,9 +144,11 @@ turns inside it: `film.turn_x`, `turn_y`, and `turn_z` in degrees, and more than
 - `film.plastic(color, 0.3)`, `film.metal(color, 0.2)`, `film.glass(color, 0.02, 0.0)`, and
   `film.lit(color)`, which gives light. The number is 0 for a mirror and 1 for matt.
 
-A scene with solids takes 40 to 100 milliseconds a frame to draw, so 3 seconds take 4 to 9. Use one
+A scene with solid letters takes 40 to 130 milliseconds a frame to draw, so 3 seconds take 4 to 12.
+Solids inside glass that fill the frame take 400 to 700, so 3 seconds take up to a minute. Use one
 tube and not many balls that overlap, which take up to ten times as long. A frame has one world, so
-put all its solids in one list. In a change of scenes only one of the two shows its solids.
+put all its solids in one list. In a change of scenes only one of the two shows its solids, so for a
+title that stays while the footage changes, make one scene and fade the footage in it.
 
 Glass shows the layers below `film.world_layer`: bent through a ball or a bottle, and straight through
 a thin `film.Body.Block`. Rough glass, such as 0.3, shows them blurred.
@@ -141,10 +160,14 @@ const sound = film.Sound {
   ..film.silence(),
   voices: [film.Voice { path: "voice.mp3", at: 0.3, level: 1.0 }],
   tracks: [film.track("music.mp3", 0.0, 1.0)],           // music, or the sound of a clip: path, start in the film, level
+  hits: [film.effect("whoosh.mp3", 2.0, 0.5)],           // sound effects: path, start, level
   below: 18.0,                                           // decibels between the voices and the music while they speak
   loudness: Some(-14.0),                                 // LUFS of the whole film
 }
 ```
+
+The music and the other tracks get less loud while a voice speaks. The `hits` do not. At a level of 1
+an effect is as loud as the voices, so 0.3 to 0.6 is right for most.
 
 The film gets the loudness and the distance by itself, so the levels matter only between voices. Do
 not change the levels of the files first. `film.Track { ..track, from: 8.0, seconds: 5.0 }` takes a

@@ -33,7 +33,7 @@ export DYLD_LIBRARY_PATH="$PWD/target/rift-native"
 film="run --entry launch.main packages/rift-ui packages/rift-native packages/rift-film --"
 
 $RIFT $film sheet /tmp/sheet.png 24    # 24 moments in one picture, to look at a whole film
-$RIFT $film check                      # clips that stutter or shake, covered text, and the levels of the sound
+$RIFT $film check                      # clips that stutter or shake, text that is covered or hard to read, and the levels of the sound
 $RIFT $film still 4.8 /tmp/still.png   # one frame
 $RIFT $film play                       # a window: space, the arrows, and a bar to go to a time
 $RIFT $film render /tmp/film.mp4 draft # one step for each frame
@@ -105,6 +105,7 @@ film.fill(pen.regular(6, 120.0), theme.accent)
 film.masked([picture], words.line(style, "RIFT", 0.0, 0.0, 0.5))  // a picture inside letters
 words.around(letters, theme.heavy, 3.0, theme.accent)             // a line around letters
 film.warped(layers, film.Warp.Ripple(3.0, 40.0, t, 0.01))         // also Arch and Tear
+film.warped(layers, film.Warp.Water(film.calm_water(t)))         // under y = 0 the water shows what stands on it
 film.sparks(film.burst(2000, 900.0, 7), t, place, color, color_to) // also embers
 ```
 

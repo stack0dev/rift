@@ -34,7 +34,7 @@ function shown(look: Look, s: reel.Shot, lines: List<reel.Line>) -> cut.Scene {
   return cut.entering(cut.scene(s.seconds, fn(t: F64) -> film.Frame {
     return film.frame(look.dark, reel.over([
       [reel.footage(stage(), s, t)],
-      reel.shade_low(stage(), look.dark, 0.8, 0.6),
+      reel.shade_low(stage(), look.dark, 0.85, 0.6),
       reel.left(look.heavy, reel.even(look.heavy, lines, wide), area.left, wide, area.low + 300.0, t).layers,
     ]))
   }), cut.Enter.Cut)

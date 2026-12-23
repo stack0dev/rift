@@ -412,6 +412,15 @@ effects { ffi }
               h = strip * 2.0
               radius = seed
             }
+            film.Warp.Water(water) => {
+              time = 4.0
+              w = water.horizon * 2.0
+              h = water.far * 2.0
+              radius = water.swell
+              last = water.length
+              view = [g.blur, water.time, water.front, water.across]
+              grade = film.Grade { saturation: water.ring, contrast: water.ring_length, brightness: f64_of_int(water.count), warmth: water.near }
+            }
           }
         }
       }
@@ -607,10 +616,11 @@ function place_of(time: F64) -> I64 {
   return int_of_f64(time * score.rate()) * 2
 }
 
-/// The parts of the sound of a film before they are one: its voices, and its music, tracks, and
-/// noises under them.
+/// The parts of the sound of a film before they are one: its voices, its sound effects, and its
+/// music, tracks, and noises under them.
 type Parts = record {
   voices: List<F64>
+  hits: List<F64>
   music: List<F64>
 }
 
@@ -632,12 +642,18 @@ effects { ffi }
   }
   for c in f.sound.cues { score.cue(inout out, c) }
   if list_length(f.sound.voices) > 0 { out = score.under(out, voices, f.sound.below) }
-  return Ok(Parts { voices: voices, music: out })
+  var hits = score.silence(length)
+  const strength = if f.sound.hits == [] { -70.0 } else { score.strength(voices, out) }
+  for h in f.sound.hits {
+    const part = sound(h.path)?
+    hits = score.add(hits, part, place_of(h.at), h.level * score.to_strength(part, strength))
+  }
+  return Ok(Parts { voices: voices, hits: hits, music: out })
 }
 
 /// The samples of the finished sound of a film.
 function samples(f: film.Film, p: Parts) -> List<F64> {
-  const all = score.add(p.music, p.voices, 0, 1.0)
+  const all = score.add(score.add(p.music, p.voices, 0, 1.0), p.hits, 0, 1.0)
   return match f.sound.loudness {
     Some(to) => score.mastered(all, to)
     None => score.limited(all, score.ceiling())

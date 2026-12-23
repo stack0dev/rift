@@ -1,6 +1,7 @@
 module check_film
 
 import clips
+import contrast
 import cut
 import fall
 import film
@@ -236,6 +237,15 @@ effects { ffi, fs, io, env }
     ])
   })
   ok(same(inout s, many, 1.0)?, "sparks, bent layers, and strokes give the same bytes twice")?
+  // Still water is a mirror: a bar from 100 to 300 above the line shows from 100 to 300 below it.
+  const wet = fn(water: film.Water) -> film.Film {
+    return film_of(192, 108, fn(t: F64) -> film.Frame { return plain_frame([film.warped([film.box(0.0, 200.0, 400.0, 200.0, 0.0, red)], film.Warp.Water(water))]) })
+  }
+  const still = film.Water { ..film.calm_water(0.0), swell: 0.0 }
+  const mirror = pixels(inout s, wet(still), 0.0, studio.draft())?
+  ok(has(mirror, 192, 96, 34, 255, 0, 0) && has(mirror, 192, 96, 73, 255, 0, 0) && !has(mirror, 192, 96, 58, 255, 0, 0) && !has(mirror, 192, 96, 90, 255, 0, 0), "still water is a mirror")?
+  const rings = pixels(inout s, wet(film.Water { ..still, ring: 0.2, front: 900.0 }), 0.0, studio.draft())?
+  ok(rings != mirror && has(rings, 192, 96, 34, 255, 0, 0), "rings change what the water shows and nothing above it")?
   const deep = film_of(192, 108, fn(t: F64) -> film.Frame {
     return plain_frame(list_map(list_range(0, 65), fn(i: I64) -> film.Layer { return film.masked([film.box(0.0, 0.0, 90.0, 90.0, 0.0, red)], [film.box(0.0, 0.0, 50.0, 50.0, 0.0, red)]) }))
   })
@@ -280,6 +290,11 @@ effects { ffi, fs, io, env }
   ok(int_abs(list_length(heard) - 96000) < 6000 && loud > 0.3 && loud < 0.8, "its sound has the same length and level")?
   const spoken = film.Film { ..whole, sound: film.Sound { ..film.silence(), music: tone, voices: [film.Voice { path: path, at: 0.0, level: 1.0 }] } }
   ok(bytes_length(studio.mixed(spoken)?) == 96000 * 4, "a voice goes into the sound")?
+
+  // The voice makes the music less loud, and not a sound effect, which is as loud as the voice.
+  const struck = studio.parts(film.Film { ..spoken, sound: film.Sound { ..spoken.sound, hits: [film.effect(path, 0.0, 1.0)] } })?
+  const most = fn(sound: List<F64>) -> F64 { return score.lufs(list_fold(score.powers(sound), 0.0, f64_max)) }
+  ok(f64_abs(most(struck.hits) - score.strength(struck.voices, struck.music)) < 0.1 && most(struck.music) < most(struck.hits) - 10.0, "a voice does not hide a sound effect")?
 
   // The parts of a sound file, with a level that changes.
   const part = film.Track { ..film.track(path, 0.25, 1.0), from: 0.5, seconds: 0.25, level: fn(t: F64) -> F64 { return if t < 0.4 { 1.0 } else { 0.0 } } }
@@ -387,6 +402,22 @@ effects { ffi, fs, io, env }
   ok(list_any(stutters, fn(l: Text) -> Bool { return text_contains(l, "stutters") }), "a clip that stutters is found")?
   const low_text = film.Film { ..film_of(1080, 1920, fn(t: F64) -> film.Frame { return plain_frame(words.line(words.style(faces[0], 60.0, red), "LOW", 0.0, -800.0, 0.5)) }), seconds: 0.5 }
   ok(text_starts_with(text_join(review.sights(low_text)?, ""), "0.0 to 0.5 s: text in the lowest fifth"), "text under the buttons of an app is found")?
+
+  // Text that is hard to read is found, flat or solid, and a shadow is no text.
+  const reading = fn(ink: film.Color, solid: Bool) -> film.Film {
+    return film.Film { ..film_of(960, 540, fn(t: F64) -> film.Frame {
+      const wall = film.hex("204060")
+      if !solid { return plain_frame(list_concat([film.box(0.0, 0.0, 1920.0, 1080.0, 0.0, wall)], reel.left(faces[0], [reel.line("TWO WORDS", 200.0, ink, 0.0)], -700.0, 1500.0, 100.0, 3.0).layers)) }
+      const all = solids.word(faces[0], "TWO WORDS", 200.0, -700.0, 0.0, 0.0, film.lit(ink), 3.0)
+      return film.Frame { ..plain_frame([film.box(0.0, 0.0, 1920.0, 1080.0, 0.0, wall), film.world_layer(1.0)]), world: Some(solids.world(film.stage(960, 540), film.gray(0.0), all)) }
+    }), seconds: 1.0 }
+  }
+  for solid in [false, true] {
+    const name = if solid { "solid text" } else { "text" }
+    const weak = contrast.hard_text(inout s, reading(film.hex("3a5f86"), solid), faces)?
+    ok(list_length(weak) == 1 && text_starts_with(weak[0], "0.0 to 1.0 s, \"TWO WORDS\": hard to read"), f"{name} that is hard to read is found")?
+    ok(contrast.hard_text(inout s, reading(film.gray(1.0), solid), faces)? == [], f"{name} that is easy to read is not")?
+  }
 
   // Lines at the left have one size when they are even, and start at one place.
   const evened = reel.even(faces[0], [reel.line("A LONGER LINE", 200.0, red, 0.0), reel.line("SHORT", 200.0, red, 0.0)], 700.0)
