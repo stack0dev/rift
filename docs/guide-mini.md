@@ -62,7 +62,7 @@ example add(2, 3) == 5
 - **Maps (insertion-ordered):** `map_empty`, `map_size`, `map_get`, `map_get_or`, `map_has`, `map_set`, `map_update`, `map_remove`, `map_keys`, `map_values`.
 - **Option/Result/JSON:** `option_unwrap_or`, `result_unwrap_or`, `json_parse`, `json_text` (`Json.Null|Bool|Int|Float|Str|Array|Object`).
 - **Bytes/Net/Tasks:** `bytes_empty|of_text|to_text|length|slice|find|concat|of_hex|eq_const`, `hmac_sha256`; `{net}` `net_listen|listener_address|accept|read|write|close|close_listener`; `spawn`, `wait`, `channel`, `send`, `receive`, `close`.
-- **Std modules (`import <mod>`):** `std_cli`, `std_csv`, `std_json`, `std_path`, `std_regex`, `std_time`, `std_toml`, `std_url`, `web_auth`, `web_client`, `web_html`, `web_http`, `web_mw`, `web_webhook`, `web_ws` (`rift_guide({"section": "<mod>"})` or `rift_search`).
+- **Std modules (`import`):** `std_cli`, `std_csv`, `std_json`, `std_path`, `std_regex`, `std_time`, `std_toml`, `std_url`, `web_auth`, `web_client`, `web_html`, `web_http`, `web_mw`, `web_sse`, `web_webhook`, `web_ws` (`rift_guide({"section": "<mod>"})` or `rift_search`).
 
 ## Top Gotchas
 1. No `let` — use `const` or `var`.

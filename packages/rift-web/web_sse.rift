@@ -1,0 +1,112 @@
+module web_sse
+
+/// An event of a `text/event-stream` body.
+type Event = record {
+  /// The type, which is `message` when the server gives none.
+  name: Text
+  data: Text
+  /// The last id that the server gave, in this event or before it.
+  id: Text
+}
+
+/// Reads events from the parts of a body, wherever the parts are cut.
+type Reader = record {
+  /// The start of a line whose end did not arrive yet.
+  line: Bytes
+  /// Whether the last part ended with a CR, so that a LF at the start of the next ends no line.
+  after_cr: Bool
+  first_line: Bool
+  name: Text
+  data: List<Text>
+  id: Text
+  max_bytes: I64
+  /// The bytes in `data`.
+  size: I64
+}
+
+/// A reader that stops with an error when one event is larger than `max_bytes`.
+function reader(max_bytes: I64) -> Reader {
+  return Reader { line: b"", after_cr: false, first_line: true, name: "", data: [], id: "", max_bytes: max_bytes, size: 0 }
+}
+
+/// Reads the next part of the body and adds the events that end in it to `events`.
+function feed(r: Reader, part: Bytes, inout events: List<Event>) -> Result<Reader, Text> {
+  var next = r
+  var from = if r.after_cr && bytes_length(part) > 0 && part[0] == b'\n' { 1 } else { 0 }
+  if bytes_length(part) > 0 { next = Reader { ..next, after_cr: false } }
+  while from < bytes_length(part) {
+    match line_end(part, from) {
+      Some(at) => {
+        const line = bytes_concat(next.line, bytes_slice(part, from, at))
+        from = at + 1
+        if part[at] == b'\r' {
+          if from == bytes_length(part) {
+            next = Reader { ..next, after_cr: true }
+          } else if part[from] == b'\n' {
+            from = from + 1
+          }
+        }
+        next = read_line_of(Reader { ..next, line: b"" }, line, inout events)?
+      }
+      None => {
+        next = Reader { ..next, line: bytes_concat(next.line, bytes_slice(part, from, bytes_length(part))) }
+        from = bytes_length(part)
+      }
+    }
+    if next.size + bytes_length(next.line) > next.max_bytes { return Err("an event of the stream is too large") }
+  }
+  return Ok(next)
+}
+
+/// The first CR or LF from `from` on.
+function line_end(part: Bytes, from: I64) -> Option<I64> {
+  var i = from
+  while i < bytes_length(part) {
+    if part[i] == b'\n' || part[i] == b'\r' { return Some(i) }
+    i = i + 1
+  }
+  return None
+}
+
+function read_line_of(r: Reader, line: Bytes, inout events: List<Event>) -> Result<Reader, Text> {
+  const rest = if r.first_line && bytes_starts_with(line, b"\xef\xbb\xbf") { bytes_slice(line, 3, bytes_length(line)) } else { line }
+  const next = Reader { ..r, first_line: false }
+  if rest == b"" {
+    if list_length(next.data) > 0 {
+      const name = if next.name == "" { "message" } else { next.name }
+      events = list_push(events, Event { name: name, data: text_join(next.data, "\n"), id: next.id })
+    }
+    return Ok(Reader { ..next, name: "", data: [], size: 0 })
+  }
+  const text = match text_of_bytes(rest) {
+    Some(t) => t
+    None => { return Err("the event stream is not UTF-8") }
+  }
+  const colon = option_unwrap_or(text_find(text, ":"), text_length(text))
+  const field = text_slice(text, 0, colon)
+  const raw = text_slice(text, int_min(colon + 1, text_length(text)), text_length(text))
+  const value = if text_starts_with(raw, " ") { text_slice(raw, 1, text_length(raw)) } else { raw }
+  return Ok(match field {
+    "event" => Reader { ..next, name: value }
+    "data" => Reader { ..next, data: list_push(next.data, value), size: next.size + bytes_length(rest) }
+    "id" => if text_contains(value, "\0") { next } else { Reader { ..next, id: value } }
+    // A line that starts with a colon is a comment, and other fields have no meaning here.
+    _ => next
+  })
+}
+
+/// The events of `parts`, each as `name:data`.
+function events_of(parts: List<Bytes>) -> Result<List<Text>, Text>
+example events_of([b"data: a\n\n"]) == Ok(["message:a"])
+example events_of([b"event: x\nda", b"ta: one\r", b"\ndata:two\r\n\r", b"\ndata: b\r\r"]) == Ok(["x:one\ntwo", "message:b"])
+example events_of([b"\xef\xbb\xbfdata: a\n\n: note\nretry: 5\ndata\n\n", b"data: cut"]) == Ok(["message:a", "message:"])
+example events_of([b"data: \xe2\x82", b"\xac\n\n"]) == Ok(["message:€"])
+example events_of([b"event: none\n\ndata: a\n\n"]) == Ok(["message:a"])
+example events_of([b"data: \xff\n\n"]) == Err("the event stream is not UTF-8")
+example events_of([b"data: 0123456789012345678901234567890123456789\n\n"]) == Err("an event of the stream is too large")
+{
+  var r = reader(40)
+  var events: List<Event> = []
+  for part in parts { r = feed(r, part, inout events)? }
+  return Ok(list_map(events, fn(e: Event) -> Text { return e.name + ":" + e.data }))
+}
