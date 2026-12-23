@@ -10,7 +10,7 @@
 
 use std::alloc::{self, Layout};
 use std::marker::PhantomData;
-use std::mem::ManuallyDrop;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ptr::NonNull;
 use std::sync::atomic::{self, AtomicUsize, Ordering};
 
@@ -93,12 +93,9 @@ impl<T> Building<T> {
     /// allocation, unless all `len` elements are written.
     #[inline]
     fn finish(self, flag: bool) -> Thin<T> {
-        assert!(
-            self.written == self.len,
-            "{} of the {} elements were written",
-            self.written,
-            self.len
-        );
+        if self.written != self.len {
+            not_filled(self.written, self.len);
+        }
         let this = ManuallyDrop::new(self);
         let head = this.raw.cast::<Head>();
         // SAFETY: offset 0 holds space for a properly aligned `Head`.
@@ -127,6 +124,67 @@ impl<T> Drop for Building<T> {
     }
 }
 
+// The panics of building take numbers, not references: a reference to a field of a
+// `Building` would keep all of it in memory where no panic happens.
+
+#[cold]
+#[inline(never)]
+fn not_filled(written: usize, len: usize) -> ! {
+    panic!("{written} of the {len} elements were written")
+}
+
+#[cold]
+#[inline(never)]
+fn does_not_fit(more: usize, written: usize, len: usize) -> ! {
+    panic!("{more} more elements do not fit: {written} of {len} are written")
+}
+
+/// Copies `len` elements. Up to 16 bytes are copied here, since most texts are short and a
+/// call of `memcpy` costs more than their bytes: as two words, or two halves of a word,
+/// that overlap when the length is between two sizes.
+///
+/// # Safety
+///
+/// As for `std::ptr::copy_nonoverlapping`.
+#[inline(always)]
+unsafe fn copy<T: Copy>(from: *const T, to: *mut T, len: usize) {
+    if size_of::<T>() != 1 || len > 16 {
+        // SAFETY: the caller's contract.
+        unsafe { std::ptr::copy_nonoverlapping(from, to, len) };
+        return;
+    }
+    let (from, to) = (from.cast::<u8>(), to.cast::<u8>());
+    // SAFETY: each read and write is inside the `len` bytes, which are apart, and needs no
+    // alignment. The bytes are copied as `MaybeUninit`, so they may be of any type.
+    unsafe {
+        if len >= 8 {
+            ends::<8>(from, to, len);
+        } else if len >= 4 {
+            ends::<4>(from, to, len);
+        } else if len >= 2 {
+            ends::<2>(from, to, len);
+        } else if len == 1 {
+            ends::<1>(from, to, len);
+        }
+    }
+}
+
+/// Copies the first `N` and the last `N` of `len` bytes.
+///
+/// # Safety
+///
+/// `len` is `N` to `2 * N`, and `from` and `to` are `len` bytes each that do not overlap.
+#[inline(always)]
+unsafe fn ends<const N: usize>(from: *const u8, to: *mut u8, len: usize) {
+    // SAFETY: the caller's contract.
+    unsafe {
+        let first = from.cast::<[MaybeUninit<u8>; N]>().read();
+        let last = from.add(len - N).cast::<[MaybeUninit<u8>; N]>().read();
+        to.cast::<[MaybeUninit<u8>; N]>().write(first);
+        to.add(len - N).cast::<[MaybeUninit<u8>; N]>().write(last);
+    }
+}
+
 /// Writes the elements of a new array from slices, in order (`Thin::from_slices`).
 pub struct Fill<'a, T> {
     building: &'a mut Building<T>,
@@ -138,17 +196,13 @@ impl<T: Copy> Fill<'_, T> {
     #[inline]
     pub fn push(&mut self, items: &[T]) {
         let b = &mut *self.building;
-        assert!(
-            items.len() <= b.len - b.written,
-            "{} more elements do not fit: {} of {} are written",
-            items.len(),
-            b.written,
-            b.len
-        );
+        if items.len() > b.len - b.written {
+            does_not_fit(items.len(), b.written, b.len);
+        }
         // SAFETY: slots `written..written + items.len()` are inside the allocation and not
         // initialized, and `items` is borrowed from elsewhere, so they do not overlap.
         unsafe {
-            std::ptr::copy_nonoverlapping(items.as_ptr(), b.data.add(b.written), items.len());
+            copy(items.as_ptr(), b.data.add(b.written), items.len());
         }
         b.written += items.len();
     }
@@ -479,15 +533,23 @@ impl<T> Thin<T> {
     /// the memory is freed, as in `release_with`.
     #[inline]
     pub fn release_each(self, each: impl FnMut(T)) {
+        if let Some(last) = self.give_up() {
+            last.free_each(each);
+        }
+    }
+
+    /// Gives up this handle. When it was the last, gives the allocation, which the caller
+    /// must free.
+    #[inline]
+    pub fn give_up(self) -> Option<Last<T>> {
         let this = ManuallyDrop::new(self);
         if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
-            return;
+            return None;
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the elements are moved out and the memory is freed.
         atomic::fence(Ordering::Acquire);
-        // SAFETY: this was the last handle, and `this` is never used or dropped again.
-        unsafe { this.free_each(each) };
+        Some(Last(this))
     }
 
     /// Moves each element out, first to last, into `each`, and frees the memory, also
@@ -544,6 +606,21 @@ impl<T> Thin<T> {
         let elements = Elements(std::ptr::slice_from_raw_parts_mut(self.data(), len));
         // SAFETY: the elements are initialized, and no other handle exists to read them.
         last(unsafe { &mut *elements.0 });
+    }
+}
+
+/// An allocation whose last handle was given up (`Thin::give_up`). Dropping it leaks the
+/// elements and their memory.
+#[must_use = "the memory is leaked unless it is freed"]
+pub struct Last<T>(ManuallyDrop<Thin<T>>);
+
+impl<T> Last<T> {
+    /// Moves each element out into `each` and frees the memory, as `Thin::release_each`.
+    #[inline]
+    pub fn free_each(self, each: impl FnMut(T)) {
+        // SAFETY: `give_up` gave up the last handle, after an Acquire fence, and `self`,
+        // the only way to the allocation, ends here.
+        unsafe { self.0.free_each(each) };
     }
 }
 
@@ -648,6 +725,27 @@ mod tests {
     use super::Thin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn bytes_of_every_short_length_are_copied_whole_and_nothing_past_them() {
+        let bytes: Vec<u8> = (1..=40).collect();
+        for len in 0..=40 {
+            assert_eq!(
+                Thin::from_slice(true, &bytes[..len]).as_slice(),
+                &bytes[..len]
+            );
+            // In two parts, so that the second starts at any address.
+            for cut in 0..=len {
+                let two = Thin::from_slices(false, len, |fill| {
+                    fill.push(&bytes[..cut]);
+                    fill.push(&bytes[cut..len]);
+                });
+                assert_eq!(two.as_slice(), &bytes[..len]);
+            }
+        }
+        let flags = [true, false, true];
+        assert_eq!(Thin::from_slice(false, &flags).as_slice(), &flags);
+    }
 
     #[test]
     fn an_array_moves_all_its_owned_elements_once() {

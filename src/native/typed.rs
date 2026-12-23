@@ -2239,6 +2239,35 @@ impl<'g> FnGen<'g> {
         }
     }
 
+    /// Whether `v` is in a borrowed slot, or in registers with one: a value of the frame
+    /// that has no reference of its own.
+    fn in_borrowed_slot(&self, v: Val) -> bool {
+        matches!(self.loc(v), Some(Loc::Borrowed(_)))
+    }
+
+    /// Defines `v`, which is read in place (`Func::constants_in_place`), as the 16 bytes of
+    /// constant `i`, with no reference added. The code holds the address of the
+    /// constant's allocation: `Batch::values` keeps the constant while the code is mapped,
+    /// and nothing writes it, since the code never takes it. Uses `T1` and `T2`.
+    fn constant_in_place(&mut self, v: Val, i: u32) {
+        let (tag, payload) = (self.f.values[i as usize].constant_words())
+            .expect("a constant read in place is a text or a `Bytes`");
+        let held = self.held(v);
+        if held.is_none() || cfg!(debug_assertions) {
+            let to = self.owned(v);
+            self.a.mov_imm(T1, tag);
+            self.a.mov_address(T2, payload);
+            self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+            self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+        }
+        if let Some(h) = held {
+            self.a.mov_address(X(h.payload), payload);
+            if let Some(t) = h.tag {
+                self.a.mov_imm(X(t), tag);
+            }
+        }
+    }
+
     /// Loads the registers of borrowed value `v`, which the code keeps in registers, from
     /// its slot, which a runtime function wrote.
     fn held_from_slot(&mut self, v: Val) {
@@ -4106,6 +4135,8 @@ impl<'g> FnGen<'g> {
                 let (from, to) = (self.owned(*a), self.owned(out()));
                 self.dup_value(from, to);
             }
+            // A constant read in place, which has no reference of its own.
+            Op::Drop { a } if self.in_borrowed_slot(*a) => {}
             Op::Drop { a } => {
                 let at = self.owned(*a);
                 self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(at)]);
@@ -4113,6 +4144,7 @@ impl<'g> FnGen<'g> {
                 self.count_down(at, slow);
                 self.slow_call(slow, typed_rt::drop_address(), vec![Arg::Slot(at)]);
             }
+            Op::ConstValue(i) if self.in_borrowed_slot(out()) => self.constant_in_place(out(), *i),
             Op::ConstValue(i) => {
                 let to = self.owned(out());
                 self.a.mov(X(0), CONTEXT);
@@ -4500,8 +4532,8 @@ impl<'g> FnGen<'g> {
     /// In a debug build, calls `rt_check_borrow` on borrowed value `v` and its holder, and
     /// on each borrowed holder up to the root: the holder still holds the value at the
     /// same address, and its count is at least 1. A root that is a parameter the function
-    /// borrows has no holder in the frame: `rt_check_lent` checks that its count is at
-    /// least 1.
+    /// borrows, or a constant read in place, has no holder in the frame: `rt_check_lent`
+    /// checks that its count is at least 1.
     fn check_borrowed(&mut self, mut v: Val) {
         if !cfg!(debug_assertions) {
             return;
@@ -4521,7 +4553,7 @@ impl<'g> FnGen<'g> {
             self.debug_check(typed_rt::check_borrow_address(), &args);
             v = holder;
         }
-        if self.f.borrowed_params().any(|p| p == v) {
+        if self.in_borrowed_slot(v) {
             let args = [Arg::Slot(self.owned(v))];
             self.debug_check(typed_rt::check_lent_address(), &args);
         }
@@ -7089,9 +7121,10 @@ function fib(n: I64) -> I64 {
     }
 
     /// `words` with each `movz` and `movk` run into `TARGET` written as the name of the
-    /// runtime function whose address it loads, so that two builds and two processes
-    /// print the same text for the same code.
-    fn named_words(words: &[u32]) -> Vec<String> {
+    /// runtime function whose address it loads, and each run of them that loads the
+    /// address of one of the constants `values` as its place there, so that two builds
+    /// and two processes print the same text for the same code.
+    fn named_words(words: &[u32], values: &[Value]) -> Vec<String> {
         use typed_rt::*;
         let names = [
             (check_borrow_address(), "check_borrow"),
@@ -7149,9 +7182,29 @@ function fib(n: I64) -> I64 {
         let is_mov = |w: u32| {
             w & 31 == TARGET.0 as u32 && matches!(w & 0xFF80_0000, 0xD280_0000 | 0xF280_0000)
         };
+        // The words that load each constant's address, by the register they load it into.
+        let constants: Vec<(u64, usize)> = (values.iter().enumerate())
+            .filter_map(|(k, v)| Some((v.constant_words()?.1, k)))
+            .collect();
+        let constant_at = |at: usize| {
+            let to = X((words[at] & 31) as u8);
+            constants.iter().find_map(|&(address, k)| {
+                let mut a = Asm::new();
+                a.mov_address(to, address);
+                let load = a.finish().unwrap();
+                words[at..]
+                    .starts_with(&load)
+                    .then_some((k, to, load.len()))
+            })
+        };
         let mut out = Vec::new();
         let mut i = 0;
         while i < words.len() {
+            if let Some((k, to, len)) = constant_at(i) {
+                out.push(format!("value:{k}:x{}", to.0));
+                i += len;
+                continue;
+            }
             if !is_mov(words[i]) {
                 out.push(format!("{:08x}", words[i]));
                 i += 1;
@@ -7175,6 +7228,39 @@ function fib(n: I64) -> I64 {
             }
         }
         out
+    }
+
+    /// The runtime functions that the code of `t.f` of the module body `src` calls.
+    fn calls_of_f(src: &str) -> Vec<&'static str> {
+        let text = format!("module t\n\n{src}");
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+        let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+        let g = generate(&[f], &[], false).expect("the function has machine code");
+        runtime_calls(&g.words)
+    }
+
+    #[test]
+    fn a_constant_that_is_only_read_is_made_and_dropped_with_no_call() {
+        let reads = calls_of_f(
+            r#"function f(t: Text, n: I64) -> I64 {
+  var found = 0
+  var i = 0
+  while i < n {
+    if text_contains(t, "a constant that is only read") {
+      found = found + 1
+    }
+    i = i + 1
+  }
+  return found
+}
+"#,
+        );
+        assert!(reads.contains(&"text_contains"), "{reads:?}");
+        assert!(!reads.contains(&"const"), "{reads:?}");
+        assert!(!reads.contains(&"drop"), "{reads:?}");
+        // One that the function returns has a reference of its own.
+        let returned = calls_of_f("function f() -> Text {\n  return \"kept\"\n}\n");
+        assert!(returned.contains(&"const"), "{returned:?}");
     }
 
     /// Prints the typed form of every function of the benchmarks, the examples, and the
@@ -7245,7 +7331,7 @@ function fib(n: I64) -> I64 {
                 if !g.seconds.is_empty() {
                     println!("// second copies {:?}", g.seconds);
                 }
-                for line in named_words(&g.words).chunks(8) {
+                for line in named_words(&g.words, &g.values).chunks(8) {
                     println!("{}", line.join(" "));
                 }
             };

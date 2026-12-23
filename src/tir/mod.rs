@@ -1457,6 +1457,42 @@ impl Func {
         out
     }
 
+    /// The constants (`Op::ConstValue`) that machine code reads in place: a text or a
+    /// `Bytes` whose every use is a read that a borrowed value may have
+    /// (`Op::reads_borrowed`) or its `Drop`, and no use is by a block end. The table of
+    /// the code's batch holds the constant for as long as the code is mapped, so such a
+    /// value needs no reference of its own: its `Drop` gives up nothing. This is a rule of
+    /// machine code. In the form the value is owned, as the interpreter treats it.
+    pub fn constants_in_place(&self) -> Values {
+        let mut out = Values::with_room(self.kinds.len());
+        let insts = || self.blocks.iter().flat_map(|b| &b.insts);
+        for i in insts() {
+            if let (Op::ConstValue(k), Some(d)) = (&i.op, i.dst)
+                && self.values[*k as usize].constant_words().is_some()
+            {
+                out.insert(d);
+            }
+        }
+        if out.iter().next().is_none() {
+            return out;
+        }
+        for i in insts() {
+            if matches!(i.op, Op::Drop { .. }) {
+                continue;
+            }
+            let reads = i.op.reads_borrowed();
+            i.op.each_operand(|v, how| {
+                if !(reads && how == Use::Borrow) {
+                    out.remove(v);
+                }
+            });
+        }
+        for b in &self.blocks {
+            b.end.each_operand(|v, _| out.remove(v));
+        }
+        out
+    }
+
     /// The parameters the function borrows (`borrows`), in order.
     pub fn borrowed_params(&self) -> impl Iterator<Item = Val> + '_ {
         let b = self.borrows;
@@ -1503,5 +1539,83 @@ impl Func {
     /// lowered in place of its one call, which has no blocks.
     pub fn has_code(&self) -> bool {
         !self.blocks.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Workspace;
+
+    /// Whether each text or `Bytes` constant of `t.f` of the module body `src` is read in
+    /// place, by the constant's text, in the order of the form.
+    fn in_place(src: &str) -> Vec<(String, bool)> {
+        let text = format!("module t\n\n{src}");
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+        let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+        let read = f.constants_in_place();
+        (f.blocks.iter().flat_map(|b| &b.insts))
+            .filter_map(|i| match i.op {
+                Op::ConstValue(k) => {
+                    let shown = match &f.values[k as usize] {
+                        Value::Text(t) => t.as_str().to_string(),
+                        v => format!("{v:?}"),
+                    };
+                    Some((shown, read.contains(i.dst?)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_constant_is_read_in_place_only_when_every_use_reads_it() {
+        let cases = [
+            // Reads: a built-in, a comparison, a callee that borrows, and a concatenation.
+            ("t: Text", "Bool", r#"return text_contains(t, "c")"#, true),
+            ("t: Text", "Bool", r#"return t == "c""#, true),
+            ("t: Text", "I64", r#"return reads("c")"#, true),
+            // Kept somewhere, so it needs a reference: returned, in a list, in a record,
+            // passed to a callee that takes it, and passed to a block.
+            ("t: Text", "Text", r#"return "c""#, false),
+            ("t: Text", "List<Text>", r#"return [t, "c"]"#, false),
+            ("t: Text", "R", r#"return R { t: "c" }"#, false),
+            ("t: Text", "List<Text>", r#"return takes("c")"#, false),
+            (
+                "b: Bool, t: Text",
+                "Text",
+                r#"return if b { "c" } else { t }"#,
+                false,
+            ),
+            // Read and then returned.
+            (
+                "t: Text",
+                "Text",
+                "const c = \"c\"\n  if text_contains(t, c) {\n    return t\n  }\n  return c",
+                false,
+            ),
+        ];
+        for (params, result, body, expected) in cases {
+            let src = format!(
+                "type R = record {{
+  t: Text
+}}
+
+function reads(t: Text) -> I64 {{
+  return text_length(t) + (if text_contains(t, t) {{ 1 }} else {{ 0 }})
+}}
+
+function takes(t: Text) -> List<Text> {{
+  return [t]
+}}
+
+function f({params}) -> {result} {{
+  {body}
+}}
+"
+            );
+            let found = in_place(&src);
+            assert_eq!(found, [("c".to_string(), expected)], "{body}");
+        }
     }
 }

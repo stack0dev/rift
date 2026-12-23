@@ -4,101 +4,115 @@
 use crate::value::{Fields, Value};
 
 const LIMIT: usize = 64;
+/// The slots of the table. At most half are occupied, so a probe ends.
+const SLOTS: usize = LIMIT * 2;
 
 #[derive(Default)]
 pub(super) struct Pairs {
-    table: Option<Box<Table>>,
+    table: Option<Box<[Option<Entry>; SLOTS]>>,
     misses: usize,
 }
 
-struct Table {
-    entries: [Option<Fields>; LIMIT * 2],
-    // Repeated pairs of empty cases need only two tag comparisons. The
-    // table still owns the entry so a parent can find it in `known`.
-    empty: Option<(u16, u16, usize)>,
+struct Entry {
+    id: PairId,
+    fields: Fields,
+}
+
+/// Which two values a pair holds: their kinds and case tags in the first word, then the
+/// word of each. Equal only for equal pairs, because a child is named by its address and
+/// the entry's fields keep that child alive.
+#[derive(Clone, Copy, PartialEq)]
+struct PairId([u64; 3]);
+
+impl PairId {
+    /// None when a value is neither a case nor a scalar the table keeps.
+    #[inline(always)]
+    fn of(a: &Value, b: &Value) -> Option<PairId> {
+        let ((kind_a, a), (kind_b, b)) = (id(a)?, id(b)?);
+        Some(PairId([u64::from(kind_a) << 32 | u64::from(kind_b), a, b]))
+    }
+
+    /// Where the probe for this pair starts.
+    #[inline(always)]
+    fn slot(self) -> usize {
+        let [kinds, a, b] = self.0;
+        let hash = (kinds ^ a.rotate_left(23) ^ b).wrapping_mul(0x9e3779b97f4a7c15);
+        (hash >> (64 - SLOTS.ilog2())) as usize
+    }
+}
+
+/// The kind of a value, with its tag for a case, and its word.
+#[inline(always)]
+fn id(v: &Value) -> Option<(u32, u64)> {
+    Some(match v {
+        Value::Variant(tag, child) => (
+            1 << 16 | u32::from(*tag),
+            child.as_ref().map_or(0, |f| f.as_ptr() as u64),
+        ),
+        Value::Int(n) => (1, *n as u64),
+        Value::Bool(b) => (2, u64::from(*b)),
+        Value::Unit => (3, 0),
+        _ => return None,
+    })
 }
 
 impl Pairs {
-    #[inline]
+    /// The fields `a` and `b`, shared with an earlier pair of the same values when the
+    /// table has it. The path of a pair that is found is all that is inline: this runs
+    /// once for each case with two values.
+    #[inline(always)]
     pub(super) fn make(&mut self, a: Value, b: Value) -> Fields {
         // Stop probing on high-cardinality inputs. Count rejected pairs
         // too, so the linear membership check has a fixed total cost.
         if self.misses == LIMIT {
             return Fields::from([a, b]);
         }
-        if let (Value::Variant(x, None), Value::Variant(y, None)) = (&a, &b)
-            && let Some(table) = &self.table
-            && let Some((left, right, slot)) = table.empty
-            && (*x, *y) == (left, right)
-        {
-            return table.entries[slot]
-                .as_ref()
-                .expect("cached slot stays occupied")
-                .clone();
-        }
-        let (Some(x), Some(y)) = (key(&a), key(&b)) else {
+        let Some(id) = PairId::of(&a, &b) else {
             return Fields::from([a, b]);
         };
-        let cache = self.table.get_or_insert_with(|| {
-            Box::new(Table {
-                entries: std::array::from_fn(|_| None),
-                empty: None,
-            })
-        });
-        let table = &mut cache.entries;
-        let hash = (x.rotate_left(23) ^ y).wrapping_mul(0x9e3779b97f4a7c15);
-        let mut i = (hash >> (64 - table.len().ilog2())) as usize;
-        // At most half the slots are occupied. A hash match alone never
-        // establishes equality, even for two scalar values.
-        while let Some(fields) = &table[i] {
-            if same(&a, &fields[0]) && same(&b, &fields[1]) {
-                return fields.clone();
+        if let Some(table) = &self.table {
+            let mut i = id.slot();
+            // A hash match alone never establishes equality, even for two scalar values.
+            while let Some(entry) = &table[i] {
+                if entry.id == id {
+                    return entry.fields.clone();
+                }
+                i = (i + 1) % SLOTS;
             }
-            i = (i + 1) % table.len();
         }
+        self.make_new(id, a, b)
+    }
+
+    /// Makes the fields of a pair the table does not have, and keeps them if it may.
+    #[cold]
+    #[inline(never)]
+    fn make_new(&mut self, id: PairId, a: Value, b: Value) -> Fields {
         self.misses += 1;
+        let table = self
+            .table
+            .get_or_insert_with(|| Box::new([const { None }; SLOTS]));
         // Keep a child with a payload only if this table already holds it.
         // This bounds retained storage to LIMIT pairs, even if a child
         // from outside the table owns a large graph or an open resource.
         let known = |v: &Value| match v {
             Value::Variant(_, Some(child)) => {
-                table.iter().flatten().any(|f| f.same_allocation(child))
+                (table.iter().flatten()).any(|e| e.fields.same_allocation(child))
             }
             _ => true,
         };
-        let insert = known(&a) && known(&b);
+        let keep = known(&a) && known(&b);
         let fields = Fields::from([a, b]);
-        if insert {
-            if let [Value::Variant(x, None), Value::Variant(y, None)] = &*fields {
-                cache.empty = Some((*x, *y, i));
+        if keep {
+            let mut i = id.slot();
+            while table[i].is_some() {
+                i = (i + 1) % SLOTS;
             }
-            table[i] = Some(fields.clone());
+            table[i] = Some(Entry {
+                id,
+                fields: fields.clone(),
+            });
         }
         fields
-    }
-}
-
-fn key(v: &Value) -> Option<u64> {
-    Some(match v {
-        Value::Variant(tag, child) => {
-            u64::from(*tag) ^ child.as_ref().map_or(0, |f| f.as_ptr() as u64)
-        }
-        Value::Int(n) => *n as u64,
-        Value::Bool(b) => u64::from(*b),
-        Value::Unit => 0,
-        _ => return None,
-    })
-}
-
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Variant(x, f), Value::Variant(y, g)) => {
-            x == y && f.as_ref().map(Fields::as_ptr) == g.as_ref().map(Fields::as_ptr)
-        }
-        (Value::Int(x), Value::Int(y)) => x == y,
-        (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Unit, Value::Unit) => true,
-        _ => false,
     }
 }
 
@@ -107,7 +121,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_match_requires_both_values_and_their_tags_even_on_a_hash_collision() {
+    fn a_match_requires_both_values_and_their_kinds() {
         let mut pairs = Pairs::default();
         let first = pairs.make(Value::Int(0), Value::Bool(false));
         let same = pairs.make(Value::Int(0), Value::Bool(false));
@@ -122,6 +136,21 @@ mod tests {
             assert!(!first.same_allocation(&next));
             assert_eq!(&*next, &[a, b]);
         }
+    }
+
+    #[test]
+    fn pairs_whose_probes_start_at_one_slot_are_told_apart() {
+        let slot = |n| PairId::of(&Value::Int(n), &Value::Unit).unwrap().slot();
+        // The last slot, so that the probe goes on at the first.
+        let ints: Vec<i64> = (0..).filter(|n| slot(*n) == SLOTS - 1).take(5).collect();
+        let mut pairs = Pairs::default();
+        let mut make = |n| pairs.make(Value::Int(n), Value::Unit);
+        let first: Vec<Fields> = ints.iter().map(|n| make(*n)).collect();
+        for (n, fields) in ints.iter().zip(&first) {
+            assert_eq!(&**fields, &[Value::Int(*n), Value::Unit]);
+            assert!(make(*n).same_allocation(fields));
+        }
+        assert_eq!(pairs.misses, ints.len());
     }
 
     #[test]

@@ -478,6 +478,19 @@ impl Asm {
         }
     }
 
+    /// Puts `address` in `rd` in three words, whatever its parts are, so the length of
+    /// the code does not depend on where the allocator put a value. An address with a bit
+    /// at 48 or above takes a fourth word.
+    pub fn mov_address(&mut self, rd: X, address: u64) {
+        let part = |hw: u32| (address >> (16 * hw)) as u16;
+        self.movz(rd, part(0), 0);
+        self.movk(rd, part(1), 1);
+        self.movk(rd, part(2), 2);
+        if part(3) != 0 {
+            self.movk(rd, part(3), 3);
+        }
+    }
+
     /// `mov rd, rm`, which is `orr rd, xzr, rm`.
     pub fn mov(&mut self, rd: X, rm: X) {
         self.put(0xAA00_03E0 | x(rm) << 16 | x(rd));
@@ -994,6 +1007,15 @@ mod tests {
         assert_eq!(
             one(|a| a.mov_imm(X(5), 0x8000_0000_0000_1234)),
             [0xd2824685, 0xf2f00005]
+        );
+    }
+
+    #[test]
+    fn an_address_takes_three_words_when_a_part_is_zero_too() {
+        // movz x5, #0; movk x5, #0xabcd, lsl #16; movk x5, #0x1, lsl #32
+        assert_eq!(
+            one(|a| a.mov_address(X(5), 0x1_abcd_0000)),
+            [0xd2800005, 0xf2b579a5, 0xf2c00025]
         );
     }
 
@@ -1564,6 +1586,7 @@ mod tests {
             ("movz", |a, r| a.movz(r, 7, 0)),
             ("movk", |a, r| a.movk(r, 7, 1)),
             ("mov_imm", |a, r| a.mov_imm(r, 0x1_0002_0003)),
+            ("mov_address", |a, r| a.mov_address(r, 0x1_0002_0003)),
             ("mov", |a, r| a.mov(r, A)),
             ("mov_from_sp", |a, r| a.mov_from_sp(r)),
             ("fmov_to_x", |a, r| a.fmov_to_x(r, D(1))),

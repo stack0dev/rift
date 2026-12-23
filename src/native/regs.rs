@@ -585,6 +585,18 @@ fn calls(op: &Op) -> bool {
     )
 }
 
+/// Whether `inst` defines or drops a constant that is read in place, by the `needs` of
+/// `borrowed_needs`: no other `ConstValue` and no other dropped value is there. Such an
+/// instruction calls nothing.
+fn of_constant_in_place(inst: &crate::tir::Inst, needs: &[Option<Need>]) -> bool {
+    let v = match inst.op {
+        Op::ConstValue(_) => inst.dst,
+        Op::Drop { a } => Some(a),
+        _ => None,
+    };
+    v.is_some_and(|v| needs[v.0 as usize].is_some())
+}
+
 /// Whether the runtime call of `op`, an instruction of `func` with the facts `known`, is
 /// made through `typed::kept_call`, which keeps every register, so that the instruction
 /// is not a call for the registers:
@@ -629,22 +641,28 @@ pub enum Need {
     Slot,
 }
 
-/// By `Val`, what the uses of each borrowed value read of it, and `None` for every other
-/// value. `FieldNumber`, `PayloadNumber`, `ListLen`, `ListGet`, `Index`, and a `Borrow`
-/// from it read its payload word; the slow paths of the list instructions, which pass the
-/// list's slot to the runtime, write the slot first, with the tag word of a list. `TagIs`
-/// reads the tag word too. Every other use (an argument of a call, `Field`, `Payload`,
+/// By `Val`, what the uses of each borrowed value, and of each constant read in place
+/// (`Func::constants_in_place`), read of it, and `None` for every other value.
+/// `FieldNumber`, `PayloadNumber`, `ListLen`, `ListGet`, `Index`, and a `Borrow` from it
+/// read its payload word; the slow paths of the list instructions, which pass the list's
+/// slot to the runtime, write the slot first, with the tag word of a list. `TagIs` reads
+/// the tag word too. Every other use (an argument of a call, `Field`, `Payload`,
 /// `Concat`, and the comparisons) reads its slot.
 pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
     let mut needs: Vec<Option<Need>> = vec![None; func.kinds.len()];
-    let borrowed = func.borrowed();
-    if borrowed.iter().next().is_none() {
+    let (borrowed, constants) = (func.borrowed(), func.constants_in_place());
+    let mut all = borrowed.iter().chain(constants.iter()).peekable();
+    if all.peek().is_none() {
         return needs;
     }
-    for v in borrowed.iter() {
+    for v in all {
         needs[v.0 as usize] = Some(Need::Payload);
     }
     for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+        // The `Drop` of a constant read in place is no code.
+        if let Op::Drop { .. } = inst.op {
+            continue;
+        }
         inst.op.each_operand(|v, _| {
             let Some(need) = &mut needs[v.0 as usize] else {
                 return;
@@ -716,7 +734,10 @@ pub fn assign(func: &Func) -> Assignment {
                 by_inst[d.0 as usize] = true;
                 defined_at[d.0 as usize] = (bi, k);
             }
-            if calls(&inst.op) && !keeps_registers(func, &inst.op, facts.known(bi, k)) {
+            if calls(&inst.op)
+                && !of_constant_in_place(inst, &needs)
+                && !keeps_registers(func, &inst.op, facts.known(bi, k))
+            {
                 call_positions.push(p);
             }
         }
