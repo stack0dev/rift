@@ -14,7 +14,7 @@ struct Solid { float4 place[3]; float4 color, light; float clear, index, spread,
 struct Lamp { float4 center, u, v, color; };
 struct Corner { packed_float3 at, normal; };
 struct Shape { const device Corner *corners; };
-struct Pass { uint number, count, lamps, solids; float2 jitter; uint top, unused; };
+struct Pass { uint number, count, lamps, solids; float2 jitter; uint top, glass; };
 
 // Numbers that look random and are the same for the same seeds.
 struct Random {
@@ -268,6 +268,32 @@ fragment float4 world_fragment(Whole in [[stage_in]], constant Flat &f [[buffer(
     return world.read(uint2(in.position.xy)) * f.color.a;
 }
 
+// Where the light through a pixel of glass comes from, and how far around that place, squared.
+static float3 bend_of(float4 bend) {
+    float2 to = bend.xy / max(bend.w, 1e-9);
+    return float3(to, max(bend.z / max(bend.w, 1e-9) - dot(to, to), 0.0));
+}
+
+// The solids over a copy of the layers behind them, which glass shows where the light through it goes.
+fragment float4 glass_fragment(Whole in [[stage_in]], constant Flat &f [[buffer(1)]], constant Look &look [[buffer(4)]],
+                               texture2d<float> world [[texture(0)]], texture2d<float> tint [[texture(1)]],
+                               texture2d<float> bend [[texture(2)]], texture2d<float> behind [[texture(3)]]) {
+    constexpr sampler smooth_sampler(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    uint2 pixel = uint2(in.position.xy);
+    float4 c = world.read(pixel), b = bend.read(pixel);
+    if (b.w > 0) {
+        // Light that goes to many places, as in rough glass, shows a blurred picture.
+        float3 from = bend_of(b);
+        float2 uv = in.position.xy / look.size + from.xy * float2(look.size.y / look.size.x, 1);
+        float4 shown = behind.sample(smooth_sampler, uv, level(log2(max(sqrt(from.z) * look.size.y * 2, 1.0))));
+        float3 t = tint.read(pixel).rgb;
+        // What is behind can be clear itself, such as in a group.
+        c.rgb += t * shown.rgb;
+        c.a -= dot(t, float3(1.0 / 3)) * (1 - saturate(shown.a));
+    }
+    return c * f.color.a;
+}
+
 // --- Path traced solids ---
 
 static float light_of(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -366,6 +392,21 @@ static float3 passes(instance_acceleration_structure world, const device Solid *
     return 0;
 }
 
+// Where light that left glass meets the layers of the stage, from the place of the pixel, in heights of
+// the frame. False when it goes past them. The layers are a little behind what the camera looks at:
+// glass that touches them would not bend them.
+static bool lands(constant Step &step, constant Look &look, float3 from, float3 d, float2 pixel, thread float2 &to) {
+    float ahead = dot(d, step.forward.xyz);
+    if (ahead < 0.05) return false;
+    float3 at = from - step.eye.xyz;
+    at += d * max(step.right.w * 1.1 - dot(at, step.forward.xyz), 0.0) / ahead;
+    float2 place = float2(dot(at, step.right.xyz), -dot(at, step.up.xyz)) / (dot(at, step.forward.xyz) * step.up.w * 2);
+    float across = look.size.x / look.size.y;
+    if (any(abs(place) > float2(across, 1) * 0.5)) return false;
+    to = place - (pixel / look.size - 0.5) * float2(across, 1);
+    return true;
+}
+
 // Whether a tile of the frame shows a solid. The number is FILM_TILE.
 static bool is_seen(const device uchar *tiles, uint2 pixel, uint wide) {
     return tiles[pixel.y / 16 * ((wide + 15) / 16) + pixel.x / 16] != 0;
@@ -375,7 +416,8 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                   constant Pass &pass [[buffer(2)]], const device Solid *solids [[buffer(3)]], const device Shape *shapes [[buffer(4)]],
                   const device Lamp *lamps [[buffer(5)]], instance_acceleration_structure world [[buffer(6)]],
                   const device uchar *tiles [[buffer(7)]], texture2d<float, access::read_write> sum [[texture(0)]], texture2d<float, access::read_write> guide [[texture(1)]],
-                  texture2d<float, access::read_write> paint [[texture(2)]]) {
+                  texture2d<float, access::read_write> paint [[texture(2)]], texture2d<float, access::read_write> tint [[texture(3)]],
+                  texture2d<float, access::read_write> bend [[texture(4)]]) {
     uint2 pixel = place + uint2(0, pass.top);
     if (any(pixel >= uint2(look.size))) return;
     if (!is_seen(tiles, pixel, uint(look.size.x))) {
@@ -383,10 +425,15 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
         sum.write(float4(0), pixel);
         guide.write(float4(0), pixel);
         paint.write(float4(1, 1, 1, 0), pixel);
+        if (pass.glass) {
+            tint.write(float4(0), pixel);
+            bend.write(float4(0), pixel);
+        }
         return;
     }
     uint samples = uint(look.samples);
-    float4 total = 0, guides = 0, paints = 0;
+    float4 total = 0, guides = 0, paints = 0, bends = 0;
+    float3 tints = 0;
     for (uint s = 0; s < samples; s++) {
         Random random(pixel, uint(look.seed), pass.number * samples + s);
         float2 at = (float2(pixel) + random.two()) / look.size * 2 - 1;
@@ -394,6 +441,9 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
         float2 lens = disk(random.two()) * step.eye.w;
         float3 from = step.eye.xyz + lens.x * step.right.xyz + lens.y * step.up.xyz;
         d = normalize(step.eye.xyz + d * step.right.w - from);
+        float2 aimed = (at + 1) * 0.5 * look.size, landed;
+        // Whether the light met only glass so far.
+        bool through = pass.glass != 0 && step.forward.w == 0, turned = false;
 
         float3 light = 0, left = 1;
         float alpha = 1, likely = 0;
@@ -425,8 +475,16 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                 break;
             }
             if (hit.type == intersection_type::none) {
-                if (bounce == 0 && step.forward.w == 0) alpha = 0;
-                else light += left * sky_light(step, d);
+                if (bounce == 0 && step.forward.w == 0) {
+                    alpha = 0;
+                } else if (through && lands(step, look, from, d, aimed, landed)) {
+                    // The few paths that bounced inside the glass would show as dots. They count only
+                    // where there are no others.
+                    tints += left;
+                    bends += float4(landed, dot(landed, landed), 1) * dot(left, float3(turned ? 1e-4 : 1));
+                } else {
+                    light += left * sky_light(step, d);
+                }
                 break;
             }
             const device Solid &solid = solids[hit.instance_id];
@@ -469,6 +527,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                 if (random.one() < bounces) {
                     d = above(basis * reflect(-v, h), flat_normal);
                     from = p + flat_normal * 1e-3;
+                    turned = true;
                 } else {
                     d = -above(-(basis * normalize(-eta * v + (eta * c - sqrt(k)) * h)), flat_normal);
                     from = p - flat_normal * 1e-3;
@@ -476,6 +535,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                 }
                 sharp = true;
             } else {
+                through = false;
                 Surface surface;
                 surface.color = solid.color.rgb;
                 surface.rough = solid.color.w;
@@ -542,6 +602,18 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
         // The filter works on the light, without the colour of the surface.
         total.rgb /= paints.rgb;
     }
+    if (pass.glass) {
+        if (pass.number > 0) {
+            tints += tint.read(pixel).rgb;
+            bends += bend.read(pixel);
+        }
+        if (pass.number + 1 == pass.count) {
+            tints /= samples * pass.count;
+            bends /= samples * pass.count;
+        }
+        tint.write(float4(tints, 0), pixel);
+        bend.write(bends, pixel);
+    }
     sum.write(total, pixel);
     guide.write(guides, pixel);
     paint.write(paints, pixel);
@@ -591,6 +663,43 @@ kernel void smooth_light(uint2 pixel [[thread_position_in_grid]], constant Wave 
     }
     if (wave.last) mean.rgb *= p.rgb;
     to.write(mean, pixel);
+}
+
+// Removes the noise of rough glass. Pixels count together when their light comes from places that are
+// as close as each of them spreads it, so clear glass stays sharp.
+kernel void smooth_glass(uint2 pixel [[thread_position_in_grid]], constant Wave &wave [[buffer(0)]], const device uchar *tiles [[buffer(1)]],
+                         texture2d<float> tint [[texture(0)]], texture2d<float> bend [[texture(1)]],
+                         texture2d<float, access::write> tint_to [[texture(2)]], texture2d<float, access::write> bend_to [[texture(3)]],
+                         texture2d<float> guide [[texture(4)]]) {
+    int2 size = int2(tint.get_width(), tint.get_height()), at = int2(pixel);
+    if (any(at >= size)) return;
+    float4 t = tint.read(pixel), b = bend.read(pixel);
+    if (is_seen(tiles, pixel, uint(size.x)) && b.w > 0) {
+        float4 g = guide.read(pixel);
+        float3 here = bend_of(b);
+        const float kernel_weights[3] = { 0.375, 0.25, 0.0625 };
+        float4 tints = 0, bends = 0;
+        float weights = 0;
+        for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+            int2 q = at + int2(x, y) * wave.apart;
+            if (any(q < 0) || any(q >= size)) continue;
+            float4 bq = bend.read(uint2(q)), gq = guide.read(uint2(q));
+            if (bq.w <= 0) continue;
+            float3 there = bend_of(bq);
+            float w = kernel_weights[abs(x)] * kernel_weights[abs(y)];
+            w *= pow(saturate(dot(g.xyz, gq.xyz)), 64.0) * exp(-abs(g.w - gq.w) / (0.02 * max(g.w, 1e-3) * wave.apart + 1e-4));
+            w *= exp(-dot(there.xy - here.xy, there.xy - here.xy) / (min(here.z, there.z) + 1e-7));
+            tints += tint.read(uint2(q)) * w;
+            bends += bq * w;
+            weights += w;
+        }
+        if (weights > 1e-6) {
+            t = tints / weights;
+            b = bends / weights;
+        }
+    }
+    tint_to.write(t, pixel);
+    bend_to.write(b, pixel);
 }
 
 // --- The film ---

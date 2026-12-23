@@ -129,8 +129,10 @@ turns inside it: `film.turn_x`, `turn_y`, and `turn_z` in degrees, and more than
 
 A scene with solids takes 40 to 100 milliseconds a frame to draw, so 3 seconds take 4 to 9. Use one
 tube and not many balls that overlap, which take up to ten times as long. A frame has one world, so
-put all its solids in one list. In a change of scenes only one of the two shows its solids. The
-footage does not show through glass.
+put all its solids in one list. In a change of scenes only one of the two shows its solids.
+
+Glass shows the layers below `film.world_layer`: bent through a ball or a bottle, and straight through
+a thin `film.Body.Block`. Rough glass, such as 0.3, shows them blurred.
 
 ## Sound
 

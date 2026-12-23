@@ -15,7 +15,7 @@ enum { FILM_MOST_STEPS = 256, FILM_GLOWS = 7, FILM_RATE = 48000, FILM_MOST_GROUP
 typedef struct {
     uint32_t number, count, lamps, solids;
     float jitter[2];
-    uint32_t top, unused; // the first row that a part of a pass traces
+    uint32_t top, glass; // the first row that a part of a pass traces, and whether a solid is of glass
 } FilmPass;
 
 @interface FilmShape : NSObject
@@ -68,10 +68,10 @@ typedef struct {
 @implementation FilmStep
 @end
 
-static id<MTLRenderPipelineState> g_film_mesh, g_film_box, g_film_world, g_film_back, g_film_last;
+static id<MTLRenderPipelineState> g_film_mesh, g_film_box, g_film_world, g_film_glass, g_film_back, g_film_last;
 static id<MTLRenderPipelineState> g_film_stroke, g_film_sparks, g_film_group, g_film_none;
 static id<MTLDepthStencilState> g_film_free, g_film_once, g_film_again;
-static id<MTLComputePipelineState> g_film_trace, g_film_smooth, g_film_add, g_film_down, g_film_up;
+static id<MTLComputePipelineState> g_film_trace, g_film_smooth, g_film_smooth_glass, g_film_add, g_film_down, g_film_up;
 static NSMutableDictionary<NSNumber *, FilmShape *> *g_film_shapes;
 static NSMutableDictionary<NSNumber *, FilmMedia *> *g_film_media;
 static int64_t g_film_last_id;
@@ -84,6 +84,10 @@ static NSMutableArray<FilmStep *> *g_film_steps;
 static NSUInteger g_film_wide, g_film_high;
 static id<MTLTexture> g_film_samples, g_film_marks, g_film_step, g_film_sum, g_film_picture;
 static id<MTLTexture> g_film_light[2], g_film_guide, g_film_paint;
+// For glass: the part of the light that comes from the layers behind, where that light comes from, and
+// a copy of those layers.
+static id<MTLTexture> g_film_tint[2], g_film_bend[2], g_film_behind;
+static bool g_film_has_glass; // of the frame
 static id<MTLTexture> g_film_glows[FILM_GLOWS];
 static NSMutableArray<id<MTLTexture>> *g_film_groups; // one for each group and mask of a step
 
@@ -149,6 +153,7 @@ static bool start_film(void) {
     g_film_mesh = film_pipeline(library, @"mesh_vertex", @"mesh_fragment", 4, MTLPixelFormatRGBA16Float, &error);
     g_film_box = film_pipeline(library, @"box_vertex", @"box_fragment", 4, MTLPixelFormatRGBA16Float, &error);
     g_film_world = film_pipeline(library, @"whole_vertex", @"world_fragment", 4, MTLPixelFormatRGBA16Float, &error);
+    g_film_glass = film_pipeline(library, @"whole_vertex", @"glass_fragment", 4, MTLPixelFormatRGBA16Float, &error);
     g_film_back = film_pipeline(library, @"whole_vertex", @"back_fragment", 4, MTLPixelFormatRGBA16Float, &error);
     g_film_stroke = film_pipeline(library, @"stroke_vertex", @"stroke_fragment", 4, MTLPixelFormatRGBA16Float, &error);
     g_film_sparks = film_pipeline(library, @"spark_vertex", @"spark_fragment", 4, MTLPixelFormatRGBA16Float, &error);
@@ -159,13 +164,14 @@ static bool start_film(void) {
     g_film_once = film_marks(MTLCompareFunctionNotEqual, MTLStencilOperationReplace);
     g_film_again = film_marks(MTLCompareFunctionAlways, MTLStencilOperationZero);
     id<MTLRenderPipelineState> last = film_pipeline(library, @"whole_vertex", @"film_fragment", 1, MTLPixelFormatBGRA8Unorm, &error);
-    if (!g_film_mesh || !g_film_box || !g_film_world || !g_film_back || !g_film_stroke || !g_film_sparks || !g_film_group || !g_film_none || !last) return fail(error.localizedDescription);
+    if (!g_film_mesh || !g_film_box || !g_film_world || !g_film_glass || !g_film_back || !g_film_stroke || !g_film_sparks || !g_film_group || !g_film_none || !last) return fail(error.localizedDescription);
     g_film_trace = kernel(@"trace");
     g_film_smooth = kernel(@"smooth_light");
+    g_film_smooth_glass = kernel(@"smooth_glass");
     g_film_add = kernel(@"add_step");
     g_film_down = kernel(@"glow_down");
     g_film_up = kernel(@"glow_up");
-    if (!g_film_trace || !g_film_smooth || !g_film_add || !g_film_down || !g_film_up) return false;
+    if (!g_film_trace || !g_film_smooth || !g_film_smooth_glass || !g_film_add || !g_film_down || !g_film_up) return false;
     g_film_shapes = [NSMutableDictionary dictionary];
     g_film_media = [NSMutableDictionary dictionary];
     g_film_groups = [NSMutableArray array];
@@ -192,6 +198,7 @@ static bool size_film(NSUInteger wide, NSUInteger high) {
     g_film_samples = film_texture(MTLPixelFormatRGBA16Float, wide, high, 4, MTLTextureUsageRenderTarget);
     g_film_marks = film_texture(MTLPixelFormatStencil8, wide, high, 4, MTLTextureUsageRenderTarget);
     [g_film_groups removeAllObjects];
+    g_film_behind = nil;
     g_film_step = film_texture(MTLPixelFormatRGBA16Float, wide, high, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     g_film_sum = film_texture(MTLPixelFormatRGBA32Float, wide, high, 1, both);
     g_film_picture = film_texture(MTLPixelFormatBGRA8Unorm, wide, high, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
@@ -207,6 +214,28 @@ static bool size_film(NSUInteger wide, NSUInteger high) {
     if (!made) return fail(@"cannot allocate the frame of the film");
     g_film_wide = wide;
     g_film_high = high;
+    return true;
+}
+
+// Makes the textures for glass when the first frame of this size has some.
+static bool size_glass(void) {
+    if (g_film_behind) return true;
+    MTLTextureUsage both = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    bool made = true;
+    for (int i = 0; i < 2; i++) {
+        g_film_tint[i] = film_texture(MTLPixelFormatRGBA32Float, g_film_wide, g_film_high, 1, both);
+        g_film_bend[i] = film_texture(MTLPixelFormatRGBA32Float, g_film_wide, g_film_high, 1, both);
+        made = made && g_film_tint[i] && g_film_bend[i];
+    }
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                                                 width:g_film_wide
+                                                                                height:g_film_high
+                                                                             mipmapped:YES];
+    d.usage = MTLTextureUsageShaderRead;
+    d.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> behind = [g_device newTextureWithDescriptor:d];
+    if (!made || !behind) return fail(@"cannot allocate the textures for glass");
+    g_film_behind = behind;
     return true;
 }
 
@@ -667,7 +696,14 @@ static id<MTLBuffer> seen_tiles(void) {
     return buffer;
 }
 
-// Traces the solids of every step into g_film_light[0].
+static void swap_textures(id<MTLTexture> __strong pair[2]) {
+    id<MTLTexture> first = pair[0];
+    pair[0] = pair[1];
+    pair[1] = first;
+}
+
+// Traces the solids of every step into g_film_light[0], and for glass into g_film_tint[0] and
+// g_film_bend[0].
 static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
     NSUInteger count = g_film_steps.count;
     // The shapes must have their boxes before the tiles are marked.
@@ -735,7 +771,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
         d.instanceDescriptorBuffer = instances;
         id<MTLAccelerationStructure> world = build_tree(*commands, d);
         if (!world) return fail(@"cannot allocate the tree of the solids");
-        FilmPass pass = {(uint32_t)i, (uint32_t)count, (uint32_t)(s.lamps.length / sizeof(RFLamp)), (uint32_t)solids, {0, 0}, 0, 0};
+        FilmPass pass = {(uint32_t)i, (uint32_t)count, (uint32_t)(s.lamps.length / sizeof(RFLamp)), (uint32_t)solids, {0, 0}, 0, g_film_has_glass};
         NSUInteger rows = MAX(FILM_MOST_PATHS / (NSUInteger)((float)g_film_wide * g_film_look.samples), 8) / 8 * 8;
         for (; pass.top < g_film_high; pass.top += rows) {
             id<MTLComputeCommandEncoder> e = [*commands computeCommandEncoder];
@@ -752,6 +788,9 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
             [e setTexture:g_film_light[0] atIndex:0];
             [e setTexture:g_film_guide atIndex:1];
             [e setTexture:g_film_paint atIndex:2];
+            // Without glass the kernel does not use these two.
+            [e setTexture:g_film_has_glass ? g_film_tint[0] : g_film_paint atIndex:3];
+            [e setTexture:g_film_has_glass ? g_film_bend[0] : g_film_paint atIndex:4];
             run_kernel(e, g_film_trace, g_film_wide, MIN(rows, g_film_high - pass.top));
             [e endEncoding];
             if (!send_part(commands)) return false;
@@ -772,9 +811,22 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
         [e setTexture:g_film_paint atIndex:3];
         run_kernel(e, g_film_smooth, g_film_wide, g_film_high);
         [e endEncoding];
-        id<MTLTexture> swap = g_film_light[0];
-        g_film_light[0] = g_film_light[1];
-        g_film_light[1] = swap;
+        swap_textures(g_film_light);
+    }
+    for (int i = 0; i < waves && g_film_has_glass; i++) {
+        wave.apart = 1 << i;
+        id<MTLComputeCommandEncoder> e = [*commands computeCommandEncoder];
+        [e setBytes:&wave length:sizeof wave atIndex:0];
+        [e setBuffer:tiles offset:0 atIndex:1];
+        [e setTexture:g_film_tint[0] atIndex:0];
+        [e setTexture:g_film_bend[0] atIndex:1];
+        [e setTexture:g_film_tint[1] atIndex:2];
+        [e setTexture:g_film_bend[1] atIndex:3];
+        [e setTexture:g_film_guide atIndex:4];
+        run_kernel(e, g_film_smooth_glass, g_film_wide, g_film_high);
+        [e endEncoding];
+        swap_textures(g_film_tint);
+        swap_textures(g_film_bend);
     }
     return true;
 }
@@ -850,6 +902,38 @@ static id<MTLTexture> blur_group(FilmLayers *all, const RFFlat *f, id<MTLTexture
     return out;
 }
 
+// Starts a pass that draws layers into a picture: over what the samples have, or from nothing.
+static id<MTLRenderCommandEncoder> layer_pass(FilmLayers *all, id<MTLTexture> picture, MTLLoadAction load, bool goes_on) {
+    MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
+    d.colorAttachments[0].texture = g_film_samples;
+    d.colorAttachments[0].resolveTexture = picture;
+    d.colorAttachments[0].loadAction = load;
+    d.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    d.colorAttachments[0].storeAction = goes_on ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
+    d.stencilAttachment.texture = g_film_marks;
+    d.stencilAttachment.loadAction = MTLLoadActionClear;
+    d.stencilAttachment.storeAction = MTLStoreActionDontCare;
+    id<MTLRenderCommandEncoder> e = [all->commands renderCommandEncoderWithDescriptor:d];
+    [e setVertexBuffer:all->buffer offset:0 atIndex:1];
+    [e setFragmentBuffer:all->buffer offset:0 atIndex:1];
+    [e setVertexBytes:all->step.bytes length:all->step.length atIndex:2];
+    [e setFragmentBytes:all->step.bytes length:all->step.length atIndex:2];
+    [e setVertexBytes:&all->pass length:sizeof all->pass atIndex:3];
+    [e setFragmentBytes:&all->pass length:sizeof all->pass atIndex:3];
+    [e setVertexBytes:&g_film_look length:sizeof g_film_look atIndex:4];
+    [e setFragmentBytes:&g_film_look length:sizeof g_film_look atIndex:4];
+    [e setDepthStencilState:g_film_free];
+    return e;
+}
+
+// Copies the layers so far for the glass in front of them.
+static void copy_behind(id<MTLCommandBuffer> commands, id<MTLTexture> picture) {
+    id<MTLBlitCommandEncoder> copy = [commands blitCommandEncoder];
+    [copy copyFromTexture:picture sourceSlice:0 sourceLevel:0 toTexture:g_film_behind destinationSlice:0 destinationLevel:0 sliceCount:1 levelCount:1];
+    if (g_film_behind.mipmapLevelCount > 1) [copy generateMipmapsForTexture:g_film_behind];
+    [copy endEncoding];
+}
+
 // Draws layers into a picture. The backdrop is only under those of the whole frame.
 static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLTexture> picture, bool back) {
     // The pictures of the groups come first, because a pass draws into one picture.
@@ -865,25 +949,13 @@ static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLT
         [inner addObject:mask];
         k = end - 1;
     }
-    MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
-    d.colorAttachments[0].texture = g_film_samples;
-    d.colorAttachments[0].resolveTexture = picture;
-    d.colorAttachments[0].loadAction = back ? MTLLoadActionDontCare : MTLLoadActionClear;
-    d.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-    d.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
-    d.stencilAttachment.texture = g_film_marks;
-    d.stencilAttachment.loadAction = MTLLoadActionClear;
-    d.stencilAttachment.storeAction = MTLStoreActionDontCare;
-    id<MTLRenderCommandEncoder> e = [all->commands renderCommandEncoderWithDescriptor:d];
-    [e setVertexBuffer:all->buffer offset:0 atIndex:1];
-    [e setFragmentBuffer:all->buffer offset:0 atIndex:1];
-    [e setVertexBytes:all->step.bytes length:all->step.length atIndex:2];
-    [e setFragmentBytes:all->step.bytes length:all->step.length atIndex:2];
-    [e setVertexBytes:&all->pass length:sizeof all->pass atIndex:3];
-    [e setFragmentBytes:&all->pass length:sizeof all->pass atIndex:3];
-    [e setVertexBytes:&g_film_look length:sizeof g_film_look atIndex:4];
-    [e setFragmentBytes:&g_film_look length:sizeof g_film_look atIndex:4];
-    [e setDepthStencilState:g_film_free];
+    // Glass shows the layers behind it, so a pass ends before each picture of the solids.
+    NSUInteger worlds = 0;
+    for (NSUInteger k = from; k < to && g_film_has_glass; k++) {
+        if ((int)all->flats[k].kind == RF_WORLD) worlds++;
+        if ((int)all->flats[k].kind == RF_GROUP) k += group_count(&all->flats[k]);
+    }
+    id<MTLRenderCommandEncoder> e = layer_pass(all, picture, back ? MTLLoadActionDontCare : MTLLoadActionClear, worlds > 0);
     if (back) {
         [e setRenderPipelineState:g_film_back];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -893,6 +965,12 @@ static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLT
     uint32_t mark = 0;
     for (NSUInteger k = from; k < to && good; k++) {
         const RFFlat *f = &all->flats[k];
+        if ((int)f->kind == RF_WORLD && g_film_has_glass) {
+            [e endEncoding];
+            copy_behind(all->commands, picture);
+            e = layer_pass(all, picture, MTLLoadActionLoad, --worlds > 0);
+            mark = 0;
+        }
         [e setVertexBufferOffset:k * sizeof(RFFlat) atIndex:1];
         [e setFragmentBufferOffset:k * sizeof(RFFlat) atIndex:1];
         int kind = (int)f->kind;
@@ -929,8 +1007,13 @@ static bool draw_layers(FilmLayers *all, NSUInteger from, NSUInteger to, id<MTLT
             [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)f->line];
             break;
         case RF_WORLD:
-            [e setRenderPipelineState:g_film_world];
+            [e setRenderPipelineState:g_film_has_glass ? g_film_glass : g_film_world];
             [e setFragmentTexture:g_film_light[0] atIndex:0];
+            if (g_film_has_glass) {
+                [e setFragmentTexture:g_film_tint[0] atIndex:1];
+                [e setFragmentTexture:g_film_bend[0] atIndex:2];
+                [e setFragmentTexture:g_film_behind atIndex:3];
+            }
             [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             break;
         case RF_GROUP:
@@ -1017,7 +1100,10 @@ bool rn_film_end(void) {
         for (FilmMedia *media in g_film_media.allValues)
             for (FilmView *v in media.views) v.used = NAN;
         bool traced = false;
+        g_film_has_glass = false;
         for (FilmStep *s in steps) {
+            const RFSolid *solids = s.solids.bytes;
+            for (NSUInteger k = 0; k < s.solids.length / sizeof(RFSolid); k++) g_film_has_glass = g_film_has_glass || solids[k].clear > 0;
             const RFFlat *flats = s.flats.bytes;
             for (NSUInteger k = 0; k < s.flats.length / sizeof(RFFlat); k++) {
                 traced = traced || (int)flats[k].kind == RF_WORLD;
@@ -1025,6 +1111,8 @@ bool rn_film_end(void) {
                 if (media && !use_media(media, flats[k].time)) return false;
             }
         }
+        g_film_has_glass = g_film_has_glass && traced;
+        if (g_film_has_glass && !size_glass()) return false;
         id<MTLCommandBuffer> commands = [g_queue commandBuffer];
         g_film_sent = [NSMutableArray array];
         if (traced && !trace_steps(&commands)) return false;

@@ -168,6 +168,27 @@ effects { ffi, fs, io, env }
   const covered = fn(p: Bytes) -> List<I64> { return list_filter(list_range(0, 192 * 108), fn(i: I64) -> Bool { return int_of_u8(p[i * 4 + 1]) > 6 }) }
   ok(list_length(covered(in_full)) > 400 && covered(in_parts) == covered(in_full), "a solid out of focus is whole")?
 
+  // Glass over a stage that is red at the left and blue at the right, without any other light.
+  const halves = [film.box(-480.0, 0.0, 960.0, 1080.0, 0.0, film.rgb(255, 0, 0)), film.box(480.0, 0.0, 960.0, 1080.0, 0.0, film.rgb(0, 0, 255))]
+  const clear = film.glass(film.gray(1.0), 0.0, 0.0)
+  const pane = film.solid(film.Body.Block(1.0, 1.0, 0.05, 0.0), solids.place(-400.0, 0.0, 100.0, 200.0), clear)
+  const lens = film.solid(film.Body.Ball, solids.place(0.0, 0.0, 100.0, 400.0), clear)
+  const over = fn(layers: List<film.Layer>, all: List<film.Solid>) -> film.Film {
+    return film_of(192, 108, fn(t: F64) -> film.Frame {
+      return film.Frame { ..plain_frame(layers), world: Some(film.World { ..solids.world(wide_stage, dim, all), lamps: [], sky: dim, horizon: dim, ground: dim }) }
+    })
+  }
+  const stronger = fn(p: Bytes, x: I64, channel: I64) -> Bool {
+    const at = (54 * 192 + x) * 4
+    return int_of_u8(p[at + channel]) > 200 && int_of_u8(p[at + 2 - channel]) < 30
+  }
+  const paned = pixels(inout s, over(list_push(halves, film.world_layer(1.0)), [pane]), 0.0, studio.good())?
+  ok(stronger(paned, 56, 0) && stronger(paned, 20, 0) && stronger(paned, 150, 2), "clear glass shows the layers behind it")?
+  const turned = pixels(inout s, over(list_push(halves, film.world_layer(1.0)), [lens]), 0.0, studio.good())?
+  ok(stronger(turned, 60, 2) && stronger(turned, 130, 0) && stronger(turned, 20, 0), "a ball of glass bends the picture around")?
+  const in_group = pixels(inout s, over(list_push(halves, film.grouped(film.group([film.world_layer(1.0)]))), [pane]), 0.0, studio.good())?
+  ok(stronger(in_group, 56, 0) && stronger(in_group, 150, 2), "glass in a group is clear")?
+
   // Paths, groups, and sparks.
   const red = film.rgb(255, 0, 0)
   const blue = film.rgb(0, 0, 255)

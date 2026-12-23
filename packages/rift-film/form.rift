@@ -367,8 +367,11 @@ function ring(thick: F64) -> List<F64> {
   })
 }
 
-/// A box with round edges. `x`, `y`, and `z` are half its sides.
-function block(x: F64, y: F64, z: F64, round: F64) -> List<F64> {
+/// A box with round edges. `x`, `y`, and `z` are half its sides. An edge is never quite sharp, because
+/// its normals come from its curve, and never rounder than the thinnest side lets it.
+function block(x: F64, y: F64, z: F64, edge: F64) -> List<F64> {
+  const thin = f64_min(x, f64_min(y, z))
+  const round = f64_max(thin * 0.002, f64_min(thin, edge))
   const steps = 8
   var mesh: List<F64> = []
   // Each side is a grid that is fine near the edges.
