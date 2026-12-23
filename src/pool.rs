@@ -31,9 +31,14 @@
 //! back as idle, with its pages. Heaps and regions are never unmapped, so an address of
 //! one stays valid for the whole process.
 //!
-//! No address of the thread's variable may be kept across a switch of stacks
-//! (`tasks::StackRun`): every function that reads it is reached through the global
-//! allocator's symbols or is `inline(never)`, and reads it once.
+//! No address of the thread's variable, and no base of its slots, may be kept across a
+//! switch of stacks (`tasks::StackRun`): every function that reads one is reached through
+//! the global allocator's symbols or is `inline(never)`, and reads it once.
+//!
+//! On macOS a read of a thread's variable is a call, twice for each block. The heap is
+//! also the value of the pthread key, so on arm64 `heap_in_slot` reads it from where
+//! `pthread_getspecific` reads it, once `find_slot` saw it there. Until then, and
+//! wherever it is not there, the variable is read (`alloc_first`, `free_elsewhere`).
 //!
 //! # Memory given back
 //!
@@ -74,6 +79,16 @@ fn small(layout: Layout) -> bool {
         && layout.align() <= 16
 }
 
+/// `System.alloc`, out of line: it needs a stack frame, which every small block would pay.
+///
+/// # Safety
+/// As for `System.alloc`.
+#[inline(never)]
+unsafe fn system_alloc(layout: Layout) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    unsafe { System.alloc(layout) }
+}
+
 // SAFETY: `alloc` gives a block of at least `layout.size()` bytes at a multiple of 16, or
 // one of `System`, or null. `small` gives one answer for one layout, so each block goes
 // back to the allocator that gave it. No method unwinds: a failed check aborts.
@@ -83,7 +98,7 @@ unsafe impl GlobalAlloc for Pool {
             return blocks::alloc(layout.size());
         }
         // SAFETY: the caller's contract is `System`'s.
-        unsafe { System.alloc(layout) }
+        unsafe { system_alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -173,10 +188,10 @@ mod blocks {
     /// The header of a page. All but `heap` is read and written by the owner of the
     /// heap alone, or under `LOCK` while the page is in a list that all heaps share.
     #[repr(C, align(128))]
-    struct Page {
+    pub(super) struct Page {
         /// The heap the page belongs to. Written while no block of the page is in use,
         /// so a thread that frees a block reads the heap that gave the block.
-        heap: AtomicPtr<Heap>,
+        pub(super) heap: AtomicPtr<Heap>,
         /// The first block of the free list, or null.
         free: Cell<*mut u8>,
         /// The first block never used since the page got its class, and the end of the
@@ -184,7 +199,7 @@ mod blocks {
         bump: Cell<*mut u8>,
         end: Cell<*mut u8>,
         /// The blocks given out and not yet back on the free list.
-        used: Cell<usize>,
+        pub(super) used: Cell<usize>,
         class: Cell<usize>,
         /// Whether the page is in the list of its class in its heap.
         listed: Cell<bool>,
@@ -253,7 +268,7 @@ mod blocks {
 
     /// The pages of one thread, or of none while it is in `Shared::idle`.
     #[repr(C, align(128))]
-    struct Heap {
+    pub(super) struct Heap {
         /// For each class, the first of the listed pages, which allocations take from,
         /// or null. A page leaves the list when an allocation finds it full, and comes
         /// back when a block of it is freed.
@@ -306,7 +321,7 @@ mod blocks {
 
     thread_local! {
         /// The heap this thread owns, or null.
-        static HEAP: Cell<*mut Heap> = const { Cell::new(null_mut()) };
+        pub(super) static HEAP: Cell<*mut Heap> = const { Cell::new(null_mut()) };
     }
 
     /// Runs `f` on what the heaps share. `f` allocates nothing from this module.
@@ -348,7 +363,7 @@ mod blocks {
     /// # Safety
     /// `block` is a block of this module.
     #[inline(always)]
-    unsafe fn page_of(block: *mut u8) -> *mut Page {
+    pub(super) unsafe fn page_of(block: *mut u8) -> *mut Page {
         let offset = block.addr() & (REGION - 1);
         let base = ptr::with_exposed_provenance_mut::<Page>(block.addr() - offset);
         // SAFETY: a block is inside a region, whose start holds a header for each page.
@@ -368,27 +383,104 @@ mod blocks {
         unsafe { block.cast::<usize>().read_volatile() }
     }
 
+    /// Where a thread keeps the values of its pthread keys on macOS.
+    #[cfg(all(target_vendor = "apple", target_arch = "aarch64", not(miri)))]
+    pub(super) mod slot {
+        use super::Heap;
+        use std::ptr::null_mut;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        /// The distance in bytes from a thread's first slot to that of the heap, or 0
+        /// while `find_slot` has not seen a heap there.
+        static OFFSET: AtomicUsize = AtomicUsize::new(0);
+
+        /// Reads the slot of this thread at `offset` bytes from its first one, whose address
+        /// `pthread_getspecific` also takes from this register. The low three bits are not
+        /// part of the address.
+        ///
+        /// # Safety
+        /// `offset` is that of the slot of a key that `pthread_key_create` made.
+        #[inline(always)]
+        unsafe fn read(offset: usize) -> *mut Heap {
+            let base: usize;
+            // SAFETY: a read of a register that any program may read. It is not `pure`,
+            // so no value of it is kept from before a switch of stacks.
+            unsafe {
+                std::arch::asm!(
+                    "mrs {}, tpidrro_el0",
+                    out(reg) base,
+                    options(nomem, nostack, preserves_flags)
+                );
+            }
+            let slots = std::ptr::with_exposed_provenance::<u8>(base & !7);
+            // SAFETY: every thread has a slot, a word, for each key, at one offset, and only
+            // the thread itself writes it.
+            unsafe { slots.add(offset).cast::<*mut Heap>().read() }
+        }
+
+        /// The heap this thread owns, or null when it has none or its slot is not known.
+        #[inline(always)]
+        pub fn heap_in_slot() -> *mut Heap {
+            let offset = OFFSET.load(Ordering::Relaxed);
+            if offset == 0 {
+                return null_mut();
+            }
+            // SAFETY: `find_slot` stored the offset of the key's slot.
+            unsafe { read(offset) }
+        }
+
+        /// Notes where the slot of `key` is, when `heap`, the key's value on this thread,
+        /// is there.
+        pub fn find_slot(key: libc::pthread_key_t, heap: *mut Heap) {
+            if OFFSET.load(Ordering::Relaxed) != 0 {
+                return;
+            }
+            let offset = key as usize * size_of::<usize>();
+            // SAFETY: `pthread_key_create` made the key.
+            if offset != 0 && unsafe { read(offset) } == heap {
+                OFFSET.store(offset, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Elsewhere the thread's variable is read, which is no call on Linux.
+    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64", not(miri))))]
+    pub(super) mod slot {
+        use super::{HEAP, Heap};
+
+        #[inline(always)]
+        pub fn heap_in_slot() -> *mut Heap {
+            HEAP.get()
+        }
+
+        pub fn find_slot(_: libc::pthread_key_t, _: *mut Heap) {}
+    }
+
     /// A block of at least `size` bytes, which is 1 to `LARGEST`, at a multiple of 16, or
-    /// null when the system has no memory.
-    #[inline(never)]
+    /// null when the system has no memory. Inline in the global allocator's `alloc` alone.
+    #[inline(always)]
     pub fn alloc(size: usize) -> *mut u8 {
         let class = class_of(size);
-        let heap = HEAP.get();
+        let heap = slot::heap_in_slot();
         if heap.is_null() {
             return alloc_first(class);
         }
-        // SAFETY: this thread owns the heap in `HEAP`.
+        // SAFETY: this thread owns the heap in its slot.
         unsafe { take(heap, class) }
     }
 
+    /// `alloc` on a thread that has no heap, or whose slot is not known.
     #[cold]
     #[inline(never)]
-    fn alloc_first(class: usize) -> *mut u8 {
-        let heap = heap_of_thread();
+    pub(super) fn alloc_first(class: usize) -> *mut u8 {
+        let mut heap = HEAP.get();
+        if heap.is_null() {
+            heap = heap_of_thread();
+        }
         if heap.is_null() {
             return null_mut();
         }
-        // SAFETY: `heap_of_thread` gives the heap this thread owns.
+        // SAFETY: `HEAP` and `heap_of_thread` give the heap this thread owns.
         unsafe { take(heap, class) }
     }
 
@@ -476,7 +568,7 @@ mod blocks {
     ///
     /// # Safety
     /// `alloc` gave `block`, and nothing uses it any more.
-    #[inline(never)]
+    #[inline(always)]
     pub unsafe fn free(block: *mut u8) {
         // SAFETY: by the contract, the block is of this module and this thread has it to
         // itself. While it counts in `used`, its page keeps its heap. A page of this
@@ -485,11 +577,27 @@ mod blocks {
             let block = ptr::with_exposed_provenance_mut::<u8>(block.addr());
             let page = page_of(block);
             let heap = (*page).heap.load(Ordering::Relaxed);
-            if heap != HEAP.get() {
-                put_remote(&*heap, block);
+            if heap != slot::heap_in_slot() {
+                free_elsewhere(&*heap, &*page, block);
                 return;
             }
             put(&*heap, &*page, block);
+        }
+    }
+
+    /// `free` of a block of another thread's heap, or on a thread whose slot is not known.
+    ///
+    /// # Safety
+    /// `block` is of `page`, a page of `heap`, and nobody's.
+    #[inline(never)]
+    pub(super) unsafe fn free_elsewhere(heap: &Heap, page: &Page, block: *mut u8) {
+        // SAFETY: the contract of this function. This thread owns the heap in `HEAP`.
+        unsafe {
+            if ptr::eq(heap, HEAP.get()) {
+                put(heap, page, block);
+            } else {
+                put_remote(heap, block);
+            }
         }
     }
 
@@ -587,7 +695,6 @@ mod blocks {
     ///
     /// # Safety
     /// `block` is of `heap` and nobody's.
-    #[inline(never)]
     unsafe fn put_remote(heap: &Heap, block: *mut u8) {
         // SAFETY: a block has room for two words, and is this thread's until the
         // exchange, whose `Release` the `Acquire` in `collect` pairs with.
@@ -905,7 +1012,11 @@ mod blocks {
             return false;
         }
         // SAFETY: the key was made before and is never deleted.
-        unsafe { libc::pthread_setspecific(key, heap.cast_const().cast()) == 0 }
+        let set = unsafe { libc::pthread_setspecific(key, heap.cast_const().cast()) == 0 };
+        if set {
+            slot::find_slot(key, heap);
+        }
+        set
     }
 
     #[cfg(test)]
@@ -968,6 +1079,7 @@ mod blocks {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
 
     fn layout(size: usize) -> Layout {
@@ -993,6 +1105,42 @@ mod tests {
             assert!(bytes.iter().all(|&b| b == byte), "a block of {size} bytes");
             Pool.dealloc(p, layout(size));
         }
+    }
+
+    #[test]
+    fn each_thread_reads_its_own_heap_where_the_system_keeps_it() {
+        let own = || {
+            let p = make(24, 1);
+            let heap = blocks::HEAP.get();
+            assert!(!heap.is_null());
+            assert_eq!(blocks::slot::heap_in_slot(), heap);
+            check_and_free(p, 24, 1);
+            heap.addr()
+        };
+        let here = own();
+        let there = std::thread::scope(|s| s.spawn(own).join().unwrap());
+        assert_ne!(here, there);
+        assert_eq!(own(), here);
+    }
+
+    #[test]
+    fn a_thread_whose_slot_is_not_known_allocates_and_frees_in_its_own_heap() {
+        let p = make(40, 1);
+        let heap = blocks::HEAP.get();
+        // What `alloc` and `free` call when `heap_in_slot` is null.
+        let q = blocks::alloc_first(blocks::class_of(40));
+        assert_eq!(blocks::HEAP.get(), heap);
+        // SAFETY: the block is this thread's heap's, in use, and nobody's after the call.
+        unsafe {
+            q.write_bytes(2, 40);
+            let page = blocks::page_of(q);
+            assert_eq!((*page).heap.load(Ordering::Relaxed), heap);
+            let used = (*page).used.get();
+            blocks::free_elsewhere(&*heap, &*page, q);
+            // Back on the page at once, not on the list of blocks other threads freed.
+            assert_eq!((*page).used.get(), used - 1);
+        }
+        check_and_free(p, 40, 1);
     }
 
     #[test]

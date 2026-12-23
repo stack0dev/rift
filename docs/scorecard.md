@@ -363,6 +363,15 @@ one of several references to a record or a case sets up no work list. Against
 with distinct leaves 1.3%, and the other programs within 0.5%. Measured
 2026-12-22, instructions only.
 
+The allocator finds the heap of its thread on macOS arm64 without a call, its
+fast paths need no stack frame, and a text of up to 16 bytes is copied inline.
+Against `8729866`: `json` 4.1% fewer instructions, `csv_rows` 3.9%, `events`
+3.3%, `regex` 1.3%, the tree with distinct leaves 6.3%, the list of links 5.2%,
+and the other programs within 0.3%, but for 0.5% more on `loop` (0.2 million, as
+much as an empty program varies). To make and free a text of 11 bytes takes about
+165 instructions (224 before). Measured 2026-12-22 on macOS arm64, instructions
+only.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the
