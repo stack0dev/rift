@@ -654,3 +654,60 @@ fn a_function_with_three_thousand_owned_values_agrees_and_leaks_nothing() {
     assert!(stopped.result.is_err(), "{:?}", stopped.result);
     no_leak(&ws, "f", &[], Native::Typed, STEP_CAP);
 }
+
+/// A function with 40 cases, each with lists, texts, and records of its own, a loop, and a
+/// call. Its values share slots although no move joins them (`regs::FEW_SLOTS`). A debug
+/// build also has a slot for each borrowed value, and with 120 cases its frame is too large
+/// for machine code.
+fn many_cases() -> String {
+    let mut text = String::from(
+        "type Pair = record {
+  name: Text
+  items: List<List<I64>>
+}
+
+function sum(p: Pair, at: I64) -> I64 {
+  var total = text_length(p.name)
+  for row in p.items { for x in row { total += x } }
+  return total + p.items[at][0]
+}
+
+function f(n: I64, name: Text) -> Text {
+  var seen: List<Text> = []
+",
+    );
+    for i in 0..40 {
+        text += &format!(
+            "  if n % 40 == {i} || n % 7 == {} {{
+    var p = Pair {{ name: name + \"{i}\", items: [[{i}, n], [n]] }}
+    for k in [0, 1] {{
+      p = Pair {{ ..p, items: list_push(p.items, [k, {i}]) }}
+      if n % 11 == 3 && k == 1 {{ continue }}
+      seen = list_push(seen, p.name + text_of_int(sum(p, k)))
+    }}
+    if sum(p, n / 40) > 100000 {{ return p.name }}
+  }}
+",
+            i % 7
+        );
+    }
+    text + "  return text_join(seen, \" \")\n}\n"
+}
+
+#[test]
+fn a_function_with_many_cases_agrees_and_leaks_nothing_at_step_limits() {
+    let ws = workspace(&many_cases());
+    let name = || Value::text("a name");
+    for n in [0, 1, 5, 14, 39, 41, 58, 159] {
+        let whole = agree(&ws, "f", &[int(n), name()], None);
+        assert!(whole.result.is_ok(), "{n}: {:?}", whole.result);
+        for limit in (1..=whole.steps).step_by(7) {
+            agree(&ws, "f", &[int(n), name()], Some(limit));
+            no_leak(&ws, "f", &[int(n), name()], Native::Typed, limit);
+        }
+    }
+    // The index of the read in `sum` is outside of the list.
+    let stopped = agree(&ws, "f", &[int(160), name()], None);
+    assert!(stopped.result.is_err(), "{:?}", stopped.result);
+    no_leak(&ws, "f", &[int(160), name()], Native::Typed, STEP_CAP);
+}

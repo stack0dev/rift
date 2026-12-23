@@ -783,6 +783,14 @@ const NO_SLOT: u32 = u32::MAX;
 /// over the 32 KB of `typed::Frame::new`, so it runs in the typed interpreter, as it did.
 const MOST_GROUPED: usize = 4096;
 
+/// The most owned slots of a function whose groups keep a slot each. Past it, groups that
+/// no move joins share slots too (`owned_slots`), which keeps the frame of a long function
+/// small: a frame over about 10 KB, for `MAX_FRAMES` nested calls, is over
+/// `typed::STACK_LIMIT`, and then the whole program runs in the typed interpreter. A
+/// function with fewer keeps its slots apart, so that the facts about a list in a slot
+/// (`facts.rs`) do not end where another value is written there.
+const FEW_SLOTS: usize = 64;
+
 /// The operand that `op` changes in place and gives back as its result: the list of
 /// `ListSet`, `ListPush`, and `ListPutAt`, the record of `UpdateRecord`, and the map of
 /// `MapPutAt`. The instruction takes that operand, so nothing reads it again, and the
@@ -967,6 +975,10 @@ fn slot_pairs(func: &Func, index: &[u32]) -> Vec<(u32, u32)> {
 /// in the slot, or it is the operand that the instruction changes in place. A stop drops
 /// the slot once, with the one value it holds or `Unit`.
 ///
+/// When more than `FEW_SLOTS` groups are left, each group in the order of its first value
+/// joins the first group before it that it need not be apart from. The rule of a group is
+/// the same, so a slot still holds at most one value at any time.
+///
 /// A jump whose argument and parameter have one slot moves nothing (`order_through`
 /// leaves such a move out), and an instruction that changes its operand in place leaves
 /// the slot as it is when the result has it too.
@@ -974,7 +986,7 @@ fn slot_pairs(func: &Func, index: &[u32]) -> Vec<(u32, u32)> {
 fn owned_slots(func: &Func, live: &Liveness, needs: &[Option<Need>]) -> (Vec<u32>, u32) {
     let (mut index, count) = owned_index(func, needs);
     let pairs = slot_pairs(func, &index);
-    if pairs.is_empty() || count > MOST_GROUPED {
+    if pairs.is_empty() && count <= FEW_SLOTS || count > MOST_GROUPED {
         return (index, count as u32);
     }
     let mut apart = apart(func, live, &index, count);
@@ -995,20 +1007,35 @@ fn owned_slots(func: &Func, live: &Liveness, needs: &[Option<Need>]) -> (Vec<u32
     let meet = |x: &[u64], i: usize, y: &[u64], j: usize| {
         (0..words).any(|k| x[i * words + k] & y[j * words + k] != 0)
     };
-    for (a, b) in pairs {
-        let (a, b) = (first(&group, a), first(&group, b));
-        if a == b {
-            continue;
-        }
+    // Joins two groups, given by their first values, unless they must be apart.
+    let mut join = |group: &mut [u32], a: u32, b: u32| {
         let (keep, gone) = (a.min(b) as usize, a.max(b) as usize);
         if meet(&apart.rows, keep, &members, gone) || meet(&apart.rows, gone, &members, keep) {
-            continue;
+            return false;
         }
         for k in 0..words {
             apart.rows[keep * words + k] |= apart.rows[gone * words + k];
             members[keep * words + k] |= members[gone * words + k];
         }
         group[gone] = keep as u32;
+        true
+    };
+    for (a, b) in pairs {
+        let (a, b) = (first(&group, a), first(&group, b));
+        if a != b {
+            join(&mut group, a, b);
+        }
+    }
+    let firsts: Vec<u32> = (0..count as u32)
+        .filter(|&i| group[i as usize] == i)
+        .collect();
+    if firsts.len() > FEW_SLOTS {
+        let mut kept: Vec<u32> = Vec::new();
+        for i in firsts {
+            if !kept.iter().any(|&k| join(&mut group, k, i)) {
+                kept.push(i);
+            }
+        }
     }
     // The groups take slots in the order of their first values.
     let mut slot = vec![NO_SLOT; count];
@@ -1985,6 +2012,16 @@ function f(n: I64) -> List<I64> {
             }
         }
         assert!(programs.len() > 10);
+        // The longest functions of the repository, whose groups share slots.
+        let mut ui: Vec<_> = std::fs::read_dir(format!("{root}/packages/rift-ui"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "rift"))
+            .map(|p| read(&p))
+            .collect();
+        ui.sort();
+        programs.push(ui);
+        let mut most = 0;
         let (mut functions, mut values, mut slots) = (0, 0, 0);
         for files in programs {
             let (ws, _) = Workspace::build(files, 1);
@@ -1993,6 +2030,7 @@ function f(n: I64) -> List<I64> {
                 for f in std::iter::once(f).chain(&f.lambdas) {
                     let (v, s) = check_slots(f);
                     functions += 1;
+                    most = most.max(v);
                     values += v;
                     slots += s as usize;
                 }
@@ -2000,9 +2038,32 @@ function f(n: I64) -> List<I64> {
         }
         // The rules do share slots in these programs.
         assert!(
-            functions > 300 && slots < values,
-            "{functions} {values} {slots}"
+            functions > 300 && slots < values && most > 500,
+            "{functions} {values} {slots} {most}"
         );
+    }
+
+    /// A function of `arms` cases, each of which makes a list of lists that no jump passes on.
+    fn many_cases(arms: usize) -> String {
+        let mut text = String::from("module t\n\nfunction f(n: I64) -> I64 {\n  var total = 0\n");
+        for i in 0..arms {
+            text += &format!("  if n > {i} {{ total += list_length([[n, {i}], [{i}]]) }}\n");
+        }
+        text + "  return total\n}\n"
+    }
+
+    #[test]
+    fn values_of_a_long_function_that_are_never_live_at_once_share_slots() {
+        let slots = |arms: usize| {
+            let (ws, _) = Workspace::build(vec![("t.rift".into(), many_cases(arms))], 1);
+            check_slots(ws.typed(ws.lookup("t", "f").unwrap()).unwrap())
+        };
+        // Each case has at least three values. With few of them, each keeps a slot.
+        let (values, few) = slots(10);
+        assert!((30..=FEW_SLOTS).contains(&values), "{values}");
+        assert_eq!(few as usize, values);
+        let (values, many) = slots(500);
+        assert!(values >= 1500 && many <= 4, "{values} {many}");
     }
 
     #[test]
