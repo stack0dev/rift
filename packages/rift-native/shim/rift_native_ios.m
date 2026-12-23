@@ -2,7 +2,6 @@
 //
 // UIApplicationMain does not return, so it runs on the stack of the event loop. rn_open starts it
 // and comes back when the window is on the screen.
-#import <CoreText/CoreText.h>
 #import <UIKit/UIKit.h>
 #import "rift_native_apple.h"
 
@@ -139,7 +138,8 @@ static void enter_background(void) {
 // says so with rn_text_input, or its text of before comes back at the next frame.
 static NSString *g_told_text;
 static NSRange g_told_selection;
-static bool g_input_field; // the app has a text field on the screen, and not only a place for typed text
+static int64_t g_input_kind; // RN_KEYS and the others of rn_text_input
+static bool g_input_field;   // the app has a text field on the screen, and not only a place for typed text
 static bool g_changed;     // the text changed here after the last rn_text_input
 static bool g_input_ends;  // the app has no place for typed text now
 static bool g_other_input; // the app has another place for typed text now
@@ -172,6 +172,7 @@ static void before_wait(void) {
     if (g_input_ends) {
         g_input_ends = g_changed = false;
         g_input_on = g_input_field = false;
+        g_input_kind = RN_KEYS;
         show_input(@"", NSMakeRange(0, 0));
         g_other_input = true;
     }
@@ -512,7 +513,10 @@ static void press(UIKey *key, bool repeat) {
 - (UIView *)inputView { return g_input_field ? nil : [UIView new]; }
 - (BOOL)hasText { return YES; }
 - (UITextAutocorrectionType)autocorrectionType { return UITextAutocorrectionTypeNo; }
-- (UITextAutocapitalizationType)autocapitalizationType { return UITextAutocapitalizationTypeNone; }
+- (UITextAutocapitalizationType)autocapitalizationType {
+    return g_input_kind == RN_LINES ? UITextAutocapitalizationTypeSentences : UITextAutocapitalizationTypeNone;
+}
+- (BOOL)isSecureTextEntry { return g_input_kind == RN_SECRET; }
 - (UITextSpellCheckingType)spellCheckingType { return UITextSpellCheckingTypeNo; }
 - (UITextSmartQuotesType)smartQuotesType { return UITextSmartQuotesTypeNo; }
 - (UITextSmartDashesType)smartDashesType { return UITextSmartDashesTypeNo; }
@@ -714,16 +718,19 @@ bool rn_set_menus(const char *text) {
     }
 }
 
-bool rn_text_input(const char *text, int64_t start, int64_t end, double x, double y, double width, double height, bool field) {
+bool rn_text_input(const char *text, int64_t start, int64_t end, double x, double y, double width, double height,
+                   int64_t kind) {
     @autoreleasepool {
         if (!on_main_thread() || !window_is_open()) return false;
         NSString *now = @(text) ?: @"";
         NSUInteger from = units_of(now, MIN(start, end));
         NSRange selection = NSMakeRange(from, units_of(now, MAX(start, end)) - from);
-        if (g_input_ends || !g_input_on || g_input_field != field) g_other_input = true;
+        if (kind < RN_KEYS || kind > RN_LINES) return fail(@"unknown kind of text input");
+        if (g_input_ends || !g_input_on || g_input_kind != kind) g_other_input = true;
         g_input_ends = false;
         g_input_on = true;
-        g_input_field = field;
+        g_input_kind = kind;
+        g_input_field = kind != RN_KEYS;
         g_input_caret = CGRectMake(x, y, width, height);
         g_told_text = now;
         g_told_selection = selection;
@@ -764,13 +771,24 @@ bool rn_clipboard_write(const char *text) {
     }
 }
 
+bool rn_open_url(const char *url) {
+    @autoreleasepool {
+        if (!on_main_thread()) return false;
+        NSURL *address = web_address(url);
+        if (!address) return false;
+        [UIApplication.sharedApplication openURL:address options:@{} completionHandler:nil];
+        return true;
+    }
+}
+
 // iOS has no pointer shapes for a touch, and no window that the user moves.
 bool rn_cursor(int64_t shape) { return (shape >= RN_ARROW && shape <= RN_RESIZE_Y) || fail(@"unknown pointer shape"); }
 bool rn_drag_window(void) { return true; }
 
-// ---- The font of the system ----
+// ---- The fonts of the system ----
 
-static NSData *g_font;
+static NSData *g_fonts[3];
+static NSUInteger g_font_length;
 
 static void put_u16(NSMutableData *out, uint16_t n) {
     n = CFSwapInt16HostToBig(n);
@@ -807,14 +825,27 @@ static NSData *font_file(CTFontRef font) {
     return head;
 }
 
-uint64_t rn_system_font(void) {
+static CTFontRef styled_font(int64_t style) CF_RETURNS_RETAINED {
+    if (style == 2) return CFBridgingRetain([UIFont monospacedSystemFontOfSize:14 weight:UIFontWeightRegular]);
+    CTFontRef upright = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 14, NULL);
+    if (style == 0) return upright;
+    CTFontRef italic = CTFontCreateCopyWithSymbolicTraits(upright, 14, NULL, kCTFontTraitItalic, kCTFontTraitItalic);
+    CFRelease(upright);
+    return italic;
+}
+
+uint64_t rn_system_font(int64_t style) {
     @autoreleasepool {
-        if (!g_font) {
-            CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 14, NULL);
-            g_font = font_file(font);
+        g_font_length = 0;
+        if (style < 0 || style > 2) return 0;
+        if (!g_fonts[style]) {
+            CTFontRef font = styled_font(style);
+            if (!font) return 0;
+            g_fonts[style] = font_file(font);
             CFRelease(font);
         }
-        return (uint64_t)g_font.bytes;
+        g_font_length = g_fonts[style].length;
+        return (uint64_t)g_fonts[style].bytes;
     }
 }
-int64_t rn_system_font_length(void) { return (int64_t)g_font.length; }
+int64_t rn_system_font_length(void) { return (int64_t)g_font_length; }

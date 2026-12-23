@@ -1,5 +1,19 @@
 module ttf
 
+import edit
+
+/// How a piece of text looks, apart from its size and its colour.
+type Typeface = record {
+  /// 400, 500, or 600.
+  weight: I64
+  italic: Bool
+  mono: Bool
+}
+
+function sans(weight: I64) -> Typeface {
+  return Typeface { weight: weight, italic: false, mono: false }
+}
+
 /// Parsed TrueType (.ttf) SFNT font ready for exact glyph metrics and anti-aliased rasterization.
 type Font = record {
   data: Bytes
@@ -32,6 +46,12 @@ type Font = record {
   id: I64
   /// The weights and optical sizes of a variable font. `face` picks one.
   faces: List<Font>
+  /// The italic and the monospaced font that go with this one. Each list has one font or none.
+  italic: List<Font>
+  mono: List<Font>
+  /// The widths of words that the font has no characters for, at a size of 1 (`with_widths`). The
+  /// key is `width_key`.
+  widths: Map<Text, F64>
 }
 
 /// Cached anti-aliased 8-bit alpha glyph bitmap at a given pixel size.
@@ -213,6 +233,9 @@ function parse_font(data: Bytes) -> Result<Font, Text> {
     regions: [],
     id: 0,
     faces: [],
+    italic: [],
+    mono: [],
+    widths: map_empty(),
   }
   const font = with_tracks(plain)
   if fvar_off < 0 || gvar_off < 0 { return Ok(with_advances(font)) }
@@ -261,6 +284,33 @@ function face(font: Font, weight: I64, points: I64) -> Font {
   const heavy = if weight >= 600 { 2 } else if weight >= 500 { 1 } else { 0 }
   const size = if points >= 27 { 2 } else if points >= 20 { 1 } else { 0 }
   return font.faces[size * 3 + heavy]
+}
+
+/// The font with an italic and a monospaced font for `styled_face`.
+function with_styles(font: Font, italic: Option<Font>, mono: Option<Font>) -> Font {
+  const one = fn(style: Option<Font>, first_id: I64) -> List<Font> {
+    return match style {
+      Some(f) => [numbered(f, first_id)]
+      None => []
+    }
+  }
+  return Font { ..font, italic: one(italic, faces_of_a_font()), mono: one(mono, 2 * faces_of_a_font()) }
+}
+
+/// How many numbers `Font.id` keeps for the faces of one font.
+function faces_of_a_font() -> I64 {
+  return 16
+}
+
+function numbered(font: Font, first_id: I64) -> Font {
+  const faces = list_map(font.faces, fn(f: Font) -> Font { return Font { ..f, id: first_id + f.id } })
+  return Font { ..font, id: first_id + font.id, faces: faces }
+}
+
+/// The face for text of `points` size. A font without the style gives its upright face.
+function styled_face(font: Font, look: Typeface, points: I64) -> Font {
+  const family = if look.mono { font.mono } else if look.italic { font.italic } else { [] }
+  return face(if list_length(family) == 0 { font } else { family[0] }, look.weight, points)
 }
 
 /// The space that the font adds after each character at this size, in font units. Fonts of
@@ -659,17 +709,38 @@ effects { fs }
   return parse_font(raw)
 }
 
-/// Loads the best available macOS/Linux system sans-serif TrueType font if present.
+/// Loads the best available macOS/Linux system sans-serif TrueType font if present, with its
+/// italic and a monospaced font.
 function load_system_sans() -> Option<Font>
 effects { fs }
 {
-  const candidates: List<Text> = [
+  const upright = first_font([
     "/System/Library/Fonts/SFNS.ttf",
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/System/Library/Fonts/Supplemental/Verdana.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-  ]
+  ])
+  const italic = first_font([
+    "/System/Library/Fonts/SFNSItalic.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
+  ])
+  const mono = first_font([
+    "/System/Library/Fonts/SFNSMono.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+  ])
+  return match upright {
+    Some(font) => Some(with_styles(font, italic, mono))
+    None => None
+  }
+}
+
+/// The first of these files that is a font.
+function first_font(candidates: List<Text>) -> Option<Font>
+effects { fs }
+{
   for path in candidates {
     if file_exists(path) {
       match load_font(path) {
@@ -770,7 +841,13 @@ function measure_text(font: Font, text: Text, px_size: F64) -> F64 {
   const sc = scale_for_px(font, px_size)
   var sum = 0
   for cp in text_codes(text) {
-    sum += if cp < list_length(font.advances) { font.advances[cp] } else { advance_units(font, glyph_index(font, cp)) }
+    if cp < list_length(font.advances) {
+      sum += font.advances[cp]
+    } else {
+      const gid = glyph_index(font, cp)
+      if gid == 0 || cp == emoji_selector() { return measure_runs(font, text, px_size) }
+      sum += advance_units(font, gid)
+    }
   }
   return (f64_of_int(sum) + tracking(font, px_size) * f64_of_int(text_length(text))) * sc
 }
@@ -1101,6 +1178,159 @@ function sort_crossings(xs0: List<Crossing>) -> List<Crossing> {
     i += 1
   }
   return xs
+}
+
+// --- Text that the font has no characters for ---
+
+/// A part of a text that is drawn in one way.
+type Run = record {
+  text: Text
+  kind: RunKind
+}
+
+type RunKind = union {
+  /// The font has the characters.
+  Own
+  /// One Chinese, Japanese, or Korean character, as wide as its size.
+  Wide
+  Emoji
+  /// A word in another script. Its letters can join, so only the system can say how wide it is.
+  Word
+}
+
+/// The code after a character that shows it as an emoji.
+function emoji_selector() -> I64 {
+  return 65039
+}
+
+/// The width of an emoji at a size of 1.
+function emoji_width() -> F64 {
+  return 1.25
+}
+
+function is_wide(code: I64) -> Bool {
+  return code >= 11904 && code <= 12351 || code >= 12352 && code <= 40959 || code >= 44032 && code <= 55203 ||
+  code >= 63744 && code <= 64255 || code >= 65281 && code <= 65376 || code >= 65504 && code <= 65510 || code >= 131072 && code <= 205743
+}
+
+function is_emoji(code: I64) -> Bool {
+  return code >= 126976 && code <= 129791
+}
+
+/// Whether a script goes from right to left.
+function goes_left(code: I64) -> Bool {
+  return code >= 1424 && code <= 2303 || code >= 64285 && code <= 65023 || code >= 65136 && code <= 65279
+}
+
+function lacks(font: Font, code: I64) -> Bool {
+  return code >= list_length(font.advances) && (code == emoji_selector() || glyph_index(font, code) == 0)
+}
+
+/// Whether `runs` gives more than one run of the font.
+function needs_runs(font: Font, text: Text) -> Bool {
+  for code in text_codes(text) { if lacks(font, code) { return true } }
+  return false
+}
+
+function runs(font: Font, text: Text) -> List<Run> {
+  const codes = text_codes(text)
+  const n = list_length(codes)
+  var out: List<Run> = []
+  var from = 0
+  var last = RunKind.Own
+  var at = 0
+  while at < n {
+    var end = at + 1
+    while !edit.is_stop(codes, end) { end += 1 }
+    var missing = false
+    var emoji = is_emoji(codes[at])
+    for i in list_range(at, end) {
+      if codes[i] == emoji_selector() { emoji = true }
+      missing = missing || lacks(font, codes[i])
+    }
+    const kind = if !missing { RunKind.Own } else if emoji { RunKind.Emoji } else if is_wide(codes[at]) { RunKind.Wide } else { RunKind.Word }
+    const joins = kind == last && (kind == RunKind.Own || kind == RunKind.Word)
+    if at > from && !joins {
+      out = list_push(out, Run { text: text_slice(text, from, at), kind: last })
+      from = at
+    }
+    last = kind
+    at = end
+  }
+  return if n > from { list_push(out, Run { text: text_slice(text, from, n), kind: last }) } else { out }
+}
+
+/// The runs in the order in which they are drawn from the left. Words of a script that goes from
+/// right to left are one run with the spaces between them.
+function drawn_runs(font: Font, text: Text) -> List<Run> {
+  var out: List<Run> = []
+  for run in runs(font, text) {
+    const n = list_length(out)
+    const between = n >= 2 && text_trim(out[n - 1].text) == "" && left_word(out[n - 2]) && left_word(run)
+    if between {
+      const joined = Run { ..run, text: out[n - 2].text + out[n - 1].text + run.text }
+      out = list_set(list_slice(out, 0, n - 1), n - 2, joined)
+    } else {
+      out = list_push(out, run)
+    }
+  }
+  return out
+}
+
+function left_word(run: Run) -> Bool {
+  return run.kind == RunKind.Word && goes_left(text_codes(run.text)[0])
+}
+
+/// 600 for a semibold face, and 400 for the others.
+function weight_of(font: Font) -> I64 {
+  // `parse_font` numbers the three weights of each size from 1.
+  const number = font.id % faces_of_a_font()
+  return if number > 0 && number % 3 == 0 { 600 } else { 400 }
+}
+
+function width_key(weight: I64, text: Text) -> Text {
+  return f"{weight}{text}"
+}
+
+/// The width of a run at `px_size` points.
+function run_width(font: Font, run: Run, px_size: F64) -> F64 {
+  match run.kind {
+    RunKind.Own => return measure_text(font, run.text, px_size)
+    RunKind.Wide => return px_size
+    RunKind.Emoji => return emoji_width() * px_size
+    RunKind.Word => {
+      match map_get(font.widths, width_key(weight_of(font), run.text)) {
+        Some(width) => return width * px_size
+        None => {}
+      }
+      // About the width of a letter, until the system tells the width.
+      var letters = 0
+      for code in text_codes(run.text) { if !edit.joins_before(code) { letters += 1 } }
+      return f64_of_int(letters) * 0.55 * px_size
+    }
+  }
+}
+
+function measure_runs(font: Font, text: Text, px_size: F64) -> F64 {
+  var width = 0.0
+  for run in runs(font, text) { width += run_width(font, run, px_size) }
+  return width
+}
+
+/// The words of a text whose width the font does not know, for `with_widths`.
+function unknown_words(font: Font, text: Text) -> List<Text> {
+  if !needs_runs(font, text) { return [] }
+  var out: List<Text> = []
+  for run in runs(font, text) {
+    if run.kind == RunKind.Word && !map_has(font.widths, width_key(weight_of(font), run.text)) { out = list_push(out, run.text) }
+  }
+  return out
+}
+
+/// The font with widths for words, at a size of 1. The keys are from `width_key`.
+function with_widths(font: Font, widths: Map<Text, F64>) -> Font {
+  const each = fn(f: Font) -> Font { return with_widths(f, widths) }
+  return Font { ..font, widths: widths, faces: list_map(font.faces, each), italic: list_map(font.italic, each), mono: list_map(font.mono, each) }
 }
 
 /// Where a glyph starts: a whole pixel, and the quarters of a pixel after it.

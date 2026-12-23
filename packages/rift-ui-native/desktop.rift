@@ -2,18 +2,20 @@ module desktop
 
 import app
 import demo
+import display
 import edit
 import gpu
 import headless
 import jobs
 import layout
 import node
+import paint
 import ttf
 import window
 
 /// What the window keeps between events, in addition to the session of the app.
 type Input = record {
-  /// The control under the pointer when the button went down.
+  /// What was under the pointer when the button went down (`target_at`).
   pressed: Text
   /// Whether a drag selects text in the input that has the focus.
   selecting: Bool
@@ -39,9 +41,15 @@ function box_at(tree: layout.LayoutTree, x: F64, y: F64) -> Option<layout.Layout
   }
 }
 
-function control_at(tree: layout.LayoutTree, x: F64, y: F64) -> Text {
-  match box_at(tree, x, y) {
-    Some(hit) => return hit.action_id
+/// What a click at a point is for: the action of a control, the address of a link, or the button
+/// that goes to the end of a feed. Empty for anything else.
+function target_at(tree: layout.LayoutTree, x: F64, y: F64) -> Text {
+  match layout.hit_test(tree, whole(x), whole(y)) {
+    Some(hit) => {
+      if hit.role == "jump" { return hit.action_id }
+      if hit.disabled { return "" }
+      return if hit.action_id != "" { hit.action_id } else { layout.link_at(tree, whole(x), whole(y)) }
+    }
     None => return ""
   }
 }
@@ -178,13 +186,14 @@ function pointer_down<S>(
     Some(b) => {
       if layout.is_text_input(b) {
         input = Input { ..input, selecting: p.clicks == 1 }
-        return Some(headless.point_in_field(hs, b, p.x, p.clicks, p.modifiers.shift))
+        return Some(headless.point_in_field(hs, b, p.x, p.y, p.clicks, p.modifiers.shift))
       }
       input = Input { ..input, pressed: b.action_id }
       return Some(headless.HeadlessSession<S> { ..hs, pressed_action: b.action_id })
     }
     None => {
-      input = Input { ..input, drags_window: p.y < window.title_bar() }
+      const target = target_at(tree, p.x, p.y)
+      input = Input { ..input, pressed: target, drags_window: target == "" && p.y < window.title_bar() }
       return None
     }
   }
@@ -205,18 +214,19 @@ function pointer_move<S>(
   }
   if input.selecting {
     match headless.field(hs) {
-      Some(b) => return Some(headless.point_in_field(hs, b, x, 1, true))
+      Some(b) => return Some(headless.point_in_field(hs, b, x, y, 1, true))
       None => return None
     }
   }
-  const under = box_at(headless.current_layout(hs), x, y)
+  const tree = headless.current_layout(hs)
+  const under = box_at(tree, x, y)
   const action = match under {
     Some(b) => b.action_id
     None => ""
   }
   const cursor = match under {
     Some(b) => if layout.is_text_input(b) { window.Cursor.Beam } else if b.role == "grip" { window.Cursor.ResizeColumn } else { window.Cursor.Arrow }
-    None => window.Cursor.Arrow
+    None => if target_at(tree, x, y) != "" { window.Cursor.Hand } else { window.Cursor.Arrow }
   }
   input = Input { ..input, cursor: cursor }
   return if action == hs.hover_action { None } else { Some(headless.HeadlessSession<S> { ..hs, hover_action: action }) }
@@ -261,7 +271,7 @@ function handle<S>(
       input = Input { ..input, pressed: "", selecting: false }
       // As in other Mac apps, a click needs the button to go down and up on the same control.
       if wanted == "" { return None }
-      if control_at(headless.current_layout(hs), p.x, p.y) != wanted { return Some(released) }
+      if target_at(headless.current_layout(hs), p.x, p.y) != wanted { return Some(released) }
       return Some(headless.click_xy(released, int_of_f64(f64_floor(p.x)), int_of_f64(f64_floor(p.y)), update, view))
     }
     window.Event.Scroll(x, y, dx, dy) => {
@@ -279,8 +289,7 @@ function handle<S>(
         }
         None => {}
       }
-      const moved = headless.scroll_by(hs, down)
-      return if moved.scroll_y == hs.scroll_y { None } else { Some(moved) }
+      return headless.scroll_at(hs, whole(x), whole(y), down)
     }
     window.Event.Move(x, y) => return pointer_move(hs, inout input, x, y, update, view)
     window.Event.Leave => {
@@ -337,8 +346,7 @@ type Told = record {
   to: I64
   caret: layout.Rect
   composing: Bool
-  /// Whether it is a text input, with a caret. Else it is a surface.
-  field: Bool
+  kind: window.InputKind
 }
 
 function to_tell<S>(hs: headless.HeadlessSession<S>) -> Option<Told> {
@@ -347,18 +355,18 @@ function to_tell<S>(hs: headless.HeadlessSession<S>) -> Option<Told> {
       const e = headless.edit_of(hs, b)
       return Some(Told {
         action: b.action_id,
-        text: e.text,
+        text: layout.shown_text(b),
         from: edit.start(e),
         to: edit.end(e),
         caret: headless.caret_rect(hs, b),
         composing: edit.is_composing(e),
-        field: true,
+        kind: if b.secret { window.InputKind.Secret } else if b.tag == "textarea" { window.InputKind.Lines } else { window.InputKind.Field },
       })
     }
     None => {}
   }
   match headless.surface_types(hs) {
-    Some(b) => return Some(Told { action: b.action_id, text: "", from: 0, to: 0, caret: headless.typing_rect(hs, b), composing: false, field: false })
+    Some(b) => return Some(Told { action: b.action_id, text: "", from: 0, to: 0, caret: headless.typing_rect(hs, b), composing: false, kind: window.InputKind.Keys })
     None => return None
   }
 }
@@ -383,7 +391,8 @@ effects { ffi }
   match now {
     Some(new) => {
       const c = new.caret
-      return window.text_input(new.text, new.from, new.to, f64_of_int(c.x + left), f64_of_int(c.y + top), f64_of_int(c.w), f64_of_int(c.h), new.field)
+      const caret = paint.rect(f64_of_int(c.x + left), f64_of_int(c.y + top), f64_of_int(c.w), f64_of_int(c.h))
+      return window.text_input(new.text, new.from, new.to, caret, new.kind)
     }
     None => return Ok(())
   }
@@ -392,13 +401,43 @@ effects { ffi }
 function system_font() -> Result<ttf.Font, Text>
 effects { ffi, fs }
 {
-  match window.system_font() {
-    Some(data) => return ttf.parse_font(data)
+  match window.system_font(window.FontStyle.Upright) {
+    Some(data) => return Ok(ttf.with_styles(ttf.parse_font(data)?, font_of(window.FontStyle.Italic), font_of(window.FontStyle.Mono)))
     None => {}
   }
   match ttf.load_system_sans() {
     Some(font) => return Ok(font)
     None => return Err("no system font was found")
+  }
+}
+
+/// A font of the system in another style. The upright font takes its place when there is none.
+function font_of(style: window.FontStyle) -> Option<ttf.Font>
+effects { ffi }
+{
+  match window.system_font(style) {
+    Some(data) => {
+      match ttf.parse_font(data) {
+        Ok(font) => return Some(font)
+        Err(_) => return None
+      }
+    }
+    None => return None
+  }
+}
+
+/// Lays the app out again when it shows words whose width only the system can tell. `text` is the
+/// field that the user edits, up to the caret.
+function with_words<S>(hs: headless.HeadlessSession<S>, list: display.DisplayList, text: Text) -> Option<headless.HeadlessSession<S>>
+effects { ffi }
+{
+  const known = match hs.font {
+    Some(font) => gpu.with_words(font, list, text)
+    None => { return None }
+  }
+  return match known {
+    Some(font) => Some(headless.with_layout(headless.HeadlessSession<S> { ..hs, font: Some(font) }))
+    None => None
   }
 }
 
@@ -484,7 +523,7 @@ effects { ffi, fs, ..start }
   const session = app.Session<S> { ..opened.app_session, records: false }
   const ready = headless.apply_cmd(headless.HeadlessSession<S> { ..opened, app_session: session }, first.cmd)
   var running = jobs.no_jobs()
-  const result = run_open_window(ready, font, desktop, inout running, start)
+  const result = run_open_window(ready, desktop, inout running, start)
   window.close()
   jobs.finish(running)
   return result
@@ -525,6 +564,28 @@ function revision_of<S>(file: Option<File<S>>, state: S) -> I64 {
   }
 }
 
+/// Opens the addresses that the user clicked or that the app asked for. When no app of the system
+/// opens one, nothing happens.
+function open_links<S>(hs: headless.HeadlessSession<S>) -> headless.HeadlessSession<S>
+effects { ffi }
+{
+  if list_length(hs.links) == 0 { return hs }
+  for link in hs.links { const _ = window.open_url(link) }
+  return headless.HeadlessSession<S> { ..hs, links: [] }
+}
+
+/// The text before the caret in its line, for `with_words`.
+function text_to_caret<S>(hs: headless.HeadlessSession<S>) -> Text {
+  match headless.field(hs) {
+    Some(b) => {
+      const caret = headless.edit_of(hs, b).caret
+      const from = if b.tag == "textarea" { b.starts[layout.area_line_of(b, caret)] } else { 0 }
+      return if b.secret { "" } else { text_slice(b.text, from, caret) }
+    }
+    None => return ""
+  }
+}
+
 /// Starts and stops the jobs that the app asked for.
 function run_commands<S>(
   hs: headless.HeadlessSession<S>,
@@ -546,7 +607,6 @@ effects { ffi, ..start }
 
 function run_open_window<S>(
   first: headless.HeadlessSession<S>,
-  font: ttf.Font,
   desktop: Desktop<S>,
   inout running: jobs.Jobs,
   start: fn(Text, Text, Channel<Text>) -> Task<Result<Text, Text>>
@@ -568,7 +628,7 @@ effects { ffi, ..start }
   var top = 0
   while true {
     const blinks = active && match told {
-      Some(t) => t.field
+      Some(t) => t.kind != window.InputKind.Keys
       None => false
     }
     const unsaved = revision_of(desktop.file, hs.app_session.state) != saved
@@ -620,6 +680,7 @@ effects { ffi, ..start }
         None => {}
       }
       if hs.copies != copies { window.set_clipboard(hs.clipboard)? }
+      hs = open_links(hs)
       if input.drags_window {
         input = Input { ..input, drags_window: false }
         if desktop.full_size_content { window.drag()? }
@@ -630,7 +691,9 @@ effects { ffi, ..start }
     var news: List<app.UiEvent> = []
     running = jobs.take(jobs.check(running), inout news)
     if list_length(news) > 0 {
-      hs = headless.dispatch_all(hs, news, update, view)
+      const copies = hs.copies
+      hs = open_links(headless.dispatch_all(hs, news, update, view))
+      if hs.copies != copies { window.set_clipboard(hs.clipboard)? }
       changed = true
     }
     if input.cursor != cursor {
@@ -639,6 +702,14 @@ effects { ffi, ..start }
     }
     if changed {
       hs = run_commands(headless.settle(hs, update, view), inout running, start)
+      var list = headless.current_display_list(hs, false)
+      match with_words(hs, list, text_to_caret(hs)) {
+        Some(next) => {
+          hs = next
+          list = headless.current_display_list(hs, false)
+        }
+        None => {}
+      }
       const now = to_tell(hs)
       tell(told, now, left, top)?
       told = now
@@ -647,7 +718,10 @@ effects { ffi, ..start }
         window.set_menus(wanted)?
         menus = wanted
       }
-      const list = headless.current_display_list(hs, false)
+      const font = match hs.font {
+        Some(f) => f
+        None => { return Err("the window has no font") }
+      }
       window.submit(gpu.frame_at(font, inout atlas, list, f64_of_int(left), f64_of_int(top), tick.scale)?, gpu.background(list))?
       changed = false
     }

@@ -1,5 +1,6 @@
 // The macOS implementation of rift_native.h: AppKit and the shared part.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import "rift_native_apple.h"
 
 // ---- The window ----
@@ -13,6 +14,17 @@
 static NSWindow *g_window;
 static RNView *g_view;
 static RNWindowDelegate *g_delegate;
+
+// While the user types a secret, no other program reads the keys, and input methods are off.
+static bool g_secret, g_secure;
+
+static void keep_keys_secret(void) {
+    bool wanted = g_secret && g_window.isKeyWindow;
+    if (wanted == g_secure) return;
+    g_secure = wanted;
+    if (wanted) EnableSecureEventInput();
+    else DisableSecureEventInput();
+}
 
 static CGSize content_size(void) { return g_view.bounds.size; }
 static NSArray<NSNumber *> *content_insets(void) { return @[ @0, @0, @0, @0 ]; }
@@ -244,10 +256,12 @@ static void place_window_buttons(void) {
 - (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;
     place_window_buttons();
+    keep_keys_secret();
     add_event(@[ @"focus", @YES ]);
 }
 - (void)windowDidResignKey:(NSNotification *)n {
     (void)n;
+    keep_keys_secret();
     add_event(@[ @"focus", @NO ]);
 }
 @end
@@ -338,12 +352,15 @@ bool rn_set_menus(const char *text) {
 }
 
 bool rn_text_input(const char *text, int64_t start, int64_t end, double x, double y, double width, double height,
-                   bool field) {
+                   int64_t kind) {
     @autoreleasepool {
-        (void)field;
         if (!on_main_thread()) return false;
         if (!window_is_open()) return false;
+        if (kind < RN_KEYS || kind > RN_LINES) return fail(@"unknown kind of text input");
         g_input_on = true;
+        g_secret = kind == RN_SECRET;
+        keep_keys_secret();
+        g_view.inputContext.allowedInputSourceLocales = g_secret ? @[ NSAllRomanInputSourcesLocaleIdentifier ] : nil;
         g_input_text = @(text) ?: @"";
         NSUInteger from = units_of(g_input_text, MIN(start, end));
         g_input_selection = NSMakeRange(from, units_of(g_input_text, MAX(start, end)) - from);
@@ -356,7 +373,9 @@ bool rn_text_input(const char *text, int64_t start, int64_t end, double x, doubl
 bool rn_text_input_end(void) {
     @autoreleasepool {
         if (!on_main_thread()) return false;
-        g_input_on = false;
+        g_input_on = g_secret = false;
+        keep_keys_secret();
+        g_view.inputContext.allowedInputSourceLocales = nil;
         if (g_marked) [g_view.inputContext discardMarkedText];
         g_marked = nil;
         g_input_text = nil;
@@ -386,9 +405,20 @@ bool rn_clipboard_write(const char *text) {
     }
 }
 
-// SFNS.ttf and Arial.ttf are files that each app can read.
-uint64_t rn_system_font(void) { return 0; }
+// SFNS.ttf and the others are files that each app can read.
+uint64_t rn_system_font(int64_t style) {
+    (void)style;
+    return 0;
+}
 int64_t rn_system_font_length(void) { return 0; }
+
+bool rn_open_url(const char *url) {
+    @autoreleasepool {
+        if (!on_main_thread()) return false;
+        NSURL *address = web_address(url);
+        return address && ([NSWorkspace.sharedWorkspace openURL:address] || fail(@"no app opens this address"));
+    }
+}
 
 bool rn_drag_window(void) {
     @autoreleasepool {
@@ -474,6 +504,8 @@ void rn_close(void) {
         [g_link invalidate];
         g_link = nil;
         g_window.delegate = nil;
+        g_secret = false;
+        keep_keys_secret();
         [g_window close];
         g_window = nil;
         g_view = nil;

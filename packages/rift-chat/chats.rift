@@ -1,0 +1,302 @@
+module chats
+
+import app
+import chat
+import chat_file
+import chat_view
+import claude
+import desktop
+import gpu
+import headless
+import layout
+import message
+import window
+
+// The app in a window, its jobs, and its key.
+
+/// The place of the key in the keychain.
+function service() -> Text {
+  return "dev.rift.chat"
+}
+
+/// The address of a server for tests. With one, the app uses the key `test`, and does not read or
+/// change the keychain.
+function test_url() -> Text
+effects { env }
+{
+  return option_unwrap_or(env_get("RIFT_CHAT_URL"), "")
+}
+
+/// What the main thread knows about the key before a job starts.
+type Known = record {
+  url: Text
+  access: Option<claude.Access>
+  /// The name of its place for the user.
+  place: Text
+  /// Why the keychain did not open.
+  problem: Text
+}
+
+/// The keychain asks for the main thread, on which each job starts.
+function known() -> Known
+effects { env, ffi }
+{
+  const url = test_url()
+  if url != "" { return Known { url: url, access: Some(claude.Access.Key("test")), place: "a server for tests", problem: "" } }
+  const none = Known { url: claude.api_url(), access: None, place: "", problem: "" }
+  const kept = window.secret(service(), "api-key")
+  match kept {
+    Ok(Some(key)) => return Known { ..none, access: Some(claude.Access.Key(key)), place: chat_view.keychain() }
+    _ => {}
+  }
+  match env_get("ANTHROPIC_API_KEY") {
+    Some(key) => { if key != "" { return Known { ..none, access: Some(claude.Access.Key(key)), place: "the variable ANTHROPIC_API_KEY" } } }
+    None => {}
+  }
+  match kept {
+    Err(problem) => return Known { ..none, problem: "The keychain does not open: " + problem }
+    Ok(_) => return none
+  }
+}
+
+/// A token of the sign-in that `ant auth login` made, when there is one.
+function signed_in(k: Known) -> Known
+effects { process }
+{
+  if k.access != None { return k }
+  match process_run("ant", ["auth", "print-credentials", "--access-token"]) {
+    Ok(run) => {
+      const token = text_trim(run.stdout)
+      if run.status != 0 || token == "" { return k }
+      return Known { ..k, access: Some(claude.Access.Token(token)), place: "the sign-in of the command ant" }
+    }
+    // The program is not on this computer.
+    Err(_) => return k
+  }
+}
+
+/// The result of a job that looks for a key.
+function place_of(k: Known) -> Result<Text, Text> {
+  return if k.access == None && k.problem != "" { Err(k.problem) } else { Ok(k.place) }
+}
+
+function reply(k: Known, request: Text, progress: Channel<Text>) -> Result<Text, Text>
+effects { clock, fs, net, random }
+{
+  const access = match k.access {
+    Some(found) => found
+    None => {
+      const text = if k.problem == "" { "The app has no key." } else { k.problem }
+      return Ok(claude.outcome_text(claude.Outcome.Problem(claude.Problem { text: text, needs_key: true })))
+    }
+  }
+  const value = json_parse(request)?
+  match claude.member(value, "messages") {
+    Json.Array(messages) => {
+      return Ok(claude.outcome_text(claude.ask(claude.Server { url: k.url, access: access }, messages, claude.text_member(value, "effort"), progress)))
+    }
+    _ => return Err("the request has no messages")
+  }
+}
+
+/// Changes the key in the keychain, and gives what the app knows then.
+function set_key(key: Text) -> Result<Known, Text>
+effects { env, ffi }
+{
+  if test_url() == "" {
+    if key == "" { window.remove_secret(service(), "api-key")? } else { window.set_secret(service(), "api-key", key)? }
+  }
+  return Ok(known())
+}
+
+function fail(problem: Text) -> Result<Text, Text> {
+  return Err(problem)
+}
+
+function mac_access(k: Known) -> Result<Text, Text>
+effects { process }
+{
+  return place_of(signed_in(k))
+}
+
+function mac_reply(k: Known, request: Text, progress: Channel<Text>) -> Result<Text, Text>
+effects { clock, fs, net, process, random }
+{
+  return reply(signed_in(k), request, progress)
+}
+
+function start_on_mac(id: Text, request: Text, progress: Channel<Text>) -> Task<Result<Text, Text>>
+effects { clock, env, ffi, fs, net, process, random }
+{
+  match id {
+    "access" => return spawn mac_access(known())
+    "save_key" | "remove_key" => {
+      match set_key(request) {
+        Ok(k) => return spawn mac_access(k)
+        Err(problem) => return spawn fail(problem)
+      }
+    }
+    _ => return spawn mac_reply(known(), request, progress)
+  }
+}
+
+/// An app on iOS cannot run another program, so it has no sign-in of `ant`.
+function start_on_phone(id: Text, request: Text, progress: Channel<Text>) -> Task<Result<Text, Text>>
+effects { clock, env, ffi, fs, net, random }
+{
+  match id {
+    "access" => return spawn place_of(known())
+    "save_key" | "remove_key" => {
+      match set_key(request) {
+        Ok(k) => return spawn place_of(k)
+        Err(problem) => return spawn fail(problem)
+      }
+    }
+    _ => return spawn reply(known(), request, progress)
+  }
+}
+
+function menus(s: chat.State) -> List<window.Menu> {
+  const file = window.Menu {
+    title: "File",
+    items: [
+      window.item("new", "New Chat", "Command+n"),
+      window.separator(),
+      window.item("delete", "Delete Chat", ""),
+    ],
+  }
+  const view = window.Menu {
+    title: "View",
+    items: [
+      window.item("sidebar", if s.sidebar { "Hide Chats" } else { "Show Chats" }, "Command+Control+s"),
+      window.separator(),
+      window.item("settings", "Settings…", "Command+,"),
+    ],
+  }
+  return [file, desktop.edit_menu(), view]
+}
+
+function first_state(path: Text, narrow: Bool) -> Result<chat.State, Text>
+effects { fs }
+{
+  // A file that cannot be read stays as it is.
+  return if file_exists(path) { chat_file.state_from(file_read(path)?, narrow) } else { Ok(chat.empty(narrow)) }
+}
+
+function path_of_chats() -> Result<Text, Text>
+effects { env }
+{
+  const args = program_args()
+  if list_length(args) > 0 { return Ok(args[0]) }
+  match env_get("HOME") {
+    Some(home) => return Ok(home + "/Library/Application Support/Rift Chat/chats.json")
+    None => return Err("the variable HOME has no value")
+  }
+}
+
+/// `begin` gives the first commands of the app.
+function open_app(
+  narrow: Bool,
+  begin: fn(chat.State) -> app.Step<chat.State>,
+  start: fn(Text, Text, Channel<Text>) -> Task<Result<Text, Text>>
+) -> Result<Unit, Text>
+effects { env, ffi, fs, ..start }
+{
+  const path = path_of_chats()?
+  const first = first_state(path, narrow)?
+  const file = desktop.File<chat.State> { path: path, revision: fn(s: chat.State) -> I64 { return s.revision }, text: chat_file.text_of }
+  const began = begin(first)
+  return desktop.run_app_with_jobs(desktop.Desktop<chat.State> {
+    title: "Chat",
+    width: 1040,
+    height: 760,
+    theme: desktop.Theme.System,
+    full_size_content: true,
+    file: Some(file),
+    menus: menus,
+    update: chat.update,
+    view: chat_view.view,
+  }, app.step_with(began.state, app.Command.Batch([app.Command.Start("access", ""), began.cmd])), start)
+}
+
+/// Opens the app. The first argument is the file of the chats. With no argument the file is
+/// `Rift Chat/chats.json` in the folder of application data.
+function main() -> Result<Unit, Text>
+effects { clock, env, ffi, fs, net, process, random }
+{
+  return open_app(false, chat.focus_draft, start_on_mac)
+}
+
+/// Opens the app on iOS.
+function phone() -> Result<Unit, Text>
+effects { clock, env, ffi, fs, net, random }
+{
+  return open_app(true, chat.focus_draft, start_on_phone)
+}
+
+// --- Images ---
+
+type Scene = record {
+  name: Text
+  width: I64
+  height: I64
+  dark: Bool
+  state: chat.State
+}
+
+function sample_reply() -> Text {
+  return "Use `sort_by_key` when one field decides the order. It is **stable**, so people of the same age keep their order.\n\n```rust\nlet mut people = load();\npeople.sort_by_key(|p| p.age);\n```\n\nTo compare a second field, give both:\n\n1. Return a tuple of the fields.\n2. Put the main field first.\n\n| Call | Stable | Needs memory |\n|---|---|---|\n| `sort_by_key` | yes | yes |\n| `sort_unstable_by_key` | no | no |"
+}
+
+function sample(narrow: Bool) -> chat.State {
+  const turns = [
+    message.Turn { id: 10, said: message.Said.User("How do I sort a list of people by age in Rust?"), note: "" },
+    message.Turn { id: 11, said: message.Said.Claude([claude.text_block(sample_reply())]), note: "" },
+  ]
+  const chat_of = fn(id: I64, title: Text, said: List<message.Turn>) -> chat.Chat { return chat.Chat { id: id, title: title, turns: said } }
+  const chats = [chat_of(1, "Sort a list of people", turns), chat_of(2, "Names for a cat 🐈", []), chat_of(3, "旅行の計画", []), chat_of(4, "Why is the sky blue?", [])]
+  const s = chat.State { ..chat.empty(narrow), chats: chats, next_id: 20, access: chat.Access.From(chat_view.keychain()) }
+  return chat.State { ..chat.show(s, 1), sidebar: !narrow }
+}
+
+function scenes() -> List<Scene> {
+  const s = sample(false)
+  const live = map_set(map_empty<I64, chat.Live>(), 1, chat.Live { turn: 21, text: "" })
+  const asked = chat.add_turn(s, option_unwrap_or(chat.shown(s), s.chats[0]), message.Turn { id: 20, said: message.Said.User("And by name?"), note: "" })
+  const problems = map_set(map_empty<I64, claude.Problem>(), 1, claude.problem_of(529, Json.Null))
+  const wide = Scene { name: "light", width: 1040, height: 760, dark: false, state: s }
+  const phone = Scene { ..wide, name: "phone", width: 393, height: 760, state: sample(true) }
+  return [
+    wide,
+    Scene { ..wide, name: "dark", dark: true, state: chat.State { ..asked, live: live, draft: "Is it fast\nwith a million people?" } },
+    Scene { ..wide, name: "problem", state: chat.State { ..asked, problems: problems } },
+    Scene { ..wide, name: "new", state: chat.show(s, 0) },
+    Scene { ..wide, name: "key", state: chat.State { ..chat.empty(false), access: chat.Access.Missing } },
+    Scene { ..wide, name: "settings", dark: true, state: chat.State { ..s, asks: chat.Asks.Settings } },
+    phone,
+    Scene { ..phone, name: "phone-list", dark: true, state: chat.State { ..sample(true), sidebar: true } },
+    Scene { ..phone, name: "phone-key", state: chat.State { ..chat.empty(true), access: chat.Access.Missing } },
+  ]
+}
+
+/// Writes images of the app to the folder of the argument, with no window.
+function images() -> Result<Unit, Text>
+effects { env, ffi, fs }
+{
+  const args = program_args()
+  if list_length(args) != 1 { return Err("expected the folder of the images") }
+  const system = desktop.system_font()?
+  var atlas = gpu.new_atlas()?
+  for scene in scenes() {
+    var hs = headless.start(scene.state, chat_view.view, layout.card_viewport(scene.width, scene.height), scene.dark, Some(system))
+    match desktop.with_words(hs, headless.current_display_list(hs, false), "") {
+      Some(next) => { hs = next }
+      None => {}
+    }
+    const font = option_unwrap_or(hs.font, system)
+    const list = headless.current_display_list(hs, false)
+    window.render(gpu.frame_of(font, inout atlas, list, 2.0)?, f64_of_int(scene.width), f64_of_int(scene.height), 2.0, gpu.background(list))?
+    window.write_png(args[0] + "/" + scene.name + ".png")?
+  }
+  return Ok(())
+}

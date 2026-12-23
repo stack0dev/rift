@@ -35,16 +35,37 @@ effects { ffi }
 extern "C" "librift_native" function rn_write_png(path: Text) -> Bool
 effects { ffi }
 
-extern "C" "librift_native" function rn_text_input(text: Text, start: I64, end: I64, x: F64, y: F64, width: F64, height: F64, field: Bool) -> Bool
+extern "C" "librift_native" function rn_text_input(text: Text, start: I64, end: I64, x: F64, y: F64, width: F64, height: F64, kind: I64) -> Bool
 effects { ffi }
 
-extern "C" "librift_native" function rn_system_font() -> U64
+extern "C" "librift_native" function rn_system_font(style: I64) -> U64
 effects { ffi }
 
 extern "C" "librift_native" function rn_system_font_length() -> I64
 effects { ffi }
 
 extern "C" "librift_native" function rn_text_input_end() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_text_width(text: Text, weight: I64) -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_draw_text(text: Text, size: F64, weight: I64) -> Option<Text>
+effects { ffi }
+
+extern "C" "librift_native" function rn_atlas_write_text(x: I64, y: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_open_url(url: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_secret_read(service: Text, account: Text) -> Option<Text>
+effects { ffi }
+
+extern "C" "librift_native" function rn_secret_write(service: Text, account: Text, secret: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_secret_remove(service: Text, account: Text) -> Bool
 effects { ffi }
 
 extern "C" "librift_native" function rn_clipboard_read() -> Option<Text>
@@ -275,14 +296,30 @@ effects { ffi }
   return done(rn_write_png(path))
 }
 
+/// What takes the typed text.
+type InputKind = union {
+  /// A place that is not a text field. iOS shows no keyboard for it.
+  Keys
+  Field
+  /// A text field that hides its text. On macOS no other program reads the keys.
+  Secret
+  /// A text field for sentences, with more than one line.
+  Lines
+}
+
 /// Sends typed text to an input method first. `text` is the text of the field, `start` and `end`
-/// are its selection in code points, and `x` to `height` is the caret. Call it after each change.
-/// `field` is false for a place that takes typed text and is not a text field. iOS shows no
-/// keyboard for it.
-function text_input(text: Text, start: I64, end: I64, x: F64, y: F64, width: F64, height: F64, field: Bool) -> Result<Unit, Text>
+/// are its selection in code points, and `caret` is a rectangle in the window. Call it after each
+/// change.
+function text_input(text: Text, start: I64, end: I64, caret: paint.Rect, kind: InputKind) -> Result<Unit, Text>
 effects { ffi }
 {
-  return done(rn_text_input(text, start, end, x, y, width, height, field))
+  const number = match kind {
+    InputKind.Keys => 0
+    InputKind.Field => 1
+    InputKind.Secret => 2
+    InputKind.Lines => 3
+  }
+  return done(rn_text_input(text, start, end, caret.x, caret.y, caret.w, caret.h, number))
 }
 
 function text_input_end() -> Result<Unit, Text>
@@ -291,12 +328,91 @@ effects { ffi }
   return done(rn_text_input_end())
 }
 
-/// The font file of the system, or None where an app reads that file itself.
-function system_font() -> Option<Bytes>
+type FontStyle = union {
+  Upright
+  Italic
+  Mono
+}
+
+/// A font file of the system, or None where an app reads that file itself.
+function system_font(style: FontStyle) -> Option<Bytes>
 effects { ffi }
 {
-  const at = rn_system_font()
+  const at = rn_system_font(match style {
+    FontStyle.Upright => 0
+    FontStyle.Italic => 1
+    FontStyle.Mono => 2
+  })
   return if at == 0 { None } else { Some(c_read_bytes(at, rn_system_font_length())) }
+}
+
+/// The width of a text at a size of 1, in the fonts that the system has for its script.
+function text_width(text: Text, weight: I64) -> F64
+effects { ffi }
+{
+  return rn_text_width(text, weight)
+}
+
+/// A text that `draw_text` drew. Lengths are in pixels, from the start of the text on its baseline.
+type Drawn = record {
+  x: I64
+  y: I64
+  w: I64
+  h: I64
+  /// Whether it has its own colours, as emoji have. Then it takes four pixels of the atlas for each
+  /// of its pixels in a row.
+  colors: Bool
+  advance: F64
+}
+
+/// Draws a text in the fonts that the system has for its script. `atlas_write_text` then copies it
+/// to the atlas.
+function draw_text(text: Text, px: F64, weight: I64) -> Result<Drawn, Text>
+effects { ffi }
+{
+  match rn_draw_text(text, px, weight) {
+    Some(raw) => return drawn_of_text(raw)
+    None => return failed<Drawn>()
+  }
+}
+
+function atlas_write_text(x: I64, y: I64) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_atlas_write_text(x, y))
+}
+
+/// Opens an http, https or mailto address in the app that the user has for it.
+function open_url(url: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_open_url(url))
+}
+
+/// Reads a secret text of the user from the keychain, and gives None when there is none. A record of
+/// a run (`rift run --record`) has the text, so do not record a run with a real secret.
+function secret(service: Text, account: Text) -> Result<Option<Text>, Text>
+effects { ffi }
+{
+  match rn_secret_read(service, account) {
+    Some(text) => return Ok(Some(text))
+    None => {
+      const problem = rn_error()
+      return if problem == "" { Ok(None) } else { Err(problem) }
+    }
+  }
+}
+
+function set_secret(service: Text, account: Text, text: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_secret_write(service, account, text))
+}
+
+function remove_secret(service: Text, account: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(rn_secret_remove(service, account))
 }
 
 function clipboard() -> Option<Text>
@@ -519,6 +635,20 @@ function event(raw: Json) -> Result<Event, Text> {
     }
     _ => return Err("the shim sent an event that is not a list")
   }
+}
+
+function drawn_of_text(raw: Text) -> Result<Drawn, Text>
+example drawn_of_text("{\"x\":-1,\"y\":-12,\"width\":20,\"height\":15,\"colors\":true,\"advance\":18.5}") == Ok(Drawn { x: -1, y: -12, w: 20, h: 15, colors: true, advance: 18.5 })
+{
+  const all = json_parse(raw)?
+  return Ok(Drawn {
+    x: integer(field(all, "x")?)?,
+    y: integer(field(all, "y")?)?,
+    w: integer(field(all, "width")?)?,
+    h: integer(field(all, "height")?)?,
+    colors: boolean(field(all, "colors")?)?,
+    advance: number(field(all, "advance")?)?,
+  })
 }
 
 function reason_of(raw: Json) -> Result<Reason, Text> {

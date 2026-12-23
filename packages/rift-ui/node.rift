@@ -494,6 +494,20 @@ function icon_button(key: Text, action_id: Text, icon: Text, aria_label: Text, s
   )
 }
 
+/// The main button of a form with an icon in place of a title, such as the one that sends a message.
+function main_icon_button(key: Text, action_id: Text, icon: Text, aria_label: Text, disabled: Bool) -> Node {
+  var attrs = [
+    attr("type", "button"),
+    attr("data-action", action_id),
+    attr("data-tone", "primary"),
+    attr("data-variant", "icon"),
+    attr("data-icon", icon),
+    attr("aria-label", aria_label),
+  ]
+  if disabled { attrs = list_push(attrs, attr("disabled", "true")) }
+  return Node.Elem("button", key, attrs, [])
+}
+
 /// A button that picks a tone, with a dot in that tone.
 function swatch(key: Text, action_id: Text, tone: style.Tone, aria_label: Text, selected: Bool) -> Node {
   return Node.Elem(
@@ -701,6 +715,187 @@ function quiet_input(key: Text, input_id: Text, value: Text, aria_label: Text, v
   )
 }
 
+// --- Text with styles, for documents and messages ---
+
+/// A part of a paragraph.
+type Mark = record {
+  text: Text
+  strong: Bool
+  italic: Bool
+  code: Bool
+  /// The address that a click opens, or empty.
+  link: Text
+}
+
+function plain_mark(text: Text) -> Mark {
+  return Mark { text: text, strong: false, italic: false, code: false, link: "" }
+}
+
+/// Whether a link can open. Other schemes, such as `javascript`, can run a program.
+function opens(link: Text) -> Bool
+example opens("https://example.com") && opens("mailto:a@example.com")
+example !opens("javascript:alert(1)") && !opens("file:///etc/passwd") && !opens("/page")
+{
+  const start = text_lower_ascii(link)
+  return text_starts_with(start, "https://") || text_starts_with(start, "http://") || text_starts_with(start, "mailto:")
+}
+
+function mark_node(m: Mark) -> Node {
+  var attrs: List<Attr> = []
+  if m.strong { attrs = list_push(attrs, attr("data-weight", "semibold")) }
+  if m.italic { attrs = list_push(attrs, attr("data-italic", "true")) }
+  if m.code { attrs = list_push(attrs, attr("data-code", "true")) }
+  const links = opens(m.link)
+  if links { attrs = list_concat(attrs, [attr("href", m.link), attr("target", "_blank"), attr("rel", "noreferrer")]) }
+  return Node.Elem(if links { "a" } else if m.code { "code" } else { "span" }, "", attrs, [Node.Text(m.text)])
+}
+
+/// A paragraph of `px` points with styles inside. A line break in the text ends a line.
+function prose(key: Text, px: I64, marks: List<Mark>) -> Node {
+  return prose_as("p", key, px, marks)
+}
+
+/// A heading with styles inside.
+function prose_heading(key: Text, level: I64, px: I64, marks: List<Mark>) -> Node {
+  const strong = list_map(marks, fn(m: Mark) -> Mark { return Mark { ..m, strong: true } })
+  return prose_as(f"h{int_clamp(level, 1, 6)}", key, px, strong)
+}
+
+function prose_as(tag: Text, key: Text, px: I64, marks: List<Mark>) -> Node {
+  const attrs = [attr("data-role", "prose"), attr("data-px", text_of_int(px)), attr("style", f"font-size:{px}px")]
+  return Node.Elem(tag, key, attrs, list_map(marks, mark_node))
+}
+
+/// Program text with its line breaks and its spaces, on a fill.
+function code_block(key: Text, text: Text) -> Node {
+  return Node.Elem("pre", key, [attr("data-role", "code")], [Node.Text(text)])
+}
+
+/// Program text in a panel that has its language and a button to copy it. A click on the button
+/// gives `copy`.
+function code_panel(key: Text, language: Text, text: Text, copy: Text) -> Node {
+  const box = style.BoxStyle { ..style.stack_box(style.Space.None, style.Space.None), radius: style.Space.Md, bordered: true }
+  return Node.Elem("div", key, [attr("style", style.box_to_css(box)), attr("data-role", "code-panel")], [
+    row(key + "-head", style.Space.None, style.Align.Center, style.Justify.Between, [
+      row(key + "-name", style.Space.None, style.Align.Center, style.Justify.Start, [
+        space(key + "-edge", 14),
+        label(key + "-language", style.Tone.Muted, language),
+      ]),
+      icon_button(key + "-copy", copy, "copy", "Copy the code", false),
+    ]),
+    Node.Elem("pre", key + "-text", [attr("data-role", "code"), attr("data-variant", "plain")], [Node.Text(text)]),
+  ])
+}
+
+/// The box of a task in a text of `px` points: checked when the task is done.
+function task_mark(key: Text, px: I64, done: Bool) -> Node {
+  return Node.Elem(
+    "span",
+    key,
+    [
+      attr("data-role", "mark"),
+      attr("data-px", text_of_int(px)),
+      attr("data-variant", if done { "done" } else { "open" }),
+      attr("role", "img"),
+      attr("aria-label", if done { "Done" } else { "Not done" }),
+    ],
+    []
+  )
+}
+
+/// Puts `body` beside a marker `width` points wide, such as the number of a list item.
+function indent(key: Text, width: I64, marker: Node, body: Node) -> Node {
+  return Node.Elem("div", key, [attr("data-role", "indent"), attr("data-side", text_of_int(width)), attr("style", f"--side:{width}px")], [marker, body])
+}
+
+/// A line at the left of a quoted text, for the marker of `indent`.
+function quote_bar(key: Text) -> Node {
+  return Node.Elem("div", key, [attr("data-role", "bar"), attr("aria-hidden", "true")], [])
+}
+
+/// A table whose columns fit their content. The first row is the head.
+function table(key: Text, rows: List<List<Node>>) -> Node {
+  var out: List<Node> = []
+  for i in list_range(0, list_length(rows)) {
+    const cell = if i == 0 { "th" } else { "td" }
+    out = list_push(out, Node.Elem("tr", f"{i}", [attr("data-role", "table-row")], list_map(rows[i], fn(c: Node) -> Node {
+      return Node.Elem(cell, "", [attr("data-role", "table-cell")], [c])
+    })))
+  }
+  return Node.Elem("table", key, [attr("data-role", "table")], out)
+}
+
+/// Keeps `child` at most `width` points wide, in the middle of its place.
+function centered(key: Text, width: I64, child: Node) -> Node {
+  return Node.Elem("div", key, [attr("data-role", "centered"), attr("data-width", text_of_int(width)), attr("style", f"max-width:{width}px")], [child])
+}
+
+/// A filled box as wide as its text, at the right of its place, such as a message that the user
+/// sent.
+function bubble(key: Text, child: Node) -> Node {
+  return Node.Elem("div", key, [attr("data-role", "bubble")], [child])
+}
+
+// --- Long lists ---
+
+/// A long list that fills its place, such as the messages of a chat. It shows its end until the
+/// user scrolls up, and then stays where the user is. Each child is an `entry`.
+function feed(key: Text, gap: style.Space, pad: style.Space, entries: List<Node>) -> Node {
+  return Node.Elem(
+    "div",
+    key,
+    [
+      attr("role", "log"),
+      attr("data-role", "feed"),
+      attr("style", style.box_to_css(style.stack_box(gap, pad)) + ";flex:1;min-height:0;overflow-y:auto"),
+    ],
+    entries
+  )
+}
+
+/// An entry of a feed, whose key no other entry of the feed has. The layout keeps the height of an
+/// entry while `revision` is the same, so give a new one with each change of the content.
+function entry(key: Text, revision: I64, child: Node) -> Node {
+  return Node.Elem("div", key, [attr("data-role", "entry"), attr("data-revision", text_of_int(revision))], [child])
+}
+
+/// A text input that grows with its lines up to `most_lines`, and then scrolls. With `sends`, the
+/// app gets a `KeyDown` event for Enter, and Shift+Enter starts a line. Else Enter starts a line.
+function text_area(key: Text, input_id: Text, value: Text, aria_label: Text, most_lines: I64, sends: Bool) -> Node {
+  return Node.Elem(
+    "textarea",
+    key,
+    [
+      attr("data-input", input_id),
+      attr("value", value),
+      attr("placeholder", aria_label),
+      attr("aria-label", aria_label),
+      attr("rows", "1"),
+      attr("data-lines", text_of_int(most_lines)),
+      attr("style", f"--lines:{most_lines}"),
+      attr("data-sends", if sends { "true" } else { "false" }),
+    ],
+    []
+  )
+}
+
+/// A text input that hides its text, for a password or a key.
+function secret_input(key: Text, input_id: Text, value: Text, placeholder: Text, aria_label: Text) -> Node {
+  return Node.Elem(
+    "input",
+    key,
+    [
+      attr("type", "password"),
+      attr("autocomplete", "off"),
+      attr("data-input", input_id),
+      attr("value", value),
+      attr("placeholder", placeholder),
+      attr("aria-label", aria_label),
+    ],
+    []
+  )
+}
+
 /// Looks up an attribute by name.
 function get_attr(attrs: List<Attr>, name: Text) -> Option<Text> {
   for a in attrs {
@@ -790,7 +985,7 @@ function audit_walk(n: Node, path: Text, acc: List<AuditIssue>) -> List<AuditIss
           )
         }
       }
-      if tag == "input" {
+      if tag == "input" || tag == "textarea" {
         if !has_non_empty_attr(attrs, "aria-label") {
           issues = list_push<AuditIssue>(
             issues,

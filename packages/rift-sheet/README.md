@@ -78,4 +78,4 @@ storage of the browser. One tab at a time can have them open.
 
 `test_web.sh` builds the page and uses its functions in Node.js, with a limit on the memory. It
 also writes `check.html` in the folder. Open that page to compare the pixels of WebGPU with
-those of the CPU renderer.
+those of the CPU renderer, and to see that the browser draws emoji, Arabic, Hindi, and Chinese.

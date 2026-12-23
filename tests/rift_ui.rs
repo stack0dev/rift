@@ -939,8 +939,8 @@ fn rift_ui_m2_mcp_server_and_visual_diff_png() {
     assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 }
 
-#[test]
-fn the_javascript_hosts_run_the_jobs_of_an_app() {
+/// Runs a check of `runtime/` in Node.js, when it is installed.
+fn check_in_node(script: &str, says: &str) {
     if !Command::new("node")
         .arg("--version")
         .output()
@@ -948,16 +948,79 @@ fn the_javascript_hosts_run_the_jobs_of_an_app() {
     {
         return;
     }
-    let out = common::bounded("node check_jobs.mjs", || {
+    let out = common::bounded(script, || {
         Command::new("node")
-            .arg(Path::new(PACKAGE).join("runtime/check_jobs.mjs"))
+            .arg(Path::new(PACKAGE).join("runtime").join(script))
             .output()
             .unwrap()
     });
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("jobs-ok"),
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains(says),
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn the_javascript_hosts_run_the_jobs_of_an_app() {
+    check_in_node("check_jobs.mjs", "jobs-ok");
+}
+
+#[test]
+fn a_page_follows_the_end_of_a_feed_and_opens_only_safe_links() {
+    check_in_node("check_dom.mjs", "dom-ok");
+}
+
+/// A function whose frame is too large for machine code sends the whole program to the
+/// typed interpreter, about seven times slower, and nothing says so.
+#[test]
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+fn a_session_with_every_part_of_an_app_runs_as_machine_code() {
+    let mut files = Vec::new();
+    for package in ["rift-ui", "rift-chat"] {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("packages")
+            .join(package);
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rift") {
+                files.push(path);
+            }
+        }
+    }
+    // The parts of the app that open a window need the packages for windows.
+    let needs_window = ["chats.rift", "bench_chat.rift", "check_phone.rift"];
+    files.retain(|p| !needs_window.iter().any(|n| p.ends_with(n)));
+    for name in ["web_client.rift", "web_sse.rift"] {
+        files.push(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("packages/rift-web")
+                .join(name),
+        );
+    }
+    files.sort();
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .map(|p| {
+            (
+                p.to_string_lossy().into_owned(),
+                std::fs::read_to_string(p).unwrap(),
+            )
+        })
+        .collect();
+    let texts: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    let ws = common::modes::workspace(&texts);
+    let entry = ws.lookup("chat_session", "sends_a_message").unwrap();
+    let native = rift::vm::Native::Typed;
+    let (outcome, stats) = common::modes::run_entry(&ws, entry, Vec::new(), native, None);
+    let result = outcome.result.expect("the session ends well");
+    assert!(result.contains("true"), "{result}");
+    assert!(stats.machine_entries + stats.owned_machine_entries > 0);
 }

@@ -14,14 +14,16 @@ draw `rift-ui`, and `packages/rift-engine-native` to draw `rift-engine`.
   `render`, `pixels`, and `write_png` do the same with no window. `atlas_reset` and
   `atlas_write` fill the texture that glyphs come from. `text_input` connects an input method,
   and the module also has the menu bar, the clipboard, the shape of the pointer, and `save`,
-  which replaces a file in one step.
+  which replaces a file in one step. `secret`, `set_secret`, and `remove_secret` use the keychain,
+  and `open_url` opens an address in the app that the user chose.
 - `shim/rift_native.h` is the platform interface. `shim/rift_native_macos.m` implements it for
   macOS 14 or later, and `shim/rift_native_ios.m` for iOS 16 or later. Both include
   `shim/rift_native_apple.h`, which has the drawing and the event loop.
 - `web/gpu.mjs` draws the quads of a frame with WebGPU, for a program built with `rift build
   --wasm --js`. It gives the functions of `rift_native.h` that draw: `rn_submit`, `rn_atlas_reset`,
-  `rn_atlas_write`, `rn_mesh`, `rn_mesh_free`, `rn_scene`, and `rn_error`. When the browser loses
-  the device, it makes a new one.
+  `rn_atlas_write`, `rn_mesh`, `rn_mesh_free`, `rn_scene`, and `rn_error`, and those for text in
+  the fonts of the system: `rn_text_width`, `rn_draw_text`, and `rn_atlas_write_text`. When the
+  browser loses the device, it makes a new one.
 
 AppKit keeps control of the main thread while the user resizes a window or has a menu open.
 The shim runs the event loop on a stack of its own, so the app continues to draw then.
@@ -30,7 +32,8 @@ The shim runs the event loop on a stack of its own, so the app continues to draw
 
 `build_ios.sh` makes an app for the simulator, or for a device with `--device`. iOS does not let an
 app run machine code that it makes, so the script compiles the program ahead of time with
-`rift build --emit-c`, and links the shim into the app. The app for a device has no signature.
+`rift build --emit-c`, and links the shim into the app. The app for a device has no signature. An app
+in the simulator gets an identity in the program itself, without which it has no keychain.
 
 The same program runs on both systems. What differs on iOS:
 

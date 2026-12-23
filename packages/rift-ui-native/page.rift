@@ -269,6 +269,11 @@ effects { ffi }
     Some(tree) => {
       const none = display.Interaction { focus: "", focus_visible: false, hover: "", pressed: "", field: None }
       const list = display.build_with_interaction(tree, p.dark, none, false, Some(p.font))
+      match gpu.with_words(p.font, list, "") {
+        // The browser told the widths, so the next layout knows them all.
+        Some(font) => return draw(Page<S> { ..p, font: font, laid: map_empty() }, id)
+        None => {}
+      }
       var atlas = p.atlas
       window.submit(gpu.frame_of(p.font, inout atlas, list, p.scale)?, gpu.background(list))?
       return Ok(Page<S> { ..p, atlas: atlas })

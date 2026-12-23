@@ -64,7 +64,10 @@ type Command = union {
   NoOp
   Focus(Text)
   Emit(Text, Text)
+  /// Opens an address (`node.opens`). A window opens it in the browser of the system.
   Navigate(Text)
+  /// Scrolls the feed with this key to its end (`node.feed`), which it then follows.
+  ShowEnd(Text)
   /// Puts a text on the clipboard.
   Copy(Text)
   /// Starts the job with this id and gives it the request. The host runs it beside the app, which

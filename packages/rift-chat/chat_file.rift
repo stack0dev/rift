@@ -1,0 +1,113 @@
+module chat_file
+
+import chat
+import claude
+import message
+
+// The chats as JSON:
+//   {"version":1,"effort":"medium","current":3,"chats":[{"id":3,"title":"Sort",
+//    "turns":[{"user":"How?"},{"claude":[{"type":"text","text":"So."}],"note":""}]}]}
+// The key is not in the file.
+
+function turn_json(t: message.Turn) -> Json {
+  match t.said {
+    message.Said.User(text) => return claude.object([claude.field("user", Json.Text(text))])
+    message.Said.Claude(content) => return claude.object([claude.field("claude", Json.Array(content)), claude.field("note", Json.Text(t.note))])
+  }
+}
+
+function text_of(s: chat.State) -> Text {
+  const chats = list_map(s.chats, fn(c: chat.Chat) -> Json {
+    return claude.object([
+      claude.field("id", Json.Int(c.id)),
+      claude.field("title", Json.Text(c.title)),
+      claude.field("turns", Json.Array(list_map(c.turns, turn_json))),
+    ])
+  })
+  return json_text(claude.object([
+    claude.field("version", Json.Int(1)),
+    claude.field("effort", Json.Text(s.effort)),
+    claude.field("current", Json.Int(s.current)),
+    claude.field("chats", Json.Array(chats)),
+  ]))
+}
+
+function wrong(part: Text) -> Text {
+  return "the file is not a file of chats: " + part
+}
+
+function number(value: Json, name: Text) -> Result<I64, Text> {
+  match claude.member(value, name) {
+    Json.Int(n) => return Ok(n)
+    _ => return Err(wrong(name))
+  }
+}
+
+function text(value: Json, name: Text) -> Result<Text, Text> {
+  match claude.member(value, name) {
+    Json.Text(found) => return Ok(found)
+    _ => return Err(wrong(name))
+  }
+}
+
+function items(value: Json, name: Text) -> Result<List<Json>, Text> {
+  match claude.member(value, name) {
+    Json.Array(found) => return Ok(found)
+    _ => return Err(wrong(name))
+  }
+}
+
+function turn_from(value: Json, id: I64) -> Result<message.Turn, Text> {
+  if claude.member(value, "user") != Json.Null { return Ok(message.Turn { id: id, said: message.Said.User(text(value, "user")?), note: "" }) }
+  return Ok(message.Turn { id: id, said: message.Said.Claude(items(value, "claude")?), note: text(value, "note")? })
+}
+
+/// Reads a file into the state of an app that starts.
+function state_from(file: Text, narrow: Bool) -> Result<chat.State, Text> {
+  const value = json_parse(file)?
+  if number(value, "version")? != 1 { return Err("the file is from a newer version of the app") }
+  // The ids of chats are in the file, and those of turns are not. Both come from one counter.
+  var next = 1
+  for c in items(value, "chats")? { next = int_max(next, number(c, "id")? + 1) }
+  var chats: List<chat.Chat> = []
+  for c in items(value, "chats")? {
+    var turns: List<message.Turn> = []
+    for t in items(c, "turns")? {
+      turns = list_push(turns, turn_from(t, next)?)
+      next += 1
+    }
+    chats = list_push(chats, chat.Chat { id: number(c, "id")?, title: text(c, "title")?, turns: turns })
+  }
+  const effort = text(value, "effort")?
+  if !list_contains(["low", "medium", "high"], effort) { return Err(wrong("effort")) }
+  const first = chat.State { ..chat.empty(narrow), chats: chats, next_id: next, effort: effort }
+  const opened = chat.show(first, number(value, "current")?)
+  // A phone starts with the list of the chats.
+  return Ok(chat.State { ..opened, sidebar: true, revision: 0 })
+}
+
+function reads_what_it_writes() -> Bool
+example reads_what_it_writes()
+{
+  const block = claude.text_block("So. 😀")
+  const turns = [
+    message.Turn { id: 4, said: message.Said.User("How?"), note: "" },
+    message.Turn { id: 5, said: message.Said.Claude([block]), note: "You stopped the reply." },
+  ]
+  const s = chat.State { ..chat.empty(false), chats: [chat.Chat { id: 3, title: "Sort", turns: turns }], next_id: 6, current: 3, effort: "low" }
+  match state_from(text_of(s), false) {
+    Ok(read) => return read.chats == s.chats && read.current == 3 && read.next_id == 6 && read.effort == "low" && list_length(read.entries) == 2
+    Err(_) => return false
+  }
+}
+
+function refuses_other_files() -> Bool
+example refuses_other_files()
+{
+  return list_all(["", "{}", "{\"version\":2}", "{\"version\":1,\"chats\":[{\"id\":1}]}"], fn(file: Text) -> Bool {
+    match state_from(file, false) {
+      Ok(_) => return false
+      Err(_) => return true
+    }
+  })
+}

@@ -25,13 +25,14 @@ struct Vary { @builtin(position) position: vec4f, @location(0) at: vec2f, @locat
 const GLYPH = 1.0;
 const LINE = 2.0;
 const PICTURE = 3.0;
+const COLORS = 4.0;
 
 @vertex fn quad_vertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) id: u32) -> Vary {
   let q = quads[id];
   var low = q.rect.xy;
   var high = q.rect.xy + q.rect.zw;
   var grow = q.blur + 1 / view.scale;
-  if (q.kind == GLYPH) { grow = 0; }
+  if (q.kind == GLYPH || q.kind == COLORS) { grow = 0; }
   if (q.kind == LINE) {
     low = min(q.rect.xy, q.rect.zw);
     high = max(q.rect.xy, q.rect.zw);
@@ -63,6 +64,14 @@ fn line_distance(p: vec2f, a: vec2f, b: vec2f) -> f32 {
     let pixel = floor((in.at - q.rect.xy) * view.scale);
     let place = q.border.xy + clamp(pixel, vec2f(0), q.border.zw - 1);
     return fill * textureLoad(atlas, vec2u(place), 0).r;
+  }
+  if (q.kind == COLORS) {
+    let last = vec2f(q.border.z / 4, q.border.w) - 1;
+    let pixel = clamp(floor((in.at - q.rect.xy) * view.scale), vec2f(0), last);
+    let first = vec2u(q.border.xy + vec2f(pixel.x * 4, pixel.y));
+    var color: vec4f;
+    for (var i = 0u; i < 4; i++) { color[i] = textureLoad(atlas, first + vec2u(i, 0), 0).r; }
+    return color * fill.a;
   }
   if (q.kind == LINE) {
     return fill * saturate(0.5 + (q.radius - line_distance(in.at, q.rect.xy, q.rect.zw)) * view.scale);
@@ -169,6 +178,8 @@ export async function createGpu({ onRestore, onError = (e) => console.error(e) }
   let closed = false;
   let hasGlyphs = false; // whether the app started an atlas
   const contexts = new WeakMap();
+  const writer = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+  let drawn = null; // the last text of rn_draw_text: { bytes, wide, high }
 
   function fail(message) {
     last = message;
@@ -363,6 +374,26 @@ export async function createGpu({ onRestore, onError = (e) => console.error(e) }
     group = null;
   }
 
+  /** Chooses the font of the system for text that the font of the app has no characters for. */
+  function systemFont(size, weight) {
+    writer.font = `${weight >= 600n ? 600 : 400} ${size}px system-ui, sans-serif`;
+  }
+
+  /** One byte for each pixel of a text in one colour, or four when it has colours of its own. */
+  function atlasBytes(rgba, colors) {
+    const out = new Uint8Array(colors ? rgba.length : rgba.length / 4);
+    for (let i = 0; i < rgba.length; i += 4) {
+      const alpha = rgba[i + 3];
+      if (colors) {
+        for (let part = 0; part < 3; part++) out[i + part] = Math.round((rgba[i + part] * alpha) / 255);
+        out[i + 3] = alpha;
+      } else {
+        out[i / 4] = alpha;
+      }
+    }
+    return out;
+  }
+
   const librift_native = {
     rn_submit(bytes, _length, r, g, b) {
       if (!current) return fail("no canvas was chosen");
@@ -397,6 +428,40 @@ export async function createGpu({ onRestore, onError = (e) => console.error(e) }
       if (alpha.length !== width * height) return fail("the length of the glyph is wrong");
       device.queue.writeTexture({ texture: atlas, origin: [left, top] }, alpha, { bytesPerRow: width }, [width, height]);
       return true;
+    },
+    rn_text_width(text, weight) {
+      systemFont(100, weight);
+      return writer.measureText(text).width / 100;
+    },
+    rn_draw_text(text, size, weight) {
+      if (!(size >= 1 && size <= 2048)) {
+        fail("the size of a text is 1 to 2048 pixels");
+        return null;
+      }
+      systemFont(size, weight);
+      const ink = writer.measureText(text);
+      const x = Math.floor(-ink.actualBoundingBoxLeft) - 1;
+      const y = Math.floor(-ink.actualBoundingBoxAscent) - 1;
+      const width = Math.ceil(ink.actualBoundingBoxRight) + 1 - x;
+      const height = Math.ceil(ink.actualBoundingBoxDescent) + 1 - y;
+      if (!(width <= 16384 && height <= 16384)) {
+        fail("the text is too long");
+        return null;
+      }
+      // A new size clears the canvas and its font. The text is black, so only a glyph with colours
+      // of its own gives another colour.
+      Object.assign(writer.canvas, { width, height });
+      systemFont(size, weight);
+      writer.fillText(text, -x, -y);
+      const rgba = writer.getImageData(0, 0, width, height).data;
+      const colors = rgba.some((part, i) => i % 4 !== 3 && part !== 0);
+      drawn = { bytes: atlasBytes(rgba, colors), wide: colors ? width * 4 : width, high: height };
+      return JSON.stringify({ x, y, width, height, colors, advance: ink.width });
+    },
+    rn_atlas_write_text(x, y) {
+      if (!drawn) return fail("no text was drawn");
+      const { bytes, wide, high } = drawn;
+      return librift_native.rn_atlas_write(bytes, BigInt(bytes.length), x, y, BigInt(wide), BigInt(high));
     },
     rn_mesh(points, _length) {
       if (points.length === 0 || points.length % TRIANGLE_BYTES !== 0 || points.length > device.limits.maxStorageBufferBindingSize) {

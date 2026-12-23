@@ -3,6 +3,8 @@
    and the icons, which a build puts before this file. */
 
 [data-theme] {
+  /* style.rift gives this name to the border of a box. */
+  --rift-border: var(--border);
   color: var(--text);
   background: var(--bg);
   font-size: 14px;
@@ -36,13 +38,13 @@
 [data-theme] *::after {
   box-sizing: border-box;
 }
-[data-theme] :is(h1, h2, h3, h4, h5, h6, p, hr, button, input) {
+[data-theme] :is(h1, h2, h3, h4, h5, h6, p, hr, pre, button, input, textarea) {
   margin: 0;
   font: inherit;
   color: inherit;
   letter-spacing: inherit;
 }
-[data-theme] :is(button, input) {
+[data-theme] :is(button, input, textarea) {
   appearance: none;
   border: 0;
   background: none;
@@ -156,6 +158,7 @@
   background: color-mix(in srgb, var(--ink) 60%, var(--bg));
   border: 1px solid color-mix(in srgb, var(--ink) 50%, var(--bg));
 }
+[data-theme] button[data-variant="icon"][data-tone="primary"]:not([data-icon="dot"]) { border-radius: 50%; color: var(--text-on-primary); background: var(--primary); }
 [data-theme="dark"] [data-icon="dot"]::before { background: color-mix(in srgb, var(--ink) 75%, var(--bg)); }
 [data-theme] [data-icon="dot"][data-tone="neutral"]::before { background: var(--bg); }
 [data-theme] [data-icon="dot"][data-tone="success"]::before { --ink: var(--success-text); }
@@ -214,6 +217,46 @@
 [data-theme] input[type="checkbox"]:checked { background-color: var(--primary); border-color: var(--primary); }
 [data-theme="light"] input[type="checkbox"]:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fafafa' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M4.3 8.3L6.9 10.9L11.8 5.4'/%3E%3C/svg%3E"); }
 [data-theme="dark"] input[type="checkbox"]:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23171717' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M4.3 8.3L6.9 10.9L11.8 5.4'/%3E%3C/svg%3E"); }
+
+/* Its height follows its lines, up to `--lines` of them. */
+[data-theme] textarea {
+  display: block;
+  width: 100%;
+  padding: 6px;
+  font-size: 15px;
+  line-height: 22px;
+  resize: none;
+  field-sizing: content;
+  max-height: calc(var(--lines) * 22px + 12px);
+}
+[data-theme] textarea::placeholder { color: var(--text-muted); opacity: 1; }
+[data-theme] textarea::selection { background: var(--selection); }
+
+/* Documents and messages */
+[data-theme] [data-role="prose"] { line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-theme] [data-role="prose"]:is(h1, h2, h3, h4, h5, h6) { line-height: 1.333; }
+[data-theme] [data-role="prose"] > * { white-space: inherit; }
+[data-role="prose"] [data-italic] { font-style: italic; }
+[data-role="prose"] a { color: var(--highlight); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; }
+[data-role="prose"] [data-code] { margin: 0 2px; padding: 2px 3px; border-radius: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; background: color-mix(in srgb, var(--text) 7%, var(--bg)); }
+[data-theme="dark"] [data-role="prose"] [data-code] { background: color-mix(in srgb, var(--text) 13%, var(--bg)); }
+[data-theme] [data-role="code"] { padding: 14px; font: 13px/20px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+:is([data-role="code-panel"], [data-role="code"]:not([data-variant])) { border: 1px solid var(--border); border-radius: 10px; background: var(--side); }
+[data-theme="dark"] :is([data-role="code-panel"], [data-role="code"]:not([data-variant])) { background: color-mix(in srgb, var(--text) 6%, var(--bg)); }
+[data-role="mark"] { display: block; width: 16px; height: 16px; margin-top: 4px; border: 1px solid color-mix(in srgb, var(--text) 30%, var(--input-border)); border-radius: 4px; }
+[data-role="mark"][data-variant="done"] { border-color: var(--primary); background: var(--primary); position: relative; }
+[data-role="mark"][data-variant="done"]::after { content: ""; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px; border: solid var(--text-on-primary); border-width: 0 1.6px 1.6px 0; rotate: 42deg; }
+[data-role="indent"] { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); }
+[data-role="bar"] { width: 3px; border-radius: 1.5px; background: var(--border); }
+[data-role="table"] { width: 100%; border-collapse: collapse; text-align: left; }
+[data-role="table-cell"] { padding: 7px 10px; vertical-align: top; font-weight: inherit; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+[data-role="table-cell"] > * { overflow-wrap: break-word; }
+[data-role="table-cell"]:last-child { width: 100%; }
+[data-role="table-row"]:first-child > * { border-bottom-color: var(--border); }
+[data-role="table-row"]:last-child > * { border-bottom: 0; }
+[data-role="centered"] { width: 100%; margin: 0 auto; }
+[data-role="bubble"] { width: fit-content; max-width: 80%; margin-left: auto; padding: 9px 14px; border-radius: 18px; background: var(--muted); }
+[data-role="feed"] > * { flex: none; }
 
 /* Parts of a page */
 [data-role="card"] { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 1px 5px rgb(0 0 0 / 0.05); }
@@ -300,5 +343,5 @@
 }
 /* iOS zooms into an input whose text is smaller than 16 px. */
 @media (pointer: coarse) {
-  [data-theme] input:not([type="checkbox"]) { font-size: 16px; }
+  [data-theme] :is(input:not([type="checkbox"]), textarea) { font-size: 16px; }
 }

@@ -12,6 +12,7 @@ const font = new Uint8Array(readFileSync(`${folder}/geist.ttf`));
 
 let frame = null;
 let fails = false;
+const asked = []; // the texts that the app gave to the fonts of the system
 const librift_native = {
   rn_submit(quads, length) {
     assert.equal(BigInt(quads.length), length);
@@ -24,6 +25,15 @@ const librift_native = {
     assert.equal(BigInt(alpha.length), length);
     return true;
   },
+  rn_text_width(text) {
+    asked.push(["width", text]);
+    return 2;
+  },
+  rn_draw_text(text) {
+    asked.push(["draw", text]);
+    return JSON.stringify({ x: 0, y: -10, width: 12, height: 14, colors: text === "😀", advance: 12 });
+  },
+  rn_atlas_write_text: () => true,
   rn_error: () => "the device is gone",
 };
 const app = await instantiate(readFileSync(`${folder}/sheets.wasm`), { libraries: { librift_native } });
@@ -77,6 +87,17 @@ assert.deepEqual(app.draw(page, "grid"), { ok: false, error: "the device is gone
 fails = false;
 draw();
 assert.ok(drawn.equals(frame));
+
+// The font has no characters for these texts, so the system draws them once and tells how wide a word is.
+send("Input", "grid", "😀 नमस्ते");
+send("KeyDown", "cell", "Enter");
+draw();
+draw();
+const words = asked.filter(([, text]) => text !== "").sort();
+assert.deepEqual(words, [["draw", "नमस्ते"], ["draw", "😀"], ["width", "नमस्ते"]]);
+const kinds = new Float32Array(frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.length));
+assert.ok(kinds.some((kind, i) => i % 20 === 19 && kind === 4), "a quad has the colours of the emoji");
+send("KeyDown", "grid", "Command+z");
 
 // The text starts the same sheets again, and a text that is not of the app is an error.
 const saved = app.text(page);

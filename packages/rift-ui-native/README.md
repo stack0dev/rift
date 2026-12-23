@@ -73,6 +73,21 @@ Text inputs have a caret, a selection, undo, the clipboard, and input methods. A
 `node.surface` shows a part of large content: the app keeps the scroll offset and gives only the
 elements that show. `packages/rift-sheet` is a spreadsheet made with one.
 
+A `node.text_area` has several lines and grows up to a limit. With `sends`, Return is an event for the
+app and Shift and Return makes a line. A `node.secret_input` shows dots, and gives its text to no
+clipboard.
+
+The font of the system does not have every character. The system draws a word with one that is missing,
+such as an emoji or a word in Chinese or Arabic, and the atlas keeps it like a glyph. A line with
+both a right-to-left and a left-to-right script goes from left to right.
+
+A click on a link opens `http`, `https`, and `mailto` addresses in the app that the user chose.
+
+`node.feed` is a long list, such as the messages of a chat. It measures an entry again only when its
+revision changes, and makes elements only for the entries that show. It stays at its end while
+entries come, until the user scrolls up. `app.Command.ShowEnd` goes back to the end.
+`packages/rift-chat` is a chat app made with it.
+
 ## In the browser
 
 `web/page.mjs` runs an app whose normal elements are HTML and whose surfaces are drawn with

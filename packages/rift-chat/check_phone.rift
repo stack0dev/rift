@@ -1,0 +1,36 @@
+module check_phone
+
+import app
+import chat
+import chats
+import window
+
+// Runs the app on iOS with a first message, for test_ios.sh: nothing there can touch the screen.
+
+/// Uses the keychain of the simulator, and gives what went wrong.
+function use_keychain() -> Result<Unit, Text>
+effects { ffi }
+{
+  const service = "dev.rift.test"
+  window.set_secret(service, "key", "first")?
+  window.set_secret(service, "key", "second")?
+  if window.secret(service, "key")? != Some("second") { return Err("the keychain has another text") }
+  window.remove_secret(service, "key")?
+  return if window.secret(service, "key")? == None { Ok(()) } else { Err("the keychain keeps a text that was removed") }
+}
+
+function send_first(s: chat.State) -> app.Step<chat.State> {
+  return chat.send_draft(chat.State { ..s, sidebar: false, draft: "long please" })
+}
+
+function phone() -> Result<Unit, Text>
+effects { clock, env, ffi, fs, net, random }
+{
+  const home = option_unwrap_or(env_get("HOME"), "")
+  const line = match use_keychain() {
+    Ok(_) => "ok: the keychain keeps a key on iOS"
+    Err(problem) => "FAILED: " + problem
+  }
+  file_write(home + "/Documents/report.txt", line + "\n")?
+  return chats.open_app(true, send_first, chats.start_on_phone)
+}

@@ -34,9 +34,27 @@ mkdir -p "$app"
 xcrun --sdk "$sdk" clang -target "$target" -O2 -fobjc-arc -fobjc-arc-exceptions -Wall -Wextra -Werror \
   -c "$native/shim/rift_native_ios.m" -o "$out/$name.shim.o"
 xcrun --sdk "$sdk" clang -target "$target" -O2 -c "$out/$name.c" -o "$out/$name.o"
-xcrun --sdk "$sdk" clang -target "$target" "$out/$name.o" "$out/$name.shim.o" \
+set --
+if [ $platform = iPhoneSimulator ]; then
+  # The keychain is only for an app with an identity. On a device it comes from the signature, and in
+  # the simulator from this section of the program, as Xcode writes it.
+  cat > "$out/$name.entitlements" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>application-identifier</key><string>SIMULATOR0.$bundle</string>
+  <key>keychain-access-groups</key><array><string>SIMULATOR0.$bundle</string></array>
+</dict>
+</plist>
+EOF
+  xcrun derq query -f xml -i "$out/$name.entitlements" -o "$out/$name.entitlements.der" --raw
+  set -- -Wl,-sectcreate,__TEXT,__entitlements,"$out/$name.entitlements" \
+    -Wl,-sectcreate,__TEXT,__ents_der,"$out/$name.entitlements.der"
+fi
+xcrun --sdk "$sdk" clang -target "$target" "$@" "$out/$name.o" "$out/$name.shim.o" \
   -framework UIKit -framework Metal -framework QuartzCore -framework ImageIO -framework CoreGraphics \
-  -framework CoreText -framework Foundation -o "$app/$name"
+  -framework CoreText -framework Security -framework Foundation -o "$app/$name"
 cat > "$app/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

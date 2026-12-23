@@ -295,6 +295,21 @@ function one_line_part(text: Text) -> Text {
   return text_of_codes(codes)
 }
 
+/// Typed or pasted text for a text area: a tab becomes spaces, and other control characters go.
+function many_lines(text: Text) -> Text
+example many_lines("a\r\n\tb") == "a\n    b"
+{
+  var codes: List<I64> = []
+  for code in text_codes(text) {
+    if code == 9 {
+      codes = list_concat(codes, [32, 32, 32, 32])
+    } else if code >= 32 && code != 127 || code == 10 {
+      codes = list_push(codes, code)
+    }
+  }
+  return text_of_codes(codes)
+}
+
 /// Makes pasted text fit in a field with one line.
 function one_line(text: Text) -> Text
 example one_line("a\r\nb\tc\n") == "a b c"

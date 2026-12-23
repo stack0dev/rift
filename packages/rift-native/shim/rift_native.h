@@ -12,6 +12,7 @@ enum {
     RN_GLYPH = 1,   // a part of the glyph atlas, drawn in the fill colour
     RN_LINE = 2,    // a line with round ends
     RN_PICTURE = 3, // a box that shows the picture of the scene; of its fill only the alpha counts
+    RN_COLORS = 4,  // as RN_GLYPH, with its own colours: four bytes of the atlas for each pixel
 };
 
 // One quad of a frame. packages/rift-native/paint.rift writes this layout.
@@ -79,10 +80,15 @@ void rn_wake(void);
 //   ["text",text,from,to]                                 typed text
 //   ["compose",text,selection start,selection end,from,to]  text that is not final yet
 //   ["select",from,to]                                     a new selection, from the keyboard of iOS
-// and "key_down" only for the keys that the input method does not use. `field` is false for a place
-// that takes typed text and is not a text field. iOS shows no keyboard for it.
+// and "key_down" only for the keys that the input method does not use.
+enum {
+    RN_KEYS = 0,   // a place that takes typed text and is not a text field; iOS shows no keyboard for it
+    RN_FIELD = 1,  // a text field
+    RN_SECRET = 2, // a text field that hides its text: no other program reads the keys on macOS
+    RN_LINES = 3,  // a text field for sentences, with more than one line
+};
 bool rn_text_input(const char *text, int64_t start, int64_t end, double x, double y, double width, double height,
-                   bool field);
+                   int64_t kind);
 bool rn_text_input_end(void);
 
 // The text on the clipboard, or NULL when there is none. It stays valid until the next call.
@@ -94,9 +100,30 @@ bool rn_clipboard_write(const char *text);
 // {} is a line. rn_frame gives ["menu",id] when the user picks an item.
 bool rn_set_menus(const char *menus);
 
-// The bytes of the font file of the system, or 0 where an app reads that file itself.
-uint64_t rn_system_font(void);
+// The bytes of a font file of the system, or 0 where an app reads that file itself. The style is 0
+// for the upright font, 1 for the italic one, and 2 for the monospaced one.
+uint64_t rn_system_font(int64_t style);
 int64_t rn_system_font_length(void);
+
+// Text in the fonts that the system has for other scripts and for emoji, in one line. The width is
+// that of a font size of 1. The weight is 400 to 700.
+double rn_text_width(const char *text, int64_t weight);
+// Draws the text at `size` pixels and keeps it for rn_atlas_write_text. Returns JSON, in pixels from
+// the start of the text on its baseline: {"x":x,"y":y,"width":w,"height":h,"colors":b,"advance":a}
+const char *rn_draw_text(const char *text, double size, int64_t weight);
+// Copies that text to the atlas. With "colors" it is 4 * width bytes wide, for RN_COLORS.
+bool rn_atlas_write_text(int64_t x, int64_t y);
+
+// Opens an http, https or mailto address in the app that the user has for it.
+bool rn_open_url(const char *url);
+
+// A secret text of the user in the keychain, such as a password, by the name of the service and of
+// the account. rn_secret_read returns NULL when there is none, and then rn_error is empty. The text
+// stays valid until the next call.
+const char *rn_secret_read(const char *service, const char *account);
+bool rn_secret_write(const char *service, const char *account, const char *secret);
+// Also returns true when there is none.
+bool rn_secret_remove(const char *service, const char *account);
 
 // Moves the window with the pointer. Call it for a press on an empty part of the title bar.
 bool rn_drag_window(void);

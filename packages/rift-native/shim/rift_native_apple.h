@@ -7,10 +7,12 @@
 // own. rn_frame switches to that stack, and the display link switches back when a frame is due,
 // also from inside such a loop.
 #pragma once
+#import <CoreText/CoreText.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <Security/Security.h>
 #import <TargetConditionals.h>
 #import <os/lock.h>
 #import <pthread.h>
@@ -138,14 +140,14 @@ struct Quad { float4 rect, fill, border, clip; float radius, border_width, blur,
 struct View { float2 size; float scale; float unused; };
 struct Vary { float4 position [[position]]; float2 at; uint id [[flat]]; };
 
-constant float GLYPH = 1, LINE = 2, PICTURE = 3;
+constant float GLYPH = 1, LINE = 2, PICTURE = 3, COLORS = 4;
 
 vertex Vary quad_vertex(uint corner [[vertex_id]], uint id [[instance_id]],
                         const device Quad *quads [[buffer(0)]], constant View &view [[buffer(1)]]) {
     const device Quad &q = quads[id];
     float2 low = q.rect.xy, high = q.rect.xy + q.rect.zw;
     float grow = q.blur + 1 / view.scale;
-    if (q.kind == GLYPH) grow = 0;
+    if (q.kind == GLYPH || q.kind == COLORS) grow = 0;
     if (q.kind == LINE) {
         low = min(q.rect.xy, q.rect.zw);
         high = max(q.rect.xy, q.rect.zw);
@@ -177,6 +179,13 @@ fragment float4 quad_fragment(Vary in [[stage_in]], const device Quad *quads [[b
     if (q.kind == GLYPH) {
         float2 pixel = floor((in.at - q.rect.xy) * view.scale);
         return fill * atlas.read(uint2(q.border.xy + clamp(pixel, 0, q.border.zw - 1))).r;
+    }
+    if (q.kind == COLORS) {
+        float2 pixel = clamp(floor((in.at - q.rect.xy) * view.scale), 0, float2(q.border.z / 4, q.border.w) - 1);
+        uint2 first = uint2(q.border.xy + float2(pixel.x * 4, pixel.y));
+        float4 color;
+        for (uint i = 0; i < 4; i++) color[i] = atlas.read(first + uint2(i, 0)).r;
+        return color * fill.a;
     }
     if (q.kind == LINE)
         return fill * saturate(0.5 + (q.radius - line_distance(in.at, q.rect.xy, q.rect.zw)) * view.scale);
@@ -795,6 +804,163 @@ bool rn_submit(const uint8_t *quads, int64_t length, double r, double g, double 
         sample(g_cpu, CACurrentMediaTime() - g_frame_start - waited);
         os_unfair_lock_unlock(&g_samples_lock);
         return true;
+    }
+}
+
+// ---- Text in other fonts of the system ----
+
+static CTLineRef text_line(const char *text, double size, int64_t weight) CF_RETURNS_RETAINED {
+    NSString *string = @(text);
+    if (!string) {
+        fail(@"the text is not UTF-8");
+        return NULL;
+    }
+    CTFontUIFontType type = weight >= 600 ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem;
+    CTFontRef font = CTFontCreateUIFontForLanguage(type, size, NULL);
+    NSDictionary *look = @{(id)kCTFontAttributeName : (__bridge id)font, (id)kCTForegroundColorFromContextAttributeName : @YES};
+    NSAttributedString *styled = [[NSAttributedString alloc] initWithString:string attributes:look];
+    CFRelease(font);
+    return CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)styled);
+}
+
+static bool has_colors(CTLineRef line) {
+    for (id run in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
+        CTFontRef font = CFDictionaryGetValue(CTRunGetAttributes((__bridge CTRunRef)run), kCTFontAttributeName);
+        if (CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs) return true;
+    }
+    return false;
+}
+
+double rn_text_width(const char *text, int64_t weight) {
+    @autoreleasepool {
+        CTLineRef line = text_line(text, 100, weight);
+        if (!line) return 0;
+        double width = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        CFRelease(line);
+        return width / 100;
+    }
+}
+
+static NSData *g_text;
+static int64_t g_text_wide, g_text_high; // in bytes and in rows
+
+const char *rn_draw_text(const char *text, double size, int64_t weight) {
+    static NSData *answer;
+    @autoreleasepool {
+        if (!(size >= 1 && size <= 2048)) {
+            fail(@"the size of a text is 1 to 2048 pixels");
+            return NULL;
+        }
+        CTLineRef line = text_line(text, size, weight);
+        if (!line) return NULL;
+        bool colors = has_colors(line);
+        CGRect ink = CGRectUnion(CTLineGetBoundsWithOptions(line, 0), CTLineGetBoundsWithOptions(line, kCTLineBoundsUseGlyphPathBounds));
+        ink = CGRectIntegral(CGRectInset(ink, -1, -1));
+        double advance = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        size_t w = (size_t)ink.size.width, h = (size_t)ink.size.height, wide = colors ? w * 4 : w;
+        if (!(ink.size.width <= 16384 && ink.size.height <= 16384)) {
+            CFRelease(line);
+            fail(@"the text is too long");
+            return NULL;
+        }
+        NSMutableData *pixels = [NSMutableData dataWithLength:wide * h];
+        CGColorSpaceRef srgb = colors ? CGColorSpaceCreateWithName(kCGColorSpaceSRGB) : NULL;
+        CGBitmapInfo layout = (CGBitmapInfo)(colors ? kCGImageAlphaPremultipliedLast : kCGImageAlphaOnly);
+        CGContextRef context = CGBitmapContextCreate(pixels.mutableBytes, w, h, 8, wide, srgb, layout);
+        CGColorSpaceRelease(srgb);
+        if (!context) {
+            CFRelease(line);
+            fail(@"cannot allocate the picture of a text");
+            return NULL;
+        }
+        CGContextSetTextPosition(context, -ink.origin.x, -ink.origin.y);
+        CTLineDraw(line, context);
+        CGContextRelease(context);
+        CFRelease(line);
+        g_text = pixels;
+        g_text_wide = (int64_t)wide;
+        g_text_high = (int64_t)h;
+        return json(@{
+            @"x" : @(ink.origin.x),
+            @"y" : @(-CGRectGetMaxY(ink)),
+            @"width" : @(w),
+            @"height" : @(h),
+            @"colors" : @(colors),
+            @"advance" : @(advance),
+        }, &answer);
+    }
+}
+
+bool rn_atlas_write_text(int64_t x, int64_t y) {
+    if (!g_text) return fail(@"no text was drawn");
+    return rn_atlas_write(g_text.bytes, (int64_t)g_text.length, x, y, g_text_wide, g_text_high);
+}
+
+// ---- Addresses ----
+
+// Other schemes can start a program.
+static NSURL *web_address(const char *text) {
+    NSString *string = @(text);
+    NSURL *url = string ? [NSURL URLWithString:string] : nil;
+    if (![@[ @"http", @"https", @"mailto" ] containsObject:url.scheme.lowercaseString ?: @""]) {
+        fail(@"only http, https and mailto addresses open");
+        return nil;
+    }
+    return url;
+}
+
+// ---- Secrets ----
+
+static NSMutableDictionary *secret_item(const char *service, const char *account) {
+    return [@{
+        (id)kSecClass : (id)kSecClassGenericPassword,
+        (id)kSecAttrService : @(service) ?: @"",
+        (id)kSecAttrAccount : @(account) ?: @"",
+    } mutableCopy];
+}
+
+static bool keychain_done(OSStatus status) {
+    if (status == errSecSuccess) return true;
+    NSString *reason = CFBridgingRelease(SecCopyErrorMessageString(status, NULL));
+    return fail([NSString stringWithFormat:@"the keychain gave the error %d: %@", (int)status, reason]);
+}
+
+const char *rn_secret_read(const char *service, const char *account) {
+    static NSData *kept;
+    @autoreleasepool {
+        g_error = @"";
+        kept = nil;
+        NSMutableDictionary *item = secret_item(service, account);
+        item[(id)kSecReturnData] = @YES;
+        CFTypeRef found = NULL;
+        OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)item, &found);
+        if (status == errSecItemNotFound || !keychain_done(status)) return NULL;
+        NSMutableData *bytes = [CFBridgingRelease(found) mutableCopy];
+        [bytes appendBytes:"" length:1];
+        kept = bytes;
+        return kept.bytes;
+    }
+}
+
+bool rn_secret_write(const char *service, const char *account, const char *secret) {
+    @autoreleasepool {
+        NSData *value = [NSData dataWithBytes:secret length:strlen(secret)];
+        NSMutableDictionary *item = secret_item(service, account);
+        OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)item, (__bridge CFDictionaryRef)@{(id)kSecValueData : value});
+        if (status == errSecItemNotFound) {
+            item[(id)kSecValueData] = value;
+            // The secret stays on this device, and no backup of it can be read on another one.
+            item[(id)kSecAttrAccessible] = (id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+            status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
+        }
+        return keychain_done(status);
+    }
+}
+
+bool rn_secret_remove(const char *service, const char *account) {
+    @autoreleasepool {
+        OSStatus status = SecItemDelete((__bridge CFDictionaryRef)secret_item(service, account));
+        return status == errSecItemNotFound || keychain_done(status);
     }
 }
 
