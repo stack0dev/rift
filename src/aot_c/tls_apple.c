@@ -678,7 +678,9 @@ static RiftNwTls *rift_nw_client(int fd, const char *name, const char *ca, const
   *error = "cannot start TLS: the system is out of memory or descriptors";
   RiftNwTls *t = calloc(1, sizeof(*t));
   if (!t) { if (anchors) nw.CFRelease(anchors); return NULL; }
-  t->refs = 1;
+  /* A thread of the framework can be the next to change the count, with no lock of this file
+     in between. */
+  __atomic_store_n(&t->refs, 1, __ATOMIC_RELEASE);
   t->anchors = anchors;
   t->in_end = &t->in;
   t->tcp = fcntl(fd, F_DUPFD_CLOEXEC, 0);
