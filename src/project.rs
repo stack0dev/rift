@@ -1500,8 +1500,8 @@ impl Project {
         let mut ws = Workspace::build(inputs, self.threads).0;
         ws.adopt_examples(&self.ws);
         ws.adopt_stops(&self.ws);
-        ws.run_examples();
         ws.prove_stops();
+        ws.run_examples();
         self.ws = ws;
         names.extend(self.all_names());
         names.sort();
@@ -1833,8 +1833,8 @@ impl Project {
         self.synced.definitions += edits.iter().map(|e| e.changes() as u64).sum::<u64>();
         self.synced.signatures += done.ifaces_resolved as u64;
         self.synced.bodies += done.bodies_checked as u64;
-        self.ws.run_examples();
         self.ws.prove_stops();
+        self.ws.run_examples();
         self.disk = scanned.into_iter().collect();
         names.sort();
         names.dedup();
@@ -1889,8 +1889,8 @@ impl Project {
         fresh.stops_of_prelude = self.ws.stops_of_prelude;
         fresh.examples_native = self.ws.examples_native;
         fresh.compile_options = self.ws.compile_options;
-        fresh.run_examples();
         fresh.prove_stops();
+        fresh.run_examples();
         if let Some(d) = self.ws.differs_from(&fresh) {
             return Some(d);
         }
@@ -1973,8 +1973,8 @@ impl Project {
         fresh.stops_of_prelude = self.ws.stops_of_prelude;
         fresh.examples_native = self.ws.examples_native;
         fresh.compile_options = self.ws.compile_options;
-        fresh.run_examples();
         fresh.prove_stops();
+        fresh.run_examples();
         Ok(self.ws.differs_from(&fresh))
     }
 
@@ -2593,8 +2593,8 @@ impl Project {
             Ok(a) => a,
             Err(reason) => return Ok(TxResult::rejected(self.snapshot, reason, Vec::new())),
         };
-        let ran = self.ws.run_examples();
         self.ws.prove_stops();
+        let ran = self.ws.run_examples();
         let (failed_laws, failed_examples) = self
             .ws
             .test_diagnostics(&ran)
@@ -4266,8 +4266,8 @@ impl Applied {
             }
             Applied::Rebuilt(old) => p.ws = *old,
         }
-        p.ws.run_examples();
         p.ws.prove_stops();
+        p.ws.run_examples();
     }
 }
 

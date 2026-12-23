@@ -52,7 +52,7 @@ use super::mem::{CODE_UNIT_BYTES, ExecMem, TypedEnter};
 use super::typed::{self, Item, Prepared};
 use super::typed_rt::Site;
 use crate::check::SymbolId;
-use crate::par::par_map;
+use crate::par::par_map_slow;
 use crate::store::Workspace;
 use crate::tir::Func;
 use crate::value::{Callee, Value};
@@ -449,13 +449,14 @@ impl CodeStore {
         }
         let index: HashMap<Unit, usize> =
             forms.iter().enumerate().map(|(i, f)| (f.unit, i)).collect();
+        let optimized = par_map_slow(&forms, ws.threads, |_, f| private::optimized(ws, f.unit));
         let mut copies = private::Copies::default();
-        for f in &forms {
-            copies.add(ws, f.unit);
+        for (f, body) in forms.iter().zip(optimized) {
+            copies.add(ws, f.unit, body);
         }
         // Each unit's own checks, its registers, and its frames, on the workspace's
         // threads.
-        let mut prepared: Vec<Option<Prepared>> = par_map(&forms, ws.threads, |_, f| {
+        let mut prepared: Vec<Option<Prepared>> = par_map_slow(&forms, ws.threads, |_, f| {
             copies
                 .items(f.unit)
                 .and_then(|items| typed::prepare(items, &f.names))

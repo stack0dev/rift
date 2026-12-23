@@ -393,6 +393,14 @@ reference. When each task has a value of its own: 346 (1,274), 115 (715), 12.5 (
 0.3%, which is as much as one program varies, but for `json`, whose two runs differ
 (2.4% and 0.1% fewer). Measured 2026-12-23 on macOS arm64.
 
+A check from nothing (`rift check`) decides the proofs of each function once, not
+twice, and runs examples, proofs, and code generation on several threads for a small
+project too. Milliseconds for the whole process against `6cffdaa`, the medians of two
+sets of 25 runs: `rift-3d` 110 and 124 (298 and 368 before), `rift-ui` 79 and 87 (133
+and 138), `rift-tui` 84 and 83 (101 and 99), `rift-engine` 40 and 41 (63 and 64),
+`rift-std` 27 and 27 (41 and 41). A small project gains nothing: `examples/kv` takes
+14.5 and 12.9 (13.5 and 12.4 before). Measured 2026-12-23 on macOS arm64, 28 cores.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the

@@ -23,6 +23,40 @@ pub(super) struct Copies {
     units: HashMap<SymbolId, Vec<Func>>,
 }
 
+/// The form of `unit` after the passes that change only machine code, or `None` when none
+/// changes it. It depends on no other unit of the batch, so units run on threads.
+pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
+    let Unit::Func(id) = unit else { return None };
+    let original = typed_form(ws, id);
+    let mut optimized = None;
+    if !ws.audits_proofs() {
+        optimized = crate::tir::fill::lower(original, ws);
+        for pass in [
+            crate::tir::direct::lower,
+            crate::tir::split::lower,
+            super::ranges::lower,
+            crate::tir::sums::defer,
+            crate::tir::series::fold,
+            super::remainders::reduce,
+        ] {
+            if let Some(body) = pass(optimized.as_ref().unwrap_or(original)) {
+                optimized = Some(body);
+            }
+        }
+    }
+    if let Some(body) =
+        crate::tir::stream::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
+    {
+        optimized = Some(body);
+    }
+    if let Some(body) =
+        crate::tir::shared::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
+    {
+        optimized = Some(body);
+    }
+    optimized
+}
+
 impl Copies {
     pub(super) fn owner(&self, id: SymbolId) -> Option<SymbolId> {
         self.owners.get((SymbolId::MAX - id) as usize).copied()
@@ -39,35 +73,11 @@ impl Copies {
         )
     }
 
-    pub(super) fn add(&mut self, ws: &Workspace, unit: Unit) {
+    /// Adds the private copies of `unit`: its form after `optimized`, when a pass changed
+    /// it, and the loops and callbacks of its calls of list functions.
+    pub(super) fn add(&mut self, ws: &Workspace, unit: Unit, optimized: Option<Func>) {
         let Unit::Func(id) = unit else { return };
         let original = typed_form(ws, id);
-        let mut optimized = None;
-        if !ws.audits_proofs() {
-            optimized = crate::tir::fill::lower(original, ws);
-            for pass in [
-                crate::tir::direct::lower,
-                crate::tir::split::lower,
-                super::ranges::lower,
-                crate::tir::sums::defer,
-                crate::tir::series::fold,
-                super::remainders::reduce,
-            ] {
-                if let Some(body) = pass(optimized.as_ref().unwrap_or(original)) {
-                    optimized = Some(body);
-                }
-            }
-        }
-        if let Some(body) =
-            crate::tir::stream::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-        {
-            optimized = Some(body);
-        }
-        if let Some(body) =
-            crate::tir::shared::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-        {
-            optimized = Some(body);
-        }
         if let Some(body) = optimized {
             self.units.insert(id, vec![body]);
         }
@@ -231,7 +241,7 @@ mod tests {
         let (ws, _) = Workspace::build(vec![("searches.rift".into(), source.into())], 1);
         let id = ws.lookup("searches", "main").unwrap();
         let mut copies = Copies::default();
-        copies.add(&ws, Unit::Func(id));
+        copies.add(&ws, Unit::Func(id), optimized(&ws, Unit::Func(id)));
         let funcs = &copies.units[&id];
         let mut names = Vec::new();
         for [body, callback] in funcs[1..].as_chunks::<2>().0 {
@@ -269,7 +279,7 @@ effects { io }
         let (ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
         let id = ws.lookup("demo", "main").unwrap();
         let mut copies = Copies::default();
-        copies.add(&ws, Unit::Func(id));
+        copies.add(&ws, Unit::Func(id), optimized(&ws, Unit::Func(id)));
         let funcs = &copies.units[&id];
         assert_eq!(funcs.len(), 9);
         assert!(funcs[7].borrows.has(2));
@@ -321,7 +331,7 @@ function f(rows: List<Row>) -> I64 {
         let (ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
         let id = ws.lookup("demo", "f").unwrap();
         let mut copies = Copies::default();
-        copies.add(&ws, Unit::Func(id));
+        copies.add(&ws, Unit::Func(id), optimized(&ws, Unit::Func(id)));
         // Two written callbacks have copies of their own. The loops call `big` itself.
         let loops: Vec<&Func> = (copies.units[&id][1..].iter())
             .filter(|f| copies.owner(f.symbol) != Some(id))

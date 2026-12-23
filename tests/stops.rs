@@ -3010,3 +3010,24 @@ function call_need_two(a: I64, b: I64) -> I64 {
         "expected distinct part indices for multi-clause requires in JSON: {sites:?}"
     );
 }
+
+#[test]
+fn a_check_decides_the_sites_of_a_function_that_its_examples_run_once() {
+    let source = |k: u32| {
+        format!(
+            "module m\n\nfunction next(n: I64) -> I64\nexample next(1) == {}\n{{\n  return n + {k}\n}}\n\nfunction twice(n: I64) -> I64\nexample twice(1) == {}\n{{\n  return next(next(n))\n}}\n",
+            1 + k,
+            1 + 2 * k
+        )
+    };
+    let d = TestDir::new("stops-once");
+    std::fs::write(d.join("m.rift"), source(1)).unwrap();
+    let mut p = Project::load(&d, 1).unwrap();
+    assert_eq!(p.ws.example_counts(), (2, 0));
+    assert_eq!(p.ws.stops_decided_for_code(), 0);
+    // A save made outside Rift, which is applied in place.
+    std::fs::write(d.join("m.rift"), source(20)).unwrap();
+    p.sync().unwrap();
+    assert_eq!(p.ws.example_counts(), (2, 0));
+    assert_eq!(p.ws.stops_decided_for_code(), 0);
+}

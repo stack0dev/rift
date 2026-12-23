@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// The stack of a checker or daemon thread. Nesting limits in the parser keep recursion
 /// far below this; the size is a margin.
@@ -18,6 +19,35 @@ pub fn par_map<T: Sync, R: Send>(
     let mut out = Vec::with_capacity(items.len());
     for chunk in chunks {
         out.extend(chunk);
+    }
+    out
+}
+
+/// How long `par_map_slow` works alone. Starting a thread takes tens of microseconds.
+const ALONE: Duration = Duration::from_millis(1);
+
+/// Maps `f` over `items`, keeping input order, for an `f` whose time varies by item from a
+/// microsecond to many milliseconds: running a definition's examples, or proving its
+/// sites. The calling thread starts alone and calls up to `threads - 1` others only for
+/// the items left after `ALONE`, so short work costs no thread.
+pub fn par_map_slow<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(usize, &T) -> R + Sync,
+) -> Vec<R> {
+    let start = Instant::now();
+    let mut out = Vec::with_capacity(items.len());
+    for (i, x) in items.iter().enumerate() {
+        if threads > 1 && items.len() - i > 1 && start.elapsed() >= ALONE {
+            break;
+        }
+        out.push(f(i, x));
+    }
+    let done = out.len();
+    if done < items.len() {
+        let rest = &items[done..];
+        let chunks = par_map_chunks(rest, threads, 0, 1, || (), |_, i, x| f(done + i, x));
+        out.extend(chunks.into_iter().flatten());
     }
     out
 }
@@ -192,4 +222,36 @@ pub fn par_zip2_mut<A: Send, B: Send>(
 
 pub fn default_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn slow_items_run_once_each_on_several_threads_and_keep_their_order() {
+        let threads = Mutex::new(HashSet::new());
+        let items: Vec<usize> = (0..40).collect();
+        let out = par_map_slow(&items, 4, |i, &x| {
+            threads.lock().unwrap().insert(std::thread::current().id());
+            std::thread::sleep(ALONE);
+            (i, x * 2)
+        });
+        let expected: Vec<(usize, usize)> = items.iter().map(|&x| (x, x * 2)).collect();
+        assert_eq!(out, expected);
+        assert!(threads.lock().unwrap().len() > 1);
+    }
+
+    #[test]
+    fn one_thread_or_one_item_starts_no_other() {
+        let me = std::thread::current().id();
+        for (n, threads) in [(5, 1), (1, 4), (0, 4)] {
+            let out = par_map_slow(&vec![(); n], threads, |_, ()| {
+                std::thread::sleep(ALONE);
+                std::thread::current().id()
+            });
+            assert_eq!(out, vec![me; n]);
+        }
+    }
 }
