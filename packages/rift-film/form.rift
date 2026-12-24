@@ -1,0 +1,559 @@
+module form
+
+import film
+import letters
+import ttf
+
+/// A part of the inside of an outline: from `low` to `high`, between a left and a right side.
+type Band = record {
+  low: F64
+  high: F64
+  left_low: F64
+  left_high: F64
+  right_low: F64
+  right_high: F64
+}
+
+type Segment = record {
+  x0: F64
+  y0: F64
+  x1: F64
+  y1: F64
+}
+
+/// The contours of a glyph, for a size of 1, with y down.
+function contours(face: letters.Face, glyph: I64) -> List<List<ttf.Pt>> {
+  return ttf.glyph_contours(face.font, glyph, 1.0 / f64_of_int(face.font.units_per_em), 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0, [])
+}
+
+/// The outline of a glyph, for a size of 1, with y up.
+function outline(face: letters.Face, glyph: I64) -> List<ttf.Edge> {
+  const edges = ttf.contour_edges(contours(face, glyph))
+  return list_map(edges, fn(e: ttf.Edge) -> ttf.Edge { return ttf.Edge { x0: e.x0, y0: 0.0 - e.y0, x1: e.x1, y1: 0.0 - e.y1 } })
+}
+
+function x_at(e: ttf.Edge, y: F64) -> F64 {
+  return e.x0 + (e.x1 - e.x0) * (y - e.y0) / (e.y1 - e.y0)
+}
+
+/// Where two edges cross, if they do so away from their ends.
+function crossing(a: ttf.Edge, b: ttf.Edge) -> Option<F64> {
+  const ax = a.x1 - a.x0
+  const ay = a.y1 - a.y0
+  const bx = b.x1 - b.x0
+  const by = b.y1 - b.y0
+  const d = ax * by - ay * bx
+  if f64_abs(d) < 0.00000000000001 { return None }
+  const t = ((b.x0 - a.x0) * by - (b.y0 - a.y0) * bx) / d
+  const u = ((b.x0 - a.x0) * ay - (b.y0 - a.y0) * ax) / d
+  return if t > 0.000000001 && t < 1.0 - 0.000000001 && u > 0.000000001 && u < 1.0 - 0.000000001 { Some(a.y0 + ay * t) } else { None }
+}
+
+/// The inside of an outline, by the nonzero winding rule, so that parts of a glyph may overlap.
+function bands(edges: List<ttf.Edge>) -> List<Band> {
+  return bands_by(edges, false)
+}
+
+/// The inside of an outline by the nonzero rule, or by the even-odd rule.
+function bands_by(edges: List<ttf.Edge>, even: Bool) -> List<Band> {
+  var levels: List<F64> = []
+  const n = list_length(edges)
+  for i in list_range(0, n) {
+    const e = edges[i]
+    levels = list_push(list_push(levels, e.y0), e.y1)
+    for k in list_range(i + 1, n) {
+      match crossing(e, edges[k]) {
+        Some(y) => { levels = list_push(levels, y) }
+        None => {}
+      }
+    }
+  }
+  levels = list_sort(levels)
+  var out: List<Band> = []
+  for i in list_range(1, list_length(levels)) {
+    const low = levels[i - 1]
+    const high = levels[i]
+    if high - low > 0.0000001 {
+      const middle = (low + high) * 0.5
+      var here: List<ttf.Edge> = []
+      for e in edges {
+        if (e.y0 < middle) != (e.y1 < middle) { here = list_push(here, e) }
+      }
+      here = list_sort_by(here, fn(a: ttf.Edge, b: ttf.Edge) -> Bool { return x_at(a, middle) < x_at(b, middle) })
+      var winding = 0
+      var start = 0
+      for k in list_range(0, list_length(here)) {
+        const e = here[k]
+        if winding == 0 { start = k }
+        winding = if even { 1 - winding } else if e.y1 > e.y0 { winding + 1 } else { winding - 1 }
+        if winding == 0 {
+          const left = here[start]
+          out = list_push(out, Band { low: low, high: high, left_low: x_at(left, low), left_high: x_at(left, high), right_low: x_at(e, low), right_high: x_at(e, high) })
+        }
+      }
+    }
+  }
+  return out
+}
+
+/// The parts of `spans` that no span of `others` covers. A span is a start and an end.
+function uncovered(spans: List<Segment>, others: List<Segment>) -> List<Segment> {
+  var left = spans
+  for o in others {
+    var next: List<Segment> = []
+    for s in left {
+      if o.x1 <= s.x0 || o.x0 >= s.x1 {
+        next = list_push(next, s)
+      } else {
+        if o.x0 - s.x0 > 0.000001 { next = list_push(next, Segment { ..s, x1: o.x0 }) }
+        if s.x1 - o.x1 > 0.000001 { next = list_push(next, Segment { ..s, x0: o.x1 }) }
+      }
+    }
+    left = next
+  }
+  return left
+}
+
+/// The line between the inside and the outside.
+function border(inside: List<Band>) -> List<Segment> {
+  var out: List<Segment> = []
+  var under: List<Segment> = []
+  var under_y = -1000000000.0
+  var i = 0
+  const n = list_length(inside)
+  while i < n {
+    const y = inside[i].low
+    const top = inside[i].high
+    var low: List<Segment> = []
+    var high: List<Segment> = []
+    while i < n && inside[i].low == y {
+      const b = inside[i]
+      out = list_push(out, Segment { x0: b.left_low, y0: y, x1: b.left_high, y1: b.high })
+      out = list_push(out, Segment { x0: b.right_low, y0: y, x1: b.right_high, y1: b.high })
+      low = list_push(low, Segment { x0: b.left_low, y0: y, x1: b.right_low, y1: y })
+      high = list_push(high, Segment { x0: b.left_high, y0: b.high, x1: b.right_high, y1: b.high })
+      i += 1
+    }
+    const touching = y - under_y < 0.000001
+    out = list_concat(out, if touching { uncovered(low, under) } else { low })
+    out = list_concat(out, if touching { uncovered(under, low) } else { under })
+    under = high
+    under_y = top
+  }
+  return list_concat(out, under)
+}
+
+/// Adds a corner of a triangle and its normal.
+function corner(inout mesh: List<F64>, x: F64, y: F64, z: F64, nx: F64, ny: F64, nz: F64) -> Unit {
+  mesh = list_push(mesh, x)
+  mesh = list_push(mesh, y)
+  mesh = list_push(mesh, z)
+  mesh = list_push(mesh, nx)
+  mesh = list_push(mesh, ny)
+  mesh = list_push(mesh, nz)
+}
+
+/// The triangles of a flat shape.
+function flat(inside: List<Band>) -> List<F64> {
+  var mesh: List<F64> = []
+  for b in inside {
+    corner(inout mesh, b.left_low, b.low, 0.0, 0.0, 0.0, 1.0)
+    corner(inout mesh, b.right_low, b.low, 0.0, 0.0, 0.0, 1.0)
+    corner(inout mesh, b.right_high, b.high, 0.0, 0.0, 0.0, 1.0)
+    corner(inout mesh, b.left_low, b.low, 0.0, 0.0, 0.0, 1.0)
+    corner(inout mesh, b.right_high, b.high, 0.0, 0.0, 0.0, 1.0)
+    corner(inout mesh, b.left_high, b.high, 0.0, 0.0, 0.0, 1.0)
+  }
+  return mesh
+}
+
+// --- Solid letters ---
+
+/// The distance to the outline at the points of a grid, positive inside.
+type Field = record {
+  x: F64
+  y: F64
+  cell: F64
+  wide: I64
+  high: I64
+  values: List<F64>
+}
+
+function field(edges: List<ttf.Edge>, cell: F64) -> Field {
+  const inside = bands(edges)
+  const line = border(inside)
+  var x0 = 1000000000.0
+  var y0 = 1000000000.0
+  var x1 = -1000000000.0
+  var y1 = -1000000000.0
+  for s in line {
+    x0 = f64_min(x0, f64_min(s.x0, s.x1))
+    x1 = f64_max(x1, f64_max(s.x0, s.x1))
+    y0 = f64_min(y0, f64_min(s.y0, s.y1))
+    y1 = f64_max(y1, f64_max(s.y0, s.y1))
+  }
+  const x = x0 - cell * 2.0
+  const y = y0 - cell * 2.0
+  const wide = int_of_f64((x1 - x0) / cell) + 6
+  const high = int_of_f64((y1 - y0) / cell) + 6
+  var values: List<F64> = []
+  for j in list_range(0, high) {
+    const py = y + f64_of_int(j) * cell
+    for i in list_range(0, wide) {
+      const px = x + f64_of_int(i) * cell
+      var near = 1000000000000000000.0
+      for s in line {
+        const dx = s.x1 - s.x0
+        const dy = s.y1 - s.y0
+        const long = dx * dx + dy * dy
+        const t = if long > 0.0 { f64_max(0.0, f64_min(1.0, ((px - s.x0) * dx + (py - s.y0) * dy) / long)) } else { 0.0 }
+        const ex = s.x0 + dx * t - px
+        const ey = s.y0 + dy * t - py
+        near = f64_min(near, ex * ex + ey * ey)
+      }
+      var within = false
+      for b in inside {
+        if py >= b.low && py < b.high {
+          const t = (py - b.low) / (b.high - b.low)
+          if px >= b.left_low + (b.left_high - b.left_low) * t && px < b.right_low + (b.right_high - b.right_low) * t { within = true }
+        }
+      }
+      values = list_push(values, if within { f64_sqrt(near) } else { 0.0 - f64_sqrt(near) })
+    }
+  }
+  return Field { x: x, y: y, cell: cell, wide: wide, high: high, values: values }
+}
+
+/// A point of the front of a solid letter.
+type Front = record {
+  x: F64
+  y: F64
+  z: F64
+  nx: F64
+  ny: F64
+  nz: F64
+  edge: Bool
+}
+
+/// The point of the front between two corners of the grid, or at the first with `t` = 0.
+function front(f: Field, i0: I64, j0: I64, i1: I64, j1: I64, t: F64, half: F64, round: F64) -> Front {
+  const slope = fn(i: I64, j: I64, di: I64, dj: I64) -> F64 {
+    const i_low = int_max(0, i - di)
+    const j_low = int_max(0, j - dj)
+    const i_high = int_min(f.wide - 1, i + di)
+    const j_high = int_min(f.high - 1, j + dj)
+    return f.values[j_high * f.wide + i_high] - f.values[j_low * f.wide + i_low]
+  }
+  const gx = slope(i0, j0, 1, 0) * (1.0 - t) + slope(i1, j1, 1, 0) * t
+  const gy = slope(i0, j0, 0, 1) * (1.0 - t) + slope(i1, j1, 0, 1) * t
+  const long = f64_max(f64_sqrt(gx * gx + gy * gy), 0.000000001)
+  const d = f.values[j0 * f.wide + i0] * (1.0 - t) + f.values[j1 * f.wide + i1] * t
+  const depth = f64_max(0.0, f64_min(1.0, (round - d) / round))
+  const up = f64_sqrt(1.0 - depth * depth)
+  return Front {
+    x: f.x + (f64_of_int(i0) * (1.0 - t) + f64_of_int(i1) * t) * f.cell,
+    y: f.y + (f64_of_int(j0) * (1.0 - t) + f64_of_int(j1) * t) * f.cell,
+    z: half - round + round * up,
+    nx: 0.0 - gx / long * depth,
+    ny: 0.0 - gy / long * depth,
+    nz: up,
+    edge: t > 0.0,
+  }
+}
+
+function place_front(inout mesh: List<F64>, p: Front, side: F64) -> Unit {
+  corner(inout mesh, p.x, p.y, p.z * side, p.nx, p.ny, p.nz * side)
+}
+
+/// A solid from an outline: `depth` thick, with edges that are round over `round`. A `round` of
+/// half the depth or more gives a letter like a balloon. The grid has `cells` points for a size
+/// of 1.
+function solid(edges: List<ttf.Edge>, depth: F64, round: F64, cells: I64) -> List<F64> {
+  var mesh: List<F64> = []
+  if list_length(edges) == 0 { return mesh }
+  const f = field(edges, 1.0 / f64_of_int(cells))
+  const half = f64_max(depth * 0.5, round)
+  for j in list_range(0, f.high - 1) {
+    for i in list_range(0, f.wide - 1) {
+      var around: List<Front> = []
+      for k in list_range(0, 4) {
+        const i0 = i + (if k == 1 || k == 2 { 1 } else { 0 })
+        const j0 = j + (if k >= 2 { 1 } else { 0 })
+        const i1 = i + (if k == 0 || k == 1 { 1 } else { 0 })
+        const j1 = j + (if k == 1 || k == 2 { 1 } else { 0 })
+        const d0 = f.values[j0 * f.wide + i0]
+        const d1 = f.values[j1 * f.wide + i1]
+        if d0 > 0.0 { around = list_push(around, front(f, i0, j0, i0, j0, 0.0, half, round)) }
+        if (d0 > 0.0) != (d1 > 0.0) {
+          around = list_push(around, front(f, i0, j0, i1, j1, f64_max(0.000001, d0 / (d0 - d1)), half, round))
+        }
+      }
+      const n = list_length(around)
+      for k in list_range(2, int_max(2, n)) {
+        place_front(inout mesh, around[0], 1.0)
+        place_front(inout mesh, around[k - 1], 1.0)
+        place_front(inout mesh, around[k], 1.0)
+        place_front(inout mesh, around[0], -1.0)
+        place_front(inout mesh, around[k], -1.0)
+        place_front(inout mesh, around[k - 1], -1.0)
+      }
+      for k in list_range(0, n) {
+        const p = around[k]
+        const q = around[(k + 1) % n]
+        if p.edge && q.edge && half > round + 0.000000001 {
+          place_front(inout mesh, p, 1.0)
+          place_front(inout mesh, p, -1.0)
+          place_front(inout mesh, q, -1.0)
+          place_front(inout mesh, p, 1.0)
+          place_front(inout mesh, q, -1.0)
+          place_front(inout mesh, q, 1.0)
+        }
+      }
+    }
+  }
+  return mesh
+}
+
+// --- Other solids ---
+
+/// A solid that a grid of `wide` x `high` cells covers. `at` gives the point and the normal.
+function wrapped(wide: I64, high: I64, at: fn(F64, F64) -> Front) -> List<F64> {
+  var points: List<Front> = []
+  for j in list_range(0, high + 1) {
+    for i in list_range(0, wide + 1) {
+      points = list_push(points, at(f64_of_int(i) / f64_of_int(wide), f64_of_int(j) / f64_of_int(high)))
+    }
+  }
+  var mesh: List<F64> = []
+  for j in list_range(0, high) {
+    for i in list_range(0, wide) {
+      const a = points[j * (wide + 1) + i]
+      const b = points[j * (wide + 1) + i + 1]
+      const c = points[(j + 1) * (wide + 1) + i + 1]
+      const d = points[(j + 1) * (wide + 1) + i]
+      for p in [a, b, c, a, c, d] { place_front(inout mesh, p, 1.0) }
+    }
+  }
+  return mesh
+}
+
+function turn() -> F64 {
+  return 6.283185307179586
+}
+
+function point(x: F64, y: F64, z: F64, nx: F64, ny: F64, nz: F64) -> Front {
+  return Front { x: x, y: y, z: z, nx: nx, ny: ny, nz: nz, edge: false }
+}
+
+/// A ball with a radius of 1.
+function ball() -> List<F64> {
+  return wrapped(128, 64, fn(u: F64, v: F64) -> Front {
+    const y = 0.0 - f64_cos(v * turn() * 0.5)
+    const r = f64_sin(v * turn() * 0.5)
+    const x = r * f64_sin(u * turn())
+    const z = r * f64_cos(u * turn())
+    return point(x, y, z, x, y, z)
+  })
+}
+
+/// A ring around the z axis with a radius of 1. `thick` is the radius of its tube.
+function ring(thick: F64) -> List<F64> {
+  return wrapped(192, 48, fn(u: F64, v: F64) -> Front {
+    const cu = f64_cos(u * turn())
+    const su = f64_sin(u * turn())
+    const cv = f64_cos(v * turn())
+    const sv = f64_sin(v * turn())
+    return point((1.0 + thick * cv) * cu, (1.0 + thick * cv) * su, thick * sv, cv * cu, cv * su, sv)
+  })
+}
+
+/// A box with round edges. `x`, `y`, and `z` are half its sides. An edge is never quite sharp, because
+/// its normals come from its curve, and never rounder than the thinnest side lets it.
+function block(x: F64, y: F64, z: F64, edge: F64) -> List<F64> {
+  const thin = f64_min(x, f64_min(y, z))
+  const round = f64_max(thin * 0.002, f64_min(thin, edge))
+  const steps = 8
+  var mesh: List<F64> = []
+  // Each side is a grid that is fine near the edges.
+  const spread = fn(t: F64, half: F64) -> F64 {
+    const n = t * f64_of_int(2 * steps + 1)
+    const most = f64_of_int(steps)
+    const from_edge = f64_min(n, 2.0 * most + 1.0 - n)
+    const angle = f64_max(0.0, 1.0 - from_edge / most) * turn() * 0.125
+    const at = half - round + round * f64_sin(angle) / f64_cos(angle)
+    return if n < most + 0.5 { 0.0 - at } else { at }
+  }
+  const sides: List<List<F64>> = [
+    [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    [-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0],
+    [0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0],
+  ]
+  for s in sides {
+    const half_u = f64_abs(s[0]) * x + f64_abs(s[1]) * y + f64_abs(s[2]) * z
+    const half_v = f64_abs(s[3]) * x + f64_abs(s[4]) * y + f64_abs(s[5]) * z
+    const half_n = f64_abs(s[6]) * x + f64_abs(s[7]) * y + f64_abs(s[8]) * z
+    const part = wrapped(2 * steps + 1, 2 * steps + 1, fn(u: F64, v: F64) -> Front {
+      const a = spread(u, half_u)
+      const b = spread(v, half_v)
+      const px = s[0] * a + s[3] * b + s[6] * half_n
+      const py = s[1] * a + s[4] * b + s[7] * half_n
+      const pz = s[2] * a + s[5] * b + s[8] * half_n
+      const ix = f64_max(round - x, f64_min(x - round, px))
+      const iy = f64_max(round - y, f64_min(y - round, py))
+      const iz = f64_max(round - z, f64_min(z - round, pz))
+      const long = f64_max(0.000000001, f64_sqrt((px - ix) * (px - ix) + (py - iy) * (py - iy) + (pz - iz) * (pz - iz)))
+      const nx = (px - ix) / long
+      const ny = (py - iy) / long
+      const nz = (pz - iz) / long
+      return point(ix + nx * round, iy + ny * round, iz + nz * round, nx, ny, nz)
+    })
+    mesh = list_concat(mesh, part)
+  }
+  return mesh
+}
+
+/// A flat square that looks up, with a half side of 1.
+function ground() -> List<F64> {
+  return wrapped(1, 1, fn(u: F64, v: F64) -> Front { return point(u * 2.0 - 1.0, 0.0, 1.0 - v * 2.0, 0.0, 1.0, 0.0) })
+}
+
+// --- Tubes ---
+
+/// The slope of a smooth line at a point between two pieces of it, which are `h` and `k` long and have
+/// the slopes `a` and `b`.
+function slope(a: F64, b: F64, h: F64, k: F64) -> F64
+example slope(1.0, 4.0, 1.0, 2.0) == 2.0
+{
+  return (a * k + b * h) / (h + k)
+}
+
+/// As `slope`, for a line that never goes past its points: a side that is straight stays straight.
+function held_slope(a: F64, b: F64, h: F64, k: F64) -> F64
+example held_slope(0.0, 4.0, 1.0, 2.0) == 0.0
+example held_slope(2.0, 2.0, 1.0, 1.0) == 2.0
+{
+  if a * b <= 0.0 { return 0.0 }
+  return 3.0 * (h + k) / ((2.0 * k + h) / a + (k + 2.0 * h) / b)
+}
+
+/// The number at the part `t` of a piece from `a` to `b` that is `h` long and has a slope at each end.
+function between(a: F64, b: F64, from: F64, to: F64, h: F64, t: F64) -> F64
+example between(1.0, 2.0, 1.0, 1.0, 1.0, 0.5) == 1.5
+{
+  const u = 1.0 - t
+  return a * u * u * (1.0 + 2.0 * t) + b * t * t * (3.0 - 2.0 * t) + h * t * u * (from * u - to * t)
+}
+
+/// One number of each section, at `each` places in every piece. `steps` are the lengths of the pieces.
+/// `side` is for a width: it stays between its sections, and is level where it meets a round end.
+function smooth(all: List<F64>, steps: List<F64>, each: I64, side: Option<F64>) -> List<F64> {
+  const pieces = list_length(steps)
+  const slopes = list_map(list_range(0, pieces), fn(i: I64) -> F64 { return (all[i + 1] - all[i]) / steps[i] })
+  const level = match side {
+    Some(round) => 1.0 - round
+    None => 1.0
+  }
+  const at = list_map(list_range(0, pieces + 1), fn(i: I64) -> F64 {
+    if i == 0 { return slopes[0] * level }
+    if i == pieces { return slopes[pieces - 1] * level }
+    const of = if side == None { slope } else { held_slope }
+    return of(slopes[i - 1], slopes[i], steps[i - 1], steps[i])
+  })
+  return list_flat_map(list_range(0, pieces), fn(i: I64) -> List<F64> {
+    return list_map(list_range(0, each), fn(k: I64) -> F64 {
+      return between(all[i], all[i + 1], at[i], at[i + 1], steps[i], f64_of_int(k) / f64_of_int(each))
+    })
+  })
+}
+
+/// The sections of a tube with others between them, and the ones that close its ends.
+function sweep(sections: List<film.Section>, round: F64) -> List<film.Section> {
+  const last = list_length(sections) - 1
+  const each = 16
+  // How long a piece is: a step in the width at one place has a length too.
+  const steps = list_map(list_range(0, last), fn(i: I64) -> F64 {
+    const a = sections[i]
+    const b = sections[i + 1]
+    return f64_max(0.000001, f64_max(film.long(film.minus(b.at, a.at)), film.long(film.point(b.wide - a.wide, b.deep - a.deep, 0.0))))
+  })
+  const line = fn(of: fn(film.Section) -> F64, side: Option<F64>) -> List<F64> { return smooth(list_map(sections, of), steps, each, side) }
+  const x = line(fn(s: film.Section) -> F64 { return s.at.x }, None)
+  const y = line(fn(s: film.Section) -> F64 { return s.at.y }, None)
+  const z = line(fn(s: film.Section) -> F64 { return s.at.z }, None)
+  const wide = line(fn(s: film.Section) -> F64 { return s.wide }, Some(round))
+  const deep = line(fn(s: film.Section) -> F64 { return s.deep }, Some(round))
+  var way = list_map(list_range(0, last * each), fn(i: I64) -> film.Section { return film.section(x[i], y[i], z[i], wide[i], deep[i]) })
+  way = list_push(way, sections[last])
+  // An end goes on in its direction while it gets round, and then straight to its middle. `inward` are
+  // the sections from the end on.
+  const end = fn(inward: List<film.Section>) -> List<film.Section> {
+    const at = inward[0]
+    const before = option_unwrap_or(list_find(inward, fn(s: film.Section) -> Bool { return film.long(film.minus(s.at, at.at)) > 0.000001 }), at)
+    const out = film.unit(film.minus(at.at, before.at))
+    const by = f64_min(at.wide, at.deep) * f64_max(0.02, f64_min(1.0, round))
+    const bend = list_map(list_range(1, 13), fn(i: I64) -> film.Section {
+      const angle = f64_of_int(i) / 12.0 * turn() * 0.25
+      const less = by * (1.0 - f64_cos(angle))
+      return film.Section { at: film.plus(at.at, film.times(out, by * f64_sin(angle))), wide: at.wide - less, deep: at.deep - less }
+    })
+    return list_push(bend, film.Section { ..bend[11], wide: 0.0, deep: 0.0 })
+  }
+  return list_concat(list_concat(list_reverse(end(way)), way), end(list_reverse(way)))
+}
+
+/// A tube along some sections, as in `film.tube`. Fewer than two give nothing.
+function tube(sections: List<film.Section>, round: F64) -> List<F64> {
+  var mesh: List<F64> = []
+  if list_length(sections) < 2 { return mesh }
+  const way = sweep(sections, round)
+  const count = list_length(way)
+  const around = 64
+  const nothing = film.point(0.0, 0.0, 0.0)
+  // Where the tube goes at each section, and the side of its width, which turns as little as it can.
+  var ahead = nothing
+  var side = nothing
+  var points: List<film.Point> = []
+  for j in list_range(0, count) {
+    const next = film.minus(way[int_min(count - 1, j + 1)].at, way[int_max(0, j - 1)].at)
+    if film.long(next) > 0.000000001 { ahead = film.unit(next) }
+    if side == nothing { side = if f64_abs(ahead.x) > 0.9 { film.point(0.0, 1.0, 0.0) } else { film.point(1.0, 0.0, 0.0) } }
+    side = film.unit(film.minus(side, film.times(ahead, side.x * ahead.x + side.y * ahead.y + side.z * ahead.z)))
+    const front = film.cross(side, ahead)
+    for i in list_range(0, around) {
+      const angle = f64_of_int(i) / f64_of_int(around) * turn()
+      points = list_push(points, film.plus(way[j].at, film.plus(film.times(side, f64_sin(angle) * way[j].wide), film.times(front, f64_cos(angle) * way[j].deep))))
+    }
+  }
+  const all = points
+  const at = fn(i: I64, j: I64) -> film.Point { return all[j * around + (i + around) % around] }
+  var corners: List<Front> = []
+  for j in list_range(0, count) {
+    for i in list_range(0, around) {
+      const across = film.minus(at(i + 1, j), at(i - 1, j))
+      const along = film.minus(at(i, int_min(count - 1, j + 1)), at(i, int_max(0, j - 1)))
+      // The middle of an end looks out of it. The first 13 sections close the end, and so do the last.
+      const n = film.unit(if j == 0 {
+        film.minus(way[0].at, way[14].at)
+      } else if j == count - 1 {
+        film.minus(way[j].at, way[j - 14].at)
+      } else {
+        film.cross(across, along)
+      })
+      const p = at(i, j)
+      corners = list_push(corners, point(p.x, p.y, p.z, n.x, n.y, n.z))
+    }
+  }
+  for j in list_range(0, count - 1) {
+    for i in list_range(0, around) {
+      const a = corners[j * around + i]
+      const b = corners[j * around + (i + 1) % around]
+      const c = corners[(j + 1) * around + (i + 1) % around]
+      const d = corners[(j + 1) * around + i]
+      for p in [a, b, c, a, c, d] { place_front(inout mesh, p, 1.0) }
+    }
+  }
+  return mesh
+}

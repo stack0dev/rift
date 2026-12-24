@@ -1,0 +1,138 @@
+module desk
+
+import contrast
+import film
+import letters
+import paint
+import review
+import studio
+import window
+
+function usage() -> Text {
+  return text_join([
+    "Commands for a film:",
+    "  play [SECONDS]            show it in a window, from a time",
+    "  still SECONDS FILE.png    write one frame",
+    "  check                     look for clips that stutter or shake, text that an app covers or",
+    "                            that is hard to read, and the levels of the sound",
+    "  sheet FILE.png [COUNT]    write many frames in one picture",
+    "  render FILE.mp4 [draft] [small]",
+    "                            write the video; draft is quick, small is for a phone. After an edit,",
+    "                            only the parts that changed are drawn again, from FILE.mp4.pieces",
+    "  sound FILE.mp4            write a small video with empty frames, to hear the sound",
+  ], "\n")
+}
+
+/// Runs a film as a program. `args` is `program_args()`.
+function run(args: List<Text>, f: film.Film, faces: List<letters.Face>) -> Result<Unit, Text>
+effects { ffi, fs, io, clock }
+{
+  var s = studio.stock(faces)
+  const word = fn(i: I64) -> Text { return if i < list_length(args) { args[i] } else { "" } }
+  const path = word(1)
+  match word(0) {
+    "play" => return play(inout s, f, option_unwrap_or(f64_of_text(path), 0.0))
+    "still" => {
+      match f64_of_text(path) {
+        Some(time) => if word(2) != "" { return studio.picture(inout s, f, time, studio.good(), word(2)) }
+        None => {}
+      }
+    }
+    "check" => {
+      for line in list_concat(review.sounds(f)?, review.sights(f)?) { print(line) }
+      for line in contrast.hard_text(inout s, f, faces)? { print(line) }
+      return Ok(())
+    }
+    "sheet" => if path != "" { return studio.sheet(inout s, f, option_unwrap_or(int_of_text(word(2)), 24), 480, path) }
+    "render" => if path != "" {
+      const quality = if list_contains(args, "draft") { studio.draft() } else { studio.good() }
+      return render(inout s, f, if list_contains(args, "small") { studio.small(f, quality) } else { studio.full(quality) }, path)
+    }
+    "sound" => if path != "" {
+      const empty = film.Film { ..f, width: 320, height: 180, draw: fn(t: F64) -> film.Frame { return film.frame(film.gray(0.0), []) } }
+      return render(inout s, empty, studio.full(studio.draft()), path)
+    }
+    _ => {}
+  }
+  return Err(usage())
+}
+
+function render(inout s: studio.Stock, f: film.Film, output: studio.Output, path: Text) -> Result<Unit, Text>
+effects { ffi, fs, io, clock }
+{
+  const start = now_ms()
+  const sound = studio.samples(f, studio.parts(f)?)
+  const all = studio.frames(f)
+  const drawn = studio.render(inout s, f, output, bytes_pack_f32_le(sound), path, fn(done: I64) -> Unit effects { io } {
+    if done % 100 == 0 { print(f"{done} frames drawn") }
+  })?
+  print(f"{path}: {all} frames, {drawn} drawn, {text_of_f64_fixed(f64_of_int(now_ms() - start) / 1000.0, 1)} s, {review.levels(sound)}")
+  return Ok(())
+}
+
+/// Shows a film in a window. Space stops and starts it, the arrows go by one frame, and a click on
+/// the bar goes to that time.
+function play(inout s: studio.Stock, f: film.Film, from: F64) -> Result<Unit, Text>
+effects { ffi }
+{
+  const sound = studio.mixed(f)?
+  const most = if f.height > f.width { 440.0 } else { 1100.0 }
+  const by = f64_min(1.0, most / f64_of_int(f.width))
+  window.open("Film", f64_of_int(f.width) * by, f64_of_int(f.height) * by + 44.0, false)?
+  var time = f64_max(0.0, f64_min(from, f.seconds))
+  var playing = true
+  var dragging = false
+  window.done(studio.rn_film_play(sound, bytes_length(sound), time))?
+  while true {
+    const tick = window.next(playing, 0.0)?
+    var to = -1.0
+    var toggled = false
+    const reach = fn(x: F64) -> F64 { return f64_max(0.0, f64_min(1.0, (x - 16.0) / (tick.width - 32.0))) * f.seconds }
+    if tick.reason == window.Reason.Closed { break }
+    for e in tick.events {
+      match e {
+        window.Event.KeyDown(key) => {
+          match key.code {
+            49 => { toggled = true }
+            123 => { to = f64_max(0.0, time - 1.0 / f64_of_int(f.rate)) }
+            124 => { to = f64_min(f.seconds, time + 1.0 / f64_of_int(f.rate)) }
+            _ => {}
+          }
+        }
+        window.Event.Down(p) => if p.y > tick.height - 44.0 {
+          dragging = true
+          to = reach(p.x)
+        }
+        window.Event.Move(x, _) => if dragging { to = reach(x) }
+        window.Event.Up(_) => { dragging = false }
+        _ => {}
+      }
+    }
+    const heard = studio.rn_film_played()
+    if playing && heard >= 0.0 { time = f64_min(heard, f.seconds) }
+    if to >= 0.0 { time = to }
+    const ended = playing && time >= f.seconds
+    if toggled || ended || to >= 0.0 {
+      playing = if toggled { !playing } else { false }
+      if playing && time >= f.seconds { time = 0.0 }
+      if playing { window.done(studio.rn_film_play(sound, bytes_length(sound), time))? } else { studio.rn_film_stop() }
+    }
+    const high = tick.height - 44.0
+    const size = f64_min(tick.width / f64_of_int(f.width), high / f64_of_int(f.height))
+    const w = f64_of_int(f.width) * size
+    const h = f64_of_int(f.height) * size
+    studio.draw_at(inout s, f, f64_min(time, f.seconds - 0.001), int_of_f64(time * f64_of_int(f.rate)), studio.draft(), f64_min(1.0, size * tick.scale))?
+    window.done(studio.rn_film_show())?
+    const all = paint.rect(0.0, 0.0, tick.width, tick.height)
+    var frame: List<F64> = []
+    paint.picture(inout frame, paint.solid(paint.rect((tick.width - w) * 0.5, (high - h) * 0.5, w, h), all, paint.rgb(0.0, 0.0, 0.0)), 1.0)
+    const long = tick.width - 32.0
+    const bar = paint.solid(paint.rect(16.0, high + 20.0, long, 4.0), all, paint.rgb(0.25, 0.25, 0.27))
+    paint.draw(inout frame, paint.Quad { ..bar, radius: 2.0 })
+    paint.draw(inout frame, paint.Quad { ..bar, rect: paint.rect(16.0, high + 20.0, long * time / f.seconds, 4.0), fill: paint.rgb(0.95, 0.95, 0.95), radius: 2.0 })
+    paint.draw(inout frame, paint.Quad { ..bar, rect: paint.rect(10.0 + long * time / f.seconds, high + 16.0, 12.0, 12.0), fill: paint.rgb(1.0, 1.0, 1.0), radius: 6.0 })
+    window.submit(frame, paint.rgb(0.06, 0.06, 0.07))?
+  }
+  studio.rn_film_stop()
+  return Ok(())
+}

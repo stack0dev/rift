@@ -1,0 +1,87 @@
+module solids
+
+import film
+import letters
+import motion
+
+// Solids in front of the stage, in the lengths of the stage: letters of metal over footage, a coin,
+// a bottle. The camera sees a solid at a place of the stage where a layer at that place is.
+
+/// The lengths of the stage in one unit of the solids. Rays are not exact for large numbers.
+function unit() -> F64 {
+  return 100.0
+}
+
+/// How far the camera is from the stage, in units.
+function far() -> F64 {
+  return 45.0
+}
+
+/// A place on the stage for a solid that is `size` large there. `z` is how far it is in front of the
+/// stage. Put the turns of the solid inside: `film.within(solids.place(...), film.turn_y(20.0))`.
+function place(x: F64, y: F64, z: F64, size: F64) -> film.Place {
+  // What is closer looks larger, so it gets smaller here.
+  const by = (1.0 - z / unit() / far()) / unit()
+  return film.within(film.move(x * by, y * by, z / unit()), film.scale(size * by, size * by, size * by))
+}
+
+/// Large soft lamps above and at the sides, and two in a colour from behind, which light the edges.
+function lamps(edge: film.Color) -> List<film.Lamp> {
+  const middle = film.point(0.0, 0.0, 0.0)
+  return [
+    film.lamp(film.point(-13.0, 9.0, 20.0), middle, 9.0, 12.0, film.gray(3.6)),
+    film.lamp(film.point(2.0, 20.0, 10.0), middle, 20.0, 5.0, film.gray(4.0)),
+    film.lamp(film.point(16.0, 1.0, 8.0), middle, 2.0, 16.0, film.gray(3.2)),
+    film.lamp(film.point(12.0, 3.0, -12.0), middle, 5.0, 18.0, film.brighter(edge, 11.0)),
+    film.lamp(film.point(-13.0, -2.0, -11.0), middle, 4.0, 18.0, film.brighter(edge, 9.0)),
+  ]
+}
+
+/// Solids in front of the layers below `film.world_layer`, with a light in the colour `edge` on their
+/// edges.
+function world(stage: film.Point, edge: film.Color, all: List<film.Solid>) -> film.World {
+  const half = stage.y * 0.5 / unit() / far()
+  return film.World {
+    camera: film.Camera { eye: film.point(0.0, 0.0, far()), to: film.point(0.0, 0.0, 0.0), angle: 2.0 * f64_atan2(half, 1.0) / 0.017453292519943295, lens: 0.0 },
+    solids: all, lamps: lamps(edge),
+    sky: film.gray(0.34), horizon: film.brighter(edge, 0.16), ground: film.gray(0.05), backdrop: false,
+  }
+}
+
+/// Metal that also gives some light of its own, so that text stays easy to read.
+function shiny(color: film.Color) -> film.Material {
+  return film.Material { ..film.metal(color, 0.25), light: film.brighter(color, 0.6) }
+}
+
+/// The width of a word at a size of 1. `wide / solids.width(face, text)` is the size that fills `wide`.
+function width(face: letters.Face, text: Text) -> F64 {
+  return letters.width(letters.line(face, text, tracking()), tracking())
+}
+
+function tracking() -> F64 {
+  return -0.02
+}
+
+/// A word of solid letters that stands on `y`. `align` is 0 when it starts at `x`, 0.5 when its middle
+/// is there, and 1 when it ends there. Each letter turns to the front as it comes in, one after the
+/// other from the time 0, and then the word sways a little.
+function word(face: letters.Face, text: Text, size: F64, x: F64, y: F64, align: F64, material: film.Material, time: F64) -> List<film.Solid> {
+  const placed = letters.line(face, text, tracking())
+  const left = x - letters.width(placed, tracking()) * size * align
+  var out: List<film.Solid> = []
+  for i in list_range(0, list_length(placed)) {
+    const p = placed[i]
+    const come = motion.arrive(motion.part(time, f64_of_int(i) * 0.025, 0.45))
+    if come > 0.0 {
+      const middle = left + (p.x + p.advance * 0.5) * size
+      const turn = (1.0 - come) * 70.0 + 7.0 * f64_sin(time * 1.1 + 0.5)
+      const at = film.places([
+        place(middle, y - (1.0 - come) * size * 0.3, 200.0 + (1.0 - come) * 500.0, size),
+        film.turn_y(turn),
+        film.move(0.0 - p.advance * 0.5, 0.0, -0.1),
+      ])
+      out = list_push(out, film.solid(film.Body.Letter(face.id, p.glyph, 0.2, 0.035), at, material))
+    }
+  }
+  return out
+}

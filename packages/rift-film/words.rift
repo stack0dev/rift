@@ -1,0 +1,137 @@
+module words
+
+import film
+import letters
+import motion
+import pen
+
+/// How text looks. `size` is in units of the stage, and `tracking` moves letters apart by a part
+/// of the size.
+type Style = record {
+  face: letters.Face
+  size: F64
+  tracking: F64
+  color: film.Color
+}
+
+function style(face: letters.Face, size: F64, color: film.Color) -> Style {
+  return Style { face: face, size: size, tracking: if size > 60.0 { -0.035 } else { -0.012 }, color: color }
+}
+
+function width(s: Style, text: Text) -> F64 {
+  return letters.width(letters.line(s.face, text, s.tracking), s.tracking) * s.size
+}
+
+/// The style with a size at which the text is not wider than `most`.
+function fit(s: Style, text: Text, most: F64) -> Style {
+  const wide = width(s, text)
+  return if wide > most { Style { ..s, size: s.size * most / wide } } else { s }
+}
+
+function letter(s: Style, glyph: I64, x: F64, y: F64, size: F64) -> film.Layer {
+  return film.layer(film.Shape.Letter(s.face.id, glyph), film.Place { ..film.scale(size, size, 1.0), x: x, y: y }, s.color)
+}
+
+/// The left end of a text. `align` is 0 for text that starts at `x`, 0.5 for text with its middle
+/// there, and 1 for text that ends there.
+function start(s: Style, text: Text, x: F64, align: F64) -> F64 {
+  return if align == 0.0 { x } else { x - width(s, text) * align }
+}
+
+/// One line of text. `y` is the line on which the letters stand.
+function line(s: Style, text: Text, x: F64, y: F64, align: F64) -> List<film.Layer> {
+  const left = start(s, text, x, align)
+  return list_map(letters.line(s.face, text, s.tracking), fn(p: letters.Placed) -> film.Layer {
+    return letter(s, p.glyph, left + p.x * s.size, y, s.size)
+  })
+}
+
+/// The edges of letters as lines, `wide` units to each side.
+function edges(letters_of: List<film.Layer>, face: letters.Face, wide: F64, color: film.Color) -> List<film.Layer> {
+  return list_flat_map(letters_of, fn(l: film.Layer) -> List<film.Layer> {
+    match l.shape {
+      film.Shape.Letter(_, glyph) => {
+        const size = film.long(film.point(l.place.xx, l.place.yx, l.place.zx))
+        return [film.placed(film.stroke(pen.letter(face, glyph), 1.0, wide * 2.0 / size, color), l.place)]
+      }
+      _ => return []
+    }
+  })
+}
+
+/// The lines around letters, `wide` units wide and outside them.
+function around(letters_of: List<film.Layer>, face: letters.Face, wide: F64, color: film.Color) -> film.Layer {
+  return film.grouped(film.Group { ..film.group(edges(letters_of, face, wide, color)), mask: letters_of, outside: true })
+}
+
+/// The letters come up from behind a line, one after the other. `time` starts at 0 with the first
+/// one, and `each` is the time from one letter to the next.
+function rise(s: Style, text: Text, x: F64, y: F64, align: F64, time: F64, each: F64) -> List<film.Layer> {
+  const left = start(s, text, x, align)
+  const placed = letters.line(s.face, text, s.tracking)
+  const window = film.Area { ..film.everywhere(), low: y - s.size * 0.26 }
+  var out: List<film.Layer> = []
+  for i in list_range(0, list_length(placed)) {
+    const p = placed[i]
+    const x01 = motion.arrive(motion.part(time, f64_of_int(i) * each, 0.7))
+    if x01 > 0.0 {
+      const l = letter(s, p.glyph, left + p.x * s.size, y - (1.0 - x01) * s.size * 1.15, s.size)
+      out = list_push(out, film.Layer { ..l, clip: window })
+    }
+  }
+  return out
+}
+
+/// The lines into which a text breaks at a width. A `|` in the text breaks it too.
+function wrap(s: Style, text: Text, most: F64) -> List<Text> {
+  var out: List<Text> = []
+  for piece in text_split(text, "|") {
+    var now = ""
+    for word in text_split(text_trim(piece), " ") {
+      const longer = if now == "" { word } else { now + " " + word }
+      if now != "" && width(s, text_replace(longer, "*", "")) > most {
+        out = list_push(out, now)
+        now = word
+      } else {
+        now = longer
+      }
+    }
+    out = list_push(out, now)
+  }
+  return out
+}
+
+/// Lines of text around `y`, whose words come in one after the other. Words between `*` have the
+/// colour `strong`.
+function speak(s: Style, strong: film.Color, lines: List<Text>, x: F64, y: F64, align: F64, leading: F64, time: F64, each: F64) -> List<film.Layer> {
+  const count = f64_of_int(list_length(lines))
+  const step = s.size * leading
+  var base = y + (count - 1.0) * step * 0.5 - letters.cap_height(s.face) * s.size * 0.5
+  var out: List<film.Layer> = []
+  var number = 0
+  var marked = false
+  for text in lines {
+    const left = start(s, text_replace(text, "*", ""), x, align)
+    const space = width(s, "n n") - width(s, "nn")
+    var at = left
+    for word in text_split(text, " ") {
+      if text_starts_with(word, "*") { marked = true }
+      const plain = text_replace(word, "*", "")
+      const done = motion.arrive(motion.part(time, f64_of_int(number) * each, 0.8))
+      if done > 0.0 {
+        const color = film.fade(if marked { strong } else { s.color }, motion.part(done, 0.0, 0.7))
+        out = list_concat(out, line(Style { ..s, color: color }, plain, at, base - (1.0 - done) * s.size * 0.45, 0.0))
+      }
+      if text_contains(text_slice(word, 1, text_length(word)), "*") { marked = false }
+      at += width(s, plain) + space
+      number += 1
+    }
+    base -= step
+  }
+  return out
+}
+
+/// How many words a text of `speak` has.
+function count(lines: List<Text>) -> I64 {
+  return list_fold(lines, 0, fn(n: I64, l: Text) -> I64 { return n + list_length(text_split(l, " ")) })
+}

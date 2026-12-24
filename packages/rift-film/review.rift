@@ -1,0 +1,264 @@
+module review
+
+import clips
+import film
+import score
+import studio
+
+// Looks at a whole film for what one frame does not show: clips that stutter or shake, pictures that
+// are too large, text under the buttons of an app, and the levels of the sound.
+
+/// A picture in a frame.
+type Seen = record {
+  picture: film.Picture
+  place: film.Place
+}
+
+/// The pictures of some layers that can be seen, and the letters.
+function pictures(layers: List<film.Layer>, outer: film.Place) -> List<Seen> {
+  return list_flat_map(layers, fn(l: film.Layer) -> List<Seen> {
+    if l.color.a <= 0.0 { return [] }
+    const place = film.within(outer, l.place)
+    match l.shape {
+      film.Shape.Picture(p) => return [Seen { picture: p, place: place }]
+      film.Shape.Group(g) => return pictures(g.layers, place)
+      _ => return []
+    }
+  })
+}
+
+/// The places of the letters that can be read. A letter that comes up from behind a line is not lower
+/// than that line.
+function letters_in(layers: List<film.Layer>, outer: film.Place) -> List<film.Place> {
+  return list_flat_map(layers, fn(l: film.Layer) -> List<film.Place> {
+    if l.color.a < 0.3 { return [] }
+    const place = film.within(outer, l.place)
+    match l.shape {
+      film.Shape.Letter(_, _) => return [film.Place { ..place, y: f64_max(place.y, l.clip.low) }]
+      film.Shape.Group(g) => return letters_in(g.layers, place)
+      _ => return []
+    }
+  })
+}
+
+/// One clip or photo, as some frames after each other show it.
+type Run = record {
+  /// The first frame of the film.
+  first: I64
+  seen: List<Seen>
+}
+
+/// The runs of a film. A clip that jumps to another time starts a new one.
+function runs(shown: List<List<Seen>>) -> List<Run> {
+  var done: List<Run> = []
+  var open: List<Run> = []
+  for i in list_range(0, list_length(shown)) {
+    var next: List<Run> = []
+    for s in shown[i] {
+      const same = list_filter(open, fn(r: Run) -> Bool {
+        const last = r.seen[list_length(r.seen) - 1].picture
+        return last.path == s.picture.path && s.picture.time >= last.time && s.picture.time - last.time < 0.3
+      })
+      if !list_any(next, fn(r: Run) -> Bool { return r.seen[0].picture.path == s.picture.path }) {
+        next = list_push(next, if same == [] { Run { first: i, seen: [s] } } else { Run { ..same[0], seen: list_push(same[0].seen, s) } })
+      }
+    }
+    for r in open {
+      if !list_any(next, fn(n: Run) -> Bool { return n.first == r.first && n.seen[0].picture.path == r.seen[0].picture.path }) { done = list_push(done, r) }
+    }
+    open = next
+  }
+  return list_concat(done, open)
+}
+
+function number(value: F64) -> Text {
+  return text_of_f64_fixed(value, 1)
+}
+
+function name_of(path: Text) -> Text {
+  const parts = text_split(path, "/")
+  return parts[list_length(parts) - 1]
+}
+
+/// The frames of a clip that some times show, by its rate.
+function numbers_of(times: List<F64>, rate: F64) -> List<I64> {
+  return list_map(times, fn(t: F64) -> I64 { return int_of_f64(f64_floor(t * rate + 0.003)) })
+}
+
+/// How many frames of a film do not go on in a clip as the others do.
+function uneven(times: List<F64>, rate: F64) -> I64
+example uneven([0.0, 0.1, 0.2, 0.3, 0.4], 10.0) == 0
+example uneven([0.0, 0.05, 0.1, 0.15, 0.2, 0.25], 10.0) == 0
+example uneven([0.0, 0.08, 0.16, 0.24, 0.32, 0.4], 10.0) == 1
+{
+  const frames = numbers_of(times, rate)
+  const count = list_length(frames)
+  const step = (times[count - 1] - times[0]) * rate / f64_of_int(int_max(1, count - 1))
+  if step < 0.001 { return 0 }
+  var off = 0
+  if step >= 0.7 {
+    const each = int_of_f64(f64_round(step))
+    for i in list_range(1, count) { if frames[i] - frames[i - 1] != each { off += 1 } }
+    return off
+  }
+  // Slow motion: each frame of the clip stays for the same number of frames.
+  const each = int_of_f64(f64_round(1.0 / step))
+  var last = -1
+  for i in list_range(1, count) {
+    if frames[i] != frames[i - 1] {
+      if last >= 0 && i - last != each { off += 1 }
+      last = i
+    }
+  }
+  return off
+}
+
+/// The most by which the speed of a movement changes from some frames to the next ones, in units
+/// for each frame.
+function jerk(at: List<F64>) -> F64
+example jerk([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]) == 0.0
+example jerk([0.0, 0.0, 0.0, 0.0, 6.0, 12.0, 18.0]) == 6.0
+{
+  const each = 3
+  return list_fold(list_range(each, list_length(at) - each), 0.0, fn(most: F64, i: I64) -> F64 {
+    return f64_max(most, f64_abs(at[i + each] - 2.0 * at[i] + at[i - each]) / f64_of_int(each))
+  })
+}
+
+/// What is wrong with a run of a picture.
+function look_at(f: film.Film, r: Run) -> Result<List<Text>, Text>
+effects { ffi }
+{
+  const first = r.seen[0]
+  const count = list_length(r.seen)
+  const clip = clips.open(first.picture.path)?
+  const rate = f64_of_int(f.rate)
+  const where = f"{number(f64_of_int(r.first) / rate)} to {number(f64_of_int(r.first + count) / rate)} s, {name_of(clip.path)}"
+  var out: List<Text> = []
+  var large = 0.0
+  for s in r.seen {
+    const part = clips.seen(clip.wide, clip.high, film.point(s.picture.wide, s.picture.high, 0.0), s.picture.zoom)
+    const by = film.long(film.point(s.place.xx, s.place.yx, s.place.zx)) * f64_of_int(int_min(f.width, f.height)) / 1080.0
+    large = f64_max(large, s.picture.wide * by / (part.x * clip.wide))
+  }
+  if large > 2.5 { out = list_push(out, f"{where}: the picture is {number(large)} times as large as in the file, so it looks soft") }
+  if clip.rate <= 0.0 || count < 8 { return Ok(out) }
+  const times = list_map(r.seen, fn(s: Seen) -> F64 { return s.picture.time })
+  if times[count - 1] > clip.seconds + 0.05 {
+    out = list_push(out, f"{where}: the clip ends after {number(clip.seconds)} s, and then its last frame stays")
+  }
+  const off = uneven(times, clip.rate)
+  if off > 0 {
+    const speed = (times[count - 1] - times[0]) / f64_of_int(count - 1) * rate
+    const even = clips.even_step(speed * clip.rate / rate)
+    out = list_push(out, f"{where}: the clip stutters, {off} of {count} frames repeat or skip one. It has {text_of_f64_fixed(clip.rate, 2)} frames a second. `clips.shot` runs it evenly at a speed near {text_of_f64_fixed(even * rate / clip.rate, 2)}, and a film of {f64_round(clip.rate)} frames a second at 1")
+  }
+  const all = clips.places_at(clips.movement(clip.path, times[0], times[count - 1])?, times)
+  const way = ways(clip, r, all)
+  const xs = list_map(way, fn(p: film.Point) -> F64 { return p.x })
+  const ys = list_map(way, fn(p: film.Point) -> F64 { return p.y })
+  const most = f64_max(jerk(xs), jerk(ys))
+  if most > 3.0 { out = list_push(out, f"{where}: the speed of the camera jumps by {number(most)} units in a frame. `clips.steady` holds it") }
+  return Ok(out)
+}
+
+/// How far what a clip shows has moved on the stage since the first frame of a run. The zoom of the
+/// film is not a movement of the camera, so only the way from frame to frame counts.
+function ways(clip: clips.Clip, r: Run, all: List<clips.Moved>) -> List<film.Point> {
+  const middle = fn(focus: F64, part: F64) -> F64 { return clips.held(focus, part, []) }
+  var at = film.point(0.0, 0.0, 0.0)
+  var out = [at]
+  for i in list_range(1, list_length(all)) {
+    const s = r.seen[i]
+    const now = s.picture
+    const last = r.seen[i - 1].picture
+    const part = clips.seen(clip.wide, clip.high, film.point(now.wide, now.high, 0.0), now.zoom)
+    const x = all[i].x - all[i - 1].x - middle(now.focus_x, part.x) + middle(last.focus_x, part.x)
+    const y = all[i].y - all[i - 1].y - middle(now.focus_y, part.y) + middle(last.focus_y, part.y)
+    at = film.plus(at, film.point(x / part.x * now.wide * s.place.xx, y / part.y * now.high * s.place.yy, 0.0))
+    out = list_push(out, at)
+  }
+  return out
+}
+
+/// The times of some frames as text, such as `1.0 to 2.5 s`.
+function spans(frames: List<I64>, rate: I64) -> Text {
+  var out: List<Text> = []
+  var from = -1
+  for i in list_range(0, list_length(frames)) {
+    if from < 0 { from = frames[i] }
+    if i + 1 == list_length(frames) || frames[i + 1] > frames[i] + 1 {
+      out = list_push(out, f"{number(f64_of_int(from) / f64_of_int(rate))} to {number(f64_of_int(frames[i] + 1) / f64_of_int(rate))} s")
+      from = -1
+    }
+  }
+  return text_join(out, ", ")
+}
+
+/// What is wrong with the pictures and the text of a film.
+function sights(f: film.Film) -> Result<List<Text>, Text>
+effects { ffi }
+{
+  const stage = film.stage(f.width, f.height)
+  const tall = stage.y > stage.x * 1.5
+  const count = studio.frames(f)
+  var shown: List<List<Seen>> = []
+  var outside: List<I64> = []
+  var under: List<I64> = []
+  for i in list_range(0, count) {
+    const frame = f.draw(f64_of_int(i) / f64_of_int(f.rate))
+    const plain = film.move(0.0, 0.0, 0.0)
+    shown = list_push(shown, pictures(frame.layers, plain))
+    const letters = letters_in(frame.layers, plain)
+    // The place of a letter is its left end, on its line.
+    const past_side = fn(p: film.Place) -> Bool {
+      return f64_abs(p.y) < stage.y * 0.5 && (p.x < stage.x * -0.5 || p.x + p.xx * 0.4 > stage.x * 0.5)
+    }
+    const too_low = fn(p: film.Place) -> Bool { return p.y > stage.y * -0.5 && p.y < stage.y * -0.31 }
+    if list_any(letters, past_side) { outside = list_push(outside, i) }
+    if tall && list_any(letters, too_low) { under = list_push(under, i) }
+  }
+  var out: List<Text> = []
+  for r in runs(shown) { out = list_concat(out, look_at(f, r)?) }
+  if outside != [] { out = list_push(out, f"{spans(outside, f.rate)}: text goes past the side of the stage") }
+  if under != [] { out = list_push(out, f"{spans(under, f.rate)}: text in the lowest fifth, where the apps of phones put theirs. `reel.safe` has the area for text") }
+  return Ok(out)
+}
+
+/// The facts about a finished sound.
+function levels(sound: List<F64>) -> Text {
+  return f"{number(score.loudness(sound))} LUFS, highest level {number(score.decibels(list_fold(score.peaks(sound), 0.0, f64_max)))} dB"
+}
+
+/// The facts about the sound of a film, and what is wrong with it.
+function sounds(f: film.Film) -> Result<List<Text>, Text>
+effects { ffi }
+{
+  const parts = studio.parts(f)?
+  const all = studio.samples(f, parts)
+  var out = [f"sound: {levels(all)}"]
+  var end = 0.0
+  for v in f.sound.voices {
+    const stop = v.at + f64_of_int(list_length(studio.sound(v.path)?)) / 96000.0
+    if v.at < end - 0.15 { out = list_push(out, f"{number(v.at)} s, {name_of(v.path)}: starts before the voice before it ends, at {number(end)} s") }
+    if stop > f.seconds + 0.05 { out = list_push(out, f"{number(v.at)} s, {name_of(v.path)}: ends at {number(stop)} s, after the film") }
+    end = f64_max(end, stop)
+  }
+  const loud = score.powers(parts.voices)
+  const when = score.speaking(loud)
+  const music = score.loudness_when(score.powers(parts.music), when)
+  if list_any(when, fn(w: Bool) -> Bool { return w }) && music > -70.0 {
+    const below = score.loudness_when(loud, when) - music
+    out = list_push(out, f"music: {number(below)} dB under the voices")
+  }
+  const heard = score.powers(all)
+  var last = list_length(heard)
+  while last > 0 && score.lufs(heard[last - 1]) < -50.0 { last -= 1 }
+  const quiet = f.seconds - f64_of_int(last) / 10.0
+  if last == 0 {
+    out = list_push(out, "the film has no sound")
+  } else if quiet > 0.6 {
+    out = list_push(out, f"{number(f64_of_int(last) / 10.0)} s: the sound ends {number(quiet)} s before the film")
+  }
+  return Ok(out)
+}

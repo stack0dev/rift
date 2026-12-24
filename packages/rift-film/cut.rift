@@ -1,0 +1,166 @@
+module cut
+
+import film
+import motion
+
+/// A part of a film. Its frames depend on the time since its start.
+type Scene = record {
+  seconds: F64
+  draw: fn(F64) -> film.Frame
+  /// How it comes after the scene before.
+  enter: Enter
+  /// Noises, at times since its start.
+  cues: List<film.Cue>
+}
+
+/// How a scene takes the place of the one before, with the seconds that this takes.
+type Enter = union {
+  Cut
+  Fade(F64)
+  /// The new scene pushes the old one away: to the left, or up.
+  Push(F64)
+  Lift(F64)
+  /// The camera goes through the old scene.
+  Dive(F64)
+}
+
+function scene(seconds: F64, draw: fn(F64) -> film.Frame) -> Scene {
+  return Scene { seconds: seconds, draw: draw, enter: Enter.Dive(0.5), cues: [] }
+}
+
+function entering(s: Scene, enter: Enter) -> Scene {
+  return Scene { ..s, enter: enter }
+}
+
+function sounding(s: Scene, cues: List<film.Cue>) -> Scene {
+  return Scene { ..s, cues: list_concat(s.cues, cues) }
+}
+
+function seconds_of(e: Enter) -> F64 {
+  return match e {
+    Enter.Cut => 0.0
+    Enter.Fade(s) => s
+    Enter.Push(s) => s
+    Enter.Lift(s) => s
+    Enter.Dive(s) => s
+  }
+}
+
+/// The time at which each scene starts to come in. A change of scenes ends when the scene before
+/// ends, so a film is shorter than its scenes by the time of the changes.
+function starts(scenes: List<Scene>) -> List<F64> {
+  var out: List<F64> = []
+  var at = 0.0
+  for i in list_range(0, list_length(scenes)) {
+    if i > 0 { at -= seconds_of(scenes[i].enter) }
+    out = list_push(out, at)
+    at += scenes[i].seconds
+  }
+  return out
+}
+
+/// The time in the middle of each change of scenes.
+function cuts(scenes: List<Scene>) -> List<F64> {
+  const from = starts(scenes)
+  return list_map(list_range(1, list_length(scenes)), fn(i: I64) -> F64 { return from[i] + seconds_of(scenes[i].enter) * 0.5 })
+}
+
+function seconds(scenes: List<Scene>) -> F64 {
+  const count = list_length(scenes)
+  if count == 0 { return 0.0 }
+  return starts(scenes)[count - 1] + scenes[count - 1].seconds
+}
+
+function mixed_look(a: film.Look, b: film.Look, x: F64) -> film.Look {
+  return film.Look {
+    glow: motion.mix(a.glow, b.glow, x),
+    glow_from: motion.mix(a.glow_from, b.glow_from, x),
+    vignette: motion.mix(a.vignette, b.vignette, x),
+    grain: motion.mix(a.grain, b.grain, x),
+    split: motion.mix(a.split, b.split, x),
+    exposure: motion.mix(a.exposure, b.exposure, x),
+  }
+}
+
+function sized(by: F64) -> film.Place {
+  return film.scale(by, by, 1.0)
+}
+
+/// The frame between two scenes. Only one of them shows solids, because a frame has one world.
+function between(a: film.Frame, b: film.Frame, enter: Enter, x: F64, stage: film.Point) -> film.Frame {
+  const t = motion.travel(x)
+  var from = a.layers
+  var to = b.layers
+  match enter {
+    Enter.Cut => { from = [] }
+    Enter.Fade(_) => {
+      from = film.faded(from, 1.0 - motion.part(x, 0.0, 0.7))
+      to = film.faded(to, motion.part(x, 0.3, 0.7))
+    }
+    Enter.Push(_) => {
+      from = film.moved(from, film.move(0.0 - stage.x * t, 0.0, 0.0))
+      to = film.moved(to, film.move(stage.x * (1.0 - t), 0.0, 0.0))
+    }
+    Enter.Lift(_) => {
+      from = film.moved(from, film.move(0.0, stage.y * t, 0.0))
+      to = film.moved(to, film.move(0.0, 0.0 - stage.y * (1.0 - t), 0.0))
+    }
+    Enter.Dive(_) => {
+      const out = motion.leave(motion.part(x, 0.0, 0.6))
+      const into = motion.arrive(motion.part(x, 0.35, 0.65))
+      from = film.moved(film.faded(from, 1.0 - motion.part(x, 0.25, 0.35)), sized(1.0 + out * 0.9))
+      to = film.moved(film.faded(to, motion.part(x, 0.35, 0.35)), sized(0.82 + into * 0.18))
+    }
+  }
+  const first = match b.world {
+    Some(_) => x < 0.5 && a.world != None
+    None => true
+  }
+  return film.Frame {
+    back_top: film.mixed(a.back_top, b.back_top, t),
+    back_low: film.mixed(a.back_low, b.back_low, t),
+    layers: list_concat(if first { from } else { film.without_world(from) }, if first { film.without_world(to) } else { to }),
+    world: if first { a.world } else { b.world },
+    look: mixed_look(a.look, b.look, t),
+    view: if x < 0.5 { a.view } else { b.view },
+  }
+}
+
+/// The time since the start of a scene, without the last bits, so that a scene has the same frames
+/// at another place in a film.
+function since(time: F64, start: F64) -> F64
+example since(10.3, 10.0) == since(0.3, 0.0)
+{
+  return f64_round((time - start) * 1048576.0) / 1048576.0
+}
+
+/// The frame of a list of scenes at a time.
+function draw(scenes: List<Scene>, from: List<F64>, stage: film.Point, time: F64) -> film.Frame {
+  const count = list_length(scenes)
+  if count == 0 { return film.frame(film.gray(0.0), []) }
+  var i = count - 1
+  while i > 0 && time < from[i] { i -= 1 }
+  const s = scenes[i]
+  const at = since(time, from[i])
+  const now = s.draw(at)
+  const change = seconds_of(s.enter)
+  if i == 0 || at >= change { return now }
+  return between(scenes[i - 1].draw(since(time, from[i - 1])), now, s.enter, at / change, stage)
+}
+
+/// The noises of all the scenes, at their times in the film.
+function cues(scenes: List<Scene>) -> List<film.Cue> {
+  const from = starts(scenes)
+  return list_flat_map(list_range(0, list_length(scenes)), fn(i: I64) -> List<film.Cue> {
+    return list_map(scenes[i].cues, fn(c: film.Cue) -> film.Cue { return film.Cue { ..c, at: c.at + from[i] } })
+  })
+}
+
+/// A film of scenes, one after the other. Each one starts with a frame. The noises of the scenes go
+/// into the sound.
+function film_of(width: I64, height: I64, rate: I64, scenes: List<Scene>, sound: film.Sound) -> film.Film {
+  const from = list_map(starts(scenes), fn(at: F64) -> F64 { return f64_round(at * f64_of_int(rate)) / f64_of_int(rate) })
+  const stage = film.stage(width, height)
+  const all = film.Sound { ..sound, cues: list_concat(sound.cues, cues(scenes)) }
+  return film.Film { width: width, height: height, rate: rate, seconds: seconds(scenes), sound: all, marks: from, draw: fn(t: F64) -> film.Frame { return draw(scenes, from, stage, t) } }
+}

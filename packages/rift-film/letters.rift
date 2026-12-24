@@ -1,0 +1,214 @@
+module letters
+
+import ttf
+
+/// Pairs of glyphs that a font moves closer or apart, from its GPOS table: the offset of each
+/// table of pairs.
+type Kerning = record {
+  data: Bytes
+  tables: List<I64>
+}
+
+/// One face of a font, at one weight.
+type Face = record {
+  font: ttf.Font
+  kerning: Kerning
+  /// The number of the face among those of a program.
+  id: I64
+}
+
+/// A character in its place in a line. Lengths are parts of the size of the text.
+type Placed = record {
+  glyph: I64
+  code: I64
+  x: F64
+  advance: F64
+}
+
+function table(b: Bytes, name: Text) -> Option<I64> {
+  for i in list_range(0, ttf.read_u16_be(b, 4)) {
+    if ttf.read_tag(b, 12 + i * 16) == name { return Some(ttf.read_u32_be(b, 20 + i * 16)) }
+  }
+  return None
+}
+
+/// Makes a face from a font file. `weight` is 100 to 900, and counts for a variable font. `size`
+/// is the size in points for which a font with optical sizes draws the letters.
+function face(data: Bytes, weight: F64, size: F64, id: I64) -> Result<Face, Text> {
+  const font = ttf.parse_font(data)?
+  const kerning = Kerning { data: data, tables: pair_tables(data) }
+  match table(data, "fvar") {
+    Some(fvar) => {
+      const avar = option_unwrap_or(table(data, "avar"), -1)
+      const coords = ttf.coordinates(data, fvar, avar, weight, size)
+      const regions: List<F64> = if font.hvar_off < 0 { [] } else { ttf.region_scalars(data, font.hvar_off, coords) }
+      return Ok(Face { font: ttf.with_advances(ttf.Font { ..font, coords: coords, regions: regions, faces: [] }), kerning: kerning, id: id })
+    }
+    None => return Ok(Face { font: font, kerning: kerning, id: id })
+  }
+}
+
+/// Reads a font file. `weight` and `id` are as in `face`. Each face of a film needs its own `id`.
+function open(path: Text, weight: F64, id: I64) -> Result<Face, Text>
+effects { fs }
+{
+  match file_read_bytes(path) {
+    Ok(data) => return face(data, weight, 32.0, id)
+    Err(why) => return Err(f"{path}: {why}")
+  }
+}
+
+/// The height of the letters above the line, as a part of the size.
+function cap_height(face: Face) -> F64 {
+  const b = face.font.data
+  match table(b, "OS/2") {
+    Some(at) => {
+      if ttf.read_u16_be(b, at) >= 2 { return f64_of_int(ttf.read_i16_be(b, at + 88)) / f64_of_int(face.font.units_per_em) }
+    }
+    None => {}
+  }
+  return 0.7
+}
+
+/// The characters of a line. `tracking` is the space added after each one, as a part of the size.
+function line(face: Face, text: Text, tracking: F64) -> List<Placed> {
+  const units = f64_of_int(face.font.units_per_em)
+  var out: List<Placed> = []
+  var x = 0.0
+  var before = -1
+  for code in text_codes(text) {
+    const glyph = ttf.glyph_index(face.font, code)
+    if before >= 0 { x += f64_of_int(pair(face.kerning, before, glyph)) / units }
+    const advance = f64_of_int(ttf.advance_units(face.font, glyph)) / units + tracking
+    out = list_push(out, Placed { glyph: glyph, code: code, x: x, advance: advance })
+    x += advance
+    before = glyph
+  }
+  return out
+}
+
+/// The width of a line, without the space after its last character.
+function width(placed: List<Placed>, tracking: F64) -> F64 {
+  const n = list_length(placed)
+  return if n == 0 { 0.0 } else { placed[n - 1].x + placed[n - 1].advance - tracking }
+}
+
+// --- Pairs: the GPOS table of OpenType ---
+
+function pair_tables(b: Bytes) -> List<I64> {
+  var out: List<I64> = []
+  const gpos = option_unwrap_or(table(b, "GPOS"), -1)
+  if gpos < 0 { return out }
+  const features = gpos + ttf.read_u16_be(b, gpos + 6)
+  const lookups = gpos + ttf.read_u16_be(b, gpos + 8)
+  var seen: List<I64> = []
+  for i in list_range(0, ttf.read_u16_be(b, features)) {
+    if ttf.read_tag(b, features + 2 + i * 6) == "kern" {
+      const feature = features + ttf.read_u16_be(b, features + 6 + i * 6)
+      for k in list_range(0, ttf.read_u16_be(b, feature + 2)) {
+        const number = ttf.read_u16_be(b, feature + 4 + k * 2)
+        if !list_contains(seen, number) { seen = list_push(seen, number) }
+      }
+    }
+  }
+  for number in seen {
+    const lookup = lookups + ttf.read_u16_be(b, lookups + 2 + number * 2)
+    const kind = ttf.read_u16_be(b, lookup)
+    for k in list_range(0, ttf.read_u16_be(b, lookup + 4)) {
+      const at = lookup + ttf.read_u16_be(b, lookup + 6 + k * 2)
+      // Kind 9 names a table of another kind that is far away.
+      if kind == 2 { out = list_push(out, at) }
+      if kind == 9 && ttf.read_u16_be(b, at + 2) == 2 { out = list_push(out, at + ttf.read_u32_be(b, at + 4)) }
+    }
+  }
+  return out
+}
+
+/// The place of a glyph in a Coverage table, or -1.
+function covered(b: Bytes, at: I64, glyph: I64) -> I64 {
+  const lists = ttf.read_u16_be(b, at) == 1
+  var low = 0
+  var high = ttf.read_u16_be(b, at + 2) - 1
+  while low <= high {
+    const middle = (low + high) / 2
+    if lists {
+      const here = ttf.read_u16_be(b, at + 4 + middle * 2)
+      if here == glyph { return middle }
+      if here < glyph { low = middle + 1 } else { high = middle - 1 }
+    } else {
+      const entry = at + 4 + middle * 6
+      const first = ttf.read_u16_be(b, entry)
+      if glyph >= first && glyph <= ttf.read_u16_be(b, entry + 2) { return ttf.read_u16_be(b, entry + 4) + glyph - first }
+      if first < glyph { low = middle + 1 } else { high = middle - 1 }
+    }
+  }
+  return -1
+}
+
+/// The class of a glyph in a ClassDef table.
+function class_of(b: Bytes, at: I64, glyph: I64) -> I64 {
+  if ttf.read_u16_be(b, at) == 1 {
+    const first = ttf.read_u16_be(b, at + 2)
+    const inside = glyph >= first && glyph < first + ttf.read_u16_be(b, at + 4)
+    return if inside { ttf.read_u16_be(b, at + 6 + (glyph - first) * 2) } else { 0 }
+  }
+  var low = 0
+  var high = ttf.read_u16_be(b, at + 2) - 1
+  while low <= high {
+    const middle = (low + high) / 2
+    const entry = at + 4 + middle * 6
+    if glyph < ttf.read_u16_be(b, entry) {
+      high = middle - 1
+    } else if glyph > ttf.read_u16_be(b, entry + 2) {
+      low = middle + 1
+    } else {
+      return ttf.read_u16_be(b, entry + 4)
+    }
+  }
+  return 0
+}
+
+/// The bytes of a value with this format: two for each bit.
+function value_bytes(format: I64) -> I64
+example value_bytes(4) == 2
+example value_bytes(68) == 4
+{
+  var bytes = 0
+  for bit in list_range(0, 8) {
+    if ((format >> bit) & 1) != 0 { bytes += 2 }
+  }
+  return bytes
+}
+
+/// How much `right` moves to the right after `left`, in font units. The first table that has the
+/// pair counts.
+function pair(kerning: Kerning, left: I64, right: I64) -> I64 {
+  const b = kerning.data
+  for at in kerning.tables {
+    const place = covered(b, at + ttf.read_u16_be(b, at + 2), left)
+    const format = ttf.read_u16_be(b, at + 4)
+    // The advance comes after the bits for x and y.
+    const advance = value_bytes(format & 3)
+    const step = value_bytes(format) + value_bytes(ttf.read_u16_be(b, at + 6))
+    if place >= 0 && (format & 4) != 0 {
+      if ttf.read_u16_be(b, at) == 1 {
+        const pairs = at + ttf.read_u16_be(b, at + 10 + place * 2)
+        var low = 0
+        var high = ttf.read_u16_be(b, pairs) - 1
+        while low <= high {
+          const middle = (low + high) / 2
+          const entry = pairs + 2 + middle * (2 + step)
+          const second = ttf.read_u16_be(b, entry)
+          if second == right { return ttf.read_i16_be(b, entry + 2 + advance) }
+          if second < right { low = middle + 1 } else { high = middle - 1 }
+        }
+      } else {
+        const first_class = class_of(b, at + ttf.read_u16_be(b, at + 8), left)
+        const second_class = class_of(b, at + ttf.read_u16_be(b, at + 10), right)
+        const entry = at + 16 + (first_class * ttf.read_u16_be(b, at + 14) + second_class) * step
+        return ttf.read_i16_be(b, entry + advance)
+      }
+    }
+  }
+  return 0
+}

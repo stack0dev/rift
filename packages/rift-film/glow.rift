@@ -1,0 +1,279 @@
+module glow
+
+import cut
+import desk
+import fall
+import film
+import motion
+import pen
+import scene
+import score
+import words
+
+// A film of 20 seconds with lines that draw themselves, sparks, water, things that fall, and
+// pictures inside letters. The numbers are those of README.md.
+
+function glowing(theme: scene.Theme, size: F64) -> words.Style {
+  return words.Style { ..words.style(theme.heavy, size, theme.accent), tracking: -0.015 }
+}
+
+/// Black, with embers behind the layers and light around what is bright.
+function night(theme: scene.Theme, time: F64, layers: List<film.Layer>) -> film.Frame {
+  const dust = film.sparks(film.embers(160, theme.stage.x * 1.1, theme.stage.y, 7), time, film.move(0.0, 0.0, 0.0), theme.accent, film.fade(theme.accent, 0.4))
+  const look = film.Look { ..film.clean_look(), glow: 0.16, glow_from: 0.3, vignette: 0.3, grain: 0.02 }
+  return film.Frame { ..film.frame(film.gray(0.0015), list_push(layers, dust)), look: look }
+}
+
+/// The layers upside down in water below y = 0.
+function mirrored(layers: List<film.Layer>, time: F64, deep: F64) -> film.Layer {
+  const whole = list_map(layers, fn(l: film.Layer) -> film.Layer { return film.Layer { ..l, clip: film.everywhere() } })
+  const under = film.clipped(film.moved(whole, film.scale(1.0, -1.0, 1.0)), film.Area { ..film.everywhere(), high: 0.0 })
+  return film.Layer {
+    ..film.warped(under, film.Warp.Ripple(3.0, 40.0, time * 0.4, 0.012)),
+    color: film.fade(film.gray(1.0), 0.5), color_to: film.fade(film.gray(1.0), 0.0),
+    from: film.point(0.0, 0.0, 0.0), along: film.point(0.0, 0.0 - deep, 0.0),
+  }
+}
+
+/// A word that comes up out of water.
+function name(theme: scene.Theme, seconds: F64, text: Text, under: Text) -> cut.Scene {
+  const big = glowing(theme, 400.0)
+  const small = words.Style { ..scene.plain(theme, 50.0), color: theme.ink }
+  const shown = cut.scene(seconds, fn(t: F64) -> film.Frame {
+    const word = words.rise(big, text, 0.0, 24.0, 0.5, t - 0.25, 0.09)
+    const above = film.clipped(word, film.Area { ..film.everywhere(), low: 0.0 })
+    const shore = film.soft(0.0, 0.0, 1500.0 * motion.arrive(motion.part(t, 0.0, 1.0)), 3.0, 1.5, 3.0, film.fade(theme.accent, 0.6))
+    const splash = film.sparks(film.Sparks { ..film.burst(900, 620.0, 5), wide: 1000.0, spread: 70.0, during: 0.5 }, t - 0.3, film.move(0.0, 0.0, 0.0), film.brighter(theme.accent, 3.0), theme.accent)
+    const said = words.speak(small, theme.accent, [under], 0.0, -400.0, 0.5, 1.3, t - 1.1, 0.07)
+    return night(theme, t, scene.push(t, seconds, list_concat([mirrored(word, t, 300.0), shore, splash], list_concat(above, said))))
+  })
+  return cut.sounding(shown, [film.cue(film.Noise.Boom, 0.3, 0.7), film.cue(film.Noise.Whoosh(0.5), 0.35, 0.3)])
+}
+
+type Branch = record {
+  path: film.Path
+  level: I64
+  end: film.Point
+}
+
+/// Every way through a program with five decisions, from the left to the right.
+function branches(wide: F64, high: F64) -> List<Branch> {
+  var out: List<Branch> = []
+  for level in list_range(0, 5) {
+    const count = 1 << (level + 1)
+    for i in list_range(0, count) {
+      const y0 = high * ((f64_of_int(i / 2) + 0.5) / f64_of_int(count / 2) - 0.5)
+      const y1 = high * ((f64_of_int(i) + 0.5) / f64_of_int(count) - 0.5)
+      const x0 = wide * (f64_of_int(level) / 5.0 - 0.5)
+      const x1 = x0 + wide / 5.0
+      const middle = (x0 + x1) * 0.5
+      const points = pen.curve(film.point(x0, y0, 0.0), film.point(middle, y0, 0.0), film.point(middle, y1, 0.0), film.point(x1, y1, 0.0))
+      out = list_push(out, Branch { path: pen.line(list_concat([film.point(x0, y0, 0.0)], points)), level: level, end: film.point(x1, y1, 0.0) })
+    }
+  }
+  return out
+}
+
+/// The branches draw themselves. One end is wrong.
+function every_path(theme: scene.Theme, seconds: F64) -> cut.Scene {
+  const all = branches(820.0, 800.0)
+  const big = scene.heading(theme, 104.0)
+  const code = words.style(theme.code, 34.0, theme.accent)
+  // The branches of the last level start at this one.
+  const last = 30
+  const wrong = last + 21
+  const green = film.hex("8fd6b4")
+  const shown = cut.scene(seconds, fn(t: F64) -> film.Frame {
+    const found = motion.arrive(motion.part(t, 2.0, 0.4))
+    var out: List<film.Layer> = []
+    for i in list_range(0, list_length(all)) {
+      const b = all[i]
+      const done = motion.travel(motion.part(t, 0.2 + f64_of_int(b.level) * 0.27, 0.5))
+      // The way to the wrong end has the accent colour.
+      const level_first = (1 << (b.level + 1)) - 2
+      const on_way = (i - level_first) == (wrong - last) >> (4 - b.level)
+      const calm = film.fade(theme.ink, 0.38 - 0.24 * found)
+      const color = if on_way { film.mixed(calm, theme.accent, found) } else { calm }
+      if done > 0.0 { out = list_push(out, film.stroke(b.path, done, if on_way { 2.5 + 3.0 * found } else { 2.5 }, color)) }
+      if b.level == 4 {
+        const here = motion.pop(motion.part(t, 1.5 + f64_of_int(i - last) * 0.012, 0.3))
+        const size = 14.0 * here
+        out = list_push(out, film.box(b.end.x + 14.0, b.end.y, size, size, size * 0.5, if on_way { film.mixed(green, theme.accent, found) } else { film.fade(green, 1.0 - 0.5 * found) }))
+      }
+    }
+    const end = all[wrong].end
+    const ring = film.outline(end.x + 14.0, end.y, 46.0, 46.0, 23.0, 3.0, film.fade(theme.accent, found))
+    const note = film.faded(words.line(code, "index `[]` open", end.x + 52.0, end.y - 10.0, 0.0), motion.part(t, 2.2, 0.3))
+    const graph = film.moved(list_concat(list_push(out, ring), note), film.move(130.0, 0.0, 0.0))
+    const said = words.speak(big, theme.accent, ["Every", "path is", "*checked.*"], -860.0, 0.0, 0.0, 1.12, t - 0.1, 0.12)
+    return night(theme, t, scene.push(t, seconds, list_concat(graph, said)))
+  })
+  return cut.sounding(shown, [film.cue(film.Noise.Climb(1.6), 0.2, 0.5), film.cue(film.Noise.Note(45.0), 2.0, 0.9)])
+}
+
+/// The hand of a clock that goes on, stops, and goes back.
+function hand(t: F64) -> F64 {
+  return 300.0 * (motion.travel(motion.part(t, 0.2, 1.3)) - motion.travel(motion.part(t, 1.9, 0.55)) + motion.travel(motion.part(t, 2.5, 0.8)))
+}
+
+function replay(theme: scene.Theme, seconds: F64) -> cut.Scene {
+  const track = pen.arc(330.0, 90.0, -270.0)
+  const events = [22.0, 60.0, 84.0, 131.0, 160.0, 205.0, 241.0, 283.0]
+  const big = scene.heading(theme, 104.0)
+  const shown = cut.scene(seconds, fn(t: F64) -> film.Frame {
+    const angle = hand(t)
+    var out = [film.stroke(track, 1.0, 3.0, film.fade(theme.ink, 0.16)), film.stroke(track, angle / 360.0, 9.0, theme.accent)]
+    for i in list_range(0, 60) {
+      const long = if i % 5 == 0 { 26.0 } else { 12.0 }
+      out = list_push(out, film.placed(film.box(0.0, 292.0 - long * 0.5, 3.0, long, 1.5, film.fade(theme.ink, 0.35)), film.turn_z(f64_of_int(i) * -6.0)))
+    }
+    for at in events {
+      // Each event stays after the first pass, and lights up when the hand comes to it again.
+      const seen = if t > 1.4 { 1.0 } else { motion.part(angle, at, 6.0) }
+      const lit = f64_max(0.0, 1.0 - f64_abs(angle - at) / 26.0)
+      const size = 20.0 + 26.0 * lit
+      out = list_push(out, film.placed(film.box(0.0, 330.0, size, size, size * 0.5, film.fade(film.brighter(theme.ink, 1.0 + 1.5 * lit), seen)), film.turn_z(0.0 - at)))
+    }
+    out = list_concat(out, [
+      film.placed(film.box(0.0, 120.0, 8.0, 280.0, 4.0, theme.accent), film.turn_z(0.0 - angle)),
+      film.box(0.0, 0.0, 34.0, 34.0, 17.0, theme.accent),
+    ])
+    const clock = film.moved(out, film.move(-480.0, 0.0, 0.0))
+    const one = film.faded(words.speak(big, theme.accent, ["Record", "a run."], 40.0, 0.0, 0.0, 1.12, t - 0.2, 0.12), 1.0 - motion.part(t, 1.85, 0.2))
+    const two = words.speak(big, theme.accent, ["Replay it", "*exactly.*"], 40.0, 0.0, 0.0, 1.12, t - 2.1, 0.12)
+    return night(theme, t, scene.push(t, seconds, list_concat(clock, list_concat(one, two))))
+  })
+  return cut.sounding(shown, list_concat(
+    [film.cue(film.Noise.Whoosh(0.5), 2.45, 0.5)],
+    list_map(list_range(0, 8), fn(i: I64) -> film.Cue { return film.cue(film.Noise.Tick, 0.55 + f64_of_int(i) * 0.09, 0.5) }),
+  ))
+}
+
+/// A number with lines that fly past it.
+function speed(theme: scene.Theme, seconds: F64, number: Text, label: Text) -> cut.Scene {
+  const big = glowing(theme, 430.0)
+  const small = words.Style { ..scene.plain(theme, 58.0), color: theme.ink }
+  const shown = cut.scene(seconds, fn(t: F64) -> film.Frame {
+    var lines: List<film.Layer> = []
+    for i in list_range(0, 70) {
+      const n = f64_of_int(i)
+      const long = 200.0 + 700.0 * motion.chance(n)
+      const fast = 2600.0 + 4200.0 * motion.chance(n + 100.0)
+      const way = theme.stage.x + long * 2.0
+      const gone = (motion.chance(n + 200.0) * way + t * fast) / way
+      const x = way * (0.5 - (gone - f64_floor(gone)))
+      const y = theme.stage.y * (motion.chance(n + 300.0) - 0.5)
+      const strong = 0.06 + 0.4 * motion.chance(n + 400.0)
+      lines = list_push(lines, film.box(x, y, long, 2.0 + 3.0 * strong, 2.0, film.fade(theme.accent, strong)))
+    }
+    const shake = 1.0 - motion.arrive(motion.part(t, 0.05, 0.6))
+    const word = film.warped(words.line(big, number, 0.0, -90.0, 0.5), film.Warp.Tear(260.0 * shake, 26.0, f64_floor(t * 24.0)))
+    const said = words.speak(small, theme.accent, [label], 0.0, -240.0, 0.5, 1.3, t - 0.5, 0.06)
+    return night(theme, t, scene.push(t, seconds, list_concat(list_push(lines, word), said)))
+  })
+  return cut.sounding(shown, [film.cue(film.Noise.Boom, 0.1, 0.8), film.cue(film.Noise.Clap, 0.1, 0.5)])
+}
+
+/// The time in a movement in which the first `calm` seconds after `hit` last four times as long.
+function slowed(time: F64, hit: F64, calm: F64) -> F64 {
+  const after = f64_max(0.0, time - hit)
+  return f64_min(time, hit) + f64_min(after * 0.25, calm) + f64_max(0.0, after - calm * 4.0)
+}
+
+/// The time at which `slowed` gives `time`.
+function shown_at(time: F64, hit: F64, calm: F64) -> F64
+example shown_at(slowed(1.0, 0.5, 0.25), 0.5, 0.25) == 1.0
+example shown_at(slowed(3.0, 0.5, 0.25), 0.5, 0.25) == 3.0
+{
+  const after = f64_max(0.0, time - hit)
+  return f64_min(time, hit) + f64_min(after, calm) * 4.0 + f64_max(0.0, after - calm)
+}
+
+/// A ball that knocks over a wall of words.
+function knocked(theme: scene.Theme, seconds: F64, title: Text, names: List<Text>) -> cut.Scene {
+  const wide = 470.0
+  const high = 120.0
+  const low = -420.0
+  const start = 0.6
+  const calm = 0.28
+  const s = words.style(theme.text, 46.0, theme.ink)
+  var things = [
+    fall.Thing { ..fall.floor(low), grip: 0.0 },
+    fall.Thing { ..fall.disc(200.0, -1500.0, -150.0), vx: 2600.0, weight: 4.0, bounce: 0.2 },
+  ]
+  for i in list_range(0, list_length(names)) {
+    const row = f64_of_int(i / 2)
+    const side = f64_of_int(i % 2)
+    things = list_push(things, fall.Thing { ..fall.block(wide, high, -60.0 + side * (wide + 4.0), low + high * (row + 0.5)), bounce: 0.3, grip: 0.05 })
+  }
+  const track = fall.run(things, 3000.0, seconds)
+  // The first hard hit is that of the wall.
+  const hit = list_fold(track.hits, seconds, fn(first: F64, h: fall.Hit) -> F64 { return if h.speed > 1500.0 { f64_min(first, h.at) } else { first } })
+  const cues = list_map(fall.sounds(track, 0.0, 0.9), fn(c: film.Cue) -> film.Cue { return film.Cue { ..c, at: start + shown_at(c.at, hit, calm) } })
+  const shown = cut.scene(seconds, fn(t: F64) -> film.Frame {
+    const time = slowed(t - start, hit, calm)
+    var out = [film.box(0.0, low - 2.0, theme.stage.x * 1.2, 4.0, 0.0, film.fade(theme.ink, 0.35))]
+    for i in list_range(0, list_length(names)) {
+      const brick = list_concat(
+        [film.box(0.0, 0.0, wide - 4.0, high - 4.0, 10.0, theme.panel), film.outline(0.0, 0.0, wide - 4.0, high - 4.0, 10.0, 2.5, film.fade(theme.ink, 0.45))],
+        words.line(s, names[i], 0.0, -16.0, 0.5),
+      )
+      out = list_concat(out, film.moved(brick, fall.place(track, i + 2, time)))
+    }
+    if time > 0.0 {
+      const ball = [film.box(0.0, 0.0, 400.0, 400.0, 200.0, film.brighter(theme.accent, 0.75)), film.box(0.0, 150.0, 36.0, 36.0, 18.0, film.gray(0.01))]
+      out = list_concat(out, film.moved(ball, fall.place(track, 1, time)))
+    }
+    const spark = film.sparks(film.Sparks { ..film.burst(1200, 1500.0, 9), life: 0.9 }, time - hit, film.move(-300.0, low + 200.0, 0.0), film.brighter(theme.accent, 4.0), theme.accent)
+    const said = words.speak(scene.heading(theme, 110.0), theme.accent, [title], 0.0, 380.0, 0.5, 1.1, t - 0.1, 0.1)
+    return night(theme, t, list_concat(list_push(out, spark), said))
+  })
+  return cut.sounding(shown, list_push(cues, film.cue(film.Noise.Boom, start + hit, 0.9)))
+}
+
+/// The camera comes out of a picture, which is inside the letters of a word.
+function inside(theme: scene.Theme, seconds: F64, text: Text, picture: Text, wide: F64, high: F64, under: Text) -> cut.Scene {
+  const big = words.Style { ..glowing(theme, 420.0), color: film.gray(1.0) }
+  const small = words.Style { ..scene.plain(theme, 64.0), color: theme.ink }
+  const cap = 300.0
+  const word = words.line(big, text, 0.0, 0.0 - cap * 0.5, 0.5)
+  // The point inside the first letter from which the camera comes.
+  const stem = words.start(big, text, 0.0, 0.5) + 62.0
+  const shown = cut.scene(seconds, fn(t: F64) -> film.Frame {
+    const back = motion.travel(motion.part(t, 0.7, 1.7))
+    // The zoom is even when its logarithm is.
+    const by = f64_exp(f64_log(44.0) * (1.0 - back))
+    const place = film.places([film.move(0.0, 60.0 * back, 0.0), film.scale(by, by, 1.0), film.move(0.0 - stem * (1.0 - back), 0.0, 0.0)])
+    const mask = film.moved(word, place)
+    const size = 1.0 - 0.25 * back
+    const shot = film.moved([film.shown(film.picture(picture, 0.0, 1960.0, 1960.0 * high / wide))], film.places([film.move(0.0, 60.0 * back, 0.0), film.scale(size, size, 1.0)]))
+    // The picture gives way to the light of the letters.
+    const hot = motion.part(t, 2.1, 0.7)
+    const lines = film.faded([words.around(mask, theme.heavy, 3.0, theme.accent)], 1.0 - hot)
+    const light = film.box(0.0, 0.0, 2000.0, 1200.0, 0.0, film.fade(theme.accent, hot))
+    const said = words.speak(small, theme.accent, [under], 0.0, -250.0, 0.5, 1.3, t - 2.3, 0.07)
+    const burst = film.sparks(film.Sparks { ..film.burst(1500, 900.0, 11), wide: 900.0, high: 200.0 }, t - 2.3, film.move(0.0, 60.0, 0.0), film.brighter(theme.accent, 3.0), theme.accent)
+    return night(theme, t, list_concat(list_push(list_concat([film.masked(list_push(shot, light), mask)], lines), burst), said))
+  })
+  return cut.sounding(shown, [film.cue(film.Noise.Whoosh(1.4), 2.3, 0.5), film.cue(film.Noise.Boom, 2.3, 0.9)])
+}
+
+function scenes(theme: scene.Theme) -> List<cut.Scene> {
+  return [
+    name(theme, 3.4, "RIFT", "A programming language for AI agents"),
+    every_path(theme, 4.0),
+    replay(theme, 4.0),
+    speed(theme, 2.6, "85 ms", "to check 100,000 definitions"),
+    knocked(theme, 4.0, "Rift has *none* of these", ["buffer overflow", "double free", "use after free", "dangling pointer", "null", "data race"]),
+    inside(theme, 4.6, "RIFT", "packages/rift-film/pictures/sheets.png", 2160.0, 1360.0, "*rift.stack0.app*"),
+  ]
+}
+
+function main() -> Result<Unit, Text>
+effects { ffi, fs, clock, io, env }
+{
+  const faces = scene.faces("packages/rift-film/fonts")?
+  const all = scenes(scene.dark(1920, 1080, faces, film.hex("ff4a22")))
+  const music = fn() -> List<F64> { return score.theme(cut.seconds(all), 120.0, cut.cuts(all)) }
+  return desk.run(program_args(), cut.film_of(1920, 1080, 30, all, film.Sound { ..film.silence(), music: music }), faces)
+}

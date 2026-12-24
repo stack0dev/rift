@@ -1,0 +1,928 @@
+module epic
+
+import cut
+import desk
+import film
+import letters
+import motion
+import neon
+import pen
+import synth
+import words
+
+// A launch film of Rift in the style of the 1980s, 88 seconds. The numbers are those of
+// docs/scorecard.md and docs/showcase.md, and the apps are recordings of the real ones.
+
+type Faces = record {
+  heavy: letters.Face
+  bold: letters.Face
+  pixel: letters.Face
+  tape: letters.Face
+  script: letters.Face
+}
+
+/// A part of the film.
+type Part = record {
+  seconds: F64
+  draw: fn(F64) -> List<film.Layer>
+  cues: List<film.Cue>
+  /// What the voice says.
+  lines: List<Line>
+}
+
+/// A sound file of `voices/epic`, and when it starts in its part.
+type Line = record {
+  name: Text
+  at: F64
+}
+
+function spoken(name: Text, at: F64) -> Line {
+  return Line { name: name, at: at }
+}
+
+function heavy(f: Faces, size: F64) -> words.Style {
+  return words.Style { face: f.heavy, size: size, tracking: -0.02, color: film.gray(1.0) }
+}
+
+function bold(f: Faces, size: F64, color: film.Color) -> words.Style {
+  return words.Style { face: f.bold, size: size, tracking: 0.01, color: color }
+}
+
+function pixel(f: Faces, size: F64, color: film.Color) -> words.Style {
+  return words.Style { face: f.pixel, size: size, tracking: 0.0, color: color }
+}
+
+function tape(f: Faces, size: F64, color: film.Color) -> words.Style {
+  return words.Style { face: f.tape, size: size, tracking: 0.0, color: color }
+}
+
+function white() -> film.Color {
+  return film.hex("f6f0ff")
+}
+
+function clip_of(name: Text, time: F64, w: F64, h: F64) -> film.Picture {
+  return film.picture(f"packages/rift-film/clips/{name}.mp4", time, w, h)
+}
+
+function hit(noise: film.Noise, at: F64, level: F64) -> film.Cue {
+  return film.cue(noise, at, level)
+}
+
+/// A number with commas.
+function grouped(n: I64) -> Text
+example grouped(53976) == "53,976"
+example grouped(12) == "12"
+{
+  if n < 1000 { return text_of_int(n) }
+  return grouped(n / 1000) + "," + text_slice(text_of_int(1000 + n % 1000), 1, 4)
+}
+
+function two(n: I64) -> Text
+example two(7) == "07"
+{
+  return text_slice(text_of_int(100 + n % 100), 1, 3)
+}
+
+/// A number with a fixed count of decimals.
+function decimals(x: F64, count: I64) -> Text
+example decimals(1.761, 1) == "1.8"
+example decimals(0.0958, 3) == "0.096"
+{
+  const by = f64_of_int(list_fold(list_range(0, count), 1, fn(n: I64, i: I64) -> I64 { return n * 10 }))
+  const whole = int_of_f64(f64_round(x * by))
+  const unit = int_of_f64(by)
+  return f"{text_of_int(whole / unit)}.{text_slice(text_of_int(unit + whole % unit), 1, count + 1)}"
+}
+
+/// The time in steps of two frames, for a number that counts. A number that changes inside a frame
+/// is a blur.
+function stepped(t: F64) -> F64 {
+  return f64_floor(t * 15.0 + 0.01) / 15.0
+}
+
+// --- In a world ---
+
+/// A picture of squares, from rows in which `#` is a square.
+function squares(rows: List<Text>, x: F64, y: F64, size: F64, color: film.Color) -> List<film.Layer> {
+  return list_flat_map(list_range(0, list_length(rows)), fn(j: I64) -> List<film.Layer> {
+    const count = text_length(rows[j])
+    return list_flat_map(list_range(0, count), fn(i: I64) -> List<film.Layer> {
+      if text_slice(rows[j], i, i + 1) != "#" { return [] }
+      return [film.box(x + (f64_of_int(i) - f64_of_int(count) * 0.5) * size, y - (f64_of_int(j) - f64_of_int(list_length(rows)) * 0.5) * size, size + 0.5, size + 0.5, 0.0, color)]
+    })
+  })
+}
+
+/// A beetle from above, with its legs in one of two places.
+function bug(step: Bool) -> List<Text> {
+  const legs = if step { ["#..#####..#", ".####.####.", "..###.###..", "#####.#####", "..###.###..", ".####.####.", "#..##.##..#"] } else { ["...#####...", "#####.#####", "..###.###..", ".####.####.", "#.###.###.#", "..###.###..", ".#.##.##.#."] }
+  return list_concat(["..#.....#..", "...#...#...", "....###...."], legs)
+}
+
+function world(f: Faces) -> Part {
+  const slow = 1.25
+  const apps = 3.05
+  const bugs = 4.95
+  const back = 7.3
+  const says = tape(f, 58.0, white())
+  const draw = fn(t: F64) -> List<film.Layer> {
+    var out = [neon.wall(film.hex("050308")), film.soft(0.0, 0.0, 1300.0, 500.0, 200.0, 500.0, film.fade(film.hex("24104a"), 0.8))]
+    if t < slow {
+      const size = 1.0 + 0.05 * t
+      out = list_concat(out, film.moved(film.faded(neon.chrome(heavy(f, 170.0), "IN A WORLD", 0.0, -60.0, 0.5, t / 1.3), motion.part(t, 0.15, 0.35)), film.scale(size, size, 1.0)))
+    } else if t < apps {
+      const at = t - slow
+      const left = if at < 0.5 { "12 MINUTES LEFT" } else if at < 0.95 { "47 MINUTES LEFT" } else if at < 1.35 { "6 HOURS LEFT" } else { "SEE YOU IN 1986" }
+      const count = if at < 0.95 { 3 } else { 4 }
+      out = list_concat(out, words.line(pixel(f, 64.0, white()), "BUILDING...", -700.0, 95.0, 0.0))
+      out = list_push(out, film.outline(0.0, -10.0, 1420.0, 110.0, 0.0, 8.0, white()))
+      for i in list_range(0, count) { out = list_push(out, film.box(-655.0 + 58.0 * f64_of_int(i), -10.0, 46.0, 74.0, 0.0, neon.pink())) }
+      out = list_concat(out, words.line(pixel(f, 40.0, neon.yellow()), left, -700.0, -145.0, 0.0))
+    } else if t < bugs {
+      const at = t - apps
+      const fall = f64_min(1.0, at / 0.3)
+      const y = 900.0 * (1.0 - fall * fall) - 30.0
+      const down = at - 0.3
+      const slab = [
+        neon.upright(0.0, y, 1080.0, 460.0, 16.0, film.hex("1b1626"), film.hex("5a5270")), film.outline(0.0, y, 1080.0, 460.0, 16.0, 6.0, film.hex("8d84ab")),
+      ]
+      const name = list_concat(words.line(heavy(f, 170.0), "APP", 0.0, y - 5.0, 0.5), words.line(pixel(f, 44.0, neon.yellow()), "PLEASE WAIT", 0.0, y - 130.0, 0.5))
+      const land = film.box(0.0, -262.0, 2100.0, 6.0, 0.0, film.hex("6a5f8a"))
+      var cracks: List<film.Layer> = []
+      if down > 0.0 {
+        for k in list_range(0, 7) {
+          const x = -480.0 + 160.0 * f64_of_int(k)
+          const n = f64_of_int(k)
+          const path = pen.of([film.Line { points: [film.point(x, -262.0, 0.0), film.point(x + 60.0 * motion.chance(n), -330.0, 0.0), film.point(x + 90.0 * motion.chance(n + 0.4), -400.0, 0.0), film.point(x + 170.0 * motion.chance(n + 0.8), -520.0, 0.0)], closed: false }])
+          cracks = list_push(cracks, film.stroke(path, motion.arrive(motion.part(down, 0.0, 0.35)), 5.0, film.hex("8d84ab")))
+        }
+        cracks = list_push(cracks, film.sparks(film.Sparks { ..film.burst(500, 900.0, 4), wide: 1000.0, spread: 80.0 }, down, film.move(0.0, -255.0, 0.0), film.hex("b8aed6"), film.fade(film.hex("5a5270"), 0.0)))
+      }
+      out = list_concat(out, film.moved(list_concat(list_push(cracks, land), list_concat(slab, name)), neon.shake(down, 60.0)))
+    } else if t < back {
+      const at = t - bugs
+      const gone = 1.25
+      const x = -640.0 + 420.0 * at
+      // The light looks for the bug, which goes when the light comes to it.
+      const lamp = if at < 0.8 { 620.0 } else { motion.mix(620.0, -90.0, motion.travel(motion.part(at, 0.8, 0.5))) }
+      const beam = film.fill(pen.polygon([film.point(500.0, 620.0, 0.0), film.point(560.0, 620.0, 0.0), film.point(lamp + 270.0, -230.0, 0.0), film.point(lamp - 270.0, -230.0, 0.0)]), film.fade(film.hex("fff4c4"), 0.16))
+      const pool = film.soft(lamp, -230.0, 540.0, 90.0, 45.0, 60.0, film.fade(film.hex("fff4c4"), 0.55))
+      out = list_push(out, film.box(0.0, -236.0, 2100.0, 5.0, 0.0, film.hex("40365c")))
+      if at < gone { out = list_concat(out, squares(bug(int_of_f64(at * 8.0) % 2 == 0), x, -90.0, 26.0, neon.cyan())) }
+      if at > 0.65 { out = list_concat(out, [beam, pool]) }
+      if at > gone {
+        out = list_push(out, film.sparks(film.Sparks { ..film.burst(90, 500.0, 9), size: 14.0, streak: 0.0 }, at - gone, film.move(-90.0, -90.0, 0.0), neon.cyan(), film.fade(neon.cyan(), 0.0)))
+      }
+      if at > gone + 0.25 { out = list_concat(out, words.line(pixel(f, 60.0, white()), "NO BUG FOUND", -90.0, -120.0, 0.5)) }
+    } else {
+      const at = t - back
+      const up = motion.arrive(motion.part(at, 0.0, 1.6))
+      const horizon = -150.0
+      out = list_concat([neon.upright(0.0, 200.0, 2100.0, 720.0, 0.0, film.hex("3a0a5e"), neon.night())], neon.stars(t, 70, -100.0))
+      out = list_concat(out, neon.sun(0.0, horizon - 330.0 + 330.0 * up, 330.0, horizon))
+      out = list_concat(out, neon.floor(horizon, at * 5.0, neon.pink()))
+      out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 190.0), "ONE LANGUAGE", 0.0, 190.0, 0.5, 0.0), 0.0, 250.0, at - 0.3))
+      out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 260.0), "FIGHTS BACK", 0.0, -70.0, 0.5, motion.part(at, 1.6, 0.9)), 0.0, 10.0, at - 0.92))
+      out = list_concat(film.moved(out, neon.shake(at - 0.95, 26.0)), neon.flash(at, 0.5))
+    }
+    if t < back {
+      const second = int_of_f64(t)
+      const each = int_of_f64((t - f64_of_int(second)) * 30.0)
+      out = list_concat(out, neon.taped(says, "PLAY", -850.0, 430.0, 0.0))
+      out = list_push(out, film.fill(pen.polygon([film.point(-725.0, 432.0, 0.0), film.point(-725.0, 468.0, 0.0), film.point(-695.0, 450.0, 0.0)]), white()))
+      out = list_concat(out, neon.taped(says, f"SP 0:00:{two(second)}:{two(each)}", 850.0, 430.0, 1.0))
+      out = list_concat(out, neon.taped(says, "DEC. 23 1985", -850.0, -470.0, 0.0))
+      out = list_concat(out, neon.snow(t, 0.5 * (1.0 - motion.part(t, 0.0, 1.0))))
+      out = list_concat(out, neon.lines(0.0, 0.0, 2000.0, 1090.0, 0.35))
+      for start in [slow, apps, bugs] {
+        if t >= start && t < start + 0.12 { return [neon.wall(neon.night()), film.warped(out, film.Warp.Tear(70.0, 34.0, f64_floor(t * 30.0)))] }
+      }
+      return out
+    }
+    return out
+  }
+  return Part {
+    seconds: 10.0, draw: draw, lines: [spoken("a", 0.4), spoken("b", 7.6)],
+    cues: [
+      hit(film.Noise.Boom, 0.15, 0.39), hit(film.Noise.Tick, slow, 0.8), hit(film.Noise.Tick, slow + 0.5, 0.8), hit(film.Noise.Tick, slow + 0.95, 0.8), hit(film.Noise.Note(45.0), slow + 1.35, 0.8),
+      hit(film.Noise.Whoosh(0.3), apps + 0.3, 0.6), hit(film.Noise.Boom, apps + 0.3, 0.66), hit(film.Noise.Knock, apps + 0.3, 1.0),
+      hit(film.Noise.Tick, bugs + 0.2, 0.5), hit(film.Noise.Tick, bugs + 0.45, 0.5), hit(film.Noise.Tick, bugs + 0.7, 0.5), hit(film.Noise.Tick, bugs + 0.95, 0.5), hit(film.Noise.Note(83.0), bugs + 1.25, 0.8), hit(film.Noise.Note(88.0), bugs + 1.33, 0.8),
+      hit(film.Noise.Boom, 7.62, 0.44), hit(film.Noise.Boom, 8.24, 0.55), hit(film.Noise.Whoosh(1.2), 10.0, 0.9),
+    ],
+  }
+}
+
+// --- The name ---
+
+function named(f: Faces) -> Part {
+  const horizon = -190.0
+  const draw = fn(t: F64) -> List<film.Layer> {
+    var out = list_concat([neon.upright(0.0, 180.0, 2100.0, 760.0, 0.0, film.hex("5a0d6e"), neon.night())], neon.stars(t, 90, -100.0))
+    out = list_concat(out, neon.sun(0.0, 60.0 - 12.0 * t, 390.0, horizon))
+    out = list_concat(out, neon.floor(horizon, t * 7.0, neon.pink()))
+    out = list_push(out, film.sparks(film.Sparks { ..film.burst(2600, 2300.0, 21), size: 7.0, life: 2.2 }, t, film.move(0.0, 60.0, 0.0), film.brighter(neon.yellow(), 2.5), film.fade(neon.pink(), 0.0)))
+    out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 560.0), "RIFT", 0.0, -130.0, 0.5, motion.part(t, 1.9, 1.0)), 0.0, 60.0, t + 0.06))
+    const name = words.Style { face: f.script, size: 150.0, tracking: 0.0, color: neon.pink() }
+    const sweep = motion.travel(motion.part(t, 0.9, 0.9))
+    const line = film.moved(neon.glowing(name, "a new programming language", 0.0, 0.0, 0.5), film.places([film.move(40.0, -330.0, 0.0), film.turn_z(4.0)]))
+    if sweep > 0.0 { out = list_push(out, film.masked(line, [film.soft(-1400.0 + 1400.0 * sweep, -300.0, 1000.0 + 1200.0 * sweep, 700.0, 0.0, 60.0, film.gray(1.0))])) }
+    return list_concat(film.moved(out, neon.shake(t, 45.0)), neon.flash(t, 1.0))
+  }
+  return Part { seconds: 4.0, draw: draw, lines: [spoken("c", 0.05)], cues: [hit(film.Noise.Boom, 0.0, 0.77), hit(film.Noise.Knock, 0.0, 0.8), hit(film.Noise.Whoosh(0.8), 1.7, 0.5), hit(film.Noise.Note(88.0), 2.4, 0.5)] }
+}
+
+// --- Apps ---
+
+/// The sky, the grid, and its light, behind other things.
+function back(t: F64, horizon: F64, color: film.Color) -> List<film.Layer> {
+  return list_concat([neon.upright(0.0, horizon * 0.5 + 280.0, 2100.0, 620.0 - horizon, 0.0, film.hex("3a0a5e"), neon.night())], list_concat(neon.stars(t, 60, horizon), neon.floor(horizon, t * 5.0, color)))
+}
+
+/// A window with a video in it, with its middle at the origin.
+function window(f: Faces, name: Text, picture: film.Picture, light: film.Color, browser: Bool) -> List<film.Layer> {
+  const bar = 46.0
+  const w = picture.wide
+  const h = picture.high + bar
+  const top = h * 0.5 - bar * 0.5
+  var out = [
+    film.soft(0.0, 0.0, w + 30.0, h + 30.0, 24.0, 70.0, film.fade(light, 0.75)), film.box(0.0, 0.0, w + 8.0, h + 8.0, 16.0, film.brighter(light, 1.4)), film.box(0.0, 0.0, w, h, 12.0, film.hex("1c1426")),
+    film.placed(film.shown(film.Picture { ..picture, round: 6.0 }), film.move(0.0, bar * -0.5, 0.0)),
+  ]
+  const dots = [neon.pink(), neon.yellow(), neon.cyan()]
+  for i in list_range(0, 3) { out = list_push(out, film.box(w * -0.5 + 28.0 + 26.0 * f64_of_int(i), top, 14.0, 14.0, 7.0, dots[i])) }
+  if browser { out = list_push(out, film.box(50.0, top, w * 0.72, 28.0, 14.0, film.hex("3a2d4e"))) }
+  return list_concat(out, words.line(tape(f, 30.0, white()), name, if browser { 50.0 } else { 0.0 }, top - 8.0, 0.5))
+}
+
+function phone(picture: film.Picture, light: film.Color) -> List<film.Layer> {
+  const w = picture.wide
+  const h = picture.high
+  return [
+    film.soft(0.0, 0.0, w + 60.0, h + 60.0, 70.0, 70.0, film.fade(light, 0.75)), film.box(0.0, 0.0, w + 30.0, h + 30.0, 58.0, film.brighter(light, 1.4)),
+    film.box(0.0, 0.0, w + 22.0, h + 22.0, 54.0, film.hex("08050c")), film.shown(film.Picture { ..picture, round: 44.0 }),
+  ]
+}
+
+function apps(f: Faces) -> Part {
+  const mac = 2.25
+  const small = 3.3
+  const web = 4.6
+  const draw = fn(t: F64) -> List<film.Layer> {
+    var out = back(t, -120.0, neon.pink())
+    const come = motion.arrive(motion.part(t, 0.0, 1.0))
+    const one = motion.travel(motion.part(t, small - 0.25, 0.8))
+    const more = motion.travel(motion.part(t, web - 0.3, 0.8))
+    const first = window(f, "Sheets", clip_of("sheet", f64_min(5.2, t), 1180.0, 700.0), neon.pink(), false)
+    const second = phone(clip_of("sheetphone", f64_min(5.2, t), 380.0, 754.0), neon.cyan())
+    out = list_concat(out, film.moved(first, film.places([
+      film.move(-190.0 * one + 130.0 * more, 20.0 + 20.0 * more - 1300.0 * (1.0 - come), -260.0 * one - 330.0 * more), film.turn_y(motion.mix(12.0 - 4.0 * t, 10.0, one) - 10.0 * more), film.turn_x(-6.0 - 50.0 * (1.0 - come)),
+    ])))
+    if t > web - 0.3 {
+      const third = window(f, "Sheets", clip_of("sheetweb", f64_min(3.5, t - web + 0.3), 1180.0, 700.0), neon.yellow(), true)
+      out = list_concat(out, film.moved(third, film.places([film.move(-520.0 - 1500.0 * (1.0 - motion.arrive(motion.part(t, web - 0.3, 0.8))), -70.0, -520.0), film.turn_y(26.0), film.turn_x(-4.0)])))
+    }
+    if t > small - 0.3 {
+      out = list_concat(out, film.moved(second, film.places([film.move(600.0 + 1200.0 * (1.0 - motion.arrive(motion.part(t, small - 0.3, 0.8))), 20.0, -60.0), film.turn_y(-24.0 + 2.5 * t), film.turn_z(-3.0)])))
+    }
+    out = list_push(out, neon.upright(0.0, -480.0, 2100.0, 260.0, 0.0, neon.night(), film.fade(neon.night(), 0.0)))
+    out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 110.0), "BUILD A SPREADSHEET", 0.0, 425.0, 0.5, motion.part(t, 1.0, 0.9)), 0.0, 460.0, t - 0.25))
+    const names = ["MAC", "IPHONE", "BROWSER"]
+    const colors = [neon.pink(), neon.cyan(), neon.yellow()]
+    const times = [mac, small, web]
+    const places = [0.0, 600.0, -560.0]
+    for i in list_range(0, 3) {
+      const on = if t > times[i] { 1.0 } else { 0.0 }
+      if on > 0.0 { out = list_concat(out, neon.slammed(neon.glowing(pixel(f, 62.0, colors[i]), names[i], places[i], -475.0, 0.5), places[i], -445.0, t - times[i])) }
+    }
+    return list_concat(out, neon.flash(t, 0.8))
+  }
+  return Part {
+    seconds: 6.0, draw: draw, lines: [spoken("d", 0.3)],
+    cues: [hit(film.Noise.Whoosh(0.5), 0.6, 0.5), hit(film.Noise.Note(76.0), mac, 0.9), hit(film.Noise.Note(79.0), small, 0.9), hit(film.Noise.Whoosh(0.4), small + 0.1, 0.5), hit(film.Noise.Note(83.0), web, 0.9), hit(film.Noise.Whoosh(0.4), web + 0.1, 0.5)],
+  }
+}
+
+/// An arcade machine from the front. The middle of its screen, 640 by 360, is at the origin.
+function cabinet(f: Faces, t: F64) -> List<film.Layer> {
+  const side = fn(x: F64) -> List<film.Layer> {
+    return [neon.upright(x, -220.0, 46.0, 1240.0, 8.0, film.hex("16042a"), film.brighter(neon.pink(), 0.9)), film.box(x, -220.0, 6.0, 1240.0, 3.0, film.brighter(neon.cyan(), 1.6))]
+  }
+  const body = [
+    neon.upright(0.0, -220.0, 860.0, 1240.0, 20.0, film.hex("08020f"), film.hex("1d0b36")),
+    film.box(0.0, 0.0, 740.0, 460.0, 26.0, film.hex("050208")),
+    film.soft(0.0, 0.0, 690.0, 410.0, 30.0, 60.0, film.fade(neon.pink(), 0.7)),
+    film.shown(film.Picture { ..clip_of("game", 0.6 + t, 640.0, 360.0), round: 10.0 }),
+    // The name above the screen.
+    film.soft(0.0, 318.0, 800.0, 130.0, 14.0, 60.0, film.fade(neon.cyan(), 0.7)), neon.upright(0.0, 318.0, 800.0, 124.0, 12.0, film.hex("ff2e97"), film.hex("4a12b8")), film.outline(0.0, 318.0, 800.0, 124.0, 12.0, 5.0, film.brighter(neon.cyan(), 1.5)),
+    // The desk.
+    film.fill(pen.polygon([film.point(-400.0, -245.0, 0.0), film.point(400.0, -245.0, 0.0), film.point(470.0, -400.0, 0.0), film.point(-470.0, -400.0, 0.0)]), film.hex("35105e")),
+    film.box(0.0, -412.0, 944.0, 26.0, 6.0, film.brighter(neon.pink(), 1.2)),
+    film.box(-255.0, -330.0, 90.0, 26.0, 13.0, film.hex("0a0410")), film.stroke(pen.line([film.point(-255.0, -326.0, 0.0), film.point(-255.0 + 26.0 * f64_sin(t * 5.0), -262.0, 0.0)]), 1.0, 13.0, film.hex("b8b0c8")),
+    film.box(-255.0 + 28.0 * f64_sin(t * 5.0), -252.0, 58.0, 58.0, 29.0, film.hex("ff3040")),
+  ]
+  const colors = [neon.yellow(), neon.cyan(), neon.pink()]
+  const buttons = list_map(list_range(0, 6), fn(i: I64) -> film.Layer {
+    const down = if int_of_f64(t * 7.0) % 6 == i { 1.8 } else { 0.85 }
+    return film.box(70.0 + 105.0 * f64_of_int(i % 3) + 12.0 * f64_of_int(i / 3), -295.0 - 62.0 * f64_of_int(i / 3), 60.0, 38.0, 19.0, film.brighter(colors[i % 3], down))
+  })
+  const front = list_concat([film.box(0.0, -600.0, 330.0, 230.0, 10.0, film.hex("120620")), film.outline(0.0, -600.0, 330.0, 230.0, 10.0, 4.0, film.hex("6a4a90"))], neon.glowing(pixel(f, 22.0, neon.orange()), "INSERT COIN", 0.0, -560.0, 0.5))
+  return list_flat_map([side(-440.0), body, words.line(heavy(f, 92.0), "MADE IN RIFT", 0.0, 286.0, 0.5), side(440.0), buttons, front, neon.lines(0.0, 0.0, 640.0, 360.0, 0.16)], fn(l: List<film.Layer>) -> List<film.Layer> { return l })
+}
+
+function game(f: Faces) -> Part {
+  const draw = fn(t: F64) -> List<film.Layer> {
+    const near = motion.travel(motion.part(t, 0.9, 1.3))
+    const by = f64_exp(motion.mix(f64_log(0.82 + 0.05 * t), f64_log(3.02), near))
+    var out = back(t, -200.0, neon.cyan())
+    // The machines beside it.
+    for i in [-2, -1, 1, 2] {
+      const x = f64_of_int(i) * 640.0
+      const other = [film.box(x, -60.0, 420.0, 900.0, 16.0, film.hex("0d0418")), film.soft(x, 60.0, 300.0, 190.0, 12.0, 50.0, film.fade(if i % 2 == 0 { neon.orange() } else { neon.cyan() }, 0.8))]
+      out = list_concat(out, film.moved(other, film.spot(0.0, 0.0, 0.8 + 0.9 * near)))
+    }
+    out = list_concat(out, film.moved(cabinet(f, t), film.spot(0.0, 60.0 * (1.0 - near), by)))
+    if t > 2.0 {
+      out = list_push(out, neon.upright(0.0, -420.0, 2100.0, 420.0, 0.0, film.fade(neon.night(), 0.9 * motion.part(t, 2.0, 0.2)), film.fade(neon.night(), 0.0)))
+      out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 200.0), "BUILD A GAME", 0.0, -430.0, 0.5, motion.part(t, 2.6, 0.9)), 0.0, -360.0, t - 2.0))
+    }
+    return list_concat(film.moved(out, neon.shake(t - 2.03, 20.0)), neon.flash(t, 0.8))
+  }
+  return Part { seconds: 4.0, draw: draw, lines: [spoken("e", 0.4)], cues: [hit(film.Noise.Note(88.0), 0.5, 0.8), hit(film.Noise.Note(93.0), 0.6, 0.8), hit(film.Noise.Whoosh(1.2), 2.0, 0.8), hit(film.Noise.Boom, 2.03, 0.50)] }
+}
+
+/// The name of a thing at the bottom of the stage.
+function label(f: Faces, text: Text, t: F64) -> List<film.Layer> {
+  return list_concat([neon.upright(0.0, -410.0, 2100.0, 460.0, 0.0, film.fade(neon.night(), 0.95), film.fade(neon.night(), 0.0))], neon.slammed(neon.chrome(heavy(f, 170.0), text, 0.0, -430.0, 0.5, motion.part(t, 0.25, 0.8)), 0.0, -370.0, t))
+}
+
+/// What the program of examples/microgpt prints: the loss at every hundredth step, and names.
+function losses() -> List<F64> {
+  return [3.2854, 2.9048, 3.1104, 2.6887, 2.9507, 2.6753, 2.8975, 2.687, 2.8497, 2.6249, 2.7422]
+}
+
+function invented() -> List<Text> {
+  return ["adelir", "lila", "jona", "amelia", "dana", "joslia", "avile", "jadela", "mialet"]
+}
+
+function network(f: Faces, t: F64) -> List<film.Layer> {
+  const green = film.hex("5dff9b")
+  const s = tape(f, 46.0, green)
+  const all = losses()
+  const now = motion.part(t, 0.0, 0.9)
+  const seen = int_min(11, 1 + int_of_f64(now * 10.0))
+  var out = [neon.wall(film.hex("02100a")), film.soft(0.0, 80.0, 1500.0, 700.0, 200.0, 400.0, film.fade(film.hex("0b5a34"), 0.5))]
+  out = list_concat(out, words.line(s, "$ rift run microgpt.rift", -860.0, 440.0, 0.0))
+  for i in list_range(0, seen) {
+    const step = if i == 0 { 1 } else { i * 100 }
+    out = list_concat(out, words.line(s, f"step {text_of_int(step)}/1000  loss {decimals(all[i], 4)}", -860.0, 380.0 - 48.0 * f64_of_int(i), 0.0))
+  }
+  // The loss as a line.
+  const points = list_map(list_range(0, seen), fn(i: I64) -> film.Point { return film.point(20.0 + 84.0 * f64_of_int(i), 200.0 + (all[i] - 2.6) * 330.0, 0.0) })
+  if seen > 1 { out = list_push(out, film.stroke(pen.line(points), 1.0, 7.0, film.brighter(green, 1.6))) }
+  out = list_push(out, film.box(440.0, 170.0, 880.0, 4.0, 0.0, film.fade(green, 0.5)))
+  if t > 0.95 {
+    out = list_concat(out, words.line(tape(f, 46.0, neon.yellow()), "trained 1000 steps in 157 ms. New names:", 0.0, 100.0, 0.0))
+    for i in list_range(0, 9) {
+      if t > 1.05 + 0.06 * f64_of_int(i) { out = list_concat(out, words.line(tape(f, 76.0, white()), invented()[i], 0.0 + 300.0 * f64_of_int(i % 3), 20.0 - 72.0 * f64_of_int(i / 3), 0.0)) }
+    }
+  }
+  return list_concat(out, neon.lines(0.0, 0.0, 2000.0, 1090.0, 0.3))
+}
+
+function more(f: Faces) -> Part {
+  const house = 1.5
+  const net = 3.0
+  const draw = fn(t: F64) -> List<film.Layer> {
+    if t < house {
+      const chat = window(f, "Chat", clip_of("chat", 0.7 + t * 2.0, 1240.0, 735.0), neon.cyan(), false)
+      const pose = film.places([film.move(0.0, 80.0, 60.0 * t), film.turn_y(-16.0 + 12.0 * t), film.turn_x(-4.0)])
+      return list_concat(list_concat(list_concat(back(t, -120.0, neon.cyan()), film.moved(chat, pose)), label(f, "A CHAT APP", t - 0.05)), neon.flash(t, 0.8))
+    }
+    if t < net {
+      const at = t - house
+      return list_concat(list_push([neon.wall(neon.night())], film.placed(film.shown(clip_of("house", 0.3 + at, 1920.0, 1080.0)), film.spot(0.0, 40.0, 1.08 + 0.04 * at))), list_concat(label(f, "A HOUSE", at - 0.05), neon.flash(at, 0.8)))
+    }
+    const at = t - net
+    return list_concat(network(f, at), list_concat(label(f, "A NEURAL NETWORK", at - 0.1), neon.flash(at, 0.8)))
+  }
+  return Part { seconds: 5.0, draw: draw, lines: [spoken("f", 0.2)], cues: [hit(film.Noise.Boom, 0.05, 0.39), hit(film.Noise.Boom, house + 0.05, 0.39), hit(film.Noise.Boom, net + 0.1, 0.39), hit(film.Noise.Climb(0.9), net, 0.4)] }
+}
+
+// --- The scores ---
+
+type Race = record {
+  name: Text
+  rift: F64
+  rust: F64
+  tie: Bool
+}
+
+/// The table "Ten core programs" of docs/scorecard.md: milliseconds of CPU time, with the largest
+/// lead first. The samples of the last two programs overlap.
+function races() -> List<Race> {
+  return [
+    Race { name: "STRINGS", rift: 25.178, rust: 1056.876, tie: false }, Race { name: "SORT", rift: 9.847, rust: 15.739, tie: false },
+    Race { name: "TREES", rift: 16.439, rust: 20.771, tie: false }, Race { name: "JSON", rift: 34.592, rust: 43.412, tie: false },
+    Race { name: "LOOP", rift: 1.761, rust: 1.93, tie: false }, Race { name: "WORDFREQ", rift: 22.012, rust: 23.971, tie: false },
+    Race { name: "RECORDS", rift: 11.391, rust: 12.385, tie: false }, Race { name: "FIB", rift: 6.948, rust: 7.528, tie: false },
+    Race { name: "NBODY", rift: 8.421, rust: 8.634, tie: true }, Race { name: "SIEVE", rift: 11.098, rust: 11.107, tie: true },
+  ]
+}
+
+function scores(f: Faces) -> Part {
+  const first = 1.45
+  const wins = 5.75
+  const ties = 7.2
+  const draw = fn(t: F64) -> List<film.Layer> {
+    var out = list_concat([neon.wall(film.hex("060212"))], neon.stars(t * 3.0, 130, -560.0))
+    if t < wins {
+      const on = if int_of_f64(t * 4.0) % 4 == 3 && t > 1.0 { 0.55 } else { 1.0 }
+      out = list_concat(out, film.faded(neon.glowing(pixel(f, 84.0, neon.pink()), if t < first - 0.1 { "IT IS FAST" } else { "HIGH SCORES" }, 0.0, 400.0, 0.5), on))
+    } else {
+      out = list_concat(out, neon.slammed(neon.glowing(pixel(f, 84.0, neon.yellow()), "8 WINS", -380.0, 400.0, 0.5), -380.0, 440.0, t - wins))
+      out = list_concat(out, neon.slammed(neon.glowing(pixel(f, 84.0, neon.cyan()), "2 TIES", 380.0, 400.0, 0.5), 380.0, 440.0, t - ties))
+    }
+    const head = pixel(f, 26.0, neon.orange())
+    if t > first - 0.2 {
+      out = list_concat(out, list_concat(words.line(head, "PROGRAM", -600.0, 316.0, 0.0), list_concat(words.line(head, "RIFT", 130.0, 316.0, 1.0), words.line(head, "TUNED RUST", 560.0, 316.0, 1.0))))
+    }
+    const ranks = ["1ST", "2ND", "3RD", "4TH", "5TH", "6TH", "7TH", "8TH", "9TH", "10TH"]
+    for i in list_range(0, 10) {
+      const r = races()[i]
+      const from = first + 0.24 * f64_of_int(i)
+      if t < from { continue }
+      const y = 240.0 - 66.0 * f64_of_int(i)
+      const at = if r.tie { ties + 0.12 * f64_of_int(i - 8) } else { wins + 0.09 * f64_of_int(i) }
+      const won = t > at
+      const color = if won { if r.tie { neon.cyan() } else { neon.yellow() } } else { white() }
+      const come = motion.arrive(motion.part(t, from, 0.25))
+      const x = 700.0 * (1.0 - come)
+      if won { out = list_push(out, film.box(0.0, y + 16.0, 1840.0, 58.0, 0.0, film.fade(color, 0.07 + 0.6 * f64_exp((t - at) * -9.0)))) }
+      const s = pixel(f, 36.0, color)
+      const quiet = pixel(f, 36.0, if won { white() } else { film.hex("a89ad0") })
+      out = list_concat(out, words.line(pixel(f, 36.0, if won { white() } else { neon.pink() }), ranks[i], x - 850.0, y, 0.0))
+      out = list_concat(out, words.line(s, r.name, x - 600.0, y, 0.0))
+      out = list_concat(out, words.line(s, decimals(r.rift, 1), x + 130.0, y, 1.0))
+      out = list_concat(out, words.line(quiet, decimals(r.rust, 1), x + 560.0, y, 1.0))
+      if won { out = list_concat(out, words.line(s, if r.tie { "TIE" } else { "WIN" }, 700.0, y, 0.0)) }
+    }
+    if t > first - 0.2 {
+      out = list_concat(out, words.line(tape(f, 34.0, film.hex("a89ad0")), "Milliseconds of CPU time, lower is better. Rift compiled ahead of time. Tuned Rust where a tuned version exists.", 0.0, -442.0, 0.5))
+      out = list_concat(out, words.line(tape(f, 34.0, film.hex("a89ad0")), "Apple M3 Ultra, December 17, 2026. The benchmarks are in the repository.", 0.0, -480.0, 0.5))
+    }
+    return list_concat(list_concat(out, neon.lines(0.0, 0.0, 2000.0, 1090.0, 0.3)), neon.flash(t, 0.7))
+  }
+  const ticks = list_map(list_range(0, 10), fn(i: I64) -> film.Cue { return hit(film.Noise.Tick, first + 0.24 * f64_of_int(i), 0.7) })
+  const notes = list_map(list_range(0, 8), fn(i: I64) -> film.Cue { return hit(film.Noise.Note([64.0, 67.0, 71.0, 76.0, 79.0, 83.0, 88.0, 91.0][i]), wins + 0.09 * f64_of_int(i), 0.7) })
+  return Part { seconds: 9.0, draw: draw, lines: [spoken("g", 0.25)], cues: list_concat(list_concat(ticks, notes), [hit(film.Noise.Boom, wins, 0.44), hit(film.Noise.Note(74.0), ties, 0.9), hit(film.Noise.Note(74.0), ties + 0.12, 0.9)]) }
+}
+
+// --- Small ---
+
+/// A disk of 1.44 MB, 400 by 400 around the origin, with room for its label below the origin.
+function floppy(color: film.Color) -> List<film.Layer> {
+  const edge = [film.point(-200.0, -200.0, 0.0), film.point(200.0, -200.0, 0.0), film.point(200.0, 172.0, 0.0), film.point(172.0, 200.0, 0.0), film.point(-200.0, 200.0, 0.0)]
+  return [
+    film.soft(0.0, 0.0, 420.0, 420.0, 20.0, 60.0, film.fade(color, 0.6)), film.fill(pen.polygon(edge), film.mixed(color, film.gray(0.0), 0.62)), film.stroke(pen.polygon(edge), 1.0, 5.0, film.brighter(color, 1.3)),
+    neon.upright(10.0, 134.0, 220.0, 124.0, 6.0, film.hex("8f8aa6"), film.hex("dcd8ea")), film.box(62.0, 136.0, 48.0, 90.0, 4.0, film.hex("1a1426")),
+    film.box(0.0, -72.0, 330.0, 232.0, 8.0, film.hex("f3ecff")), film.box(0.0, 36.0, 330.0, 16.0, 4.0, color),
+  ]
+}
+
+function disks(f: Faces) -> Part {
+  const go = 1.75
+  const land = 4.3
+  const rift = 6.3
+  const pour = 7.5
+  const ink = film.hex("1c1030")
+  const draw = fn(t: F64) -> List<film.Layer> {
+    var out = back(t, -250.0, neon.pink())
+    const about = "A program that reads 100,000 temperatures. The same work in both languages."
+    if t < go {
+      // The words are small too.
+      return list_concat(list_concat(out, neon.chrome(heavy(f, 44.0 + 6.0 * t), "IT IS SMALL", 0.0, 0.0, 0.5, 0.0)), neon.flash(t, 0.8))
+    }
+    if t < rift {
+      const aside = motion.travel(motion.part(t, land - 0.4, 0.4))
+      const count = int_of_f64(2475394.0 * motion.travel(motion.part(stepped(t), go + 0.2, 1.9)))
+      out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 130.0), "WRITTEN IN GO", 0.0, 390.0, 0.5, motion.part(t, go + 0.7, 0.9)), 0.0, 430.0, t - go))
+      out = list_concat(out, neon.glowing(pixel(f, motion.mix(92.0, 56.0, aside), neon.yellow()), f"{grouped(count)} BYTES", 0.0, motion.mix(-20.0, 275.0, aside), 0.5))
+      for i in list_range(0, 2) {
+        const at = land + 0.3 * f64_of_int(i)
+        if t > at {
+          const name = list_concat(words.line(bold(f, 64.0, ink), "GO", -145.0, -40.0, 0.0), words.line(bold(f, 40.0, ink), f"DISK {i + 1} OF 2", -145.0, -110.0, 0.0))
+          const x = -290.0 + 580.0 * f64_of_int(i)
+          const disk = film.moved(list_concat(floppy(neon.cyan()), name), film.places([film.move(x, -90.0, 0.0), film.turn_z(-5.0 + 9.0 * f64_of_int(i)), film.scale(1.22, 1.22, 1.22)]))
+          out = list_concat(out, neon.slammed(disk, x, -90.0, t - at))
+        }
+      }
+      out = film.moved(out, film.places([neon.shake(t - land - 0.03, 16.0), neon.shake(t - land - 0.33, 16.0)]))
+    } else {
+      const at = t - rift
+      out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 130.0), "WRITTEN IN RIFT", 0.0, 390.0, 0.5, motion.part(at, 0.5, 0.9)), 0.0, 430.0, at))
+      out = list_concat(out, neon.glowing(pixel(f, 56.0, neon.yellow()), "53,976 BYTES", 0.0, 275.0, 0.5))
+      const x = -400.0
+      const y = -110.0
+      const by = 1.52
+      out = list_concat(out, film.moved(floppy(neon.pink()), film.spot(x, y, by)))
+      var inside = 0
+      for i in list_range(0, 26) {
+        const start = pour + 0.055 * f64_of_int(i)
+        if t < start { continue }
+        const fly = motion.arrive(motion.part(t, start, 0.4))
+        if fly > 0.8 { inside += 1 }
+        const to = film.point(x + (-132.0 + 44.0 * f64_of_int(i % 7)) * by, y + (4.0 - 50.0 * f64_of_int(i / 7)) * by, 0.0)
+        const px = motion.mix(1050.0, to.x, fly)
+        const py = motion.mix(200.0 - 14.0 * f64_of_int(i), to.y, fly) + 260.0 * fly * (1.0 - fly)
+        out = list_concat(out, [neon.upright(px, py, 56.0, 62.0, 8.0, neon.orange(), neon.pink()), film.outline(px, py, 56.0, 62.0, 8.0, 3.0, ink)])
+        out = list_concat(out, words.line(heavy(f, 40.0), "R", px - 2.0, py - 14.0, 0.5))
+      }
+      out = list_concat(out, words.line(pixel(f, 230.0, white()), two(inside), 420.0, -120.0, 0.5))
+      if t > 9.1 { out = list_concat(out, neon.slammed(neon.glowing(pixel(f, 66.0, neon.cyan()), "ON ONE DISK", 420.0, -270.0, 0.5), 420.0, -240.0, t - 9.1)) }
+    }
+    out = list_concat(out, [neon.upright(0.0, -490.0, 2100.0, 160.0, 0.0, neon.night(), film.fade(neon.night(), 0.0))])
+    out = list_concat(out, words.line(tape(f, 36.0, film.hex("d9ccff")), f"{about} 1.44 MB disks.", 0.0, -500.0, 0.5))
+    return list_concat(out, neon.flash(t - rift, 0.7))
+  }
+  const pours = list_map(list_range(0, 13), fn(i: I64) -> film.Cue { return hit(film.Noise.Tick, pour + 0.15 + 0.11 * f64_of_int(i), 0.7) })
+  return Part {
+    seconds: 10.0, draw: draw, lines: [spoken("h", 0.25), spoken("i", rift)],
+    cues: list_concat(pours, [hit(film.Noise.Tick, 0.4, 0.5), hit(film.Noise.Climb(1.9), go + 0.2, 0.5), hit(film.Noise.Knock, land, 1.0), hit(film.Noise.Boom, land, 0.39), hit(film.Noise.Knock, land + 0.3, 1.0), hit(film.Noise.Boom, land + 0.3, 0.39), hit(film.Noise.Note(76.0), rift, 0.6), hit(film.Noise.Boom, 9.1, 0.44)]),
+  }
+}
+
+// --- The check ---
+
+function checks(f: Faces) -> Part {
+  const from = 0.7
+  const long = 2.6
+  const edit = 4.8
+  const down = 5.15
+  const up = 7.35
+  const dots = film.shown(film.picture("packages/rift-film/pictures/dots.png", 0.0, 6400.0, 4000.0))
+  const field = fn(color: film.Color, pose: film.Place) -> film.Layer { return film.placed(film.Layer { ..dots, color: color, color_to: color }, pose) }
+  const draw = fn(t: F64) -> List<film.Layer> {
+    if t < edit {
+      const pose = film.places([film.move(0.0, -420.0, -1100.0 + 40.0 * t), film.turn_x(-76.0)])
+      const done = motion.part(t, from, long)
+      const y = motion.mix(-2010.0, 2010.0, done)
+      const lit = film.masked([field(film.brighter(neon.cyan(), 2.4), pose)], [film.placed(film.box(0.0, y - 2100.0, 6600.0, 4200.0, 0.0, film.gray(1.0)), pose)])
+      const beam = film.moved([film.soft(0.0, y, 6600.0, 90.0, 20.0, 160.0, film.fade(neon.pink(), 0.9)), film.box(0.0, y, 6600.0, 22.0, 0.0, film.brighter(neon.pink(), 3.0))], pose)
+      var out = list_concat([neon.upright(0.0, 0.0, 2100.0, 1240.0, 0.0, neon.night(), film.hex("2a0648")), field(film.fade(film.brighter(neon.pink(), 1.3), 0.8), pose), lit], if done > 0.0 && done < 1.0 { beam } else { [] })
+      out = list_push(out, neon.upright(0.0, 420.0, 2100.0, 420.0, 0.0, film.fade(neon.night(), 0.0), film.fade(neon.night(), 0.9)))
+      const counted = motion.part(stepped(t), from, long - 0.07)
+      const count = int_of_f64(100000.0 * counted)
+      out = list_concat(out, neon.chrome(heavy(f, 230.0), if done >= 1.0 { "100,000" } else { grouped(count) }, 0.0, 270.0, 0.5, motion.part(t, from + long, 0.8)))
+      out = list_concat(out, words.line(pixel(f, 40.0, white()), "DEFINITIONS CHECKED", 0.0, 180.0, 0.5))
+      out = list_concat(out, neon.glowing(pixel(f, 72.0, neon.yellow()), f"{decimals(0.0958 * counted, 3)} SECONDS", 0.0, 60.0, 0.5))
+      if done < 1.0 && int_of_f64(t * 3.0) % 2 == 0 { out = list_concat(out, neon.taped(tape(f, 58.0, white()), "SLOW MOTION", -880.0, 450.0, 0.0)) }
+      return list_concat(out, neon.flash(t, 0.7))
+    }
+    const press = motion.part(t, down, 0.06) * (1.0 - motion.part(t, up, 0.1))
+    var out = back(t, -330.0, neon.cyan())
+    const drop = 46.0 * press
+    const key = [
+      film.soft(0.0, -70.0, 430.0, 380.0, 60.0, 90.0, film.fade(neon.cyan(), 0.5 + 0.5 * press)),
+      neon.upright(0.0, -46.0, 430.0, 430.0, 54.0, film.hex("0d0420"), film.hex("3a1c66")),
+      neon.upright(0.0, 18.0 - drop, 390.0, 370.0, 46.0, film.hex("7a48c8"), film.hex("d9b8ff")),
+      film.outline(0.0, 18.0 - drop, 390.0, 370.0, 46.0, 5.0, film.brighter(neon.cyan(), 1.0 + press)),
+    ]
+    const cap = words.line(bold(f, 150.0, film.hex("1c0a38")), "R", -90.0, 40.0 - drop, 0.5)
+    out = list_concat(out, film.moved(list_concat(key, cap), film.move(-560.0, 40.0, 0.0)))
+    out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 130.0), "CHANGE ONE", 260.0, 250.0, 0.5, 0.0), 260.0, 300.0, t - edit))
+    const seen = edit + 1.4
+    if t > seen {
+      out = list_concat(out, neon.slammed(neon.glowing(pixel(f, 76.0, neon.yellow()), "CHECKED", 260.0, 90.0, 0.5), 260.0, 128.0, t - seen))
+      out = list_concat(out, words.line(pixel(f, 34.0, white()), "IN 0.00001 SECONDS", 260.0, 20.0, 0.5))
+    }
+    // The time that a finger holds a key, next to that of the check.
+    if t > edit + 1.9 {
+      const on = motion.arrive(motion.part(t, edit + 1.9, 0.9))
+      const s = tape(f, 46.0, white())
+      out = list_concat(out, words.line(s, "A key press, 0.1 seconds", -120.0, -110.0, 0.0))
+      out = list_push(out, film.box(-120.0 + 460.0 * on, -145.0, 920.0 * on, 28.0, 0.0, neon.pink()))
+      out = list_concat(out, words.line(s, "The check, 10,000 times shorter", -120.0, -220.0, 0.0))
+      out = list_push(out, film.box(-119.0, -255.0, 2.0, 28.0, 0.0, film.brighter(neon.yellow(), 2.0)))
+    }
+    return list_concat(out, neon.flash(t - edit, 0.7))
+  }
+  return Part {
+    seconds: 9.0, draw: draw, lines: [spoken("j", 0.25), spoken("k", edit)],
+    cues: [hit(film.Noise.Climb(2.6), from, 0.6), hit(film.Noise.Boom, from + long, 0.50), hit(film.Noise.Knock, down, 1.2), hit(film.Noise.Note(88.0), edit + 1.4, 0.8), hit(film.Noise.Tick, up, 1.0)],
+  }
+}
+
+// --- The bug ---
+
+/// Something that a worker of the server did to the counter, from docs/showcase.md.
+type Event = record {
+  at: F64
+  worker: I64
+  text: Text
+  left: I64
+}
+
+function events() -> List<Event> {
+  return [
+    Event { at: 0.1, worker: 0, text: "READS 91", left: 91 }, Event { at: 0.32, worker: 1, text: "READS 91", left: 91 },
+    Event { at: 0.6, worker: 0, text: "TAKES 81", left: 10 }, Event { at: 0.88, worker: 1, text: "TAKES 42", left: -32 },
+  ]
+}
+
+/// What the tape shows at a part of it, 0 to 1.
+function server(f: Faces, part: F64) -> List<film.Layer> {
+  const wide = 1500.0
+  const colors = [neon.cyan(), neon.pink()]
+  var out = [neon.wall(film.hex("0a0618")), film.soft(0.0, 0.0, 1500.0, 700.0, 200.0, 400.0, film.fade(film.hex("2c1460"), 0.7))]
+  var left = 91
+  for i in list_range(0, 2) {
+    const y = -50.0 - 190.0 * f64_of_int(i)
+    out = list_push(out, film.box(0.0, y, wide, 6.0, 3.0, film.fade(colors[i], 0.35)))
+    out = list_push(out, film.box(wide * -0.5 + wide * 0.5 * part, y, wide * part, 6.0, 3.0, film.brighter(colors[i], 1.4)))
+    out = list_concat(out, words.line(pixel(f, 28.0, colors[i]), f"WORKER {i + 1}", wide * -0.5, y + 74.0, 0.0))
+  }
+  for e in events() {
+    if part < e.at { continue }
+    const x = wide * (e.at - 0.5)
+    const y = -50.0 - 190.0 * f64_of_int(e.worker)
+    left = e.left
+    out = list_push(out, film.box(x, y, 34.0, 34.0, 0.0, film.brighter(colors[e.worker], 1.6)))
+    out = list_concat(out, words.line(pixel(f, 36.0, white()), e.text, x, y - 76.0, 0.5))
+  }
+  const bad = left < 0
+  const color = if bad { film.hex("ff3040") } else { white() }
+  out = list_concat(out, words.line(pixel(f, 34.0, film.hex("a89ad0")), "COUNTER ACCT1", 0.0, 350.0, 0.5))
+  const number = pixel(f, 210.0, color)
+  return list_concat(out, if bad { neon.glowing(number, text_of_int(left), 0.0, 110.0, 0.5) } else { words.line(number, text_of_int(left), 0.0, 110.0, 0.5) })
+}
+
+function replay(f: Faces) -> Part {
+  const rewind = 4.85
+  const play = rewind + 1.06
+  const there = rewind + 2.6
+  const every = rewind + 3.95
+  const says = tape(f, 64.0, white())
+  const draw = fn(t: F64) -> List<film.Layer> {
+    var part = 0.0
+    var mode = "PLAY"
+    var noise = 0.0
+    var run = 0
+    if t < rewind {
+      part = motion.part(t, 0.3, 2.2)
+      mode = "REC"
+      noise = 0.8 * motion.part(t, 1.5, 0.05) * (1.0 - motion.part(t, 1.7, 0.2))
+    } else if t < play {
+      part = 1.0 - motion.part(t, rewind, 0.95)
+      mode = "REW"
+      noise = 1.0
+    } else if t < every {
+      part = motion.part(t, play, there - play)
+      noise = 1.0 - motion.part(t, play, 0.3)
+    } else {
+      const through = (t - every) / 0.075
+      run = int_min(20, 1 + int_of_f64(through))
+      part = if run == 20 && through >= 20.0 { 1.0 } else { 0.4 + 0.6 * (through - f64_floor(through)) }
+      if run < 20 { noise = 0.3 }
+    }
+    var out = server(f, part)
+    if noise > 0.0 {
+      out = [neon.wall(neon.night()), film.warped(out, film.Warp.Tear(90.0 * noise, 46.0, f64_floor(t * 30.0)))]
+      out = list_concat(out, neon.snow(t, noise))
+    }
+    // The circle that somebody draws on the screen.
+    if t > there && t < every {
+      const ring = film.placed(film.stroke(pen.circle(1.0), motion.arrive(motion.part(t, there, 0.45)), 0.05, film.brighter(neon.yellow(), 1.6)), film.places([film.move(10.0, 212.0, 0.0), film.turn_z(-8.0), film.scale(430.0, 200.0, 200.0)]))
+      out = list_push(out, ring)
+      out = list_concat(out, neon.slammed(neon.glowing(pixel(f, 42.0, neon.yellow()), "THERE IT IS", -680.0, 190.0, 0.5), -680.0, 210.0, t - there - 0.05))
+    }
+    if t < rewind && t > 2.95 { out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 130.0), "RIFT RECORDED IT", 0.0, -460.0, 0.5, motion.part(t, 3.5, 0.9)), 0.0, -415.0, t - 2.95)) }
+    if run > 0 {
+      for i in list_range(0, 20) {
+        const on = i < run
+        out = list_push(out, film.box(-836.0 + 88.0 * f64_of_int(i), -475.0, 66.0, 34.0, 4.0, if on { film.brighter(neon.yellow(), 1.3) } else { film.fade(neon.yellow(), 0.15) }))
+      }
+      const text = if run == 20 { "THE SAME BUG, 20 OF 20" } else { f"REPLAY {two(run)} OF 20" }
+      out = list_concat(out, [film.box(0.0, -390.0, 1300.0, 90.0, 0.0, film.hex("0a0618"))])
+      out = list_concat(out, neon.glowing(pixel(f, 52.0, neon.yellow()), text, 0.0, -415.0, 0.5))
+    }
+    const blink = mode != "REC" || int_of_f64(t * 2.5) % 2 == 0
+    out = list_concat(out, neon.taped(says, mode, -800.0, 440.0, 0.0))
+    if mode == "REC" {
+      if blink { out = list_push(out, film.box(-835.0, 460.0, 36.0, 36.0, 18.0, film.brighter(film.hex("ff2030"), 1.8))) }
+    } else {
+      const turn = if mode == "REW" { -1.0 } else { 1.0 }
+      for k in list_range(0, if mode == "REW" { 2 } else { 1 }) {
+        const x = -845.0 + 22.0 * f64_of_int(k)
+        out = list_push(out, film.fill(pen.polygon([film.point(x - 11.0 * turn, 442.0, 0.0), film.point(x - 11.0 * turn, 478.0, 0.0), film.point(x + 11.0 * turn, 460.0, 0.0)]), white()))
+      }
+    }
+    const clock = int_of_f64(part * 66.0)
+    out = list_concat(out, neon.taped(says, f"0:00:{two(clock / 30)}:{two(clock % 30)}", 860.0, 440.0, 1.0))
+    return list_concat(list_concat(out, neon.lines(0.0, 0.0, 2000.0, 1090.0, 0.32)), neon.flash(t, 0.5))
+  }
+  const again = list_map(list_range(0, 20), fn(i: I64) -> film.Cue { return hit(film.Noise.Tick, every + 0.075 * f64_of_int(i), 0.7) })
+  return Part {
+    seconds: 11.0, draw: draw, lines: [spoken("l", 0.3), spoken("m", rewind)],
+    cues: list_concat(again, [
+      hit(film.Noise.Note(64.0), 0.52, 0.6), hit(film.Noise.Note(64.0), 1.0, 0.6), hit(film.Noise.Note(57.0), 1.62, 0.7), hit(film.Noise.Note(40.0), 2.24, 1.0), hit(film.Noise.Boom, 2.24, 0.50), hit(film.Noise.Boom, 2.95, 0.39),
+      hit(film.Noise.Knock, rewind, 0.9), hit(film.Noise.Climb(0.9), rewind + 0.05, 0.8), hit(film.Noise.Knock, play, 1.0), hit(film.Noise.Note(40.0), there, 1.0), hit(film.Noise.Boom, there, 0.50), hit(film.Noise.Note(76.0), every + 1.5, 0.9), hit(film.Noise.Whoosh(1.0), 11.0, 0.8),
+    ]),
+  }
+}
+
+// --- This film ---
+
+/// Layers without the windows of their text, which do not move with them.
+function bare(layers: List<film.Layer>) -> List<film.Layer> {
+  return list_map(layers, fn(l: film.Layer) -> film.Layer { return film.Layer { ..l, clip: film.everywhere() } })
+}
+
+/// Keys, knobs, and bars that move with the music.
+function synthesizer(f: Faces, t: F64) -> List<film.Layer> {
+  const beat = t * 2.0
+  const pulse = f64_exp((beat - f64_floor(beat)) * -3.0)
+  const step = int_of_f64(t * 8.0)
+  var out = list_concat(back(t, 40.0, neon.pink()), [neon.upright(0.0, -260.0, 1800.0, 620.0, 24.0, film.hex("0c0418"), film.hex("341660")), film.outline(0.0, -260.0, 1800.0, 620.0, 24.0, 5.0, film.brighter(neon.pink(), 1.4))])
+  for i in list_range(0, 40) {
+    const n = f64_of_int(i)
+    const high = 30.0 + 300.0 * (0.25 + 0.75 * f64_abs(motion.chance(n + 13.0 * f64_floor(t * 12.0)))) * (0.4 + 0.6 * pulse) * (1.0 - 0.5 * n / 40.0)
+    out = list_push(out, neon.upright(-877.5 + 45.0 * n, 90.0 + high * 0.5, 34.0, high, 0.0, film.brighter(neon.cyan(), 1.3), film.brighter(neon.pink(), 1.5)))
+  }
+  for i in list_range(0, 9) {
+    const n = f64_of_int(i)
+    const x = -780.0 + 130.0 * n
+    const turn = 90.0 + 130.0 * f64_sin(t * (1.0 + 0.3 * n) + n)
+    const tip = pen.at_angle(34.0, turn)
+    out = list_concat(out, [film.box(x, -35.0, 84.0, 84.0, 42.0, film.hex("160828")), film.outline(x, -35.0, 84.0, 84.0, 42.0, 4.0, neon.cyan()), film.stroke(pen.line([film.point(x, -35.0, 0.0), film.point(x + tip.x, -35.0 + tip.y, 0.0)]), 1.0, 8.0, film.brighter(neon.yellow(), 1.4))])
+  }
+  out = list_concat(out, neon.glowing(pixel(f, 34.0, neon.yellow()), "RIFT-85", 640.0, -50.0, 0.5))
+  // Three white keys go down with each step of the music.
+  for i in list_range(0, 24) {
+    const on = (i * 5 + step * 3) % 24 < 3
+    const x = -828.0 + 72.0 * f64_of_int(i)
+    out = list_push(out, neon.upright(x, -340.0, 66.0, 400.0, 8.0, if on { film.brighter(neon.pink(), 1.8) } else { film.hex("f4ecff") }, film.hex("b9a6dc")))
+  }
+  for i in list_range(0, 23) {
+    const place = i % 7
+    if place == 2 || place == 6 { continue }
+    out = list_push(out, neon.upright(-792.0 + 72.0 * f64_of_int(i), -260.0, 42.0, 240.0, 6.0, if (i * 3 + step) % 11 == 0 { film.brighter(neon.cyan(), 1.5) } else { film.hex("24103c") }, film.hex("08030f")))
+  }
+  return out
+}
+
+/// The voice as a line, with the times of its words.
+function wave(f: Faces, t: F64) -> List<film.Layer> {
+  var out = [neon.wall(film.hex("030108"))]
+  var loud = 0.0
+  const from = [0.0, 0.6, 1.4, 2.1]
+  const to = [0.55, 0.9, 1.75, 2.7]
+  for i in list_range(0, 4) { loud = f64_max(loud, motion.part(t, from[i], 0.06) * (1.0 - motion.part(t, to[i], 0.25))) }
+  const strong = loud
+  const points = list_map(list_range(0, 161), fn(i: I64) -> film.Point {
+    const x = f64_of_int(i) / 80.0 - 1.0
+    const calm = (1.0 - x * x) * (1.0 - x * x)
+    const y = f64_sin(x * 31.0 + t * 43.0) * 0.55 + f64_sin(x * 67.0 - t * 61.0) * 0.3 + f64_sin(x * 13.0 + t * 17.0) * 0.4
+    return film.point(x * 900.0, 40.0 + y * calm * 230.0 * strong, 0.0)
+  })
+  const line = film.stroke(pen.line(points), 1.0, 7.0, film.brighter(neon.cyan(), 1.7))
+  out = list_concat(out, [film.blurred([film.Layer { ..line, line: 16.0 }], 22.0), line])
+  if t > 1.4 { out = list_concat(out, words.line(tape(f, 46.0, film.fade(film.hex("a89ad0"), motion.part(t, 1.4, 0.4))), "Voice: Qwen3-TTS, an open model", 0.0, -340.0, 0.5)) }
+  return list_concat(out, neon.lines(0.0, 0.0, 2000.0, 1090.0, 0.3))
+}
+
+/// The camera goes back from the last part to the other ones, next to the text of this file.
+function itself(f: Faces, source: Text, parts: List<Part>, middles: List<F64>) -> Part {
+  const lines_of = text_split(source, "\n")
+  const small = 0.25
+  const w = 1920.0 * small
+  const h = 1080.0 * small
+  const boom = 4.85
+  const keys = 6.5
+  const alone = 8.5
+  const place = fn(i: I64) -> film.Point { return film.point(150.0 + (w + 34.0) * f64_of_int(i % 2), 190.0 - (h + 34.0) * f64_of_int(i / 2), 0.0) }
+  const draw = fn(t: F64) -> List<film.Layer> {
+    if t >= alone { return wave(f, t - alone) }
+    if t >= keys { return list_concat(synthesizer(f, t), neon.flash(t - keys, 0.8)) }
+    const away = motion.travel(motion.part(t, 0.0, 1.2))
+    const home = place(5)
+    const by = f64_exp(f64_log(1.0 / small) * (1.0 - away))
+    const camera = film.places([film.scale(by, by, by), film.move((0.0 - home.x) * (1.0 - away), (0.0 - home.y) * (1.0 - away), 0.0)])
+    var out = [neon.wall(film.hex("0a0318"))]
+    const top = 40.0 + 26.0 * t
+    const first = int_of_f64(top)
+    const text = list_flat_map(list_range(0, 34), fn(k: I64) -> List<film.Layer> {
+      const n = first + k
+      if n >= list_length(lines_of) { return [] }
+      return words.line(tape(f, 34.0, film.hex("5dff9b")), text_slice(lines_of[n], 0, int_min(text_length(lines_of[n]), 58)), -900.0, 330.0 - (f64_of_int(k) - (top - f64_of_int(first))) * 34.0, 0.0)
+    })
+    out = list_concat(out, film.moved([film.masked(text, [film.soft(-510.0, -110.0, 830.0, 760.0, 0.0, 40.0, film.gray(1.0))])], camera))
+    for i in list_range(0, 6) {
+      const p = place(i)
+      const at = film.places([camera, film.move(p.x, p.y, 0.0), film.scale(small, small, small)])
+      const time = if i == 5 { parts[i].seconds + t } else { middles[i] + t / 3.0 }
+      const screen = film.placed(film.box(0.0, 0.0, 1920.0, 1080.0, 40.0 * away, film.gray(1.0)), at)
+      out = list_push(out, film.placed(film.soft(0.0, 0.0, 1960.0, 1120.0, 60.0, 160.0, film.fade(if i % 2 == 0 { neon.pink() } else { neon.cyan() }, 0.7 * away)), at))
+      out = list_push(out, film.masked(film.moved(bare(parts[i].draw(time)), at), [screen]))
+      out = list_push(out, film.placed(film.outline(0.0, 0.0, 1920.0, 1080.0, 40.0, 14.0, film.fade(film.brighter(if i % 2 == 0 { neon.pink() } else { neon.cyan() }, 1.4), away)), at))
+    }
+    if t > 1.3 { out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 112.0), "MADE IN RIFT, TOO", 0.0, 405.0, 0.5, motion.part(t, 1.9, 0.9)), 0.0, 440.0, t - 1.3)) }
+    const after = t - boom
+    if after > 0.0 {
+      // Everything flies to the camera.
+      const fast = 1.0 + 1.6 * motion.leave(motion.part(after, 0.0, 1.6))
+      out = film.moved(out, film.places([neon.shake(after, 110.0), film.scale(fast, fast, 1.0)]))
+      const hot = film.brighter(neon.yellow(), 3.0)
+      for k in list_range(0, 3) {
+        const age = after - 0.32 * f64_of_int(k)
+        if age < 0.0 { continue }
+        const n = f64_of_int(k)
+        const x = [0.0, -480.0, 520.0][k]
+        const y = [0.0, 160.0, -120.0][k]
+        const size = 1500.0 * motion.arrive(motion.part(age, 0.0, 0.8))
+        const fire = f64_exp(age * -3.6)
+        out = list_concat(out, [
+          film.soft(x, y, size, size, size * 0.5, size * 0.5, film.fade(film.brighter(neon.orange(), 2.2), fire)), film.soft(x, y, size * 0.5, size * 0.5, size * 0.25, size * 0.25, film.fade(film.gray(3.0), fire)),
+          film.outline(x, y, size * 1.5, size * 1.5, size * 0.75, 14.0, film.fade(film.brighter(neon.pink(), 2.0), fire)),
+          film.sparks(film.Sparks { ..film.burst(3000, 2300.0, 61 + k), size: 8.0, life: 1.9 }, age, film.move(x, y, 0.0), hot, film.fade(neon.pink(), 0.15 * n)),
+        ])
+      }
+      out = list_concat(out, neon.flash(after, 0.9))
+    }
+    return out
+  }
+  return Part {
+    seconds: 12.0, draw: draw, lines: [spoken("n", 0.3), spoken("o", alone)],
+    cues: [hit(film.Noise.Boom, 1.3, 0.39), hit(film.Noise.Boom, boom, 0.83), hit(film.Noise.Clap, boom, 0.8), hit(film.Noise.Boom, boom + 0.32, 0.66), hit(film.Noise.Boom, boom + 0.64, 0.66), hit(film.Noise.Whoosh(1.0), 12.0, 0.9)],
+  }
+}
+
+// --- The end ---
+
+function ending(f: Faces) -> Part {
+  const horizon = -230.0
+  const off = 7.55
+  const draw = fn(t: F64) -> List<film.Layer> {
+    var out = list_concat([neon.upright(0.0, 180.0, 2100.0, 820.0, 0.0, film.hex("5a0d6e"), neon.night())], neon.stars(t, 90, horizon))
+    out = list_concat(out, neon.sun(0.0, 110.0 - 9.0 * t, 390.0, horizon))
+    out = list_concat(out, neon.floor(horizon, t * 7.0, neon.pink()))
+    out = list_push(out, film.sparks(film.Sparks { ..film.burst(2600, 2300.0, 33), size: 7.0, life: 2.2 }, t, film.move(0.0, 100.0, 0.0), film.brighter(neon.yellow(), 2.5), film.fade(neon.pink(), 0.0)))
+    out = list_concat(out, neon.slammed(neon.chrome(heavy(f, 500.0), "RIFT", 0.0, -30.0, 0.5, motion.part(t, 1.2, 1.0)), 0.0, 140.0, t + 0.06))
+    if t > 0.9 { out = list_concat(out, neon.slammed(neon.glowing(words.Style { ..bold(f, 118.0, neon.cyan()), tracking: 0.02 }, "rift.stack0.app", 0.0, -215.0, 0.5), 0.0, -180.0, t - 0.9)) }
+    if t > 2.7 {
+      if int_of_f64((t - 2.7) * 4.0) % 4 != 3 { out = list_concat(out, neon.glowing(pixel(f, 62.0, neon.yellow()), "PRESS START", 0.0, -365.0, 0.5)) }
+      out = list_concat(out, words.line(pixel(f, 28.0, white()), "FREE AND OPEN SOURCE   CREDITS: UNLIMITED", 0.0, -470.0, 0.5))
+    }
+    out = list_concat(film.moved(out, neon.shake(t, 45.0)), neon.flash(t, 1.0))
+    if t < off { return out }
+    // The screen goes off: the picture becomes a line, and the line a point.
+    const flat = motion.arrive(motion.part(t, off, 0.2))
+    const narrow = motion.arrive(motion.part(t, off + 0.17, 0.2))
+    return [neon.wall(film.gray(0.0)), film.box(0.0, 0.0, 1920.0 * (1.0 - narrow) + 4.0, 1080.0 * (1.0 - flat) + 5.0, 2.0, film.fade(film.gray(2.5), 1.0 - motion.part(t, off + 0.3, 0.12)))]
+  }
+  return Part { seconds: 8.0, draw: draw, lines: [spoken("p", 0.15)], cues: [hit(film.Noise.Boom, 0.0, 0.77), hit(film.Noise.Knock, 0.0, 0.8), hit(film.Noise.Boom, 0.9, 0.39), hit(film.Noise.Note(83.0), 2.7, 0.8), hit(film.Noise.Note(88.0), 2.8, 0.8), hit(film.Noise.Tick, off, 1.2)] }
+}
+
+// --- The film ---
+
+function parts_of(f: Faces, source: Text) -> List<Part> {
+  const one = [world(f), named(f), apps(f), game(f), more(f), scores(f), disks(f), checks(f), replay(f)]
+  return list_concat(one, [itself(f, source, [one[1], one[2], one[3], one[5], one[6], one[8]], [0.8, 3.0, 2.2, 6.0, 5.0, 0.0]), ending(f)])
+}
+
+/// How much of the music plays in each part.
+function music_of() -> List<synth.Part> {
+  return [
+    synth.Part { from: 0.0, level: 0 }, synth.Part { from: 8.0, level: 1 }, synth.Part { from: 10.0, level: 3 }, synth.Part { from: 14.0, level: 2 }, synth.Part { from: 20.0, level: 3 },
+    synth.Part { from: 38.0, level: 1 }, synth.Part { from: 44.0, level: 2 }, synth.Part { from: 48.0, level: 3 }, synth.Part { from: 57.0, level: 0 }, synth.Part { from: 61.5, level: 1 }, synth.Part { from: 68.0, level: 3 },
+    synth.Part { from: 76.5, level: 0 }, synth.Part { from: 80.0, level: 3 },
+  ]
+}
+
+function scenes(parts: List<Part>) -> List<cut.Scene> {
+  return list_map(parts, fn(p: Part) -> cut.Scene {
+    const shown = cut.scene(p.seconds, fn(t: F64) -> film.Frame { return film.Frame { ..film.frame(neon.night(), p.draw(t)), look: neon.look() } })
+    return cut.entering(cut.sounding(shown, p.cues), cut.Enter.Cut)
+  })
+}
+
+function voices(parts: List<Part>, starts: List<F64>) -> List<film.Voice> {
+  return list_flat_map(list_range(0, list_length(parts)), fn(i: I64) -> List<film.Voice> {
+    return list_map(parts[i].lines, fn(n: Line) -> film.Voice {
+      return film.Voice { path: f"packages/rift-film/voices/epic/{n.name}.m4a", at: starts[i] + n.at, level: 1.0 }
+    })
+  })
+}
+
+function main() -> Result<Unit, Text>
+effects { ffi, fs, clock, io, env }
+{
+  const fonts = "packages/rift-film/fonts"
+  const f = Faces {
+    heavy: letters.open(f"{fonts}/Exo2-Italic.ttf", 900.0, 1)?, bold: letters.open(f"{fonts}/Exo2-Italic.ttf", 700.0, 2)?,
+    pixel: letters.open(f"{fonts}/PressStart2P.ttf", 400.0, 3)?, tape: letters.open(f"{fonts}/VT323.ttf", 400.0, 4)?, script: letters.open(f"{fonts}/MrDafoe.ttf", 400.0, 5)?,
+  }
+  const parts = parts_of(f, file_read("packages/rift-film/epic.rift")?)
+  const all = scenes(parts)
+  const music = fn() -> List<F64> { return synth.theme(cut.seconds(all), 120.0, music_of()) }
+  return desk.run(program_args(), cut.film_of(1920, 1080, 30, all, film.Sound { ..film.silence(), below: 11.0, music: music, voices: voices(parts, cut.starts(all)) }), [f.heavy, f.bold, f.pixel, f.tape, f.script])
+}

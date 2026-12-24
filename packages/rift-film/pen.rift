@@ -1,0 +1,343 @@
+module pen
+
+import film
+import form
+import letters
+import ttf
+
+// Free drawing: paths of straight and curved lines. `film.Shape.Fill` fills a path, and
+// `film.Shape.Stroke` draws along it. A path must be made outside `draw` when it is the same in
+// every frame.
+
+/// The number of straight parts in a curve.
+function parts() -> I64 {
+  return 64
+}
+
+/// One path from some lines. The name comes from the points, so equal paths share their shape on
+/// the GPU.
+function of(lines: List<film.Line>) -> film.Path {
+  // The GPU gets 32 bits of each number, so the name has those too.
+  const names = list_map(lines, fn(l: film.Line) -> Text {
+    const numbers = list_flat_map(l.points, fn(p: film.Point) -> List<F64> { return [p.x, p.y] })
+    return (if l.closed { "z" } else { "m" }) + hex_of_bytes(bytes_pack_f32_le(numbers))
+  })
+  return film.Path { name: "path " + text_join(names, " "), lines: lines, even: false }
+}
+
+/// Straight lines from point to point.
+function line(points: List<film.Point>) -> film.Path {
+  return of([film.Line { points: points, closed: false }])
+}
+
+function polygon(points: List<film.Point>) -> film.Path {
+  return of([film.Line { points: points, closed: true }])
+}
+
+function at_angle(radius: F64, degrees: F64) -> film.Point {
+  const a = degrees * 0.017453292519943295
+  return film.point(radius * f64_cos(a), radius * f64_sin(a), 0.0)
+}
+
+/// Part of a circle, from one angle to another. 0 is at the right, and 90 is at the top.
+function arc(radius: F64, from: F64, to: F64) -> film.Path {
+  const count = int_max(2, int_of_f64(f64_abs(to - from) / 360.0 * 96.0))
+  return line(list_map(list_range(0, count + 1), fn(i: I64) -> film.Point {
+    return at_angle(radius, from + (to - from) * f64_of_int(i) / f64_of_int(count))
+  }))
+}
+
+/// A whole circle that starts at the top and goes to the right.
+function circle(radius: F64) -> film.Path {
+  return polygon(list_map(list_range(0, 96), fn(i: I64) -> film.Point { return at_angle(radius, 90.0 - 3.75 * f64_of_int(i)) }))
+}
+
+/// A form with equal sides, such as a hexagon. Its first corner is at the top.
+function regular(sides: I64, radius: F64) -> film.Path {
+  return polygon(list_map(list_range(0, sides), fn(i: I64) -> film.Point {
+    return at_angle(radius, 90.0 - 360.0 * f64_of_int(i) / f64_of_int(sides))
+  }))
+}
+
+/// A closed line through the points of a contour. Between two points that are not on the line, the
+/// middle is on it.
+function contour(all: List<ttf.Pt>) -> film.Line {
+  const count = list_length(all)
+  const get = fn(i: I64) -> film.Point { return film.point(all[i % count].x, 0.0 - all[i % count].y, 0.0) }
+  const middle = fn(i: I64) -> film.Point { return film.times(film.plus(get(i), get(i + 1)), 0.5) }
+  var points: List<film.Point> = []
+  for i in list_range(0, count) {
+    if all[i].on_curve {
+      points = list_push(points, get(i))
+    } else {
+      const before = i + count - 1
+      const from = if all[before % count].on_curve { get(before) } else { middle(before) }
+      const to = if all[(i + 1) % count].on_curve { get(i + 1) } else { middle(i) }
+      // A curve with one control point as one with two.
+      const b = film.plus(film.times(from, 1.0 / 3.0), film.times(get(i), 2.0 / 3.0))
+      const c = film.plus(film.times(to, 1.0 / 3.0), film.times(get(i), 2.0 / 3.0))
+      points = list_concat(points, curve(from, b, c, to))
+    }
+  }
+  return film.Line { points: points, closed: true }
+}
+
+/// The outline of a letter with a size of 1, as for `film.Shape.Letter`. The parts of a letter can
+/// lie over each other.
+function letter(face: letters.Face, glyph: I64) -> film.Path {
+  return film.Path { name: f"letter {face.id} {glyph}", lines: list_map(form.contours(face, glyph), contour), even: false }
+}
+
+/// The same path with each point at another place.
+function changed(p: film.Path, to: fn(film.Point) -> film.Point) -> film.Path {
+  return film.Path { ..of(list_map(p.lines, fn(l: film.Line) -> film.Line { return film.Line { ..l, points: list_map(l.points, to) } })), even: p.even }
+}
+
+/// The straight parts of a path. A closed line comes back to its start.
+function edges(p: film.Path) -> List<ttf.Edge> {
+  var out: List<ttf.Edge> = []
+  for l in p.lines {
+    const n = list_length(l.points)
+    for i in list_range(1, if l.closed { n + 1 } else { n }) {
+      const a = l.points[i - 1]
+      const b = l.points[i % n]
+      if a.x != b.x || a.y != b.y { out = list_push(out, ttf.Edge { x0: a.x, y0: a.y, x1: b.x, y1: b.y }) }
+    }
+  }
+  return out
+}
+
+function long(e: ttf.Edge) -> F64 {
+  return f64_sqrt((e.x1 - e.x0) * (e.x1 - e.x0) + (e.y1 - e.y0) * (e.y1 - e.y0))
+}
+
+function length(p: film.Path) -> F64 {
+  return list_fold(edges(p), 0.0, fn(sum: F64, e: ttf.Edge) -> F64 { return sum + long(e) })
+}
+
+/// The point at a part of a path, from 0 to 1.
+function at(p: film.Path, part: F64) -> film.Point {
+  const all = edges(p)
+  var left = f64_max(0.0, f64_min(1.0, part)) * length(p)
+  var here = film.point(0.0, 0.0, 0.0)
+  for e in all {
+    const n = long(e)
+    const t = f64_min(1.0, left / n)
+    here = film.point(e.x0 + (e.x1 - e.x0) * t, e.y0 + (e.y1 - e.y0) * t, 0.0)
+    if left <= n { return here }
+    left -= n
+  }
+  return here
+}
+
+// --- SVG ---
+
+/// Reads numbers from the text of a path. SVG lets them stand without a space, as in `1.5.5-2`.
+type Reader = record {
+  codes: List<I64>
+  at: I64
+}
+
+function code(r: Reader) -> I64 {
+  return if r.at < list_length(r.codes) { r.codes[r.at] } else { -1 }
+}
+
+function skip_space(inout r: Reader) -> Unit {
+  while list_contains([32, 9, 10, 13, 44], code(r)) { r = Reader { ..r, at: r.at + 1 } }
+}
+
+function digits(inout r: Reader) -> Unit {
+  while code(r) >= 48 && code(r) <= 57 { r = Reader { ..r, at: r.at + 1 } }
+}
+
+function number(inout r: Reader) -> Result<F64, Text> {
+  skip_space(inout r)
+  const from = r.at
+  if code(r) == 43 || code(r) == 45 { r = Reader { ..r, at: r.at + 1 } }
+  digits(inout r)
+  if code(r) == 46 {
+    r = Reader { ..r, at: r.at + 1 }
+    digits(inout r)
+  }
+  if code(r) == 101 || code(r) == 69 {
+    r = Reader { ..r, at: r.at + 1 }
+    if code(r) == 43 || code(r) == 45 { r = Reader { ..r, at: r.at + 1 } }
+    digits(inout r)
+  }
+  const text = text_of_codes(list_slice(r.codes, from, r.at))
+  // `f64_of_text` takes a digit on both sides of the point.
+  const sign = if text_starts_with(text, "-") { -1.0 } else { 1.0 }
+  const plain = text_trim_set(text_slice(text, 0, 1), "+-") + text_slice(text, 1, text_length(text))
+  const whole = if text_starts_with(plain, ".") { "0" + plain } else { plain }
+  match f64_of_text(if text_ends_with(whole, ".") { whole + "0" } else { whole }) {
+    Some(x) => return Ok(sign * x)
+    None => return Err(f"there is no number at character {from + 1} of the path")
+  }
+}
+
+/// The two flags of an arc are one digit each, also without a space after them.
+function flag(inout r: Reader) -> Result<Bool, Text> {
+  skip_space(inout r)
+  const c = code(r)
+  if c != 48 && c != 49 { return Err(f"character {r.at + 1} of the path is not 0 or 1") }
+  r = Reader { ..r, at: r.at + 1 }
+  return Ok(c == 49)
+}
+
+/// A curve with two control points, without its start.
+function curve(a: film.Point, b: film.Point, c: film.Point, d: film.Point) -> List<film.Point> {
+  return list_map(list_range(1, parts() + 1), fn(i: I64) -> film.Point {
+    const t = f64_of_int(i) / f64_of_int(parts())
+    const u = 1.0 - t
+    return film.plus(
+      film.plus(film.times(a, u * u * u), film.times(b, 3.0 * u * u * t)),
+      film.plus(film.times(c, 3.0 * u * t * t), film.times(d, t * t * t)),
+    )
+  })
+}
+
+/// An arc of an ellipse between two points, without its start (SVG 2, appendix B.2.4).
+function elbow(a: film.Point, b: film.Point, wide: F64, high: F64, turn: F64, large: Bool, sweep: Bool) -> List<film.Point> {
+  if wide == 0.0 || high == 0.0 || (a.x == b.x && a.y == b.y) { return [b] }
+  const c = f64_cos(turn * 0.017453292519943295)
+  const s = f64_sin(turn * 0.017453292519943295)
+  const dx = (a.x - b.x) * 0.5
+  const dy = (a.y - b.y) * 0.5
+  const px = c * dx + s * dy
+  const py = c * dy - s * dx
+  const over = (px * px) / (wide * wide) + (py * py) / (high * high)
+  const grow = if over > 1.0 { f64_sqrt(over) } else { 1.0 }
+  const rx = f64_abs(wide) * grow
+  const ry = f64_abs(high) * grow
+  const under = rx * rx * py * py + ry * ry * px * px
+  const root = f64_sqrt(f64_max(0.0, (rx * rx * ry * ry - under) / under)) * (if large == sweep { -1.0 } else { 1.0 })
+  const qx = root * rx * py / ry
+  const qy = 0.0 - root * ry * px / rx
+  const from = f64_atan2((py - qy) / ry, (px - qx) / rx)
+  const near = f64_atan2((0.0 - py - qy) / ry, (0.0 - px - qx) / rx) - from
+  const whole = if sweep { 6.283185307179586 } else { -6.283185307179586 }
+  const by = if (sweep && near < 0.0) || (!sweep && near > 0.0) { near + whole } else { near }
+  const mx = c * qx - s * qy + (a.x + b.x) * 0.5
+  const my = s * qx + c * qy + (a.y + b.y) * 0.5
+  const count = int_max(2, int_of_f64(f64_abs(by) / 6.283185307179586 * 96.0))
+  return list_map(list_range(1, count + 1), fn(i: I64) -> film.Point {
+    if i == count { return b }
+    const t = from + by * f64_of_int(i) / f64_of_int(count)
+    const x = rx * f64_cos(t)
+    const y = ry * f64_sin(t)
+    return film.point(mx + c * x - s * y, my + s * x + c * y, 0.0)
+  })
+}
+
+/// The lines of the `d` of an SVG path, with y down as there.
+function svg_lines(d: Text) -> Result<List<film.Line>, Text>
+example result_unwrap_or(svg_lines("M1 2h3v4z"), []) == [film.Line { points: [film.point(1.0, 2.0, 0.0), film.point(4.0, 2.0, 0.0), film.point(4.0, 6.0, 0.0)], closed: true }]
+example result_unwrap_or(svg_lines("m1-2.5.5.5"), []) == [film.Line { points: [film.point(1.0, -2.5, 0.0), film.point(1.5, -2.0, 0.0)], closed: false }]
+example result_unwrap_or(svg_lines("L 1 2"), []) == []
+{
+  var r = Reader { codes: text_codes(d), at: 0 }
+  var lines: List<film.Line> = []
+  var points: List<film.Point> = []
+  var here = film.point(0.0, 0.0, 0.0)
+  var first = here
+  // The control point that `S` and `T` turn around, and the command that made it.
+  var pull = here
+  var before = 0
+  var command = 0
+  while true {
+    skip_space(inout r)
+    const c = code(r)
+    if c < 0 { break }
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+      command = c
+      r = Reader { ..r, at: r.at + 1 }
+    } else if command == 0 || command == 90 || command == 122 {
+      return Err(f"character {r.at + 1} of the path is not a command")
+    } else if command == 77 || command == 109 {
+      // More points after an `M` are lines.
+      command += -1
+    }
+    const near = command >= 97
+    const big = if near { command - 32 } else { command }
+    const base = if near { here } else { film.point(0.0, 0.0, 0.0) }
+    if points == [] && big != 77 && big != 90 {
+      if lines == [] { return Err("a path starts with M") }
+      points = [here]
+    }
+    match big {
+      77 => {
+        if list_length(points) > 1 { lines = list_push(lines, film.Line { points: points, closed: false }) }
+        here = film.plus(base, film.point(number(inout r)?, number(inout r)?, 0.0))
+        first = here
+        points = [here]
+      }
+      76 => {
+        here = film.plus(base, film.point(number(inout r)?, number(inout r)?, 0.0))
+        points = list_push(points, here)
+      }
+      72 => {
+        here = film.Point { ..here, x: base.x + number(inout r)? }
+        points = list_push(points, here)
+      }
+      86 => {
+        here = film.Point { ..here, y: base.y + number(inout r)? }
+        points = list_push(points, here)
+      }
+      67 | 83 => {
+        const smooth = if before == 67 || before == 83 { film.minus(film.times(here, 2.0), pull) } else { here }
+        const one = if big == 67 { film.plus(base, film.point(number(inout r)?, number(inout r)?, 0.0)) } else { smooth }
+        pull = film.plus(base, film.point(number(inout r)?, number(inout r)?, 0.0))
+        const end = film.plus(base, film.point(number(inout r)?, number(inout r)?, 0.0))
+        points = list_concat(points, curve(here, one, pull, end))
+        here = end
+      }
+      81 | 84 => {
+        const smooth = if before == 81 || before == 84 { film.minus(film.times(here, 2.0), pull) } else { here }
+        const middle = if big == 81 { film.plus(base, film.point(number(inout r)?, number(inout r)?, 0.0)) } else { smooth }
+        const end = film.plus(base, film.point(number(inout r)?, number(inout r)?, 0.0))
+        const toward = fn(p: film.Point) -> film.Point { return film.plus(p, film.times(film.minus(middle, p), 0.6666666666666666)) }
+        points = list_concat(points, curve(here, toward(here), toward(end), end))
+        pull = middle
+        here = end
+      }
+      65 => {
+        const wide = number(inout r)?
+        const high = number(inout r)?
+        const turn = number(inout r)?
+        const large = flag(inout r)?
+        const sweep = flag(inout r)?
+        const end = film.plus(base, film.point(number(inout r)?, number(inout r)?, 0.0))
+        points = list_concat(points, elbow(here, end, wide, high, turn, large, sweep))
+        here = end
+      }
+      90 => {
+        if points != [] { lines = list_push(lines, film.Line { points: points, closed: true }) }
+        points = []
+        here = first
+      }
+      _ => return Err(f"a path has no command {text_of_codes([command])}")
+    }
+    before = big
+  }
+  if list_length(points) > 1 { lines = list_push(lines, film.Line { points: points, closed: false }) }
+  return Ok(lines)
+}
+
+/// The path of the `d` of an SVG path, with y up.
+function svg(d: Text) -> Result<film.Path, Text> {
+  return Ok(changed(of(svg_lines(d)?), fn(p: film.Point) -> film.Point { return film.point(p.x, 0.0 - p.y, 0.0) }))
+}
+
+/// The numbers of a text, with spaces or commas between them.
+function numbers(text: Text) -> Result<List<F64>, Text>
+example result_unwrap_or(numbers(" 0 0,24-1.5 "), []) == [0.0, 0.0, 24.0, -1.5]
+{
+  var r = Reader { codes: text_codes(text), at: 0 }
+  var out: List<F64> = []
+  skip_space(inout r)
+  while code(r) >= 0 {
+    out = list_push(out, number(inout r)?)
+    skip_space(inout r)
+  }
+  return Ok(out)
+}

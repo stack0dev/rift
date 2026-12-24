@@ -1,0 +1,272 @@
+module contrast
+
+import film
+import letters
+import studio
+import window
+
+// Finds text that is hard to read. It draws a frame three times: as it is, without its letters, and
+// with white letters where all the rest is black. The last one says which pixels are letters, and
+// the first two what colour a letter has there and what is behind it.
+
+/// A line of letters in a frame, in the units of the stage.
+type Line = record {
+  text: Text
+  left: F64
+  right: F64
+  /// The line on which the letters stand, and their size.
+  base: F64
+  size: F64
+}
+
+/// A letter on the stage: its face, its glyph, its left end on its line, and its size.
+type Mark = record {
+  face: I64
+  glyph: I64
+  x: F64
+  y: F64
+  size: F64
+}
+
+function black(c: film.Color) -> film.Color {
+  return film.Color { ..film.gray(0.0), a: c.a }
+}
+
+function white(c: film.Color) -> film.Color {
+  return film.Color { ..film.gray(1.0), a: c.a }
+}
+
+/// The layers without letters. The letters in a blurred group are a shadow or a glow, and stay.
+function bare(layers: List<film.Layer>) -> List<film.Layer> {
+  return list_flat_map(layers, fn(l: film.Layer) -> List<film.Layer> {
+    match l.shape {
+      film.Shape.Letter(_, _) => return []
+      film.Shape.Group(g) => return if g.blur > 0.0 { [l] } else { [film.Layer { ..l, shape: film.Shape.Group(film.Group { ..g, layers: bare(g.layers) }) }] }
+      _ => return [l]
+    }
+  })
+}
+
+/// The layers with white letters, and all the rest black.
+function marked(layers: List<film.Layer>, sharp: Bool) -> List<film.Layer> {
+  return list_map(layers, fn(l: film.Layer) -> film.Layer {
+    const dark = film.Layer { ..l, color: black(l.color), color_to: black(l.color_to) }
+    match l.shape {
+      film.Shape.Letter(_, _) => return if sharp { film.Layer { ..l, color: white(l.color), color_to: white(l.color_to) } } else { dark }
+      film.Shape.Picture(p) => return film.Layer { ..dark, shape: film.Shape.Box(p.wide, p.high, p.round) }
+      film.Shape.Group(g) => return film.Layer { ..l, shape: film.Shape.Group(film.Group { ..g, layers: marked(g.layers, sharp && g.blur <= 0.0) }) }
+      film.Shape.World => return l
+      _ => return dark
+    }
+  })
+}
+
+function is_letter(s: film.Solid) -> Bool {
+  return match s.body {
+    film.Body.Letter(_, _, _, _) => true
+    _ => false
+  }
+}
+
+function without_letters(f: film.Frame) -> film.Frame {
+  return film.Frame { ..f, layers: bare(f.layers), world: match f.world {
+    Some(w) => Some(film.World { ..w, solids: list_filter(w.solids, fn(s: film.Solid) -> Bool { return !is_letter(s) }) })
+    None => None
+  } }
+}
+
+/// The frame in which the letters are white. Glass is left out, because letters show through it.
+function only_letters(f: film.Frame) -> film.Frame {
+  const none = film.gray(0.0)
+  return film.Frame {
+    ..f, back_top: none, back_low: none, layers: marked(f.layers, true),
+    look: film.Look { ..film.clean_look(), glow: 0.0 },
+    world: match f.world {
+      Some(w) => Some(film.World {
+        ..w, lamps: [], sky: none, horizon: none, ground: none,
+        solids: list_map(list_filter(w.solids, fn(s: film.Solid) -> Bool { return s.material.clear < 0.5 }), fn(s: film.Solid) -> film.Solid {
+          return film.Solid { ..s, material: film.lit(if is_letter(s) { film.gray(1.0) } else { none }) }
+        }),
+      })
+      None => None
+    },
+  }
+}
+
+/// The letters of some layers that can be read.
+function layer_marks(layers: List<film.Layer>, outer: film.Place) -> List<Mark> {
+  return list_flat_map(layers, fn(l: film.Layer) -> List<Mark> {
+    if l.color.a < 0.5 { return [] }
+    const place = film.within(outer, l.place)
+    match l.shape {
+      film.Shape.Letter(face, glyph) => {
+        const by = studio.stage_distance() / (studio.stage_distance() - place.z)
+        return [Mark { face: face, glyph: glyph, x: place.x * by, y: place.y * by, size: film.long(film.point(place.xy, place.yy, place.zy)) * by }]
+      }
+      film.Shape.Group(g) => return if g.blur > 0.0 { [] } else { layer_marks(g.layers, place) }
+      _ => return []
+    }
+  })
+}
+
+/// The solid letters, where the camera sees them on the stage.
+function solid_marks(w: film.World, stage: film.Point) -> List<Mark> {
+  const c = w.camera
+  const forward = film.unit(film.minus(c.to, c.eye))
+  const right = film.unit(film.cross(forward, film.point(0.0, 1.0, 0.0)))
+  const up = film.cross(right, forward)
+  const half = c.angle * 0.5 * 0.017453292519943295
+  const units = stage.y * 0.5 * f64_cos(half) / f64_sin(half)
+  const along = fn(a: film.Point, b: film.Point) -> F64 { return a.x * b.x + a.y * b.y + a.z * b.z }
+  return list_flat_map(w.solids, fn(s: film.Solid) -> List<Mark> {
+    match s.body {
+      film.Body.Letter(face, glyph, _, _) => {
+        const p = s.place
+        const way = film.minus(film.point(p.x, p.y, p.z), c.eye)
+        const far = along(way, forward)
+        if far <= 0.0 { return [] }
+        const by = units / far
+        return [Mark { face: face, glyph: glyph, x: along(way, right) * by, y: along(way, up) * by, size: film.long(film.point(p.xy, p.yy, p.zy)) * by }]
+      }
+      _ => return []
+    }
+  })
+}
+
+/// The character of a letter, and its width. It is a question mark when no face has its glyph.
+function character(m: Mark, faces: List<letters.Face>) -> letters.Placed {
+  for f in faces {
+    if f.id == m.face {
+      for p in letters.line(f, readable(), 0.0) { if p.glyph == m.glyph { return p } }
+    }
+  }
+  return letters.Placed { glyph: m.glyph, code: 63, x: 0.0, advance: 0.6 }
+}
+
+/// Letters that stand next to each other on one line, as lines.
+function lines_of(marks: List<Mark>, faces: List<letters.Face>) -> List<Line> {
+  var out: List<Line> = []
+  var last = Mark { face: -1, glyph: 0, x: 0.0, y: 0.0, size: 0.0 }
+  for m in marks {
+    const known = character(m, faces)
+    const text = text_of_codes([known.code])
+    const right = m.x + m.size * known.advance
+    const n = list_length(out) - 1
+    const same = m.face == last.face && f64_abs(m.y - last.y) < m.size * 0.1 && f64_abs(m.size - last.size) < m.size * 0.1 && m.x > last.x
+    if n >= 0 && same && m.x - out[n].right < m.size * 1.2 {
+      const gap = if m.x - out[n].right > m.size * 0.12 && !text_ends_with(out[n].text, " ") && text != " " { " " } else { "" }
+      out = list_set(out, n, Line { ..out[n], text: out[n].text + gap + text, right: f64_max(right, out[n].right) })
+    } else {
+      out = list_push(out, Line { text: text, left: m.x, right: right, base: m.y, size: m.size })
+    }
+    last = m
+  }
+  return out
+}
+
+/// The characters whose glyphs get their names back.
+function readable() -> Text {
+  return " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;!?&%$#@+-*/='\"()|–—’“”•°"
+}
+
+/// How much light a pixel gives, from 0 to 1, as WCAG has it.
+function light_at(pixels: Bytes, at: I64) -> F64 {
+  const part = fn(i: I64) -> F64 { return film.light(f64_of_int(int_of_u8(pixels[at + i])) / 255.0) }
+  return 0.2126 * part(0) + 0.7152 * part(1) + 0.0722 * part(2)
+}
+
+/// The contrast of two amounts of light, from 1 to 21, as WCAG has it.
+function ratio(a: F64, b: F64) -> F64
+example ratio(1.0, 0.0) == 21.0
+example ratio(0.5, 0.5) == 1.0
+{
+  return (f64_max(a, b) + 0.05) / (f64_min(a, b) + 0.05)
+}
+
+/// The contrast that a line needs. WCAG asks for 3 for large text and 4.5 for small text.
+function needed(size: F64) -> F64 {
+  return if size >= 50.0 { 3.0 } else { 4.5 }
+}
+
+/// The contrast of the letters of a line with what is behind them. A quarter of the letters has less.
+/// None when too little of the line shows.
+function of_line(l: Line, stage: film.Point, wide: I64, high: I64, shown: Bytes, behind: Bytes, mask: Bytes) -> Option<F64> {
+  const by = f64_of_int(wide) / stage.x
+  const column = fn(x: F64) -> I64 { return int_max(0, int_min(wide, int_of_f64((x + stage.x * 0.5) * by))) }
+  const row = fn(y: F64) -> I64 { return int_max(0, int_min(high, int_of_f64((stage.y * 0.5 - y) * by))) }
+  // Large letters have enough pixels when some are left out.
+  const step = int_max(1, int_of_f64(l.size * by / 60.0))
+  var all: List<F64> = []
+  var y = row(l.base + l.size * 0.75)
+  while y < row(l.base) {
+    var x = column(l.left)
+    while x < column(l.right) {
+      const at = (y * wide + x) * 4
+      if int_of_u8(mask[at]) > 225 { all = list_push(all, ratio(light_at(shown, at), light_at(behind, at))) }
+      x += step
+    }
+    y += step
+  }
+  return if list_length(all) < 40 { None } else { Some(list_sort(all)[list_length(all) / 4]) }
+}
+
+/// A line that was hard to read at some times of a film.
+type Hard = record {
+  text: Text
+  first: F64
+  last: F64
+  count: I64
+  least: F64
+  need: F64
+}
+
+/// What is hard to read in a film. It looks at two frames of each second.
+function hard_text(inout s: studio.Stock, f: film.Film, faces: List<letters.Face>) -> Result<List<Text>, Text>
+effects { ffi }
+{
+  const stage = film.stage(f.width, f.height)
+  const each = 0.5
+  var hard: List<Hard> = []
+  for i in list_range(0, int_max(1, int_of_f64(f.seconds / each))) {
+    const time = (f64_of_int(i) + 0.5) * each
+    const frame = f.draw(time)
+    const solid = match frame.world {
+      Some(w) => solid_marks(w, stage)
+      None => []
+    }
+    const lines = lines_of(list_concat(layer_marks(frame.layers, frame.view), solid), faces)
+    if lines != [] {
+      const shown = pixels(inout s, f, time)?
+      const behind = pixels(inout s, film.Film { ..f, draw: fn(t: F64) -> film.Frame { return without_letters(f.draw(t)) } }, time)?
+      const mask = pixels(inout s, film.Film { ..f, draw: fn(t: F64) -> film.Frame { return only_letters(f.draw(t)) } }, time)?
+      for l in lines {
+        const found = option_unwrap_or(of_line(l, stage, f.width, f.height, shown, behind, mask), 21.0)
+        if found < needed(l.size) { hard = noted(hard, l, time, found, each) }
+      }
+    }
+  }
+  // Text that is on its way in or out is hard to read for a moment, and that is no fault.
+  return Ok(list_map(list_filter(hard, fn(h: Hard) -> Bool { return h.count > 1 }), fn(h: Hard) -> Text {
+    const one = fn(x: F64) -> Text { return text_of_f64_fixed(x, 1) }
+    return f"{one(h.first - each * 0.5)} to {one(h.last + each * 0.5)} s, \"{text_trim(h.text)}\": hard to read. Its contrast with what is behind it is {one(h.least)}, and it needs {one(h.need)}"
+  }))
+}
+
+/// The list with one more moment of a line. A line that comes back later is a new one.
+function noted(hard: List<Hard>, l: Line, time: F64, found: F64, each: F64) -> List<Hard> {
+  for i in list_range(0, list_length(hard)) {
+    const h = hard[i]
+    if h.text == l.text && time - h.last < each * 1.5 {
+      return list_set(hard, i, Hard { ..h, last: time, count: if time > h.last { h.count + 1 } else { h.count }, least: f64_min(h.least, found) })
+    }
+  }
+  return list_push(hard, Hard { text: l.text, first: time, last: time, count: 1, least: found, need: needed(l.size) })
+}
+
+function pixels(inout s: studio.Stock, f: film.Film, time: F64) -> Result<Bytes, Text>
+effects { ffi }
+{
+  studio.draw_at(inout s, f, time, 0, studio.draft(), 1.0)?
+  window.done(studio.rn_film_read())?
+  return Ok(window.pixels())
+}

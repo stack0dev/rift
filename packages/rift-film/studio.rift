@@ -1,0 +1,781 @@
+module studio
+
+import film
+import form
+import letters
+import pen
+import score
+import window
+
+extern "C" "librift_native" function rn_film_mesh(points: Bytes, length: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_forget() -> Unit
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_media(path: Text) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_media_width() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_media_height() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_media_seconds() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_media_rate() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_movement(path: Text, from: F64, to: F64) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_movement_bytes() -> U64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_begin(look: Bytes, length: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_step(step: Bytes, length: I64, flats: I64, solids: I64, lamps: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_end() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_hold() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_held(rate: I64) -> U64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_draw_held(number: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_drop() -> Unit
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_show() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_read() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_tile(number: I64, columns: I64, rows: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_sound(path: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_sound_bytes() -> U64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_sound_length() -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_play(sound: Bytes, length: I64, from: F64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_played() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_stop() -> Unit
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_open(path: Text, width: I64, height: I64, rate: I64, sound: Bytes, length: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_bits(bits: I64) -> Unit
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_add() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_open_joined(path: Text, first: Text, rate: I64, sound: Bytes, length: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_add_piece(piece: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_count() -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_close() -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_cancel() -> Unit
+effects { ffi }
+
+/// How much work goes into a frame.
+type Quality = record {
+  /// The moments of a frame that are drawn, for motion blur and smooth edges.
+  steps: I64
+  /// The paths of light for each pixel, in all the steps.
+  samples: I64
+  bounces: I64
+  /// The part of a frame during which the shutter is open.
+  shutter: F64
+}
+
+function draft() -> Quality {
+  return Quality { steps: 1, samples: 8, bounces: 5, shutter: 0.0 }
+}
+
+function good() -> Quality {
+  return Quality { steps: 16, samples: 64, bounces: 10, shutter: 0.5 }
+}
+
+/// The form of a video file.
+type Output = record {
+  quality: Quality
+  /// The size of the picture as a part of the size of the film.
+  scale: F64
+  /// The bits of the picture in a second, or 0 for the best picture.
+  bits: I64
+}
+
+function full(quality: Quality) -> Output {
+  return Output { quality: quality, scale: 1.0, bits: 0 }
+}
+
+/// A file to send to a phone: the short side has 720 pixels at most.
+function small(f: film.Film, quality: Quality) -> Output {
+  return Output { quality: quality, scale: f64_min(1.0, 720.0 / f64_of_int(int_min(f.width, f.height))), bits: 1500000 }
+}
+
+/// A side of a picture in pixels. A video needs an even number.
+function scaled(side: I64, scale: F64) -> I64 {
+  if scale == 1.0 { return side }
+  return int_max(1, int_of_f64(f64_round(f64_of_int(side) * scale * 0.5))) * 2
+}
+
+/// What the GPU keeps for a program.
+type Stock = record {
+  faces: List<letters.Face>
+  shapes: Map<Text, I64>
+  /// How long the paths of the strokes are, by their names.
+  lengths: Map<Text, F64>
+  media: Map<Text, I64>
+}
+
+function stock(faces: List<letters.Face>) -> Stock {
+  return Stock { faces: faces, shapes: map_empty(), lengths: map_empty(), media: map_empty() }
+}
+
+function face_of(s: Stock, id: I64) -> Result<letters.Face, Text> {
+  return match list_find(s.faces, fn(f: letters.Face) -> Bool { return f.id == id }) {
+    Some(f) => Ok(f)
+    None => Err(f"there is no face {id}")
+  }
+}
+
+/// The rows of 6 numbers of a shape that `stroke`, `sparks`, or `form.rift` makes. A shape with nothing in it, such as a space, has the number -1.
+function keep(inout s: Stock, key: Text, points: List<F64>) -> Result<I64, Text>
+effects { ffi }
+{
+  var id = -1
+  if list_length(points) > 0 {
+    const bytes = bytes_pack_f32_le(points)
+    id = rn_film_mesh(bytes, bytes_length(bytes))
+    if id == 0 { return window.failed<I64>() }
+  }
+  // The map leaves the stock for a moment: one that two values hold is copied at each change.
+  const shapes = s.shapes
+  s = Stock { ..s, shapes: map_empty() }
+  s = Stock { ..s, shapes: map_set(shapes, key, id) }
+  return Ok(id)
+}
+
+function letter_id(inout s: Stock, face: I64, glyph: I64) -> Result<I64, Text>
+effects { ffi }
+{
+  const key = f"{face} {glyph}"
+  match map_get(s.shapes, key) {
+    Some(id) => return Ok(id)
+    None => return keep(inout s, key, form.flat(form.bands(form.outline(face_of(s, face)?, glyph))))
+  }
+}
+
+function media_id(inout s: Stock, path: Text) -> Result<I64, Text>
+effects { ffi }
+{
+  match map_get(s.media, path) {
+    Some(id) => return Ok(id)
+    None => {
+      const id = rn_film_media(path)
+      if id == 0 { return window.failed<I64>() }
+      s = Stock { ..s, media: map_set(s.media, path, id) }
+      return Ok(id)
+    }
+  }
+}
+
+function body_id(inout s: Stock, body: film.Body) -> Result<I64, Text>
+effects { ffi }
+{
+  const key = match body {
+    film.Body.Letter(face, glyph, depth, round) => f"solid {face} {glyph} {depth} {round}"
+    film.Body.Ball => "ball"
+    film.Body.Block(x, y, z, round) => f"block {x} {y} {z} {round}"
+    film.Body.Ring(thick) => f"ring {thick}"
+    film.Body.Ground => "ground"
+    film.Body.Tube(tube) => tube.name
+  }
+  match map_get(s.shapes, key) {
+    Some(id) => return Ok(id)
+    None => {}
+  }
+  const points = match body {
+    film.Body.Letter(face, glyph, depth, round) => form.solid(form.outline(face_of(s, face)?, glyph), depth, round, 160)
+    film.Body.Ball => form.ball()
+    film.Body.Block(x, y, z, round) => form.block(x, y, z, round)
+    film.Body.Ring(thick) => form.ring(thick)
+    film.Body.Ground => form.ground()
+    film.Body.Tube(tube) => form.tube(tube.sections, tube.round)
+  }
+  return keep(inout s, key, points)
+}
+
+// --- The numbers of rift_film.h ---
+
+function four(inout list: List<F64>, a: F64, b: F64, c: F64, d: F64) -> Unit {
+  list = list_push(list, a)
+  list = list_push(list, b)
+  list = list_push(list, c)
+  list = list_push(list, d)
+}
+
+function put_place(inout list: List<F64>, p: film.Place) -> Unit {
+  four(inout list, p.xx, p.xy, p.xz, p.x)
+  four(inout list, p.yx, p.yy, p.yz, p.y)
+  four(inout list, p.zx, p.zy, p.zz, p.z)
+}
+
+function put_color(inout list: List<F64>, c: film.Color, last: F64) -> Unit {
+  four(inout list, c.r, c.g, c.b, last)
+}
+
+function fill_id(inout s: Stock, path: film.Path) -> Result<I64, Text>
+effects { ffi }
+{
+  const key = (if path.even { "even " } else { "fill " }) + path.name
+  match map_get(s.shapes, key) {
+    Some(id) => return Ok(id)
+    None => return keep(inout s, key, form.flat(form.bands_by(pen.edges(path), path.even)))
+  }
+}
+
+/// A row for each straight part of a path: its ends, each with the part of the path up to it.
+function stroke_id(inout s: Stock, path: film.Path) -> Result<I64, Text>
+effects { ffi }
+{
+  const key = "stroke " + path.name
+  match map_get(s.shapes, key) {
+    Some(id) => return Ok(id)
+    None => {}
+  }
+  var rows: List<F64> = []
+  var whole = 0.0
+  for l in path.lines {
+    const n = list_length(l.points)
+    for i in list_range(1, if l.closed { n + 1 } else { n }) {
+      const x0 = l.points[i - 1].x
+      const y0 = l.points[i - 1].y
+      const x1 = l.points[i % n].x
+      const y1 = l.points[i % n].y
+      if x0 != x1 || y0 != y1 {
+        rows = list_push(rows, x0)
+        rows = list_push(rows, y0)
+        rows = list_push(rows, whole)
+        whole += f64_sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0))
+        rows = list_push(rows, x1)
+        rows = list_push(rows, y1)
+        rows = list_push(rows, whole)
+      }
+    }
+  }
+  for i in list_range(0, list_length(rows) / 3) { rows = list_set(rows, i * 3 + 2, rows[i * 3 + 2] / whole) }
+  const lengths = s.lengths
+  s = Stock { ..s, lengths: map_empty() }
+  s = Stock { ..s, lengths: map_set(lengths, path.name, whole) }
+  return keep(inout s, key, rows)
+}
+
+/// The numbers of an RFSparks.
+function sparks_id(inout s: Stock, p: film.Sparks) -> Result<I64, Text>
+effects { ffi }
+{
+  const rows = [
+    p.wide * 0.5, p.high * 0.5, p.angle * 0.017453292519943295, p.spread * 0.017453292519943295, p.speed, p.slowest,
+    p.pull_x, p.pull_y, p.drag, p.wander, p.life, p.shortest,
+    p.during, if p.again { 1.0 } else { 0.0 }, p.size, p.streak, f64_of_int(p.seed), 0.0,
+  ]
+  const key = "sparks " + text_join(list_map(rows, text_of_f64), " ")
+  match map_get(s.shapes, key) {
+    Some(id) => return Ok(id)
+    None => return keep(inout s, key, rows)
+  }
+}
+
+/// How many numbers a layer has.
+function flat_length() -> I64 {
+  return 44
+}
+
+/// Adds the numbers of layers, `flat_length` for each one. Those of a group come after the group,
+/// and those of its mask after them. `outer` moves all of them.
+function flats(inout s: Stock, inout out: List<F64>, layers: List<film.Layer>, outer: film.Place) -> Result<Unit, Text>
+effects { ffi }
+{
+  for l in layers {
+    if l.color.a > 0.0 || l.color_to.a > 0.0 {
+      const place = film.within(outer, l.place)
+      var id = 0
+      var kind = 1.0
+      var w = 0.0
+      var h = 0.0
+      var radius = 0.0
+      var last = l.blur
+      var line = l.line
+      var time = 0.0
+      // The part of a picture that shows, or the blur of a group, and the colours.
+      var view = [0.0, 0.0, 0.0, 0.0]
+      var grade = film.plain_grade()
+      // What is inside a group.
+      var inner: List<F64> = []
+      match l.shape {
+        film.Shape.Letter(face, glyph) => {
+          id = letter_id(inout s, face, glyph)?
+          kind = 0.0
+        }
+        film.Shape.Box(wide, high, round) => {
+          w = wide
+          h = high
+          radius = round
+        }
+        film.Shape.Picture(p) => {
+          id = media_id(inout s, p.path)?
+          kind = 2.0
+          time = p.time
+          w = p.wide
+          h = p.high
+          radius = p.round
+          view = [p.focus_x, p.focus_y, p.zoom, 0.0]
+          grade = p.grade
+        }
+        film.Shape.World => { kind = 3.0 }
+        film.Shape.Fill(path) => {
+          id = fill_id(inout s, path)?
+          kind = 0.0
+        }
+        film.Shape.Stroke(path, from, to, dash, gap) => {
+          id = if to > from { stroke_id(inout s, path)? } else { -1 }
+          kind = 4.0
+          const whole = f64_max(map_get_or(s.lengths, path.name, 0.0), 0.000001)
+          w = from * 2.0
+          h = to * 2.0
+          radius = dash / whole
+          last = gap / whole
+        }
+        film.Shape.Sparks(p, at) => {
+          id = if p.count > 0 { sparks_id(inout s, p)? } else { -1 }
+          kind = 5.0
+          line = f64_of_int(p.count)
+          time = at
+        }
+        film.Shape.Group(g) => {
+          flats(inout s, inout inner, g.layers, place)?
+          id = list_length(inner) / flat_length()
+          flats(inout s, inout inner, g.mask, place)?
+          const masks = list_length(inner) / flat_length() - id
+          kind = 6.0
+          view = [g.blur, 0.0, 0.0, 0.0]
+          // A mask that shows nothing still hides the group.
+          line = if g.mask == [] { 0.0 } else { (f64_of_int(masks) + 1.0) * (if g.outside { -1.0 } else { 1.0 }) }
+          match g.warp {
+            film.Warp.Still => {}
+            film.Warp.Ripple(reach, length, now, grow) => {
+              time = 1.0
+              w = reach * 2.0
+              h = length * 2.0
+              radius = now
+              last = grow
+            }
+            film.Warp.Arch(up, half) => {
+              time = 2.0
+              w = up * 2.0
+              h = half * 2.0
+            }
+            film.Warp.Tear(reach, strip, seed) => {
+              time = 3.0
+              w = reach * 2.0
+              h = strip * 2.0
+              radius = seed
+            }
+            film.Warp.Water(water) => {
+              time = 4.0
+              w = water.horizon * 2.0
+              h = water.far * 2.0
+              radius = water.swell
+              last = water.length
+              view = [g.blur, water.time, water.front, water.across]
+              grade = film.Grade { saturation: water.ring, contrast: water.ring_length, brightness: f64_of_int(water.count), warmth: water.near }
+            }
+          }
+        }
+      }
+      if id >= 0 {
+        put_place(inout out, place)
+        put_color(inout out, l.color, l.color.a)
+        put_color(inout out, l.color_to, l.color_to.a)
+        four(inout out, l.from.x, l.from.y, l.along.x, l.along.y)
+        four(inout out, l.clip.left, l.clip.low, l.clip.right, l.clip.high)
+        four(inout out, w * 0.5, h * 0.5, radius, last)
+        four(inout out, f64_of_int(id), kind, line, time)
+        four(inout out, view[0], view[1], view[2], view[3])
+        four(inout out, grade.saturation, grade.contrast, grade.brightness, grade.warmth)
+        out = list_concat(out, inner)
+      }
+    }
+  }
+  return Ok(())
+}
+
+function solids(inout s: Stock, world: film.World) -> Result<List<F64>, Text>
+effects { ffi }
+{
+  var out: List<F64> = []
+  for o in world.solids {
+    const id = body_id(inout s, o.body)?
+    if id >= 0 {
+      const m = o.material
+      put_place(inout out, o.place)
+      put_color(inout out, m.color, m.rough)
+      put_color(inout out, m.light, m.metal)
+      four(inout out, m.clear, m.index, m.spread, f64_of_int(id))
+    }
+  }
+  return Ok(out)
+}
+
+function lamps(world: film.World) -> List<F64> {
+  var out: List<F64> = []
+  for l in world.lamps {
+    // The light goes along cross(u, v).
+    const to = film.unit(film.minus(l.to, l.at))
+    const side = if f64_abs(to.y) > 0.99 { film.point(1.0, 0.0, 0.0) } else { film.unit(film.cross(film.point(0.0, 1.0, 0.0), to)) }
+    const u = film.times(side, l.width * 0.5)
+    const v = film.times(film.cross(to, side), l.height * 0.5)
+    four(inout out, l.at.x, l.at.y, l.at.z, 0.0)
+    four(inout out, u.x, u.y, u.z, 0.0)
+    four(inout out, v.x, v.y, v.z, 0.0)
+    put_color(inout out, l.color, if l.seen { 1.0 } else { 0.0 })
+  }
+  return out
+}
+
+/// How far the camera of the stage is from it, in units of the stage.
+function stage_distance() -> F64 {
+  return 2400.0
+}
+
+function step_numbers(f: film.Frame, size: film.Point) -> List<F64> {
+  var out: List<F64> = []
+  const far = stage_distance()
+  const v = f.view
+  four(inout out, v.xx * 2.0 * far / size.x, v.xy * 2.0 * far / size.x, v.xz * 2.0 * far / size.x, v.x * 2.0 * far / size.x)
+  four(inout out, v.yx * 2.0 * far / size.y, v.yy * 2.0 * far / size.y, v.yz * 2.0 * far / size.y, v.y * 2.0 * far / size.y)
+  four(inout out, v.zx * -0.5, v.zy * -0.5, v.zz * -0.5, (far - v.z) * 0.5)
+  four(inout out, 0.0 - v.zx, 0.0 - v.zy, 0.0 - v.zz, far - v.z)
+  match f.world {
+    Some(w) => {
+      const c = w.camera
+      const forward = film.unit(film.minus(c.to, c.eye))
+      const right = film.unit(film.cross(forward, film.point(0.0, 1.0, 0.0)))
+      const up = film.cross(right, forward)
+      const half = c.angle * 0.5 * 0.017453292519943295
+      four(inout out, c.eye.x, c.eye.y, c.eye.z, c.lens)
+      four(inout out, right.x, right.y, right.z, film.long(film.minus(c.to, c.eye)))
+      four(inout out, up.x, up.y, up.z, f64_sin(half) / f64_cos(half))
+      four(inout out, forward.x, forward.y, forward.z, if w.backdrop { 1.0 } else { 0.0 })
+      put_color(inout out, w.sky, 0.0)
+      put_color(inout out, w.horizon, 0.0)
+      put_color(inout out, w.ground, 0.0)
+    }
+    None => {
+      for _ in list_range(0, 7) { four(inout out, 0.0, 0.0, 0.0, 0.0) }
+    }
+  }
+  return out
+}
+
+/// Draws the frame with this number.
+function draw(inout s: Stock, f: film.Film, number: I64, quality: Quality, scale: F64) -> Result<Unit, Text>
+effects { ffi }
+{
+  return draw_at(inout s, f, f64_of_int(number) / f64_of_int(f.rate), number, quality, scale)
+}
+
+function draw_at(inout s: Stock, f: film.Film, time: F64, seed: I64, quality: Quality, scale: F64) -> Result<Unit, Text>
+effects { ffi }
+{
+  tidy(inout s)
+  prepare(inout s, f, time, seed, quality, scale)?
+  return window.done(rn_film_end())
+}
+
+/// Lets go of the shapes when there are many. Paths and sparks that change in every frame would
+/// fill the memory.
+function tidy(inout s: Stock) -> Unit
+effects { ffi }
+{
+  if map_size(s.shapes) > 4000 {
+    rn_film_forget()
+    s = Stock { ..s, shapes: map_empty(), lengths: map_empty() }
+  }
+}
+
+/// Gives the GPU library all that a frame needs. `rn_film_end` or `rn_film_hold` comes next.
+function prepare(inout s: Stock, f: film.Film, time: F64, seed: I64, quality: Quality, scale: F64) -> Result<Unit, Text>
+effects { ffi }
+{
+  const first = f.draw(time)
+  const wide = f64_of_int(scaled(f.width, scale))
+  const high = f64_of_int(scaled(f.height, scale))
+  const steps = int_max(1, quality.steps)
+  const look = first.look
+  var numbers: List<F64> = []
+  four(inout numbers, wide, high, f64_of_int(int_max(1, quality.samples / steps)), f64_of_int(quality.bounces))
+  put_color(inout numbers, first.back_top, 1.0)
+  put_color(inout numbers, first.back_low, 1.0)
+  four(inout numbers, look.glow, look.glow_from, look.vignette, look.grain)
+  four(inout numbers, look.split * scale, look.exposure, f64_of_int(seed), 1.0)
+  const bytes = bytes_pack_f32_le(numbers)
+  window.done(rn_film_begin(bytes, bytes_length(bytes)))?
+  const size = film.stage(f.width, f.height)
+  for i in list_range(0, steps) {
+    const part = f64_of_int(i) / f64_of_int(steps) * quality.shutter / f64_of_int(f.rate)
+    const now = if i == 0 { first } else { f.draw(time + part) }
+    var flat: List<F64> = []
+    flats(inout s, inout flat, now.layers, film.move(0.0, 0.0, 0.0))?
+    var solid: List<F64> = []
+    var lamp: List<F64> = []
+    match now.world {
+      Some(w) => {
+        solid = solids(inout s, w)?
+        lamp = lamps(w)
+      }
+      None => {}
+    }
+    const step = bytes_pack_f32_le(list_concat(list_concat(list_concat(step_numbers(now, size), flat), solid), lamp))
+    // The numbers of a layer, a solid, and a lamp.
+    window.done(rn_film_step(step, bytes_length(step), list_length(flat) / flat_length(), list_length(solid) / 24, list_length(lamp) / 16))?
+  }
+  return Ok(())
+}
+
+/// Writes the frame at a time as a PNG file.
+function picture(inout s: Stock, f: film.Film, time: F64, quality: Quality, path: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  draw_at(inout s, f, time, int_of_f64(time * f64_of_int(f.rate)), quality, 1.0)?
+  window.done(rn_film_read())?
+  return window.write_png(path)
+}
+
+/// Writes one PNG file with `count` frames of the film, from left to right and from the top, each
+/// `wide` pixels wide. They are apart by the same time.
+function sheet(inout s: Stock, f: film.Film, count: I64, wide: I64, path: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  const scale = f64_of_int(wide) / f64_of_int(f.width)
+  const columns = if f.width > f.height { 4 } else { 6 }
+  const rows = (count + columns - 1) / columns
+  for i in list_range(0, count) {
+    const number = int_of_f64((f64_of_int(i) + 0.5) / f64_of_int(count) * f64_of_int(frames(f)))
+    draw(inout s, f, number, draft(), scale)?
+    window.done(rn_film_tile(i, columns, rows))?
+  }
+  return window.write_png(path)
+}
+
+/// Reads a sound file as two channels with 48000 numbers a second each.
+function sound(path: Text) -> Result<List<F64>, Text>
+effects { ffi }
+{
+  window.done(rn_film_sound(path))?
+  const raw = c_read_bytes(rn_film_sound_bytes(), rn_film_sound_length())
+  match bytes_unpack_f32_le(raw) {
+    Some(list) => return Ok(list)
+    None => return Err(f"{path}: the sound is not complete")
+  }
+}
+
+/// The place of a time in a sound with two channels.
+function place_of(time: F64) -> I64 {
+  return int_of_f64(time * score.rate()) * 2
+}
+
+/// The parts of the sound of a film before they are one: its voices, its sound effects, and its
+/// music, tracks, and noises under them.
+type Parts = record {
+  voices: List<F64>
+  hits: List<F64>
+  music: List<F64>
+}
+
+function parts(f: film.Film) -> Result<Parts, Text>
+effects { ffi }
+{
+  const length = int_of_f64(f.seconds * 48000.0) * 2
+  const music = f.sound.music
+  var out = score.sized(music(), length)
+  var voices = score.silence(length)
+  for v in f.sound.voices {
+    voices = score.add(voices, sound(v.path)?, place_of(v.at), v.level)
+  }
+  for t in f.sound.tracks {
+    const part = sound(t.path)?
+    // The limit keeps the place in the range of an I64.
+    const from = place_of(t.from)
+    out = score.add_track(out, part, place_of(t.at), from, from + place_of(f64_min(t.seconds, 100000.0)), t.level)
+  }
+  for c in f.sound.cues { score.cue(inout out, c) }
+  if list_length(f.sound.voices) > 0 { out = score.under(out, voices, f.sound.below) }
+  var hits = score.silence(length)
+  const strength = if f.sound.hits == [] { -70.0 } else { score.strength(voices, out) }
+  for h in f.sound.hits {
+    const part = sound(h.path)?
+    hits = score.add(hits, part, place_of(h.at), h.level * score.to_strength(part, strength))
+  }
+  return Ok(Parts { voices: voices, hits: hits, music: out })
+}
+
+/// The samples of the finished sound of a film.
+function samples(f: film.Film, p: Parts) -> List<F64> {
+  const all = score.add(score.add(p.music, p.voices, 0, 1.0), p.hits, 0, 1.0)
+  return match f.sound.loudness {
+    Some(to) => score.mastered(all, to)
+    None => score.limited(all, score.ceiling())
+  }
+}
+
+/// The sound of a film, ready for its file.
+function mixed(f: film.Film) -> Result<Bytes, Text>
+effects { ffi }
+{
+  return Ok(bytes_pack_f32_le(samples(f, parts(f)?)))
+}
+
+function frames(f: film.Film) -> I64 {
+  return int_max(1, int_of_f64(f64_round(f.seconds * f64_of_int(f.rate))))
+}
+
+/// Some frames of a film that go into one file. `mark` is the frame at which their scene starts.
+type Piece = record {
+  mark: I64
+  first: I64
+  count: I64
+}
+
+/// The pieces of a film. They start at the marks of the film, and after each second from there.
+function pieces(f: film.Film) -> List<Piece> {
+  const all = frames(f)
+  const marks = list_filter(list_map(f.marks, fn(at: F64) -> I64 { return int_of_f64(f64_round(at * f64_of_int(f.rate))) }), fn(n: I64) -> Bool { return n > 0 && n < all })
+  const edges = list_concat(list_concat([0], list_sort(marks)), [all])
+  var out: List<Piece> = []
+  for i in list_range(0, list_length(edges) - 1) {
+    var at = edges[i]
+    while at < edges[i + 1] {
+      const count = int_min(f.rate, edges[i + 1] - at)
+      out = list_push(out, Piece { mark: edges[i], first: at, count: count })
+      at += count
+    }
+  }
+  return out
+}
+
+/// Draws the frames that the GPU library holds into a file.
+function render_piece(f: film.Film, output: Output, count: I64, path: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  const none = bytes_pack_f32_le([])
+  window.done(rn_film_open(path, scaled(f.width, output.scale), scaled(f.height, output.scale), f.rate, none, 0))?
+  for i in list_range(0, count) {
+    const drawn = window.done(rn_film_draw_held(i))
+    match drawn {
+      Ok(_) => {}
+      Err(problem) => {
+        rn_film_cancel()
+        return Err(problem)
+      }
+    }
+    window.done(rn_film_add())?
+  }
+  return window.done(rn_film_close())
+}
+
+/// Whether a file has the name of a piece: 64 digits of a hash, and `.mp4`.
+function is_piece(name: Text) -> Bool
+example !is_piece("film.mp4")
+{
+  if text_length(name) != 68 || !text_ends_with(name, ".mp4") { return false }
+  return bytes_of_hex(text_slice(name, 0, 64)) != None
+}
+
+/// The directory that a file is in.
+function directory(path: Text) -> Text
+example directory("a/b/c.mp4") == "a/b"
+example directory("/c.mp4") == "/"
+example directory("c.mp4") == "."
+{
+  const parts = text_split(path, "/")
+  if list_length(parts) == 1 { return "." }
+  const above = text_join(list_slice(parts, 0, list_length(parts) - 1), "/")
+  return if above == "" { "/" } else { above }
+}
+
+/// Writes the film as an MP4 file, and gives the number of frames that it drew. The folder
+/// `{path}.pieces` keeps the parts of the film. A part that shows the same as one in the folder is
+/// used again, and the folder loses the parts that the film has no more. `progress` gets the number
+/// of frames that are drawn.
+function render(inout s: Stock, f: film.Film, output: Output, sound: Bytes, path: Text, progress: fn(I64) -> Unit effects { io }) -> Result<I64, Text>
+effects { ffi, fs, io }
+{
+  const folder = f"{path}.pieces"
+  // This makes the folder of the film too, so a wrong path must fail first.
+  const _ = dir_list(directory(path))?
+  dir_create(folder)?
+  rn_film_bits(output.bits)
+  rn_film_drop()
+  var names: List<Text> = []
+  var drawn = 0
+  for p in pieces(f) {
+    tidy(inout s)
+    for i in list_range(p.first, p.first + p.count) {
+      // The number for chance counts from the start of the scene, so that a scene that moves in the
+      // film keeps its frames.
+      prepare(inout s, f, f64_of_int(i) / f64_of_int(f.rate), i - p.mark, output.quality, output.scale)?
+      window.done(rn_film_hold())?
+    }
+    const name = hex_of_bytes(c_read_bytes(rn_film_held(f.rate), 32)) + ".mp4"
+    names = list_push(names, name)
+    if !file_exists(f"{folder}/{name}") {
+      render_piece(f, output, p.count, f"{folder}/{name}")?
+      for i in list_range(0, p.count) { progress(drawn + i + 1) }
+      drawn += p.count
+    }
+    rn_film_drop()
+  }
+  window.done(rn_film_open_joined(path, f"{folder}/{names[0]}", f.rate, sound, bytes_length(sound)))?
+  for name in names { window.done(rn_film_add_piece(f"{folder}/{name}"))? }
+  if rn_film_count() != frames(f) {
+    rn_film_cancel()
+    return Err(f"a file in {folder} is not complete; remove the folder")
+  }
+  window.done(rn_film_close())?
+  for name in dir_list(folder)? {
+    if is_piece(name) && !list_contains(names, name) { file_remove(f"{folder}/{name}")? }
+  }
+  return Ok(drawn)
+}

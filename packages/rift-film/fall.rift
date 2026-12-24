@@ -1,0 +1,371 @@
+module fall
+
+import film
+
+// Things that fall, bounce, and push each other, in two dimensions. `run` works out the whole
+// movement before the film starts, so a frame reads it at its time.
+
+/// One thing. Its shape is a disc, or a form without inward corners, whose middle is at 0, 0.
+type Thing = record {
+  /// The radius of a disc, or 0 for a form with corners.
+  round: F64
+  /// The corners against the clock.
+  corners: List<film.Point>
+  x: F64
+  y: F64
+  /// In degrees.
+  turn: F64
+  /// The speed, in units and in degrees a second.
+  vx: F64
+  vy: F64
+  spin: F64
+  /// The weight of a square unit. A thing with 0 does not move.
+  weight: F64
+  /// How much of its speed stays after a hit, 0 to 1.
+  bounce: F64
+  /// How rough it is, 0 to 1.
+  grip: F64
+}
+
+/// A moment at which two things hit each other, and their speed.
+type Hit = record {
+  at: F64
+  speed: F64
+}
+
+type Track = record {
+  count: I64
+  /// x, y, and the angle of each thing, 120 times a second.
+  spots: List<F64>
+  hits: List<Hit>
+}
+
+function disc(radius: F64, x: F64, y: F64) -> Thing {
+  return Thing { round: radius, corners: [], x: x, y: y, turn: 0.0, vx: 0.0, vy: 0.0, spin: 0.0, weight: 1.0, bounce: 0.3, grip: 0.5 }
+}
+
+function block(wide: F64, high: F64, x: F64, y: F64) -> Thing {
+  const w = wide * 0.5
+  const h = high * 0.5
+  return Thing { ..disc(0.0, x, y), corners: [film.point(0.0 - w, 0.0 - h, 0.0), film.point(w, 0.0 - h, 0.0), film.point(w, h, 0.0), film.point(0.0 - w, h, 0.0)] }
+}
+
+/// The same thing, but nothing moves it.
+function fixed(t: Thing) -> Thing {
+  return Thing { ..t, weight: 0.0 }
+}
+
+/// Ground whose top is at `y`.
+function floor(y: F64) -> Thing {
+  return fixed(block(100000.0, 2000.0, 0.0, y - 1000.0))
+}
+
+/// A thing while it moves. `light` and `easy` are 1 over its weight and over its resistance to turning.
+type Moving = record {
+  round: F64
+  corners: List<film.Point>
+  x: F64
+  y: F64
+  a: F64
+  vx: F64
+  vy: F64
+  w: F64
+  light: F64
+  easy: F64
+  bounce: F64
+  grip: F64
+}
+
+/// Where two things touch: the point, the direction from the first to the second, and how deep
+/// they are in each other.
+type Touch = record {
+  one: I64
+  two: I64
+  x: F64
+  y: F64
+  nx: F64
+  ny: F64
+  deep: F64
+  /// The speed at which they must part, and the pushes so far.
+  away: F64
+  push: F64
+  rub: F64
+}
+
+function moving(t: Thing) -> Moving {
+  var area = t.round * t.round * 3.141592653589793
+  // The resistance to turning for each unit of weight.
+  var turning = t.round * t.round * 0.5
+  if t.corners != [] {
+    var sum = 0.0
+    area = 0.0
+    for i in list_range(0, list_length(t.corners)) {
+      const p = t.corners[i]
+      const q = t.corners[(i + 1) % list_length(t.corners)]
+      const part = p.x * q.y - p.y * q.x
+      area += part * 0.5
+      sum += part * (p.x * p.x + p.x * q.x + q.x * q.x + p.y * p.y + p.y * q.y + q.y * q.y) / 12.0
+    }
+    turning = sum / area
+  }
+  const mass = t.weight * area
+  return Moving {
+    round: t.round, corners: t.corners, x: t.x, y: t.y, a: t.turn * 0.017453292519943295, vx: t.vx, vy: t.vy, w: t.spin * 0.017453292519943295,
+    light: if mass > 0.0 { 1.0 / mass } else { 0.0 }, easy: if mass > 0.0 { 1.0 / (mass * turning) } else { 0.0 },
+    bounce: t.bounce, grip: t.grip,
+  }
+}
+
+/// The corners where they are now.
+function around(m: Moving) -> List<film.Point> {
+  const c = f64_cos(m.a)
+  const s = f64_sin(m.a)
+  return list_map(m.corners, fn(p: film.Point) -> film.Point { return film.point(m.x + c * p.x - s * p.y, m.y + s * p.x + c * p.y, 0.0) })
+}
+
+/// The side of `a` from which `b` is farthest, the distance, which is negative inside, and the direction.
+type Side = record {
+  side: I64
+  far: F64
+  nx: F64
+  ny: F64
+}
+
+function farthest(a: List<film.Point>, b: List<film.Point>) -> Side {
+  var best = Side { side: 0, far: -1000000000.0, nx: 0.0, ny: 1.0 }
+  for i in list_range(0, list_length(a)) {
+    const p = a[i]
+    const q = a[(i + 1) % list_length(a)]
+    const long = f64_sqrt((q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y))
+    const nx = (q.y - p.y) / long
+    const ny = (p.x - q.x) / long
+    var near = 1000000000.0
+    for c in b { near = f64_min(near, (c.x - p.x) * nx + (c.y - p.y) * ny) }
+    if near > best.far { best = Side { side: i, far: near, nx: nx, ny: ny } }
+  }
+  return best
+}
+
+function touch(one: I64, two: I64, x: F64, y: F64, nx: F64, ny: F64, deep: F64) -> Touch {
+  return Touch { one: one, two: two, x: x, y: y, nx: nx, ny: ny, deep: deep, away: 0.0, push: 0.0, rub: 0.0 }
+}
+
+/// A line between two points.
+type Piece = record {
+  from: film.Point
+  to: film.Point
+}
+
+/// The part of a line on the inner side of `n * p <= most`.
+function cut(l: Piece, nx: F64, ny: F64, most: F64) -> Piece {
+  const p = l.from
+  const q = l.to
+  const a = p.x * nx + p.y * ny - most
+  const b = q.x * nx + q.y * ny - most
+  const cross = if a != b { film.plus(p, film.times(film.minus(q, p), a / (a - b))) } else { p }
+  return Piece { from: if a > 0.0 && b <= 0.0 { cross } else { p }, to: if b > 0.0 && a <= 0.0 { cross } else { q } }
+}
+
+/// Two forms with corners.
+function corners_touch(i: I64, j: I64, a: List<film.Point>, b: List<film.Point>) -> List<Touch> {
+  const of_a = farthest(a, b)
+  if of_a.far > 0.0 { return [] }
+  const of_b = farthest(b, a)
+  if of_b.far > 0.0 { return [] }
+  // A small margin keeps the same side from one moment to the next.
+  const first = of_a.far >= of_b.far - 0.01
+  const s = if first { of_a } else { of_b }
+  const base = if first { a } else { b }
+  const other = if first { b } else { a }
+  const p = base[s.side]
+  const q = base[(s.side + 1) % list_length(base)]
+  // The side of the other one that looks at this side most.
+  var facing = 0
+  var least = 1000000000.0
+  for k in list_range(0, list_length(other)) {
+    const u = other[k]
+    const v = other[(k + 1) % list_length(other)]
+    const long = f64_sqrt((v.x - u.x) * (v.x - u.x) + (v.y - u.y) * (v.y - u.y))
+    const along = ((v.y - u.y) * s.nx + (u.x - v.x) * s.ny) / long
+    if along < least {
+      least = along
+      facing = k
+    }
+  }
+  const tx = 0.0 - s.ny
+  const ty = s.nx
+  const low = cut(Piece { from: other[facing], to: other[(facing + 1) % list_length(other)] }, 0.0 - tx, 0.0 - ty, 0.0 - (p.x * tx + p.y * ty))
+  const both = cut(low, tx, ty, q.x * tx + q.y * ty)
+  const sign = if first { 1.0 } else { -1.0 }
+  var out: List<Touch> = []
+  for c in [both.from, both.to] {
+    const far = (c.x - p.x) * s.nx + (c.y - p.y) * s.ny
+    if far <= 0.0 { out = list_push(out, touch(i, j, c.x, c.y, s.nx * sign, s.ny * sign, 0.0 - far)) }
+  }
+  return out
+}
+
+/// A disc and a form with corners.
+function disc_touch(i: I64, j: I64, d: Moving, b: List<film.Point>) -> List<Touch> {
+  const s = farthest(b, [film.point(d.x, d.y, 0.0)])
+  if s.far > d.round { return [] }
+  const p = b[s.side]
+  const q = b[(s.side + 1) % list_length(b)]
+  const dx = q.x - p.x
+  const dy = q.y - p.y
+  const t = f64_max(0.0, f64_min(1.0, ((d.x - p.x) * dx + (d.y - p.y) * dy) / (dx * dx + dy * dy)))
+  const cx = p.x + dx * t
+  const cy = p.y + dy * t
+  const far = f64_sqrt((d.x - cx) * (d.x - cx) + (d.y - cy) * (d.y - cy))
+  if s.far > 0.0 && far > d.round { return [] }
+  if s.far <= 0.0 || far < 0.000001 { return [touch(i, j, cx, cy, 0.0 - s.nx, 0.0 - s.ny, d.round - s.far)] }
+  return [touch(i, j, cx, cy, (cx - d.x) / far, (cy - d.y) / far, d.round - far)]
+}
+
+function touches(i: I64, j: I64, a: Moving, b: Moving, ca: List<film.Point>, cb: List<film.Point>) -> List<Touch> {
+  if a.light + b.light == 0.0 { return [] }
+  if ca != [] && cb != [] { return corners_touch(i, j, ca, cb) }
+  if cb != [] { return disc_touch(i, j, a, cb) }
+  if ca != [] {
+    return list_map(disc_touch(j, i, b, ca), fn(t: Touch) -> Touch { return Touch { ..t, one: i, two: j, nx: 0.0 - t.nx, ny: 0.0 - t.ny } })
+  }
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const far = f64_sqrt(dx * dx + dy * dy)
+  if far >= a.round + b.round || far < 0.000001 { return [] }
+  return [touch(i, j, a.x + dx / far * a.round, a.y + dy / far * a.round, dx / far, dy / far, a.round + b.round - far)]
+}
+
+/// The speed of the second thing as the first one sees it, at a point.
+function speed(a: Moving, b: Moving, x: F64, y: F64) -> film.Point {
+  return film.point(
+    b.vx - b.w * (y - b.y) - a.vx + a.w * (y - a.y),
+    b.vy + b.w * (x - b.x) - a.vy - a.w * (x - a.x),
+    0.0,
+  )
+}
+
+/// Pushes a thing at a point.
+function pushed(m: Moving, x: F64, y: F64, px: F64, py: F64) -> Moving {
+  if m.light == 0.0 { return m }
+  return Moving { ..m, vx: m.vx + px * m.light, vy: m.vy + py * m.light, w: m.w + ((x - m.x) * py - (y - m.y) * px) * m.easy }
+}
+
+/// How easily a push along `nx`, `ny` at a point parts two things.
+function ease(a: Moving, b: Moving, x: F64, y: F64, nx: F64, ny: F64) -> F64 {
+  const ra = (x - a.x) * ny - (y - a.y) * nx
+  const rb = (x - b.x) * ny - (y - b.y) * nx
+  return a.light + b.light + ra * ra * a.easy + rb * rb * b.easy
+}
+
+function far_apart(a: Moving, b: Moving, ra: F64, rb: F64) -> Bool {
+  const r = ra + rb
+  return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) > r * r
+}
+
+/// Moves the things for some seconds. `pull` is how much faster they fall in a second, such as
+/// 3000 for the stage.
+function run(things: List<Thing>, pull: F64, seconds: F64) -> Track {
+  const step = 1.0 / 480.0
+  const n = list_length(things)
+  const reach = list_map(things, fn(t: Thing) -> F64 {
+    return list_fold(t.corners, t.round, fn(m: F64, p: film.Point) -> F64 { return f64_max(m, film.long(p)) })
+  })
+  var all = list_map(things, moving)
+  var spots: List<F64> = []
+  var hits: List<Hit> = []
+  var touching: List<I64> = []
+  for number in list_range(0, int_of_f64(f64_ceil(seconds * 480.0)) + 1) {
+    if number % 4 == 0 {
+      for m in all {
+        spots = list_push(list_push(list_push(spots, m.x), m.y), m.a)
+      }
+    }
+    all = list_map(all, fn(m: Moving) -> Moving { return if m.light > 0.0 { Moving { ..m, vy: m.vy - pull * step } } else { m } })
+    const forms = list_map(all, around)
+    var here: List<Touch> = []
+    var pairs: List<I64> = []
+    for i in list_range(0, n) {
+      for j in list_range(i + 1, n) {
+        if !far_apart(all[i], all[j], reach[i], reach[j]) {
+          const found = touches(i, j, all[i], all[j], forms[i], forms[j])
+          var hardest = 0.0
+          for t in found {
+            const v = speed(all[i], all[j], t.x, t.y)
+            const near = 0.0 - v.x * t.nx - v.y * t.ny
+            hardest = f64_max(hardest, near)
+            // Things that lie on each other do not bounce.
+            const back = if near > 60.0 { near * f64_max(all[i].bounce, all[j].bounce) } else { 0.0 }
+            here = list_push(here, Touch { ..t, away: back })
+          }
+          if found != [] {
+            pairs = list_push(pairs, i * n + j)
+            if hardest > 60.0 && !list_contains(touching, i * n + j) { hits = list_push(hits, Hit { at: f64_of_int(number) * step, speed: hardest }) }
+          }
+        }
+      }
+    }
+    touching = pairs
+    for _ in list_range(0, 12) {
+      for k in list_range(0, list_length(here)) {
+        const t = here[k]
+        const a = all[t.one]
+        const b = all[t.two]
+        const v = speed(a, b, t.x, t.y)
+        const push = f64_max(0.0, t.push + (t.away - v.x * t.nx - v.y * t.ny) / ease(a, b, t.x, t.y, t.nx, t.ny))
+        const p = push - t.push
+        const a1 = pushed(a, t.x, t.y, 0.0 - p * t.nx, 0.0 - p * t.ny)
+        const b1 = pushed(b, t.x, t.y, p * t.nx, p * t.ny)
+        // The rough sides hold each other as long as this takes less than a part of the push.
+        const tx = 0.0 - t.ny
+        const ty = t.nx
+        const w = speed(a1, b1, t.x, t.y)
+        const most = push * f64_sqrt(a.grip * b.grip)
+        const rub = f64_max(0.0 - most, f64_min(most, t.rub - (w.x * tx + w.y * ty) / ease(a, b, t.x, t.y, tx, ty)))
+        const r = rub - t.rub
+        all = list_set(all, t.one, pushed(a1, t.x, t.y, 0.0 - r * tx, 0.0 - r * ty))
+        all = list_set(all, t.two, pushed(b1, t.x, t.y, r * tx, r * ty))
+        here = list_set(here, k, Touch { ..t, push: push, rub: rub })
+      }
+    }
+    // Takes things out of each other, a little at a time.
+    for t in here {
+      const a = all[t.one]
+      const b = all[t.two]
+      const by = f64_max(0.0, t.deep - 0.3) * 0.15 / (a.light + b.light)
+      all = list_set(all, t.one, Moving { ..a, x: a.x - t.nx * by * a.light, y: a.y - t.ny * by * a.light })
+      all = list_set(all, t.two, Moving { ..b, x: b.x + t.nx * by * b.light, y: b.y + t.ny * by * b.light })
+    }
+    all = list_map(all, fn(m: Moving) -> Moving { return Moving { ..m, x: m.x + m.vx * step, y: m.y + m.vy * step, a: m.a + m.w * step } })
+  }
+  return Track { count: n, spots: spots, hits: hits }
+}
+
+/// Where thing `i` is at a time. Before the start it is at its first place, and after the end at
+/// its last one.
+function place(t: Track, i: I64, time: F64) -> film.Place {
+  const last = list_length(t.spots) / (t.count * 3) - 1
+  const at = f64_max(0.0, f64_min(f64_of_int(last), time * 120.0))
+  const number = int_min(int_of_f64(at), last - 1)
+  const part = at - f64_of_int(number)
+  const get = fn(k: I64) -> F64 {
+    const from = t.spots[(number * t.count + i) * 3 + k]
+    return from + (t.spots[((number + 1) * t.count + i) * 3 + k] - from) * part
+  }
+  return film.within(film.move(get(0), get(1), 0.0), film.turn_z(get(2) / 0.017453292519943295))
+}
+
+/// A knock for each hit, for a scene in which the movement starts at `start`. A hit at 1500 units a
+/// second or more has the whole `level`.
+function sounds(t: Track, start: F64, level: F64) -> List<film.Cue> {
+  var out: List<film.Cue> = []
+  var last = -1.0
+  for h in t.hits {
+    const strong = f64_min(1.0, h.speed / 1500.0)
+    if strong > 0.12 && h.at - last > 0.03 {
+      out = list_push(out, film.cue(film.Noise.Knock, start + h.at, level * strong))
+      last = h.at
+    }
+  }
+  return out
+}

@@ -986,6 +986,20 @@ bool rn_save(const char *path, const char *text) {
 static NSMutableData *g_pixels;
 static size_t g_pixels_wide, g_pixels_high;
 
+// Keeps an image of the GPU, whose pixels are b, g, r, a, for rn_pixels.
+static void keep_pixels(const void *image, size_t w, size_t h) {
+    NSMutableData *pixels = [NSMutableData dataWithBytes:image length:w * h * 4];
+    uint8_t *p = pixels.mutableBytes;
+    for (size_t i = 0; i < w * h * 4; i += 4) {
+        uint8_t blue = p[i];
+        p[i] = p[i + 2];
+        p[i + 2] = blue;
+    }
+    g_pixels = pixels;
+    g_pixels_wide = w;
+    g_pixels_high = h;
+}
+
 bool rn_render(const uint8_t *quads, int64_t length, double width, double height, double scale,
                double r, double g, double b) {
     @autoreleasepool {
@@ -1025,16 +1039,7 @@ bool rn_render(const uint8_t *quads, int64_t length, double width, double height
         [commands commit];
         [commands waitUntilCompleted];
         if (commands.error) return fail(commands.error.localizedDescription);
-        NSMutableData *pixels = [NSMutableData dataWithBytes:out.contents length:w * h * 4];
-        uint8_t *p = pixels.mutableBytes;
-        for (size_t i = 0; i < w * h * 4; i += 4) {
-            uint8_t blue = p[i];
-            p[i] = p[i + 2];
-            p[i + 2] = blue;
-        }
-        g_pixels = pixels;
-        g_pixels_wide = w;
-        g_pixels_high = h;
+        keep_pixels(out.contents, w, h);
         return true;
     }
 }

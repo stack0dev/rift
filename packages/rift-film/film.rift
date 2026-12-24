@@ -1,0 +1,723 @@
+module film
+
+/// A colour in linear light. A part above 1 glows.
+type Color = record {
+  r: F64
+  g: F64
+  b: F64
+  a: F64
+}
+
+type Point = record {
+  x: F64
+  y: F64
+  z: F64
+}
+
+/// Where a thing is: three rows. A point goes to `xx * x + xy * y + xz * z + x`, and so on.
+type Place = record {
+  xx: F64
+  xy: F64
+  xz: F64
+  x: F64
+  yx: F64
+  yy: F64
+  yz: F64
+  y: F64
+  zx: F64
+  zy: F64
+  zz: F64
+  z: F64
+}
+
+/// A rectangle on the stage.
+type Area = record {
+  left: F64
+  low: F64
+  right: F64
+  high: F64
+}
+
+/// Straight parts from point to point.
+type Line = record {
+  points: List<Point>
+  /// The last point has a straight part to the first one.
+  closed: Bool
+}
+
+/// Lines that `pen.rift` makes. Paths with one name have the same lines.
+type Path = record {
+  name: Text
+  lines: List<Line>
+  /// A line inside another one makes a hole, whatever its direction is (the rule `evenodd` of SVG).
+  even: Bool
+}
+
+/// Small lights that fly from a place, such as sparks, dust, or rain. Each one comes from chance,
+/// and is the same in every render.
+type Sparks = record {
+  /// How many there are, at most 1000000, and the number that chance starts from.
+  count: I64
+  seed: I64
+  /// The size of the area in which they start.
+  wide: F64
+  high: F64
+  /// The direction in degrees, with 90 for up, and how far they spread around it.
+  angle: F64
+  spread: F64
+  /// The fastest one, in units a second, and the slowest as a part of it.
+  speed: F64
+  slowest: F64
+  /// How their speed changes in a second.
+  pull_x: F64
+  pull_y: F64
+  /// How much the air holds them back. 0 is for no air.
+  drag: F64
+  /// How far they go to and fro.
+  wander: F64
+  /// The seconds that the last one lives, and the first to go as a part of it.
+  life: F64
+  shortest: F64
+  /// The seconds during which they start, or 0 for all at once.
+  during: F64
+  /// They start again when their time is over.
+  again: Bool
+  /// The width of one, and how long it gets as a part of the way that it goes in a second.
+  size: F64
+  streak: F64
+}
+
+/// Water that the camera looks at from a low place. What stands on it stands at y = 0 of the group,
+/// and the camera is in front of x = 0. Lengths are those of the picture where it stands.
+type Water = record {
+  /// How far the horizon is above the water line, and how far the camera is from the picture.
+  horizon: F64
+  far: F64
+  /// Waves that are always there: how steep they are (0.02 is calm), the length of one, and the time.
+  swell: F64
+  length: F64
+  time: F64
+  /// Rings that start at `count` places from `-across` to `across`, `near` in front of the water
+  /// line: how steep they are, the length of one, and how far the first has come.
+  ring: F64
+  ring_length: F64
+  front: F64
+  across: F64
+  near: F64
+  count: I64
+}
+
+/// What bends the picture of a group, in the lengths of the group.
+type Warp = union {
+  Still
+  /// Waves as in water: how far they move things, the length of one, the time, and how much more
+  /// they move things for each unit below the origin.
+  Ripple(F64, F64, F64, F64)
+  /// A bow: how high its middle is, and half its width.
+  Arch(F64, F64)
+  /// Strips that jump to the side: how far, how high a strip is, and the number for chance.
+  Tear(F64, F64, F64)
+  /// Under y = 0 the group shows what is above it as water does. Nothing shows where the water
+  /// looks past the picture.
+  Water(Water)
+}
+
+/// Layers that are drawn as one picture.
+type Group = record {
+  layers: List<Layer>
+  /// The group shows only where these layers are. An empty list shows all of it.
+  mask: List<Layer>
+  /// It shows only where they are not.
+  outside: Bool
+  warp: Warp
+  /// How far the edges of what is in the group fade. The edges of the mask stay sharp.
+  blur: F64
+}
+
+/// The colours of a picture: 1 for the saturation, the contrast, and the brightness leaves them as
+/// they are. The warmth is from -1 for blue to 1 for orange.
+type Grade = record {
+  saturation: F64
+  contrast: F64
+  brightness: F64
+  warmth: F64
+}
+
+/// A picture or a video. It fills its box and keeps its form, so what does not fit is not seen.
+type Picture = record {
+  path: Text
+  /// The time in a video, in seconds.
+  time: F64
+  wide: F64
+  high: F64
+  /// The radius of the corners.
+  round: F64
+  /// The place in the picture that is in the middle of the box, from 0 at the left to 1 at the
+  /// right, and from 0 at the top to 1 at the bottom. Near an edge of the picture it is as close to
+  /// the middle as it can be.
+  focus_x: F64
+  focus_y: F64
+  /// How much larger the picture is than its box needs. 1 is the least.
+  zoom: F64
+  grade: Grade
+}
+
+/// What a layer shows. The middle of a box or a picture is at the origin of its place, and a
+/// letter starts there on its line, with a size of 1.
+type Shape = union {
+  /// The number of the face, and the glyph.
+  Letter(I64, I64)
+  /// The width, the height, and the radius of the corners.
+  Box(F64, F64, F64)
+  Picture(Picture)
+  /// The picture of the solids of the frame.
+  World
+  /// The inside of a path.
+  Fill(Path)
+  /// A line along a path, from one part of it to another, 0 to 1. The last two are the lengths of
+  /// the dashes and of the gaps between them, or 0 for a line without gaps.
+  Stroke(Path, F64, F64, F64, F64)
+  /// The seconds since they start. They change from the one colour of the layer to the other.
+  Sparks(Sparks, F64)
+  Group(Group)
+}
+
+type Layer = record {
+  shape: Shape
+  place: Place
+  color: Color
+  /// The colour changes to this one along `along`, from the point `from`, in the lengths of the
+  /// shape.
+  color_to: Color
+  from: Point
+  along: Point
+  /// Only what is in this area of the stage shows.
+  clip: Area
+  /// The distance over which the edge of a box fades.
+  blur: F64
+  /// The width of a stroke, or of the outline of a box. 0 is for a filled box.
+  line: F64
+}
+
+/// A place along a tube: its middle there, and half its width and half its depth.
+type Section = record {
+  at: Point
+  wide: F64
+  deep: F64
+}
+
+/// A tube along some places, with a smooth line between them. `tube` makes one.
+type Tube = record {
+  name: Text
+  sections: List<Section>
+  round: F64
+}
+
+/// The form of a solid.
+type Body = union {
+  /// The face, the glyph, the depth, and how round the edges are, for a letter with a size of 1.
+  Letter(I64, I64, F64, F64)
+  Ball
+  /// Half of each side, and how round the edges are.
+  Block(F64, F64, F64, F64)
+  /// A ring with a radius of 1, and the radius of its tube.
+  Ring(F64)
+  /// A flat square that looks up, with a half side of 1.
+  Ground
+  Tube(Tube)
+}
+
+type Material = record {
+  color: Color
+  /// 0 is a mirror, and 1 is matt.
+  rough: F64
+  /// 1 for a metal.
+  metal: F64
+  /// The light that it gives.
+  light: Color
+  /// 1 for glass.
+  clear: F64
+  /// How much glass bends light, such as 1.5, and how much more it bends blue than red.
+  index: F64
+  spread: F64
+}
+
+type Solid = record {
+  body: Body
+  place: Place
+  material: Material
+}
+
+/// A rectangle that gives light in the direction of `to`.
+type Lamp = record {
+  at: Point
+  to: Point
+  width: F64
+  height: F64
+  color: Color
+  /// The camera sees the lamp.
+  seen: Bool
+}
+
+type Camera = record {
+  eye: Point
+  to: Point
+  /// The angle from the bottom of the view to its top, in degrees.
+  angle: F64
+  /// How much is out of focus: the radius of the lens. What is as far as `to` is sharp.
+  lens: F64
+}
+
+/// The solids of a frame, and their light.
+type World = record {
+  camera: Camera
+  solids: List<Solid>
+  lamps: List<Lamp>
+  sky: Color
+  horizon: Color
+  ground: Color
+  /// The sky shows behind the solids. Without it, the layers below do.
+  backdrop: Bool
+}
+
+type Look = record {
+  /// How much light spreads around what is brighter than `glow_from`.
+  glow: F64
+  glow_from: F64
+  vignette: F64
+  grain: F64
+  /// How far red and blue are apart in the corners, in pixels.
+  split: F64
+  exposure: F64
+}
+
+type Frame = record {
+  back_top: Color
+  back_low: Color
+  /// From the back to the front.
+  layers: List<Layer>
+  world: Option<World>
+  look: Look
+  /// Moves the whole stage in front of its camera.
+  view: Place
+}
+
+/// A sound file that starts at a time: a voice, or a sound effect.
+type Voice = record {
+  path: Text
+  at: F64
+  level: F64
+}
+
+/// Music or another sound from a file, or the sound of a video.
+type Track = record {
+  path: Text
+  /// When it starts in the film, and where in the file.
+  at: F64
+  from: F64
+  /// The most seconds that it lasts.
+  seconds: F64
+  /// How loud it is at a time of the film. 1 is as in the file.
+  level: fn(F64) -> F64
+}
+
+/// A sound that this package makes. `score.rift` has the sound of each one.
+type Noise = union {
+  Kick
+  Clap
+  Boom
+  Tick
+  /// Something hard that falls on something hard.
+  Knock
+  /// Many small sounds that go up, for a line that draws itself or a number that counts. Its
+  /// length in seconds.
+  Climb(F64)
+  /// Air that comes closer for some seconds, and ends at the time of the cue.
+  Whoosh(F64)
+  /// A plucked note. 69 is the A of 440.
+  Note(F64)
+}
+
+/// A noise at a time.
+type Cue = record {
+  noise: Noise
+  at: F64
+  level: F64
+}
+
+type Sound = record {
+  /// Makes the music: two channels, 48000 a second, one after the other.
+  music: fn() -> List<F64>
+  tracks: List<Track>
+  voices: List<Voice>
+  /// Short sounds such as a hit or a whoosh. The voices do not make them less loud. A level of 1 is as
+  /// loud as the voices, at the loudest moment of the effect.
+  hits: List<Voice>
+  /// How many decibels the music and the tracks are less loud than the voices while they speak. 18
+  /// is easy to follow on a phone.
+  below: F64
+  /// The loudness of the whole film in LUFS, or None to leave the levels as they are. Social
+  /// networks play a film at -14.
+  loudness: Option<F64>
+  cues: List<Cue>
+}
+
+type Film = record {
+  width: I64
+  height: I64
+  /// Frames in a second.
+  rate: I64
+  seconds: F64
+  /// The frame at a time in seconds. It must depend on the time alone.
+  draw: fn(F64) -> Frame
+  sound: Sound
+  /// The times at which another picture starts, such as the scenes. After an edit, `studio.render`
+  /// uses again the parts between them that show the same.
+  marks: List<F64>
+}
+
+// --- Colours ---
+
+function light(part: F64) -> F64 {
+  return if part <= 0.04045 { part / 12.92 } else { f64_pow((part + 0.055) / 1.055, 2.4) }
+}
+
+/// A colour from 0 to 255 for each part, as in a design tool.
+function rgb(r: I64, g: I64, b: I64) -> Color {
+  return Color { r: light(f64_of_int(r) / 255.0), g: light(f64_of_int(g) / 255.0), b: light(f64_of_int(b) / 255.0), a: 1.0 }
+}
+
+/// A colour from a number such as `0xff3b30` written as text: `hex("ff3b30")`. Text that is not a
+/// colour gives a bright pink.
+function hex(text: Text) -> Color {
+  match bytes_of_hex(text) {
+    Some(b) => {
+      if bytes_length(b) == 3 { return rgb(int_of_u8(b[0]), int_of_u8(b[1]), int_of_u8(b[2])) }
+    }
+    None => {}
+  }
+  return rgb(255, 0, 255)
+}
+
+function gray(level: F64) -> Color {
+  return Color { r: level, g: level, b: level, a: 1.0 }
+}
+
+function fade(c: Color, alpha: F64) -> Color {
+  return Color { ..c, a: c.a * alpha }
+}
+
+function brighter(c: Color, times: F64) -> Color {
+  return Color { ..c, r: c.r * times, g: c.g * times, b: c.b * times }
+}
+
+function mixed(a: Color, b: Color, t: F64) -> Color {
+  const s = 1.0 - t
+  return Color { r: a.r * s + b.r * t, g: a.g * s + b.g * t, b: a.b * s + b.b * t, a: a.a * s + b.a * t }
+}
+
+// --- Places ---
+
+function point(x: F64, y: F64, z: F64) -> Point {
+  return Point { x: x, y: y, z: z }
+}
+
+function scale(x: F64, y: F64, z: F64) -> Place {
+  return Place { xx: x, xy: 0.0, xz: 0.0, x: 0.0, yx: 0.0, yy: y, yz: 0.0, y: 0.0, zx: 0.0, zy: 0.0, zz: z, z: 0.0 }
+}
+
+function move(x: F64, y: F64, z: F64) -> Place {
+  return Place { ..scale(1.0, 1.0, 1.0), x: x, y: y, z: z }
+}
+
+/// Turns around an axis, in degrees.
+function turn_x(degrees: F64) -> Place {
+  const c = f64_cos(degrees * 0.017453292519943295)
+  const s = f64_sin(degrees * 0.017453292519943295)
+  return Place { ..scale(1.0, c, c), yz: 0.0 - s, zy: s }
+}
+
+function turn_y(degrees: F64) -> Place {
+  const c = f64_cos(degrees * 0.017453292519943295)
+  const s = f64_sin(degrees * 0.017453292519943295)
+  return Place { ..scale(c, 1.0, c), xz: s, zx: 0.0 - s }
+}
+
+function turn_z(degrees: F64) -> Place {
+  const c = f64_cos(degrees * 0.017453292519943295)
+  const s = f64_sin(degrees * 0.017453292519943295)
+  return Place { ..scale(c, c, 1.0), xy: 0.0 - s, yx: s }
+}
+
+/// The place that does `inner` first and then `outer`.
+function within(outer: Place, inner: Place) -> Place
+example within(move(1.0, 2.0, 3.0), move(4.0, 5.0, 6.0)) == move(5.0, 7.0, 9.0)
+{
+  const o = outer
+  const i = inner
+  return Place {
+    xx: o.xx * i.xx + o.xy * i.yx + o.xz * i.zx,
+    xy: o.xx * i.xy + o.xy * i.yy + o.xz * i.zy,
+    xz: o.xx * i.xz + o.xy * i.yz + o.xz * i.zz,
+    x: o.xx * i.x + o.xy * i.y + o.xz * i.z + o.x,
+    yx: o.yx * i.xx + o.yy * i.yx + o.yz * i.zx,
+    yy: o.yx * i.xy + o.yy * i.yy + o.yz * i.zy,
+    yz: o.yx * i.xz + o.yy * i.yz + o.yz * i.zz,
+    y: o.yx * i.x + o.yy * i.y + o.yz * i.z + o.y,
+    zx: o.zx * i.xx + o.zy * i.yx + o.zz * i.zx,
+    zy: o.zx * i.xy + o.zy * i.yy + o.zz * i.zy,
+    zz: o.zx * i.xz + o.zy * i.yz + o.zz * i.zz,
+    z: o.zx * i.x + o.zy * i.y + o.zz * i.z + o.z,
+  }
+}
+
+/// Does each place of a list, the last one first.
+function places(all: List<Place>) -> Place {
+  var out = scale(1.0, 1.0, 1.0)
+  for p in all { out = within(out, p) }
+  return out
+}
+
+function plus(a: Point, b: Point) -> Point {
+  return point(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+function minus(a: Point, b: Point) -> Point {
+  return point(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+function times(a: Point, by: F64) -> Point {
+  return point(a.x * by, a.y * by, a.z * by)
+}
+
+function cross(a: Point, b: Point) -> Point {
+  return point(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+function long(a: Point) -> F64 {
+  return f64_sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+}
+
+function unit(a: Point) -> Point {
+  return times(a, 1.0 / f64_max(long(a), 0.000000001))
+}
+
+// --- Layers ---
+
+function everywhere() -> Area {
+  return Area { left: -1000000.0, low: -1000000.0, right: 1000000.0, high: 1000000.0 }
+}
+
+function layer(shape: Shape, place: Place, color: Color) -> Layer {
+  return Layer { shape: shape, place: place, color: color, color_to: color, from: point(0.0, 0.0, 0.0), along: point(1.0, 0.0, 0.0), clip: everywhere(), blur: 0.0, line: 0.0 }
+}
+
+/// A box with its middle at `x`, `y`.
+function box(x: F64, y: F64, w: F64, h: F64, radius: F64, color: Color) -> Layer {
+  return layer(Shape.Box(w, h, radius), move(x, y, 0.0), color)
+}
+
+/// A soft shadow, or a soft light, in the form of a box.
+function soft(x: F64, y: F64, w: F64, h: F64, radius: F64, blur: F64, color: Color) -> Layer {
+  return Layer { ..box(x, y, w, h, radius, color), blur: blur }
+}
+
+function outline(x: F64, y: F64, w: F64, h: F64, radius: F64, line: F64, color: Color) -> Layer {
+  return Layer { ..box(x, y, w, h, radius, color), line: line }
+}
+
+function world_layer(alpha: F64) -> Layer {
+  return layer(Shape.World, move(0.0, 0.0, 0.0), fade(gray(1.0), alpha))
+}
+
+/// The inside of a path.
+function fill(path: Path, color: Color) -> Layer {
+  return layer(Shape.Fill(path), move(0.0, 0.0, 0.0), color)
+}
+
+/// A line along a path up to a part of it, 0 to 1, so that it can draw itself.
+function stroke(path: Path, to: F64, line: F64, color: Color) -> Layer {
+  return Layer { ..layer(Shape.Stroke(path, 0.0, to, 0.0, 0.0), move(0.0, 0.0, 0.0), color), line: line }
+}
+
+/// The colours of a picture as they are.
+function plain_grade() -> Grade {
+  return Grade { saturation: 1.0, contrast: 1.0, brightness: 1.0, warmth: 0.0 }
+}
+
+/// A picture or a video, with its middle in view.
+function picture(path: Text, time: F64, wide: F64, high: F64) -> Picture {
+  return Picture { path: path, time: time, wide: wide, high: high, round: 0.0, focus_x: 0.5, focus_y: 0.5, zoom: 1.0, grade: plain_grade() }
+}
+
+function shown(p: Picture) -> Layer {
+  return layer(Shape.Picture(Picture { ..p, zoom: f64_max(1.0, p.zoom) }), move(0.0, 0.0, 0.0), gray(1.0))
+}
+
+/// Glowing sparks that burst from the origin.
+function burst(count: I64, speed: F64, seed: I64) -> Sparks {
+  return Sparks {
+    count: count, seed: seed, wide: 0.0, high: 0.0, angle: 90.0, spread: 180.0, speed: speed, slowest: 0.1,
+    pull_x: 0.0, pull_y: -700.0, drag: 1.2, wander: 0.0, life: 1.4, shortest: 0.3, during: 0.0, again: false,
+    size: 5.0, streak: 0.03,
+  }
+}
+
+/// Embers that rise all the time from an area, whose middle is at the origin.
+function embers(count: I64, wide: F64, high: F64, seed: I64) -> Sparks {
+  return Sparks {
+    ..burst(count, 90.0, seed), wide: wide, high: high, spread: 30.0, slowest: 0.3, pull_y: 25.0, drag: 0.3,
+    wander: 24.0, life: 5.0, shortest: 0.5, during: 5.0, again: true, streak: 0.0,
+  }
+}
+
+function sparks(s: Sparks, time: F64, place: Place, color: Color, color_to: Color) -> Layer {
+  return Layer { ..layer(Shape.Sparks(s, time), place, color), color_to: color_to }
+}
+
+function group(layers: List<Layer>) -> Group {
+  return Group { layers: layers, mask: [], outside: false, warp: Warp.Still, blur: 0.0 }
+}
+
+function grouped(g: Group) -> Layer {
+  return layer(Shape.Group(g), move(0.0, 0.0, 0.0), gray(1.0))
+}
+
+/// Shows layers only where the layers of a mask are.
+function masked(layers: List<Layer>, mask: List<Layer>) -> Layer {
+  return grouped(Group { ..group(layers), mask: mask })
+}
+
+function warped(layers: List<Layer>, warp: Warp) -> Layer {
+  return grouped(Group { ..group(layers), warp: warp })
+}
+
+/// Water with small waves and no rings.
+function calm_water(time: F64) -> Water {
+  return Water { horizon: 200.0, far: 1600.0, swell: 0.02, length: 160.0, time: time, ring: 0.0, ring_length: 120.0, front: 0.0, across: 0.0, near: 0.0, count: 1 }
+}
+
+function blurred(layers: List<Layer>, blur: F64) -> Layer {
+  return grouped(Group { ..group(layers), blur: blur })
+}
+
+/// The soft shadow of layers, `down` units below them.
+function shadow(layers: List<Layer>, down: F64, blur: F64, alpha: F64) -> Layer {
+  return Layer { ..blurred(moved(layers, move(0.0, 0.0 - down, 0.0)), blur), color: fade(gray(0.0), alpha), color_to: fade(gray(0.0), alpha) }
+}
+
+/// The layers without the picture of the solids.
+function without_world(layers: List<Layer>) -> List<Layer> {
+  return list_flat_map(layers, fn(l: Layer) -> List<Layer> {
+    return match l.shape {
+      Shape.World => []
+      Shape.Group(g) => [Layer { ..l, shape: Shape.Group(Group { ..g, layers: without_world(g.layers), mask: without_world(g.mask) }) }]
+      _ => [l]
+    }
+  })
+}
+
+/// To a point of the stage, and larger by `by`.
+function spot(x: F64, y: F64, by: F64) -> Place {
+  return Place { ..scale(by, by, 1.0), x: x, y: y }
+}
+
+/// Moves layers together. Their clips stay where they are.
+function moved(layers: List<Layer>, by: Place) -> List<Layer> {
+  return list_map(layers, fn(l: Layer) -> Layer { return placed(l, by) })
+}
+
+/// One layer at a place.
+function placed(l: Layer, by: Place) -> Layer {
+  return Layer { ..l, place: within(by, l.place) }
+}
+
+function faded(layers: List<Layer>, alpha: F64) -> List<Layer> {
+  return list_map(layers, fn(l: Layer) -> Layer { return Layer { ..l, color: fade(l.color, alpha), color_to: fade(l.color_to, alpha) } })
+}
+
+/// Shows only what is in an area.
+function clipped(layers: List<Layer>, area: Area) -> List<Layer> {
+  return list_map(layers, fn(l: Layer) -> Layer {
+    return Layer { ..l, clip: Area {
+      left: f64_max(l.clip.left, area.left),
+      low: f64_max(l.clip.low, area.low),
+      right: f64_min(l.clip.right, area.right),
+      high: f64_min(l.clip.high, area.high),
+    } }
+  })
+}
+
+// --- Solids ---
+
+function plastic(color: Color, rough: F64) -> Material {
+  return Material { color: color, rough: rough, metal: 0.0, light: gray(0.0), clear: 0.0, index: 1.5, spread: 0.0 }
+}
+
+function metal(color: Color, rough: F64) -> Material {
+  return Material { ..plastic(color, rough), metal: 1.0 }
+}
+
+/// Clear glass. `spread` of 0.03 shows some rainbow colours at its edges.
+function glass(color: Color, rough: F64, spread: F64) -> Material {
+  return Material { ..plastic(color, rough), clear: 1.0, spread: spread }
+}
+
+function lit(color: Color) -> Material {
+  return Material { ..plastic(gray(0.0), 1.0), light: color }
+}
+
+function section(x: F64, y: F64, z: F64, wide: F64, deep: F64) -> Section {
+  return Section { at: point(x, y, z), wide: wide, deep: deep }
+}
+
+/// A tube whose thickness changes along its way, such as a bone, a bottle, a coin, or a cable. The
+/// width of a section goes to the side, and that of a tube that goes to the side goes up. `round` is
+/// how round the edges of its ends are: 0 for a flat end, and 1 for one like half a ball. Make it
+/// outside `draw` when it is the same in every frame.
+function tube(sections: List<Section>, round: F64) -> Body {
+  const numbers = list_flat_map(sections, fn(s: Section) -> List<F64> { return [s.at.x, s.at.y, s.at.z, s.wide, s.deep] })
+  return Body.Tube(Tube { name: f"tube {round} " + hex_of_bytes(bytes_pack_f32_le(numbers)), sections: sections, round: round })
+}
+
+function solid(body: Body, place: Place, material: Material) -> Solid {
+  return Solid { body: body, place: place, material: material }
+}
+
+function lamp(at: Point, to: Point, width: F64, height: F64, color: Color) -> Lamp {
+  return Lamp { at: at, to: to, width: width, height: height, color: color, seen: false }
+}
+
+// --- Frames ---
+
+function clean_look() -> Look {
+  return Look { glow: 0.12, glow_from: 1.0, vignette: 0.0, grain: 0.0, split: 0.0, exposure: 1.0 }
+}
+
+function frame(back: Color, layers: List<Layer>) -> Frame {
+  return Frame { back_top: back, back_low: back, layers: layers, world: None, look: clean_look(), view: move(0.0, 0.0, 0.0) }
+}
+
+function silence() -> Sound {
+  return Sound { music: fn() -> List<F64> { return [] }, tracks: [], voices: [], hits: [], below: 18.0, loudness: Some(-14.0), cues: [] }
+}
+
+/// A whole sound file, or the sound of a whole video, that starts at a time.
+function track(path: Text, at: F64, level: F64) -> Track {
+  return Track { path: path, at: at, from: 0.0, seconds: 1000000.0, level: fn(t: F64) -> F64 { return level } }
+}
+
+/// A sound effect that starts at a time. At a level of 1 it is as loud as the voices.
+function effect(path: Text, at: F64, level: F64) -> Voice {
+  return Voice { path: path, at: at, level: level }
+}
+
+function cue(noise: Noise, at: F64, level: F64) -> Cue {
+  return Cue { noise: noise, at: at, level: level }
+}
+
+/// The width and the height of the stage. Its short side is 1080.
+function stage(width: I64, height: I64) -> Point {
+  const unit = 1080.0 / f64_of_int(int_min(width, height))
+  return point(f64_of_int(width) * unit, f64_of_int(height) * unit, 0.0)
+}
