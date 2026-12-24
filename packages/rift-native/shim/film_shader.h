@@ -10,7 +10,7 @@ struct Look { float2 size; float samples, bounces; float4 back_top, back_low;
               float glow, glow_from, vignette, grain, split, exposure, seed, smoothing; };
 struct Step { float4 stage[4]; float4 eye, right, up, forward, sky, horizon, ground; };
 struct Flat { float4 place[3]; float4 color, color_to, axis, clip, box; float mesh, kind, line, time; float4 view, grade; };
-struct Solid { float4 place[3]; float4 color, light; float clear, index, spread, mesh; float4 deep; };
+struct Solid { float4 place[3]; float4 color, light; float clear, index, spread, mesh; float4 deep, second, along, under, marks; };
 struct Lamp { float4 center, u, v, color; };
 struct Corner { packed_float3 at, normal; };
 // The rows of a shape. A shape of hairs has rows of a place and a radius, and `pieces` curves in each hair.
@@ -23,6 +23,7 @@ struct Pass { uint number, count, lamps, solids; float2 jitter; uint top, glass,
 constant bool HAS_SMOKE [[function_constant(0)]];
 constant bool HAS_DEEP [[function_constant(1)]];
 constant bool HAS_HAIR [[function_constant(2)]];
+constant bool HAS_FINISH [[function_constant(3)]];
 constant bool HAS_COVER = HAS_SMOKE || HAS_HAIR;
 
 // Numbers that look random and are the same for the same seeds.
@@ -592,12 +593,13 @@ static float3 scattered(float3 d, float g, float2 r) {
     return frame_of(d) * float3(side * cos(2 * M_PI_F * r.y), side * sin(2 * M_PI_F * r.y), c);
 }
 
-// Light goes in at `p` and bounces around until it comes out, at a new `p` with new normals. `left` gets
-// its colour on the way. Solids that overlap are one, so the light goes from an arm into the body.
+// Light goes in at `p`, where the solid has the colour `seen`, and bounces around until it comes out, at
+// a new `p` with new normals. `left` gets its colour on the way. Solids that overlap are one, so the
+// light goes from an arm into the body.
 static bool walks(instance_acceleration_structure world, const device Solid *solids, const device Shape *shapes, const device Solid &solid,
-                  thread Random &random, thread float3 &p, thread float3 &n, thread float3 &flat_normal, thread float3 &left) {
+                  float3 seen, thread Random &random, thread float3 &p, thread float3 &n, thread float3 &flat_normal, thread float3 &left) {
     // How much light each bounce keeps, so that the solid has its colour (the fit of Cycles).
-    float3 color = clamp(solid.color.rgb, 0.001, 0.999);
+    float3 color = clamp(seen, 0.001, 0.999);
     float3 keeps = min(mix(1.8260523782 * pow(atan(4.98511194385 * color), 1.09686102424),
                            0.496310210422 * pow(atan(4.23190299701 * color), 2.40602999408), sqrt(sqrt(color))), 0.999999);
     float3 stops = 1 / max(solid.deep.rgb, 1e-4), bounces = stops * keeps, weight = 1;
@@ -827,7 +829,128 @@ static bool lands(constant Step &step, constant Look &look, float3 from, float3 
 }
 
 // The colour of a solid for the filter, which works on the light without it.
-static float4 paint_of(const device Solid &solid) { return float4(solid.clear > 0.5 ? float3(1) : max(solid.color.rgb, 0.04), 1); }
+static float4 paint_of(const device Solid &solid, float3 color) { return float4(solid.clear > 0.5 ? float3(1) : max(color, 0.04), 1); }
+
+// --- The finish of solids ---
+
+// The patterns, the RF_ numbers of rift_film.h.
+constant float WOOD = 1, MARBLE = 2, SPUN = 4;
+
+// Noise from about -1 to 1 with finer noise in it.
+static float layers(float3 p, int count) {
+    float sum = 0, part = 1, all = 0;
+    for (int i = 0; i < count; i++) {
+        sum += part * noise(p);
+        all += part;
+        part *= 0.5;
+        p = p * 2.03 + 17.3;
+    }
+    return sum / all;
+}
+
+// The colour of a surface at a place, how rough it is, and how much it is a metal. `lines` is the
+// direction of the lines of brushed metal in the body, or 0.
+struct Skin { float3 color; float rough, metal; float3 lines; };
+
+static Skin plain_skin(const device Solid &solid) { return Skin{solid.color.rgb, solid.color.w, solid.light.w, float3(0)}; }
+
+// Boards are cut next to the middle of the tree and not quite along it, so the rings make long arches.
+static void add_wood(const device Solid &solid, float3 p, thread Skin &skin) {
+    float3 axis = normalize(solid.along.xyz);
+    axis = normalize(axis + 0.05 * frame_of(axis)[0]);
+    float3 q = p * frame_of(axis) / solid.along.w; // z is along the fibres
+    float2 across = q.xy + float2(1.7, 5.3) + 0.9 * float2(noise(float3(q.xy * 0.18, q.z * 0.05)), noise(float3(q.xy * 0.18, q.z * 0.05) + 31.7));
+    float r = length(across) + 0.12 * noise(float3(q.xy * 0.9, q.z * 0.12) + 5.1);
+    // Each ring gets darker to its outside, and the next one starts light. No two are as dark.
+    float ring = floor(r), part = r - ring;
+    float late = smoothstep(0.25, 0.92, part) * (1 - smoothstep(0.93, 1.0, part));
+    late *= 0.65 + 0.35 * noise(float3(ring * 1.37, 0.5, 0.5));
+    float fibre = layers(float3(q.xy * 9, q.z * 0.35), 3);
+    float pores = smoothstep(0.35, 0.6, noise(float3(q.xy * 24, q.z * 1.1) + 9.2)) * (1 - late);
+    float broad = noise(q * float3(0.3, 0.3, 0.04) + 71.0);
+    float dark = saturate(0.75 * late + 0.22 * fibre + 0.3 * pores + 0.15 * broad + 0.08);
+    skin.color = mix(skin.color, solid.second.rgb, dark);
+    skin.rough = saturate(skin.rough + 0.12 * fibre + 0.15 * pores);
+}
+
+// Veins are where noise that other noise has moved goes through 0. Few are strong, and thin ones are between them.
+static void add_marble(const device Solid &solid, float3 p, thread Skin &skin) {
+    float3 q = p / solid.along.w;
+    float3 axis = normalize(solid.along.xyz);
+    q -= 0.55 * dot(q, axis) * axis; // long along this direction
+    float3 moved = q + 0.9 * float3(layers(q * 0.8, 4), layers(q * 0.8 + 23.1, 4), layers(q * 0.8 + 57.7, 4));
+    float strong = smoothstep(-0.4, 0.25, noise(q * 0.6 + 40.3)), weak = smoothstep(-0.25, 0.4, noise(q * 1.1 + 88.8));
+    float wide = abs(noise(moved * 0.7)), thin = abs(noise(moved * 1.9 + 12.9));
+    float vein = strong * (0.7 * exp(-wide * 28) + 0.4 * exp(-wide * 6)) + weak * 0.5 * exp(-thin * 26);
+    float cloud = 0.14 * smoothstep(-0.2, 0.7, layers(moved * 0.5 + 3.3, 4));
+    skin.color = mix(skin.color, solid.second.rgb, saturate(vein + cloud));
+}
+
+// The lines are too thin for the pixels, so each path meets one of them: `trace` tilts the surface across them.
+static void add_brushed(const device Solid &solid, float3 p, float3 n, thread Skin &skin) {
+    float3 axis = normalize(solid.along.xyz), q;
+    if (solid.second.w == SPUN) {
+        float high = dot(p, axis);
+        float3 out = p - high * axis;
+        skin.lines = cross(axis, out);
+        // A line goes around the axis, so only the distance from it and the height count, and a little the side.
+        q = float3(length(out), high, 0) / solid.along.w;
+        q.z = 1.5 * dot(normalize(out + 1e-9), frame_of(axis)[0]);
+    } else {
+        // At an end of the lines, they go along another side.
+        if (abs(dot(axis, n)) > 0.9) axis = frame_of(axis)[0];
+        skin.lines = axis;
+        q = p * frame_of(axis) / solid.along.w;
+        q.z *= 0.02;
+    }
+    float line = 0.6 * noise(q) + 0.4 * noise(q * float3(2.7, 2.7, 1.9) + 7.7);
+    skin.color *= 1 + 0.22 * line;
+    skin.rough = saturate(skin.rough * (1 + 0.35 * line));
+}
+
+// How round a triangle is to the outside: 1 / the radius of its form, less than 0 in a corner that goes in.
+static float roundness(const device Corner *c) {
+    float3 a = float3(c[1].at) - float3(c[0].at), b = float3(c[2].at) - float3(c[0].at);
+    float3 u = float3(c[1].normal) - float3(c[0].normal), v = float3(c[2].normal) - float3(c[0].normal);
+    float3 n = cross(a, b);
+    float area = dot(n, n);
+    if (area < 1e-20) return 0;
+    // How much the normals go apart over the triangle.
+    float apart = dot(cross(u, b) + cross(a, v), n) / area;
+    return dot(n, float3(c[0].normal)) < 0 ? -apart : apart;
+}
+
+static Skin skin_at(const device Shape &shape, const device Solid &solid, uint triangle, float2 bary) {
+    Skin skin = plain_skin(solid);
+    const device Corner *c = shape.corners + triangle * 3;
+    float3 p = (1 - bary.x - bary.y) * float3(c[0].at) + bary.x * float3(c[1].at) + bary.y * float3(c[2].at);
+    float3 n = normalize(float3(c[0].normal) + float3(c[1].normal) + float3(c[2].normal));
+    float3 there = p + solid.marks.w * float3(3.137, 5.771, 1.933) * solid.along.w;
+    if (solid.second.w == WOOD) add_wood(solid, there, skin);
+    else if (solid.second.w == MARBLE) add_marble(solid, there, skin);
+    else if (solid.second.w > MARBLE) add_brushed(solid, p, n, skin);
+    float3 q = p / solid.marks.z + solid.marks.w * 4.31;
+    if (solid.marks.y > 0) {
+        // Where hands were, and where a cloth went over it.
+        float hands = smoothstep(-0.2, 0.25, layers(q * 1.3 + 0.8 * noise(q * 2.1), 4));
+        float wiped = 0.5 + 0.5 * layers(q * float3(0.8, 9, 5) + 2 * noise(q), 2);
+        float grease = solid.marks.y * hands * (0.4 + 0.6 * wiped);
+        skin.rough = saturate(skin.rough + 0.4 * grease + 0.08 * solid.marks.y * wiped);
+        // Grease on something dark is a little gray.
+        skin.color = mix(skin.color, max(skin.color, 0.1), 0.08 * grease * (1 - skin.metal));
+    }
+    if (solid.marks.x > 0) {
+        // Edges wear off first. After them, spots do.
+        float edge = smoothstep(0.8, 4.0, roundness(c) * solid.marks.z);
+        float rag = layers(q * 5 + 9.1, 5);
+        float worn = smoothstep(-0.04, 0.04, edge * 0.6 + rag - 0.9 + solid.marks.x * 0.95);
+        skin.color = mix(skin.color, solid.under.rgb * (1 + 0.25 * rag), worn);
+        skin.metal = mix(skin.metal, solid.under.w, worn);
+        skin.rough = mix(skin.rough, saturate(solid.deep.w + 0.2 * rag), worn);
+        if (worn > 0.5) skin.lines = 0;
+    }
+    return skin;
+}
 
 // Whether a tile of the frame shows a solid. The number is FILM_TILE.
 static bool is_seen(const device uchar *tiles, uint2 pixel, uint wide) {
@@ -902,8 +1025,9 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                     if (!seen && hit.type == intersection_type::triangle) {
                         const device Solid &solid = solids[hit.instance_id];
                         float3 side, n = normal_of(shapes[hit.instance_id], solid, hit.primitive_id, hit.triangle_barycentric_coord, side);
+                        Skin skin = HAS_FINISH ? skin_at(shapes[hit.instance_id], solid, hit.primitive_id, hit.triangle_barycentric_coord) : plain_skin(solid);
                         guides += float4(dot(side, d) < 0 ? n : -n, hit.distance);
-                        paints += paint_of(solid);
+                        paints += paint_of(solid, skin.color);
                     }
                     seen = true;
                     if (bounce == 0) covered += 1;
@@ -964,7 +1088,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                     if (bounce == 0) covered -= 1;
                     // The normals of thin hairs differ too much for the filter, which takes their direction.
                     guides += float4(hair.axes[0], hit.distance);
-                    paints += paint_of(solid);
+                    paints += paint_of(solid, solid.color.rgb);
                 }
                 through = sharp = false;
                 counted = pass.lamps > 0;
@@ -990,11 +1114,20 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
             if (!enters) { flat_normal = -flat_normal; n = -n; }
             if (dot(n, d) > -1e-3) n = normalize(n - (dot(n, d) + 1e-3) * d);
             float3 p = from + d * hit.distance;
+            Skin skin = HAS_FINISH ? skin_at(shapes[hit.instance_id], solid, hit.primitive_id, hit.triangle_barycentric_coord) : plain_skin(solid);
             light += left * solid.light.rgb;
             if (!seen) {
                 seen = true;
                 guides += float4(n, hit.distance);
-                paints += paint_of(solid);
+                paints += paint_of(solid, skin.color);
+            }
+            if (HAS_FINISH && any(skin.lines != 0)) {
+                // The sides of one of the lines, which spread light across them.
+                float3 across = cross(n, to_world(solid, skin.lines, 0));
+                float2 tilt = disk(random.two());
+                if (dot(across, across) > 0) n = normalize(n + normalize(across) * tilt.x * 2.4 * skin.rough * skin.rough);
+                if (dot(n, d) > -1e-3) n = normalize(n - (dot(n, d) + 1e-3) * d);
+                skin.rough *= 0.5;
             }
             float3x3 basis = frame_of(n);
             float3 v = -d * basis;
@@ -1010,7 +1143,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                     }
                     index += solid.spread * float(channel - 1);
                 }
-                float a = max(solid.color.w * solid.color.w, 1e-3);
+                float a = max(skin.rough * skin.rough, 1e-3);
                 float3 h = half_vector(v, a, random.two());
                 float eta = enters ? 1 / index : index;
                 float c = dot(v, h), k = 1 - eta * eta * (1 - c * c);
@@ -1027,15 +1160,15 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                 } else {
                     d = -above(-(basis * normalize(-eta * v + (eta * c - sqrt(k)) * h)), flat_normal);
                     from = p - flat_normal * 1e-3;
-                    if (enters) left *= solid.color.rgb;
+                    if (enters) left *= skin.color;
                 }
                 sharp = true;
             } else {
                 through = false;
                 Surface surface;
-                surface.color = solid.color.rgb;
-                surface.rough = solid.color.w;
-                surface.metal = solid.light.w;
+                surface.color = skin.color;
+                surface.rough = skin.rough;
+                surface.metal = skin.metal;
                 surface.f0 = mix(float3(0.04), surface.color, surface.metal);
                 surface.deep = HAS_DEEP && any(solid.deep.rgb > 0) && surface.metal < 1;
                 float shine = light_of(schlick(surface.f0, v.z)), matte = (1 - surface.metal) * light_of(surface.color);
@@ -1057,7 +1190,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                 } else {
                     if (surface.deep) {
                         left *= (1 - schlick(surface.f0, v.z)) * (1 - surface.metal) / (1 - surface.gloss);
-                        if (!walks(world, solids, shapes, solid, random, p, n, flat_normal, left)) break;
+                        if (!walks(world, solids, shapes, solid, skin.color, random, p, n, flat_normal, left)) break;
                         // The light comes out as from white paper.
                         surface = Surface { float3(1), 1, 0, float3(0), 0, false };
                         v = float3(0, 0, 1);

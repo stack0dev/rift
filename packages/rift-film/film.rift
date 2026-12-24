@@ -316,6 +316,39 @@ type Material = record {
   spread: F64
   /// How far red, green, and blue light goes inside it before it bounces. Black for a surface.
   deep: Color
+  finish: Finish
+}
+
+/// What a surface has besides its colour. It is worked out in the body, so a cut shows the same wood
+/// as the side next to it. `wood`, `marble`, `brushed`, `spun`, `worn`, and `smudged` set it.
+type Finish = record {
+  pattern: Pattern
+  /// The other colour of the pattern: the dark part of the rings, or the veins.
+  second: Color
+  /// The direction of the pattern, and its size in the lengths of the body.
+  along: Point
+  size: F64
+  /// How much of the surface is worn off, 0 to 1, and what is under it: its colour, how much it is a
+  /// metal, and how rough it is.
+  wear: F64
+  under: Color
+  under_metal: F64
+  under_rough: F64
+  /// How much hands and a cloth left on it, 0 to 1.
+  smudges: F64
+  /// The size of worn spots and of smudges, in the lengths of the body.
+  marks: F64
+  /// Another number gives another piece of the same wood or stone.
+  seed: F64
+}
+
+type Pattern = union {
+  Plain
+  Wood
+  Marble
+  /// Metal with lines along a direction, or around it.
+  Brushed
+  Spun
 }
 
 type Solid = record {
@@ -727,7 +760,7 @@ function clipped(layers: List<Layer>, area: Area) -> List<Layer> {
 // --- Solids ---
 
 function plastic(color: Color, rough: F64) -> Material {
-  return Material { color: color, rough: rough, metal: 0.0, light: gray(0.0), clear: 0.0, index: 1.5, spread: 0.0, deep: gray(0.0) }
+  return Material { color: color, rough: rough, metal: 0.0, light: gray(0.0), clear: 0.0, index: 1.5, spread: 0.0, deep: gray(0.0), finish: plain_finish() }
 }
 
 function metal(color: Color, rough: F64) -> Material {
@@ -751,6 +784,47 @@ function skin(color: Color, rough: F64, deep: F64) -> Material {
   return Material { ..plastic(color, rough), deep: Color { r: deep, g: deep * 0.35, b: deep * 0.18, a: 1.0 } }
 }
 
+function plain_finish() -> Finish {
+  return Finish { pattern: Pattern.Plain, second: gray(0.0), along: point(1.0, 0.0, 0.0), size: 1.0, wear: 0.0, under: gray(0.0), under_metal: 0.0, under_rough: 0.4, smudges: 0.0, marks: 1.0, seed: 0.0 }
+}
+
+/// Wood with rings that are `size` wide, in the lengths of the body. Its fibres go along `x`. For a
+/// leg or a bottle, set `along` of the finish to `point(0.0, 1.0, 0.0)`. A `rough` of 0.2 is varnish.
+function wood(color: Color, dark: Color, rough: F64, size: F64) -> Material {
+  return Material { ..plastic(color, rough), finish: Finish { ..plain_finish(), pattern: Pattern.Wood, second: dark, size: size } }
+}
+
+/// Polished stone with veins that are about `size` apart, in the lengths of the body.
+function marble(color: Color, veins: Color, rough: F64, size: F64) -> Material {
+  return Material { ..plastic(color, rough), finish: Finish { ..plain_finish(), pattern: Pattern.Marble, second: veins, along: point(1.0, 0.7, 0.3), size: size } }
+}
+
+/// Metal with thin lines along `x`, which stretch what it mirrors across them. `size` is how wide the
+/// lines are that can be seen, such as 0.01 of the body.
+function brushed(color: Color, rough: F64, size: F64) -> Material {
+  return Material { ..metal(color, rough), finish: Finish { ..plain_finish(), pattern: Pattern.Brushed, size: size } }
+}
+
+/// As `brushed`, with lines around the y axis, as on the lid of a pot or a wheel from a lathe.
+function spun(color: Color, rough: F64, size: F64) -> Material {
+  return Material { ..metal(color, rough), finish: Finish { ..plain_finish(), pattern: Pattern.Spun, along: point(0.0, 1.0, 0.0), size: size } }
+}
+
+/// A material that is worn off, first at its edges: 0.3 is used, and 0.7 is old. `size` is the size of
+/// the worn spots, and edges wear when they are round over less than about a quarter of it. An edge that
+/// is not round at all does not wear. What is under it has the colour, the metal, and the `rough` of
+/// `under`.
+function worn(m: Material, much: F64, under: Material, size: F64) -> Material {
+  return Material { ..m, finish: Finish { ..m.finish, wear: much, under: under.color, under_metal: under.metal, under_rough: under.rough, marks: size } }
+}
+
+/// A smooth material that hands have touched, 0 to 1. `size` is the size of the smudges. It shows on
+/// metal, glass, and plastic with a `rough` under 0.3.
+function smudged(m: Material, much: F64, size: F64) -> Material {
+  return Material { ..m, finish: Finish { ..m.finish, smudges: much, marks: size } }
+}
+
+/// A surface that gives light.
 function lit(color: Color) -> Material {
   return Material { ..plastic(gray(0.0), 1.0), light: color }
 }

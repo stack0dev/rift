@@ -341,6 +341,11 @@ function flat_length() -> I64 {
   return 44
 }
 
+/// How many numbers a solid has.
+function solid_length() -> I64 {
+  return 44
+}
+
 /// Adds the numbers of layers, `flat_length` for each one. Those of a group come after the group,
 /// and those of its mask after them. `outer` moves all of them.
 function flats(inout s: Stock, inout out: List<F64>, layers: List<film.Layer>, outer: film.Place) -> Result<Unit, Text>
@@ -473,10 +478,27 @@ effects { ffi }
       put_color(inout out, m.color, m.rough)
       put_color(inout out, m.light, m.metal)
       four(inout out, m.clear, m.index, m.spread, f64_of_int(id))
-      put_color(inout out, m.deep, 0.0)
+      put_color(inout out, m.deep, m.finish.under_rough)
+      put_finish(inout out, m.finish)
     }
   }
   return Ok(out)
+}
+
+function put_finish(inout out: List<F64>, f: film.Finish) -> Unit {
+  const pattern = match f.pattern {
+    film.Pattern.Plain => 0.0
+    film.Pattern.Wood => 1.0
+    film.Pattern.Marble => 2.0
+    film.Pattern.Brushed => 3.0
+    film.Pattern.Spun => 4.0
+  }
+  // A pattern without a direction goes along x.
+  const along = if f.along == film.point(0.0, 0.0, 0.0) { film.point(1.0, 0.0, 0.0) } else { f.along }
+  put_color(inout out, f.second, pattern)
+  four(inout out, along.x, along.y, along.z, f64_max(f.size, 0.000001))
+  put_color(inout out, f.under, f.under_metal)
+  four(inout out, f.wear, f.smudges, f64_max(f.marks, 0.000001), f.seed)
 }
 
 function is_smoke(o: film.Solid) -> Bool {
@@ -619,7 +641,7 @@ effects { ffi }
     }
     const step = bytes_pack_f32_le(list_concat(list_concat(list_concat(list_concat(step_numbers(now, size), flat), solid), lamp), smoke))
     // The numbers of a layer, a solid, a lamp, and a smoke.
-    window.done(rn_film_step(step, bytes_length(step), list_length(flat) / flat_length(), list_length(solid) / 28, list_length(lamp) / 16, list_length(smoke) / 28))?
+    window.done(rn_film_step(step, bytes_length(step), list_length(flat) / flat_length(), list_length(solid) / solid_length(), list_length(lamp) / 16, list_length(smoke) / 28))?
   }
   return Ok(())
 }

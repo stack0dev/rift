@@ -781,14 +781,15 @@ static void swap_textures(id<MTLTexture> __strong pair[2]) {
 }
 
 // The kernel that traces solids with these parts.
-static id<MTLComputePipelineState> trace_kernel(bool smoke, bool deep, bool hair) {
-    NSNumber *key = @(smoke | deep << 1 | hair << 2);
+static id<MTLComputePipelineState> trace_kernel(bool smoke, bool deep, bool hair, bool finish) {
+    NSNumber *key = @(smoke | deep << 1 | hair << 2 | finish << 3);
     id<MTLComputePipelineState> made = g_film_traces[key];
     if (made) return made;
     MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
     [values setConstantValue:&smoke type:MTLDataTypeBool atIndex:0];
     [values setConstantValue:&deep type:MTLDataTypeBool atIndex:1];
     [values setConstantValue:&hair type:MTLDataTypeBool atIndex:2];
+    [values setConstantValue:&finish type:MTLDataTypeBool atIndex:3];
     NSError *error = nil;
     id<MTLFunction> function = [g_film_library newFunctionWithName:@"trace" constantValues:values error:&error];
     if (function) made = [g_device newComputePipelineStateWithFunction:function error:&error];
@@ -836,6 +837,7 @@ static MTLAccelerationStructureGeometryDescriptor *curves_of(FilmShape *shape) {
 }
 
 static bool is_deep(const RFSolid *solid) { return solid->deep[0] > 0 || solid->deep[1] > 0 || solid->deep[2] > 0; }
+static bool has_finish(const RFSolid *solid) { return solid->second[3] > 0 || solid->marks[0] > 0 || solid->marks[1] > 0; }
 
 // Where the rows of a shape are, and the curves in each of its hairs.
 typedef struct {
@@ -847,7 +849,7 @@ typedef struct {
 // g_film_bend[0].
 static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
     NSUInteger count = g_film_steps.count;
-    bool smoke = false, dense = false, deep = false, hair = false;
+    bool smoke = false, dense = false, deep = false, hair = false, finish = false;
     // The shapes must have their boxes before the tiles are marked.
     for (FilmStep *s in g_film_steps) {
         const RFSmoke *smokes = s.smokes.bytes;
@@ -864,6 +866,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
             if (!shape || (!shape.each && shape.length % 72 != 0)) return fail(@"a solid has a shape that does not exist");
             hair = hair || shape.each;
             deep = deep || (!shape.each && is_deep(&all[k]));
+            finish = finish || (!shape.each && has_finish(&all[k]));
             if (shape.tree) continue;
             MTLAccelerationStructureGeometryDescriptor *g = shape.each ? curves_of(shape) : triangles_of(shape);
             if (!g) return fail(@"cannot allocate the hairs");
@@ -874,7 +877,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
             measure_shape(shape);
         }
     }
-    id<MTLComputePipelineState> trace = trace_kernel(smoke, deep, hair);
+    id<MTLComputePipelineState> trace = trace_kernel(smoke, deep, hair, finish);
     if (!trace) return false;
     if ((smoke || hair) && !g_film_cover)
         g_film_cover = film_texture(MTLPixelFormatR32Float, g_film_wide, g_film_high, 1, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
@@ -893,7 +896,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
         id<MTLBuffer> instances = [g_device newBufferWithLength:MAX(solids, 1) * sizeof(MTLAccelerationStructureInstanceDescriptor)
                                                         options:MTLResourceStorageModeShared];
         id<MTLBuffer> shapes = [g_device newBufferWithLength:MAX(solids, 1) * sizeof(FilmRows) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> solid_buffer = [g_device newBufferWithBytes:solids ? s.solids.bytes : (float[28]){0}
+        id<MTLBuffer> solid_buffer = [g_device newBufferWithBytes:solids ? s.solids.bytes : (float[sizeof(RFSolid) / sizeof(float)]){0}
                                                            length:MAX(s.solids.length, sizeof(RFSolid))
                                                           options:MTLResourceStorageModeShared];
         id<MTLBuffer> lamps = [g_device newBufferWithBytes:s.lamps.length ? s.lamps.bytes : (float[16]){0}

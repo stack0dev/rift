@@ -88,6 +88,14 @@ typedef struct {
     float seed, unused;
 } RFSparks;
 
+enum {
+    RF_PLAIN = 0,
+    RF_WOOD = 1,     // rings around `along`, which are `size` wide
+    RF_MARBLE = 2,   // veins, `size` apart
+    RF_BRUSHED = 3,  // lines along `along`, `size` wide
+    RF_SPUN = 4,     // lines around `along`, `size` wide
+};
+
 typedef struct {
     float place[3][4];  // three rows, from the mesh to the world
     float color[4];     // r, g, b, and how rough it is, 0 to 1
@@ -96,7 +104,12 @@ typedef struct {
     float index;        // of refraction
     float spread;       // how much the index differs between red and blue
     float mesh;
-    float deep[4];      // how far red, green, and blue light goes inside it, 0 for a surface, and 0
+    float deep[4];      // how far red, green, and blue light goes inside it, 0 for a surface, and how rough what is under a worn surface is
+    // The finish. Its lengths are those of the mesh.
+    float second[4];    // the other colour of the pattern, r, g, b, and an RF_ pattern
+    float along[4];     // the direction of the pattern, x, y, z, and its size
+    float under[4];     // the colour where the surface is worn off, r, g, b, and how much that is a metal
+    float marks[4];     // how much is worn, how much is smudged, 0 to 1, the size of both, and a number that moves them all
 } RFSolid;
 
 // A lamp: a rectangle that gives light on the side of cross(u, v).

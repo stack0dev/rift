@@ -148,6 +148,34 @@ turns inside it: `film.turn_x`, `turn_y`, and `turn_z` in degrees, and more than
   parts shine when a lamp is behind them. `deep` is how far light goes inside, about a fifth of how
   thick the solid is. A number that is too large takes the colour away. It needs a closed body.
 
+Wood, stone, brushed metal, and marks of use:
+
+```rift
+const oak = film.wood(film.hex("c98f55"), film.hex("6e3f1c"), 0.4, 0.05)      // the light and the dark part of the rings
+const leg = film.Material { ..oak, finish: film.Finish { ..oak.finish, along: film.point(0.0, 1.0, 0.0), seed: 3.0 } }
+const stone = film.marble(film.gray(0.93), film.hex("3a4048"), 0.12, 0.45)    // the stone and its veins
+const plate = film.brushed(film.hex("c9ccd1"), 0.4, 0.006)                    // lines along x
+const lid = film.spun(film.hex("d9b27a"), 0.4, 0.006)                         // lines around y
+const paint = film.worn(film.plastic(film.hex("1f6f8b"), 0.3), 0.45, film.metal(film.hex("b9b4ac"), 0.3), 0.18)
+const phone = film.smudged(film.plastic(film.gray(0.05), 0.05), 0.6, 0.6)
+```
+
+- The third number of `wood` and `marble` is how rough they are: 0.2 for varnish, 0.5 for bare wood.
+- The last number of each is a size in the lengths of the body: how wide a ring of the tree is, how far
+  the veins are apart, how wide a line of the metal is, or how large a worn spot or a smudge is. A
+  block that is 0.5 in half looks right with rings of 0.05, veins of 0.4, and lines of 0.006.
+- The pattern goes through the whole body, so a hole and a cut show the same rings as the side.
+  `finish.along` is the direction of the fibres, the veins, or the lines. `finish.seed` gives another
+  piece of the same wood, so set it for things that stand next to each other. `solids.word` does this
+  for its letters.
+- `film.worn(material, much, under, size)` takes off edges first and then spots. 0.3 is used and 0.7 is
+  old. Edges wear when they are round over less than about `size` / 4. An edge that is not round at all
+  does not wear, so give a block a little `round`.
+- `film.smudged(material, much, size)` dulls what the surface mirrors, so it shows where a lamp is seen
+  in metal, glass, or shiny plastic. `worn` and `smudged` go on any material, and on each other: they
+  share one size, that of the last one.
+- The finish has no effect on fur and smoke.
+
 Bodies can be made from paths and from other bodies:
 
 ```rift
@@ -214,12 +242,13 @@ a ball with a size of 200 is 4 thick, so its `deep` is up to 0.8, and light meet
 500 of the stage.
 
 A scene with solid letters takes 40 to 130 milliseconds a frame to draw, so 3 seconds take 4 to 12.
-Solids inside glass that fill the frame take 400 to 700, so 3 seconds take up to a minute. Fog, clouds,
-wax, and fur take longer: a frame of 1920 by 1080 in full quality took 1 second with wax, 2 to 6 with
-smoke, and 8 to 15 with fur that fills it. Keep such scenes short, and look at them with `draft`. Use one
-tube and not many balls that overlap, which take up to ten times as long. A frame has one world, so
-put all its solids in one list. In a change of scenes only one of the two shows its solids, so for a
-title that stays while the footage changes, make one scene and fade the footage in it.
+Solids inside glass that fill the frame take 400 to 700, so 3 seconds take up to a minute. Finishes
+add about a third. Fog, clouds, wax, and fur take longer: a frame of 1920 by 1080 in full quality
+took 1 second with wax, 2 to 6 with smoke, and 8 to 15 with fur that fills it. Keep such scenes
+short, and look at them with `draft`. Use one tube and not many balls that overlap, which take up to
+ten times as long. A frame has one world, so put all its solids in one list. In a change of scenes
+only one of the two shows its solids, so for a title that stays while the footage changes, make one
+scene and fade the footage in it.
 
 Glass shows the layers below `film.world_layer`: bent through a ball or a bottle, and straight through
 a thin `film.Body.Block`. Rough glass, such as 0.3, shows them blurred.
