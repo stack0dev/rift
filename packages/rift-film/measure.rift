@@ -461,6 +461,8 @@ function kind(body: film.Body) -> Text {
     film.Body.Block(_, _, _, _) => "block"
     film.Body.Ring(_) => "ring"
     film.Body.Ground => "ground"
+    film.Body.Relief(_) => "relief"
+    film.Body.Paper(_) => "paper"
     film.Body.Tube(_) => "tube"
     film.Body.Raised(_) => "raised path"
     film.Body.Turned(_) => "turned line"

@@ -430,6 +430,63 @@ function ground() -> List<F64> {
   return wrapped(1, 1, fn(u: F64, v: F64) -> Front { return point(u * 2.0 - 1.0, 0.0, 1.0 - v * 2.0, 0.0, 1.0, 0.0) })
 }
 
+/// Paper that lies on a `y` of 0 from `front` to the back, where it curves up with a radius of `bend` to
+/// a wall that ends at `high`.
+function paper(front: F64, back: F64, wide: F64, bend: F64, high: F64) -> List<F64> {
+  const steps = 32
+  return wrapped(1, steps + 2, fn(u: F64, v: F64) -> Front {
+    const x = (u * 2.0 - 1.0) * wide
+    // The first row is the front of the floor, and the last one is the top of the wall.
+    const row = int_of_f64(f64_floor(v * f64_of_int(steps + 2) + 0.5))
+    if row == 0 { return point(x, 0.0, front, 0.0, 1.0, 0.0) }
+    if row == steps + 2 { return point(x, high, 0.0 - back, 0.0, 0.0, 1.0) }
+    const angle = f64_of_int(row - 1) / f64_of_int(steps) * 1.5707963267948966
+    const s = f64_sin(angle)
+    const c = f64_cos(angle)
+    return point(x, bend * (1.0 - c), bend * (1.0 - s) - back, 0.0, c, s)
+  })
+}
+
+/// A surface with a half side of 1 from rows of `across` heights, the top row first. A cell with a height
+/// of 0 or less at a corner is a hole.
+function relief(heights: List<F64>, across: I64, depth: F64) -> Result<List<F64>, Text> {
+  const count = list_length(heights)
+  if across < 2 || count < 2 * across || count % across != 0 { return Err(f"a relief has 2 or more rows of 2 or more heights, and this one has {count} heights in rows of {across}") }
+  const down = count / across
+  const step_x = 2.0 / f64_of_int(across - 1)
+  const step_y = 2.0 / f64_of_int(down - 1)
+  // The slope between the places before and after one, or on one side of it at an edge or a hole.
+  const slope_of = fn(here: F64, before: F64, after: F64, step: F64) -> F64 {
+    if before > 0.0 && after > 0.0 { return (after - before) * depth / (2.0 * step) }
+    if after > 0.0 { return (after - here) * depth / step }
+    if before > 0.0 { return (here - before) * depth / step }
+    return 0.0
+  }
+  // The height at a place, or 0, as for a hole, past an edge.
+  const height = fn(i: I64, j: I64) -> F64 { return if i < 0 || i >= across || j < 0 || j >= down { 0.0 } else { heights[j * across + i] } }
+  const at = fn(i: I64, j: I64) -> Front {
+    const here = height(i, j)
+    const dx = slope_of(here, height(i - 1, j), height(i + 1, j), step_x)
+    const dy = slope_of(here, height(i, j + 1), height(i, j - 1), step_y)
+    const long = f64_sqrt(dx * dx + dy * dy + 1.0)
+    return point(f64_of_int(i) * step_x - 1.0, 1.0 - f64_of_int(j) * step_y, here * depth, 0.0 - dx / long, 0.0 - dy / long, 1.0 / long)
+  }
+  var mesh: List<F64> = []
+  for j in list_range(0, down - 1) {
+    for i in list_range(0, across - 1) {
+      const low = f64_min(f64_min(heights[j * across + i], heights[j * across + i + 1]), f64_min(heights[(j + 1) * across + i], heights[(j + 1) * across + i + 1]))
+      if low <= 0.0 { continue }
+      const a = at(i, j + 1)
+      const b = at(i + 1, j + 1)
+      const c = at(i + 1, j)
+      const d = at(i, j)
+      for p in [a, b, c, a, c, d] { place_front(inout mesh, p, 1.0) }
+    }
+  }
+  if list_length(mesh) == 0 { return Err("a relief has no cell without a hole") }
+  return Ok(mesh)
+}
+
 // --- Tubes ---
 
 /// The slope of a smooth line at a point between two pieces of it, which are `h` and `k` long and have

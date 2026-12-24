@@ -229,6 +229,8 @@ function body_mesh(s: Stock, body: film.Body) -> Result<List<F64>, Text> {
     film.Body.Block(x, y, z, round) => Ok(form.block(x, y, z, round))
     film.Body.Ring(thick) => Ok(form.ring(thick))
     film.Body.Ground => Ok(form.ground())
+    film.Body.Paper(p) => Ok(form.paper(p.front, p.back, p.wide, p.bend, p.high))
+    film.Body.Relief(r) => form.relief(r.heights, r.across, r.depth)
     film.Body.Tube(tube) => Ok(form.tube(tube.sections, tube.round))
     film.Body.Raised(raised) => Ok(carve.raised(raised))
     film.Body.Turned(turned) => Ok(carve.turned(turned))
@@ -479,26 +481,34 @@ effects { ffi }
       put_color(inout out, m.light, m.metal)
       four(inout out, m.clear, m.index, m.spread, f64_of_int(id))
       put_color(inout out, m.deep, m.finish.under_rough)
-      put_finish(inout out, m.finish)
+      put_finish(inout s, inout out, m.finish)?
     }
   }
   return Ok(out)
 }
 
-function put_finish(inout out: List<F64>, f: film.Finish) -> Unit {
+function put_finish(inout s: Stock, inout out: List<F64>, f: film.Finish) -> Result<Unit, Text>
+effects { ffi }
+{
   const pattern = match f.pattern {
     film.Pattern.Plain => 0.0
     film.Pattern.Wood => 1.0
     film.Pattern.Marble => 2.0
     film.Pattern.Brushed => 3.0
     film.Pattern.Spun => 4.0
+    film.Pattern.Print(_) => 5.0
+  }
+  const second = match f.pattern {
+    film.Pattern.Print(path) => film.Color { r: f64_of_int(media_id(inout s, path)?), g: 0.0, b: 0.0, a: 1.0 }
+    _ => f.second
   }
   // A pattern without a direction goes along x.
   const along = if f.along == film.point(0.0, 0.0, 0.0) { film.point(1.0, 0.0, 0.0) } else { f.along }
-  put_color(inout out, f.second, pattern)
+  put_color(inout out, second, pattern)
   four(inout out, along.x, along.y, along.z, f64_max(f.size, 0.000001))
   put_color(inout out, f.under, f.under_metal)
   four(inout out, f.wear, f.smudges, f64_max(f.marks, 0.000001), f.seed)
+  return Ok(())
 }
 
 function is_smoke(o: film.Solid) -> Bool {

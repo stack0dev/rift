@@ -94,6 +94,7 @@ enum {
     RF_MARBLE = 2,   // veins, `size` apart
     RF_BRUSHED = 3,  // lines along `along`, `size` wide
     RF_SPUN = 4,     // lines around `along`, `size` wide
+    RF_PRINT = 5,    // a picture from -1 to 1 across, seen from the front. What is light in it is up to `size` higher
 };
 
 typedef struct {
@@ -106,7 +107,7 @@ typedef struct {
     float mesh;
     float deep[4];      // how far red, green, and blue light goes inside it, 0 for a surface, and how rough what is under a worn surface is
     // The finish. Its lengths are those of the mesh.
-    float second[4];    // the other colour of the pattern, r, g, b, and an RF_ pattern
+    float second[4];    // the other colour of the pattern, r, g, b, and an RF_ pattern. For RF_PRINT: the picture, 0, 0, and the pattern
     float along[4];     // the direction of the pattern, x, y, z, and its size
     float under[4];     // the colour where the surface is worn off, r, g, b, and how much that is a metal
     float marks[4];     // how much is worn, how much is smudged, 0 to 1, the size of both, and a number that moves them all

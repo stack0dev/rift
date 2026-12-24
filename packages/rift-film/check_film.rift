@@ -10,6 +10,7 @@ import form
 import letters
 import measure
 import pen
+import photo
 import reel
 import review
 import scene
@@ -158,6 +159,17 @@ effects { io }
   for body in [tube, film.Body.Ground, film.Body.Fur(film.fur(film.Body.Ball, 10, 0.1, 0.01)), film.Body.Smoke(film.fog(1.0))] {
     ok(refused(studio.body_mesh(stock, film.without(plate, [film.part(body, here)], 0.0))), f"a cut with a body that has no inside is an error ({measure.kind(body)})")?
   }
+  // A slope that goes up to the right, in 2 rows of 3 heights, and the same with a hole in a corner.
+  const hill = studio.body_mesh(stock, film.relief([0.2, 0.6, 1.0, 0.2, 0.6, 1.0], 3, 0.5))?
+  const hill_box = measure.shape_of(hill).box
+  ok(list_length(hill) == 4 * 18 && f64_abs(hill_box.low.z - 0.1) < 0.0001 && f64_abs(hill_box.high.z - 0.5) < 0.0001 && hill_box.low.x == -1.0 && hill_box.high.y == 1.0, "a relief has its heights and a half side of 1")?
+  ok(list_length(studio.body_mesh(stock, film.relief([0.0, 0.6, 1.0, 0.2, 0.6, 1.0], 3, 0.5))?) == 2 * 18, "a height of 0 is a hole in a relief")?
+  // The side that is higher at the right looks to the left.
+  ok(list_all(list_range(0, 12), fn(i: I64) -> Bool { return f64_abs(hill[i * 6 + 3] + 0.1961) < 0.001 && f64_abs(hill[i * 6 + 4]) < 0.0001 && f64_abs(hill[i * 6 + 5] - 0.9806) < 0.001 }), "a relief looks away from its slope")?
+  for bad in [film.relief([], 3, 0.5), film.relief([0.5, 0.5, 0.5, 0.5, 0.5], 2, 0.5), film.relief([0.5, 0.5], 2, 0.5), film.relief([0.5, 0.5], 0, 0.5), film.relief([0.0, 0.5, 0.5, 0.5], 2, 0.5)] {
+    ok(refused(studio.body_mesh(stock, bad)), "a relief without a full grid or without a surface is an error")?
+  }
+  ok(refused(studio.body_mesh(stock, film.without(plate, [film.part(film.relief([0.5, 0.5, 0.5, 0.5], 2, 0.5), here)], 0.0))), "a relief cannot cut a body")?
   const far = film.part(film.Body.Ball, film.move(9.0, 0.0, 0.0))
   ok(refused(studio.body_mesh(stock, film.shared([film.part(film.Body.Ball, here), far], 0.0))), "a body with nothing left is an error")?
   ok(refused(studio.body_mesh(stock, film.without(film.Body.Ball, [film.part(film.Body.Ball, film.scale(2.0, 2.0, 2.0))], 0.0))), "a body that is all cut away is an error")?
@@ -309,6 +321,121 @@ effects { ffi, io }
   return Ok(())
 }
 
+/// A picture on a solid: its colours, which way up it is, its light, and pictures that cannot be used.
+function print_checks(stock: studio.Stock, folder: Text, video: Text) -> Result<Unit, Text>
+effects { ffi, fs, io }
+{
+  var s = stock
+  const quarter = fn(x: F64, y: F64, color: film.Color) -> film.Layer { return film.box(x, y, 540.0, 540.0, 0.0, color) }
+  const four = film_of(200, 200, fn(t: F64) -> film.Frame {
+    return plain_frame([quarter(-270.0, 270.0, film.rgb(255, 0, 0)), quarter(270.0, 270.0, film.rgb(0, 255, 0)), quarter(-270.0, -270.0, film.rgb(0, 0, 255)), quarter(270.0, -270.0, film.gray(1.0))])
+  })
+  const _ = pixels(inout s, four, 0.0, studio.good())?
+  const quarters = f"{folder}/quarters.png"
+  window.write_png(quarters)?
+  const _ = pixels(inout s, film_of(200, 200, fn(t: F64) -> film.Frame { return plain_frame([film.box(0.0, 0.0, 1080.0, 1080.0, 0.0, film.gray(0.4)), quarter(0.0, 0.0, film.gray(1.0))]) }), 0.0, studio.good())?
+  const step = f"{folder}/step.png"
+  window.write_png(step)?
+
+  // A length of 1 has 54 pixels, and the middle is at the pixel 96, 54.
+  const shown = fn(m: film.Material, from: film.Point) -> film.Film {
+    const dark = film.gray(0.0)
+    const camera = film.Camera { eye: film.point(0.0, 0.0, 5.0), to: film.point(0.0, 0.0, 0.0), angle: 22.62, lens: 0.0 }
+    const lamp = film.lamp(from, film.point(0.0, 0.0, 0.0), 1.0, 1.0, film.gray(60.0))
+    const world = film.World { camera: camera, solids: [film.solid(film.Body.Block(0.9, 0.9, 0.05, 0.0), film.move(0.0, 0.0, 0.0), m)], lamps: [lamp], sky: dark, horizon: dark, ground: dark, backdrop: false }
+    return film_of(192, 108, fn(t: F64) -> film.Frame { return film.Frame { ..plain_frame([film.world_layer(1.0)]), world: Some(world) } })
+  }
+  const paint = film.plastic(film.gray(0.9), 0.6)
+  const front = film.point(0.0, 3.0, 5.0)
+  const seen = pixels(inout s, shown(film.printed(paint, quarters, 0.0), front), 0.0, studio.good())?
+  // Which of red, green, and blue a pixel has much of: 1, 2, and 4.
+  const colors = fn(x: I64, y: I64) -> I64 {
+    const at = (y * 192 + x) * 4
+    return list_fold([0, 1, 2], 0, fn(sum: I64, c: I64) -> I64 { return if int_of_u8(seen[at + c]) > 90 { sum + [1, 2, 4][c] } else { sum } })
+  }
+  ok(colors(74, 32) == 1 && colors(118, 32) == 2 && colors(74, 76) == 4 && colors(118, 76) == 7, "a picture on a solid stands upright and has its colours")?
+
+  // The left edge of what is light in the picture looks to the left when it is higher.
+  const edge = fn(p: Bytes) -> I64 { return list_fold(list_range(66, 73), 0, fn(sum: I64, x: I64) -> I64 { return sum + int_of_u8(p[(54 * 192 + x) * 4]) }) }
+  const left = film.point(-5.0, 0.0, 3.0)
+  const right = film.point(5.0, 0.0, 3.0)
+  const flat_left = edge(pixels(inout s, shown(film.printed(paint, step, 0.0), left), 0.0, studio.good())?)
+  const high_left = edge(pixels(inout s, shown(film.printed(paint, step, 0.02), left), 0.0, studio.good())?)
+  const flat_right = edge(pixels(inout s, shown(film.printed(paint, step, 0.0), right), 0.0, studio.good())?)
+  const high_right = edge(pixels(inout s, shown(film.printed(paint, step, 0.02), right), 0.0, studio.good())?)
+  ok(high_left > flat_left + 20 && high_right < flat_right - 20, "what is light in a picture is higher, so its edge catches light")?
+
+  ok(refused(pixels(inout s, shown(film.printed(paint, f"{folder}/nothing.png", 0.0), front), 0.0, studio.good())), "a picture on a solid that is not there is an error")?
+  ok(refused(pixels(inout s, shown(film.printed(paint, video, 0.0), front), 0.0, studio.good())), "a video on a solid is an error")?
+  file_remove(quarters)?
+  file_remove(step)?
+  return Ok(())
+}
+
+/// Photos of things of many sizes, from many sides, for films of three forms.
+function photo_checks(stock: studio.Stock, faces: List<letters.Face>) -> Result<Unit, Text>
+effects { ffi, io }
+{
+  var s = stock
+  const green = film.lit(film.rgb(0, 255, 0))
+  const things = fn(size: F64) -> List<film.Solid> {
+    return [
+      film.solid(film.Body.Block(0.5, 1.0, 0.3, 0.05), film.places([film.move(3.0, 2.0, -1.0), film.scale(size, size, size), film.turn_y(30.0)]), film.plastic(film.gray(0.5), 0.5)),
+      film.solid(film.Body.Letter(faces[0].id, letters.line(faces[0], "R", 0.0)[0].glyph, 0.2, 0.03), film.places([film.move(3.0 + size, 2.0, -1.0), film.scale(size, size, size)]), film.plastic(film.gray(0.5), 0.5)),
+    ]
+  }
+  const area = film.Area { left: 60.0, low: -200.0, right: 420.0, high: 450.0 }
+  var fits = true
+  var covered = true
+  for form in [film.point(192.0, 108.0, 0.0), film.point(108.0, 192.0, 0.0), film.point(96.0, 96.0, 0.0)] {
+    const wide = int_of_f64(form.x)
+    const tall = int_of_f64(form.y)
+    const stage = film.stage(wide, tall)
+    for up in [0.0, 12.0, 45.0, 85.0] {
+      for turn in [-130.0, 0.0, 35.0] {
+        const size = if up == 12.0 { 0.01 } else { 40.0 }
+        const all = things(size)
+        const how = photo.Setup { ..photo.setup(photo.Light.Soft, film.gray(0.5)), turn: turn, up: up, area: Some(area) }
+        const shot = photo.shot(faces, stage, how, all)?
+        var shapes = measure.no_shapes()
+        const points = list_flat_map(measure.seen(inout shapes, s, photo.world(shot, all))?, fn(one: measure.Seen) -> List<F64> { return if one.solid == shot.paper { [] } else { measure.in_world(one) } })
+        match measure.cover(shot.camera, points, stage) {
+          Some(c) => {
+            const inside = c.left >= area.left - 0.01 && c.right <= area.right + 0.01 && c.low >= area.low - 0.01 && c.high <= area.high + 0.01
+            const across = c.left - area.left < 0.01 && area.right - c.right < 0.01
+            const upward = c.low - area.low < 0.01 && area.high - c.high < 0.01
+            fits = fits && inside && (across || upward)
+          }
+          None => { fits = false }
+        }
+        // Only the paper gives light, and it must be behind every pixel.
+        const alone = photo.Shot { ..shot, paper: film.Solid { ..shot.paper, material: green }, lamps: [], dim: film.gray(0.0) }
+        const seen = pixels(inout s, film_of(wide, tall, fn(t: F64) -> film.Frame { return photo.frame(alone, []) }), 0.0, studio.draft())?
+        covered = covered && list_all(list_range(0, wide * tall), fn(i: I64) -> Bool { return int_of_u8(seen[i * 4 + 1]) > 240 })
+      }
+    }
+  }
+  ok(fits, "the things of a photo fill their area and stay in it")?
+  ok(covered, "the paper of a photo fills the picture")?
+
+  const stage = film.stage(192, 108)
+  const ball = [film.solid(film.Body.Ball, film.move(0.0, 0.0, 0.0), film.plastic(film.gray(0.5), 0.5))]
+  const photo_of = fn(light: photo.Light, paper: film.Color) -> Result<film.Film, Text> {
+    const shot = photo.shot([], stage, photo.setup(light, paper), ball)?
+    return Ok(film_of(192, 108, fn(t: F64) -> film.Frame { return photo.frame(shot, ball) }))
+  }
+  const level = fn(p: Bytes, x: I64, y: I64) -> I64 { return int_of_u8(p[(y * 192 + x) * 4 + 1]) }
+  const bright = pixels(inout s, photo_of(photo.Light.Bright, film.gray(0.95))?, 0.0, studio.good())?
+  ok(level(bright, 20, 90) > 235 && level(bright, 170, 90) > 235, "white paper in bright light is white")?
+  const window_light = pixels(inout s, photo_of(photo.Light.Window, film.gray(0.5))?, 0.0, studio.good())?
+  ok(level(window_light, 76, 50) > level(window_light, 116, 50) * 3 / 2, "a window lights the left side")?
+  const edges = pixels(inout s, photo_of(photo.Light.Edges, film.gray(0.02))?, 0.0, studio.good())?
+  ok(level(edges, 96, 60) < 60 && level(edges, 10, 8) < 60, "light on the edges leaves the middle dark")?
+  ok(refused(photo.shot([], stage, photo.setup(photo.Light.Soft, film.gray(0.5)), [])), "a photo of nothing is an error")?
+  ok(refused(photo.shot([], stage, photo.Setup { ..photo.setup(photo.Light.Soft, film.gray(0.5)), up: -5.0 }, ball)), "a camera under the paper is an error")?
+  return Ok(())
+}
+
 /// The argument is a folder for the files that this check writes.
 function main() -> Result<Unit, Text>
 effects { ffi, fs, io, env }
@@ -319,6 +446,7 @@ effects { ffi, fs, io, env }
   body_checks(s)?
   model_checks(s)?
   finish_checks(s)?
+  photo_checks(s, faces)?
 
   // A stage of 1920 by 1080 on 192 by 108 pixels, so a pixel is 10 units.
   const flat = film_of(192, 108, fn(t: F64) -> film.Frame {
@@ -558,6 +686,7 @@ effects { ffi, fs, io, env }
   })
   const two_sides = f"{folder}/sides.mp4"
   const _ = write(inout s, sides, none_at_all(), two_sides)?
+  print_checks(s, folder, two_sides)?
   const near_color = fn(p: Bytes, x: I64, y: I64, channel: I64) -> Bool {
     const at = (y * 192 + x) * 4
     return list_all([0, 1, 2], fn(c: I64) -> Bool { return if c == channel { int_of_u8(p[at + c]) > 200 } else { int_of_u8(p[at + c]) < 60 } })

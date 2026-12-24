@@ -158,6 +158,7 @@ const plate = film.brushed(film.hex("c9ccd1"), 0.4, 0.006)                    //
 const lid = film.spun(film.hex("d9b27a"), 0.4, 0.006)                         // lines around y
 const paint = film.worn(film.plastic(film.hex("1f6f8b"), 0.3), 0.45, film.metal(film.hex("b9b4ac"), 0.3), 0.18)
 const phone = film.smudged(film.plastic(film.gray(0.05), 0.05), 0.6, 0.6)
+const face = film.printed(film.metal(film.gray(0.95), 0.3), "coin.png", 0.002)  // the photo of a coin
 ```
 
 - The third number of `wood` and `marble` is how rough they are: 0.2 for varnish, 0.5 for bare wood.
@@ -174,6 +175,14 @@ const phone = film.smudged(film.plastic(film.gray(0.05), 0.05), 0.6, 0.6)
 - `film.smudged(material, much, size)` dulls what the surface mirrors, so it shows where a lamp is seen
   in metal, glass, or shiny plastic. `worn` and `smudged` go on any material, and on each other: they
   share one size, that of the last one.
+- `film.printed(material, path, high)` puts a picture on a solid, such as a label, a screen, or the face of
+  a coin. The picture goes from -1 to 1 across the body and stands upright as seen from the front, so
+  put it on a flat form: `film.raised(pen.circle(0.99), 0.004, 0.0)` for a disc, or a thin block. It
+  multiplies the colour of the material. It is a pattern, so it takes the place of wood or lines.
+- What is light in the picture is up to `high` higher, so its edges catch light: 0.0 for a print, and
+  0.002 for the photo of a coin. A higher number shows the noise of a photo as bumps. A photo of a real
+  thing looks more real than a relief that is made by hand.
+- A picture that is not there and a video are errors.
 - The finish has no effect on fur and smoke.
 
 Bodies can be made from paths and from other bodies:
@@ -197,7 +206,11 @@ const logo = film.raised(pen.changed(pen.svg("M0 0L10 0L5 8Z")?, fn(q: film.Poin
   parts out of the body, and `film.shared(parts, round)` keeps what is in every part.
   `film.part(body, place)` puts a body at a place. `round` is the radius of the seam: a joint gets
   filled, and the edge of a cut gets round. These bodies can be parts of others.
-- A tube, the ground, fur, and smoke cannot be a part.
+- `film.relief(heights, across, depth)` makes a surface from rows of heights, 0 to 1, with the top row
+  first, such as the face of a coin or a map. `across` is how many heights a row has. The surface looks
+  to the front and has a half side of 1. A height of 1 is `depth` in front, and a height of 0 is a hole.
+  It has no sides and no back, so put it on another body, such as a disc for a coin.
+- A tube, a relief, the ground, fur, and smoke cannot be a part.
 - Such a body takes 0.2 to 3 seconds to make, once. So make it outside of `draw`, and move it with its
   place. Its smallest detail is 1/160 of its longest side, and each edge is round over that at least.
 
@@ -214,6 +227,30 @@ solid 0 (ground) and solid 4 (raised path): a gap of 0.071
 
 The middle, the size, and the gaps are in the lengths of the world. A hole goes through the body, as in
 a ring. A hollow is closed on all sides.
+
+A photo of things in a studio, with paper behind them, lamps, and a camera that has all of them in its
+view:
+
+```rift
+// In `main`, before the scenes.
+const things = [film.solid(mug, film.turn_y(30.0), film.plastic(film.hex("f4efe6"), 0.2))]
+const shot = photo.shot([], stage, photo.setup(photo.Light.Soft, film.hex("d98c6a")), things)?
+const scene = cut.scene(3.0, fn(t: F64) -> film.Frame { return photo.frame(shot, things) })
+```
+
+- The lights are `photo.Light.Soft`, which suits most things, `Window`, one warm lamp at the left,
+  `Edges`, for dark paper with metal and glass, and `Bright`, for white paper in a shop.
+- Places are in lengths of your own, not those of the stage: put each thing on a `y` of 0. The paper is
+  under the lowest one. The things can have any size.
+- For letters, give the faces: `photo.shot([heavy], ...)`.
+- `photo.Setup { ..photo.setup(light, paper), turn: -25.0, up: 30.0 }` moves the camera around and up.
+  `area: Some(film.Area { left: 100.0, low: -350.0, right: 850.0, high: 350.0 })` is the part of the
+  stage that the things fill, so there is room for text at the left. `blur: 0.5` puts what is in
+  front and behind out of focus.
+- Make the shot once. When the things move, give it the solids of the first and the last moment in one
+  list, and `frame` those of `t`.
+- `photo.frame` has only the solids. For text, use
+  `film.Frame { ..photo.frame(shot, things), layers: list_concat([film.world_layer(1.0)], text) }`.
 
 Smoke and fur are solids too:
 

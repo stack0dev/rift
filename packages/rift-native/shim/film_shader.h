@@ -14,7 +14,8 @@ struct Solid { float4 place[3]; float4 color, light; float clear, index, spread,
 struct Lamp { float4 center, u, v, color; };
 struct Corner { packed_float3 at, normal; };
 // The rows of a shape. A shape of hairs has rows of a place and a radius, and `pieces` curves in each hair.
-struct Shape { const device Corner *corners; uint pieces, unused; };
+// `picture` is what a finish of PRINT shows.
+struct Shape { const device Corner *corners; uint pieces, unused; texture2d<float> picture; };
 // `to` goes from the world to a box or a ball with a half side or a radius of 1.
 struct Smoke { float4 to[3]; float4 center, color, light, drift; float round, gaps, soft, unused; };
 struct Pass { uint number, count, lamps, solids; float2 jitter; uint top, glass, smokes; };
@@ -834,7 +835,7 @@ static float4 paint_of(const device Solid &solid, float3 color) { return float4(
 // --- The finish of solids ---
 
 // The patterns, the RF_ numbers of rift_film.h.
-constant float WOOD = 1, MARBLE = 2, SPUN = 4;
+constant float WOOD = 1, MARBLE = 2, SPUN = 4, PRINT = 5;
 
 // Noise from about -1 to 1 with finer noise in it.
 static float layers(float3 p, int count) {
@@ -849,10 +850,10 @@ static float layers(float3 p, int count) {
 }
 
 // The colour of a surface at a place, how rough it is, and how much it is a metal. `lines` is the
-// direction of the lines of brushed metal in the body, or 0.
-struct Skin { float3 color; float rough, metal; float3 lines; };
+// direction of the lines of brushed metal in the body, or 0. `slope` is how far the normal leans in the body.
+struct Skin { float3 color; float rough, metal; float3 lines, slope; };
 
-static Skin plain_skin(const device Solid &solid) { return Skin{solid.color.rgb, solid.color.w, solid.light.w, float3(0)}; }
+static Skin plain_skin(const device Solid &solid) { return Skin{solid.color.rgb, solid.color.w, solid.light.w, float3(0), float3(0)}; }
 
 // Boards are cut next to the middle of the tree and not quite along it, so the rings make long arches.
 static void add_wood(const device Solid &solid, float3 p, thread Skin &skin) {
@@ -908,6 +909,25 @@ static void add_brushed(const device Solid &solid, float3 p, float3 n, thread Sk
     skin.rough = saturate(skin.rough * (1 + 0.35 * line));
 }
 
+constexpr sampler print_sampler(filter::linear, address::clamp_to_edge);
+
+static float print_light(texture2d<float> picture, float2 uv) { return light_of(picture.sample(print_sampler, uv, level(0)).rgb); }
+
+// The picture goes from -1 to 1 across the body and stands upright, as seen from the front. What is light
+// in it is higher, by up to the size of the pattern.
+static void add_print(const device Solid &solid, texture2d<float> picture, float3 p, thread Skin &skin) {
+    float2 size = float2(picture.get_width(), picture.get_height());
+    float high = size.y / size.x;
+    if (abs(p.x) > 1 || abs(p.y) > high) return;
+    float2 uv = float2(p.x, -p.y / high) * 0.5 + 0.5, pixel = 1 / size;
+    float4 ink = picture.sample(print_sampler, uv, level(0));
+    skin.color *= ink.rgb + 1 - ink.a;
+    float right = print_light(picture, uv + float2(pixel.x, 0)), left = print_light(picture, uv - float2(pixel.x, 0));
+    float above = print_light(picture, uv - float2(0, pixel.y)), below = print_light(picture, uv + float2(0, pixel.y));
+    // Two pixels are 4 / size.x of the body.
+    skin.slope = float3(left - right, below - above, 0) * solid.along.w * size.x * 0.25;
+}
+
 // How round a triangle is to the outside: 1 / the radius of its form, less than 0 in a corner that goes in.
 static float roundness(const device Corner *c) {
     float3 a = float3(c[1].at) - float3(c[0].at), b = float3(c[2].at) - float3(c[0].at);
@@ -926,7 +946,8 @@ static Skin skin_at(const device Shape &shape, const device Solid &solid, uint t
     float3 p = (1 - bary.x - bary.y) * float3(c[0].at) + bary.x * float3(c[1].at) + bary.y * float3(c[2].at);
     float3 n = normalize(float3(c[0].normal) + float3(c[1].normal) + float3(c[2].normal));
     float3 there = p + solid.marks.w * float3(3.137, 5.771, 1.933) * solid.along.w;
-    if (solid.second.w == WOOD) add_wood(solid, there, skin);
+    if (solid.second.w == PRINT) add_print(solid, shape.picture, p, skin);
+    else if (solid.second.w == WOOD) add_wood(solid, there, skin);
     else if (solid.second.w == MARBLE) add_marble(solid, there, skin);
     else if (solid.second.w > MARBLE) add_brushed(solid, p, n, skin);
     float3 q = p / solid.marks.z + solid.marks.w * 4.31;
@@ -1116,6 +1137,11 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
             float3 p = from + d * hit.distance;
             Skin skin = HAS_FINISH ? skin_at(shapes[hit.instance_id], solid, hit.primitive_id, hit.triangle_barycentric_coord) : plain_skin(solid);
             light += left * solid.light.rgb;
+            if (HAS_FINISH && any(skin.slope != 0)) {
+                n = normalize(n + length(skin.slope) * normalize(to_world(solid, skin.slope, 0)));
+                if (dot(n, flat_normal) < 0.05) n = normalize(n + (0.05 - dot(n, flat_normal)) * flat_normal);
+                if (dot(n, d) > -1e-3) n = normalize(n - (dot(n, d) + 1e-3) * d);
+            }
             if (!seen) {
                 seen = true;
                 guides += float4(n, hit.distance);

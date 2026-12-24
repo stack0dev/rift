@@ -837,12 +837,21 @@ static MTLAccelerationStructureGeometryDescriptor *curves_of(FilmShape *shape) {
 }
 
 static bool is_deep(const RFSolid *solid) { return solid->deep[0] > 0 || solid->deep[1] > 0 || solid->deep[2] > 0; }
+static bool has_print(const RFSolid *solid) { return solid->second[3] == RF_PRINT; }
+
+// The picture on a solid, or nil.
+static id<MTLTexture> print_of(const RFSolid *solid) {
+    FilmMedia *media = has_print(solid) ? g_film_media[@(solid->second[0])] : nil;
+    return media.video ? nil : media.views[0].texture;
+}
+
 static bool has_finish(const RFSolid *solid) { return solid->second[3] > 0 || solid->marks[0] > 0 || solid->marks[1] > 0; }
 
-// Where the rows of a shape are, and the curves in each of its hairs.
+// Where the rows of a shape are, the curves in each of its hairs, and the picture on it.
 typedef struct {
     uint64_t address;
     uint32_t pieces, unused;
+    MTLResourceID picture;
 } FilmRows;
 
 // Traces the solids of every step into g_film_light[0], and for glass into g_film_tint[0] and
@@ -864,6 +873,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
         for (NSUInteger k = 0; k < s.solids.length / sizeof(RFSolid); k++) {
             FilmShape *shape = g_film_shapes[@(all[k].mesh)];
             if (!shape || (!shape.each && shape.length % 72 != 0)) return fail(@"a solid has a shape that does not exist");
+            if (has_print(&all[k]) && !print_of(&all[k])) return fail(@"a solid has a picture that does not exist, or a video");
             hair = hair || shape.each;
             deep = deep || (!shape.each && is_deep(&all[k]));
             finish = finish || (!shape.each && has_finish(&all[k]));
@@ -892,6 +902,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
         const RFSolid *all = s.solids.bytes;
         NSMutableArray<id<MTLAccelerationStructure>> *trees = [NSMutableArray array];
         NSMutableArray<id<MTLBuffer>> *corners = [NSMutableArray array];
+        NSMutableSet<id<MTLTexture>> *pictures = [NSMutableSet set];
         NSMutableDictionary<NSNumber *, NSNumber *> *places = [NSMutableDictionary dictionary];
         id<MTLBuffer> instances = [g_device newBufferWithLength:MAX(solids, 1) * sizeof(MTLAccelerationStructureInstanceDescriptor)
                                                         options:MTLResourceStorageModeShared];
@@ -923,7 +934,9 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
             instance[k].mask = (all[k].clear > 0 && !shape.each ? 4 : 1) | (!shape.each && is_deep(&all[k]) ? 2 : 0);
             instance[k].intersectionFunctionTableOffset = 0;
             instance[k].accelerationStructureIndex = place.unsignedIntValue;
-            rows_of[k] = (FilmRows){shape.corners.gpuAddress + shape.offset, shape.each ? (uint32_t)shape.each - 3 : 0, 0};
+            id<MTLTexture> picture = print_of(&all[k]);
+            if (picture) [pictures addObject:picture];
+            rows_of[k] = (FilmRows){shape.corners.gpuAddress + shape.offset, shape.each ? (uint32_t)shape.each - 3 : 0, 0, picture ? picture.gpuResourceID : (MTLResourceID){0}};
         }
         MTLInstanceAccelerationStructureDescriptor *d = [MTLInstanceAccelerationStructureDescriptor descriptor];
         d.instancedAccelerationStructures = trees;
@@ -946,6 +959,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
             [e setBuffer:smokes offset:0 atIndex:8];
             for (id<MTLAccelerationStructure> tree in trees) [e useResource:tree usage:MTLResourceUsageRead];
             for (id<MTLBuffer> buffer in corners) [e useResource:buffer usage:MTLResourceUsageRead];
+            for (id<MTLTexture> picture in pictures) [e useResource:picture usage:MTLResourceUsageRead];
             [e setTexture:g_film_light[0] atIndex:0];
             [e setTexture:g_film_guide atIndex:1];
             [e setTexture:g_film_paint atIndex:2];
@@ -1356,6 +1370,11 @@ bool rn_film_hold(void) {
                 NSData *hash = g_film_shapes[@(solid[k].mesh)].content;
                 if (!hash) return fail(@"a solid has a shape that does not exist");
                 solid[k].mesh = 0;
+                [content appendData:hash];
+                if (!has_print(&solid[k])) continue;
+                hash = g_film_media[@(solid[k].second[0])].content;
+                if (!hash) return fail(@"a solid has a picture that does not exist");
+                solid[k].second[0] = 0;
                 [content appendData:hash];
             }
             for (NSData *part in @[ s.step, flats, solids, s.lamps, s.smokes, content ]) add_to_key(part.bytes, part.length);

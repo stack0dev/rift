@@ -224,12 +224,33 @@ type Body = union {
   Ring(F64)
   /// A flat square that looks up, with a half side of 1.
   Ground
+  Paper(Paper)
+  Relief(Relief)
   Tube(Tube)
   Raised(Raised)
   Turned(Turned)
   Mix(Mix)
   Fur(Fur)
   Smoke(Smoke)
+}
+
+/// Paper in a photo studio: a floor at a `y` of 0 that curves up to a wall. `photo.rift` makes it.
+type Paper = record {
+  /// How far it goes to the front and to the back from the middle, and half of its width.
+  front: F64
+  back: F64
+  wide: F64
+  /// The radius of the curve, and how high the wall is.
+  bend: F64
+  high: F64
+}
+
+/// A surface from a grid of heights, such as the face of a coin or a map. `relief` makes one.
+type Relief = record {
+  name: Text
+  heights: List<F64>
+  across: I64
+  depth: F64
 }
 
 /// The inside of a path with a depth, such as a logo. `raised` makes one.
@@ -325,7 +346,8 @@ type Finish = record {
   pattern: Pattern
   /// The other colour of the pattern: the dark part of the rings, or the veins.
   second: Color
-  /// The direction of the pattern, and its size in the lengths of the body.
+  /// The direction of the pattern, and its size in the lengths of the body. For a picture, the size is how
+  /// much higher what is light in it is.
   along: Point
   size: F64
   /// How much of the surface is worn off, 0 to 1, and what is under it: its colour, how much it is a
@@ -349,6 +371,8 @@ type Pattern = union {
   /// Metal with lines along a direction, or around it.
   Brushed
   Spun
+  /// A picture at a path.
+  Print(Text)
 }
 
 type Solid = record {
@@ -810,6 +834,14 @@ function spun(color: Color, rough: F64, size: F64) -> Material {
   return Material { ..metal(color, rough), finish: Finish { ..plain_finish(), pattern: Pattern.Spun, along: point(0.0, 1.0, 0.0), size: size } }
 }
 
+/// A material with a picture on it, such as a label or the photo of a coin. The picture goes from -1 to 1
+/// across the body and stands upright, as seen from the front, so put it on a flat form: a disc, or a
+/// thin block. It multiplies the colour of `m`. What is light in the picture is up to `high` higher, so it
+/// catches light: 0.0 for a print, and about 0.002 for the photo of a coin.
+function printed(m: Material, path: Text, high: F64) -> Material {
+  return Material { ..m, finish: Finish { ..m.finish, pattern: Pattern.Print(path), size: high } }
+}
+
 /// A material that is worn off, first at its edges: 0.3 is used, and 0.7 is old. `size` is the size of
 /// the worn spots, and edges wear when they are round over less than about a quarter of it. An edge that
 /// is not round at all does not wear. What is under it has the colour, the metal, and the `rough` of
@@ -857,6 +889,14 @@ function turned(points: List<Point>, round: F64) -> Body {
   return Body.Turned(Turned { name: f"turned {round} " + hex_of_bytes(bytes_pack_f32_le(numbers)), points: points, round: round })
 }
 
+/// A surface that looks to the front, with a half side of 1, from rows of heights with the top row first.
+/// `across` is how many heights a row has. A height of 1 is `depth` in front of a `z` of 0, and there is a
+/// hole where a height is 0 or less. It has no sides and no back, so put it on another body, such as a
+/// disc for a coin. Make it outside `draw`.
+function relief(heights: List<F64>, across: I64, depth: F64) -> Body {
+  return Body.Relief(Relief { name: f"relief {across} {depth} " + hex_of_bytes(sha256(bytes_pack_f32_le(heights))), heights: heights, across: across, depth: depth })
+}
+
 function part(body: Body, place: Place) -> Part {
   return Part { body: body, place: place }
 }
@@ -897,6 +937,8 @@ function body_name(body: film.Body) -> Text {
     Body.Block(x, y, z, round) => f"block {x} {y} {z} {round}"
     Body.Ring(thick) => f"ring {thick}"
     Body.Ground => "ground"
+    Body.Paper(p) => f"paper {p.front} {p.back} {p.wide} {p.bend} {p.high}"
+    Body.Relief(relief) => relief.name
     Body.Tube(tube) => tube.name
     Body.Raised(raised) => f"raised {raised.depth} {raised.round} {raised.path.even} {raised.path.name}"
     Body.Turned(turned) => turned.name

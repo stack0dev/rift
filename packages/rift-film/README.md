@@ -69,9 +69,10 @@ scene of three. The folder can be removed at any time.
 - `words.rift` sets lines of text and brings them in by letter or by word. `motion.rift` has the
   curves of movement.
 - `film.rift` has the parts of a frame: letters, boxes, pictures, solids, lamps, the camera, and
-  materials, such as glass, wax, wood, marble, brushed metal, and worn paint. The short side of the
-  stage is 1080 units, its middle is at 0, 0, and y goes up.
+  materials, such as glass, wax, wood, marble, brushed metal, worn paint, and a picture on a solid. The short
+  side of the stage is 1080 units, its middle is at 0, 0, and y goes up.
 - `solids.rift` puts solid letters and things over the layers of a frame, in the lengths of the stage.
+- `photo.rift` puts things in a photo studio: paper, lamps, and a camera that has them in its view.
 - `pen.rift` makes paths: lines, arcs, curves, letters, and the `d` of an SVG path. `svg.rift` reads
   whole SVG files, such as icons.
 - `fall.rift` works out how things fall, bounce, and push each other.
