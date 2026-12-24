@@ -653,3 +653,32 @@ fn function_values_in_examples_and_law_conditions_are_numbered_as_their_bytecode
         assert!(in_lines > 0, "the lines of {src} make function values");
     }
 }
+
+#[test]
+fn the_forms_made_from_one_definition_share_one_copy_of_its_text() {
+    let lines: String = (0..50)
+        .map(|i| format!("example mapped([{i}], fn(x: I64) -> I64 {{ return x }}) == [{i}]\n"))
+        .collect();
+    let src = format!(
+        "module t\n\nfunction mapped(xs: List<I64>, f: fn(I64) -> I64) -> List<I64>\n{lines}{{\n  \
+         return list_map<I64, I64>(list_filter<I64>(xs, fn(x: I64) -> Bool {{ return x > -1 }}), f)\n}}\n"
+    );
+    let ws = build(&[("t.rift", &src)]);
+    assert!(ws.diagnostics().is_empty(), "{:?}", ws.diagnostics());
+    let id = ws.lookup("t", "mapped").unwrap();
+    // A copy of the text in each form took memory with the square of the lines.
+    let own = ws.typed(id).unwrap();
+    let mut shared: Vec<_> = own.lambdas.iter().map(|f| (f, own)).collect();
+    let tests = ws.tests(id).unwrap();
+    let line_lambdas = &tests.owner.lambdas[tests.first_line_lambda..];
+    let first = tests.parts().next().unwrap();
+    shared.extend(tests.parts().chain(line_lambdas).map(|f| (f, first)));
+    assert!(shared.len() >= 101, "{} forms", shared.len());
+    for (form, with) in shared {
+        assert!(
+            std::sync::Arc::ptr_eq(&form.text, &with.text),
+            "{}",
+            form.name
+        );
+    }
+}
