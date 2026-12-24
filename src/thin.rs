@@ -427,6 +427,21 @@ impl<T> Thin<T> {
         unsafe { self.ptr.as_ref() }
     }
 
+    /// The count at the start of the allocation (`Head`), as `crate::loan` takes it.
+    fn count_ptr(&self) -> *const AtomicUsize {
+        self.ptr.as_ptr().cast_const().cast()
+    }
+
+    /// Gives up a reference that this handle holds. Whether it was the last
+    /// (`loan::sub`). The caller does not use or drop the handle after this but to free
+    /// the allocation.
+    #[inline(always)]
+    fn sub_one(&self) -> bool {
+        // SAFETY: the handle holds a reference to the live allocation at `ptr`, which is a
+        // `Thin<T>`'s, so `give_back` is its function.
+        unsafe { crate::loan::sub(self.count_ptr(), Self::give_back) }
+    }
+
     fn len(&self) -> usize {
         self.head().len_flag & !FLAG
     }
@@ -480,14 +495,46 @@ impl<T> Thin<T> {
     }
 }
 
+impl<T> Thin<T> {
+    /// Gives back `n` references that a loan held (`crate::loan`).
+    ///
+    /// # Safety
+    ///
+    /// `count` is the first word of a live allocation of a `Thin<T>`, and the caller holds
+    /// the `n` references and gives them up.
+    unsafe fn give_back(count: *const AtomicUsize, n: usize) {
+        let this = ManuallyDrop::new(Thin::<T> {
+            // SAFETY: the count is at the start of the allocation (`Head`), so its address
+            // is not null.
+            ptr: unsafe { NonNull::new_unchecked(count.cast_mut().cast()) },
+            _owns: PhantomData,
+        });
+        if crate::loan::back(&this.head().count, n) {
+            // Acquire pairs with the Release of every other handle's drop, as in `drop`.
+            atomic::fence(Ordering::Acquire);
+            // SAFETY: those were the last references, and `this` is not used again.
+            unsafe { this.free(|_| {}) };
+        }
+    }
+}
+
+#[cfg(test)]
+impl<T> Thin<T> {
+    /// A clone that takes a loan, as one that finds another thread changing the count.
+    pub(crate) fn clone_lent(&self) -> Thin<T> {
+        // SAFETY: as in `clone`.
+        unsafe { crate::loan::add_borrowed(self.count_ptr(), Self::give_back) };
+        Thin {
+            ptr: self.ptr,
+            _owns: PhantomData,
+        }
+    }
+}
+
 impl<T> Clone for Thin<T> {
     fn clone(&self) -> Thin<T> {
-        // Relaxed is enough to add a reference, as in `Arc::clone`.
-        let old = self.head().count.fetch_add(1, Ordering::Relaxed);
-        if old > isize::MAX as usize {
-            // Wrapping the count would free memory still in use.
-            std::process::abort();
-        }
+        // SAFETY: as in `sub_one`.
+        unsafe { crate::loan::add(self.count_ptr(), Self::give_back) };
         Thin {
             ptr: self.ptr,
             _owns: PhantomData,
@@ -497,12 +544,12 @@ impl<T> Clone for Thin<T> {
 
 impl<T> Thin<T> {
     /// Gives up this handle. When it was the last, returns it again as the only handle,
-    /// so the caller can move elements out before it is freed; else `None`. One atomic
-    /// subtraction decides which, so of two handles given up at once on two threads,
+    /// so the caller can move elements out before it is freed; else `None`. The count
+    /// decides which (`loan::sub`), so of two handles given up at once on two threads,
     /// exactly one comes back.
     pub fn release(self) -> Option<Thin<T>> {
         let this = ManuallyDrop::new(self);
-        if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
+        if !this.sub_one() {
             return None;
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
@@ -517,7 +564,7 @@ impl<T> Thin<T> {
     /// it may change (move values out of), then drops them and frees the memory.
     pub fn release_with(self, last: impl FnOnce(&mut [T])) {
         let this = ManuallyDrop::new(self);
-        if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
+        if !this.sub_one() {
             return;
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
@@ -543,7 +590,7 @@ impl<T> Thin<T> {
     #[inline]
     pub fn give_up(self) -> Option<Last<T>> {
         let this = ManuallyDrop::new(self);
-        if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
+        if !this.sub_one() {
             return None;
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
@@ -700,10 +747,53 @@ impl Drop for Free {
     }
 }
 
+impl<T> Thin<T> {
+    /// `give_up` while no run has a second thread; else the handle, for the caller to give
+    /// up out of line. The drop of a `Value` has this inline, and then needs no stack
+    /// frame, which every drop of a number would set up too: with `give_up` there,
+    /// `trees` ran 9% and `json` 3% more instructions.
+    #[inline(always)]
+    pub(crate) fn give_up_unthreaded(self) -> Result<Option<Last<T>>, Thin<T>> {
+        if crate::loan::threaded() {
+            return Err(self);
+        }
+        let this = ManuallyDrop::new(self);
+        // SAFETY: as in `sub_one`.
+        if !unsafe { crate::loan::sub_plain(this.count_ptr()) } {
+            return Ok(None);
+        }
+        // Acquire pairs with the Release of every other handle's drop, so their uses
+        // happen before the elements are moved out and the memory is freed.
+        atomic::fence(Ordering::Acquire);
+        Ok(Some(Last(this)))
+    }
+
+    /// The drop while a run has more than one thread, out of line for the reason given at
+    /// `give_up_unthreaded`.
+    ///
+    /// # Safety
+    ///
+    /// The handle is being dropped: the caller does not use it after the call.
+    #[inline(never)]
+    unsafe fn drop_threaded(&self) {
+        if self.sub_one() {
+            // Acquire as in `drop`.
+            atomic::fence(Ordering::Acquire);
+            // SAFETY: this was the last handle, which the caller does not use again.
+            unsafe { self.free(|_| {}) };
+        }
+    }
+}
+
 impl<T> Drop for Thin<T> {
     #[inline]
     fn drop(&mut self) {
-        if self.head().count.fetch_sub(1, Ordering::Release) != 1 {
+        if crate::loan::threaded() {
+            // SAFETY: the handle is not used after `drop`.
+            return unsafe { self.drop_threaded() };
+        }
+        // SAFETY: as in `sub_one`.
+        if !unsafe { crate::loan::sub_plain(self.count_ptr()) } {
             return;
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
@@ -711,6 +801,105 @@ impl<T> Drop for Thin<T> {
         atomic::fence(Ordering::Acquire);
         // SAFETY: this was the last handle, and it is not used after `drop`.
         unsafe { self.free(|_| {}) };
+    }
+}
+
+/// A reference-counted value: a `Thin` of one element, read without its length. The value
+/// is `THIN_DATA` bytes into the allocation, after the count, as in an `Arc`. A map and a
+/// function value use it in place of an `Arc`, so that their counts can be lent
+/// (`crate::loan`).
+pub struct One<T>(Thin<T>);
+
+#[cfg(test)]
+impl<T> One<T> {
+    pub(crate) fn clone_lent(&self) -> One<T> {
+        One(self.0.clone_lent())
+    }
+}
+
+impl<T> One<T> {
+    #[inline]
+    pub fn new(value: T) -> One<T> {
+        One(Thin::from_array(false, [value]))
+    }
+
+    /// The value, when this is the only reference to it.
+    #[inline]
+    pub fn get_mut(&mut self) -> Option<&mut T> {
+        self.0.get_mut().map(|one| &mut one[0])
+    }
+
+    /// The value to change: this one, if this is the only reference, or a copy, which takes
+    /// this handle's place.
+    #[inline]
+    pub fn make_mut(&mut self) -> &mut T
+    where
+        T: Clone,
+    {
+        if self.0.head().count.load(Ordering::Acquire) != 1 {
+            *self = One::new(T::clone(self));
+        }
+        self.get_mut().expect("the only reference")
+    }
+
+    /// Gives up this handle. When it was the last, gives the value and frees its memory.
+    #[inline]
+    pub fn into_inner(self) -> Option<T> {
+        let mut value = None;
+        self.0.release_each(|v| value = Some(v));
+        value
+    }
+
+    pub fn ptr_eq(a: &One<T>, b: &One<T>) -> bool {
+        Thin::ptr_eq(&a.0, &b.0)
+    }
+
+    /// The address of the allocation.
+    pub fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+
+    /// The reference count, as `Thin::count`.
+    pub fn count(&self) -> usize {
+        self.0.count()
+    }
+
+    /// The reference count, as `Thin::count_acquire`.
+    pub(crate) fn count_acquire(&self) -> usize {
+        self.0.count_acquire()
+    }
+}
+
+impl<T> Clone for One<T> {
+    #[inline]
+    fn clone(&self) -> One<T> {
+        One(self.0.clone())
+    }
+}
+
+impl<T: Default> Default for One<T> {
+    fn default() -> One<T> {
+        One::new(T::default())
+    }
+}
+
+impl<T: PartialEq> PartialEq for One<T> {
+    /// Compares the values even when both are the same allocation, as `Fields` does.
+    fn eq(&self, other: &One<T>) -> bool {
+        **self == **other
+    }
+}
+
+impl<T> std::ops::Deref for One<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        let offset =
+            const { std::mem::size_of::<Head>().next_multiple_of(std::mem::align_of::<T>()) };
+        // SAFETY: `new` made the allocation with one initialized element, `offset` bytes
+        // into it, which lives as long as this handle.
+        unsafe { &*self.0.as_ptr().add(offset).cast::<T>() }
     }
 }
 
@@ -722,7 +911,7 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Thin<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::Thin;
+    use super::{One, Thin};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1145,5 +1334,37 @@ mod tests {
             assert_eq!(got.iter().flatten().count(), 1);
             assert!(got.contains(&Some(5)));
         }
+    }
+
+    #[test]
+    fn one_reads_changes_and_gives_back_its_value_at_every_alignment() {
+        #[derive(Clone, Debug, PartialEq)]
+        #[repr(align(64))]
+        struct Wide(u8);
+        let mut a = One::new(Wide(3));
+        assert_eq!(*a, Wide(3));
+        a.make_mut().0 += 1;
+        let b = a.clone();
+        assert_eq!((a.count(), &*b), (2, &Wide(4)));
+        assert!(a.get_mut().is_none());
+        a.make_mut().0 += 1;
+        assert_eq!((&*a, &*b), (&Wide(5), &Wide(4)));
+        assert!(!One::ptr_eq(&a, &b));
+        let c = b.clone();
+        assert_eq!(b.into_inner(), None);
+        assert_eq!(c.into_inner(), Some(Wide(4)));
+        assert_eq!(One::new(()).into_inner(), Some(()));
+    }
+
+    #[test]
+    fn one_drops_its_value_once() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let a = One::new(Count(counter.clone()));
+        drop(a.clone());
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+        drop(a);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        drop(One::new(Count(counter.clone())).into_inner());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
 }

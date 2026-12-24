@@ -1148,7 +1148,15 @@ impl TypedCode {
         let named_funcs: Vec<(SymbolId, &Func)> =
             named.iter().map(|&s| (s, by_symbol[&s])).collect();
         let units = std::slice::from_ref(&unit);
-        let generated = generate(0, units, &numbers, &HashMap::new(), &named_funcs, false)?;
+        let generated = generate(
+            0,
+            units,
+            &numbers,
+            &HashMap::new(),
+            &named_funcs,
+            false,
+            spawns(&unit),
+        )?;
         let out = &generated.units[0];
         let starts = out.starts.clone();
         let lambdas: Vec<(SymbolId, Vec<Option<usize>>)> = graph
@@ -1231,6 +1239,8 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
 struct Linker {
     labels: HashMap<Key, Label>,
     proved: HashMap<SymbolId, Label>,
+    /// Whether code tests a count for a loan before it changes it (`crate::loan`).
+    lends: bool,
     outside: HashMap<SymbolId, u64>,
     veneers: Vec<(SymbolId, bool, Label)>,
     far: Vec<(usize, u64)>,
@@ -1566,6 +1576,11 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
 // Batch generator
 // ============================================================================
 
+/// Whether `unit` has a `spawn`, so that its values can be shared by threads.
+pub(super) fn spawns(unit: &Prepared) -> bool {
+    unit.items.iter().any(|p| p.item.func.spawns())
+}
+
 pub(super) fn generate(
     batch: BatchId,
     units: &[Prepared],
@@ -1573,6 +1588,7 @@ pub(super) fn generate(
     outside: &HashMap<SymbolId, u64>,
     named: &[(SymbolId, &Func)],
     audit: bool,
+    lends: bool,
 ) -> Option<Generated> {
     let mut a = Asm::with_capacity(4096);
     emit_stub(&mut a);
@@ -1596,6 +1612,7 @@ pub(super) fn generate(
     let mut link = Linker {
         labels,
         proved,
+        lends,
         outside: outside.clone(),
         veneers: Vec::new(),
         far: Vec::new(),
@@ -3474,6 +3491,14 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
     }
 
+    /// Branches to `slow` when the count in `RAX` says that some thread has a loan of the
+    /// value (`crate::loan`): the runtime then changes this thread's loan and not the
+    /// count, which other threads change too. Clobbers `RAX`.
+    fn emit_lent(&mut self, slow: Label) {
+        self.a.shr_imm(RAX, crate::loan::BATCH_SHIFT as u8);
+        self.a.jcc(Cond::Ne, slow);
+    }
+
     /// Inline atomic refcount increment for a `Value` whose tag word is in `RDX` and
     /// payload word is in `RSI`. Preserves `RDX` and `RSI`; clobbers `RAX` and `RCX`.
     /// Branches to `slow` untouched for `Map`, `Func`, `Handle`, and `Bytes`.
@@ -3500,6 +3525,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
         self.a.jcc(Cond::E, done);
 
         self.a.bind(add);
+        if self.link.lends {
+            self.a.mov_rm(RAX, RSI, 0);
+            self.emit_lent(slow);
+        }
         self.a.mov_imm(RCX, 1);
         self.a.lock_xadd_mr(RSI, 0, RCX);
         self.a.test_rr(RCX, RCX);
@@ -3540,9 +3569,15 @@ impl<'a, 'f> FnGen<'a, 'f> {
         self.a.bind(retry);
         self.a.cmp_ri(RAX, 1);
         self.a.jcc(Cond::E, slow);
+        let lends = self.link.lends;
+        if lends {
+            self.a.mov_rr(RCX, RAX);
+            self.emit_lent(slow);
+            self.a.mov_rr(RAX, RCX);
+        }
         self.a.lea(RCX, RAX, -1);
         self.a.lock_cmpxchg_mr(RDI, 0, RCX);
-        self.a.jcc(Cond::Ne, retry);
+        self.a.jcc(Cond::Ne, if lends { slow } else { retry });
 
         self.a.bind(unit);
         self.a.mov_mi(RSP, slot_off + TAG_OFF, 0);
@@ -5959,7 +5994,8 @@ mod tests {
                     .map(|&s| (s, *graph.iter().find(|f| f.symbol == s).unwrap()))
                     .collect();
                 let (numbers, units) = (number_graphs(&graph), std::slice::from_ref(&unit));
-                let g = generate(0, units, &numbers, &HashMap::new(), &named, false).unwrap();
+                let g =
+                    generate(0, units, &numbers, &HashMap::new(), &named, false, false).unwrap();
                 let first = *g.units[0].starts.values().min().unwrap();
                 let mut code = g.words[first..].to_vec();
                 for at in 0..code.len().saturating_sub(7) {

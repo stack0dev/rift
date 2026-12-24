@@ -401,6 +401,20 @@ and 138), `rift-tui` 84 and 83 (101 and 99), `rift-engine` 40 and 41 (63 and 64)
 `rift-std` 27 and 27 (41 and 41). A small project gains nothing: `examples/kv` takes
 14.5 and 12.9 (13.5 and 12.4 before). Measured 2026-12-23 on macOS arm64, 28 cores.
 
+A thread that finds the reference count of a value contended borrows many references at
+once and counts its own copies apart. Nanoseconds per use, eight tasks on eight threads
+that copy one value, against `1184525`: keeping a record in a list 28 (1,238 before),
+updating a copy of a record 46 (1,717), returning a record 13 (321), a member two deep in
+a JSON value 58 (1,748), the length of a text from `map_get_or` 36 (2,093), `list_filter`
+of 64 records 1,280 (9,531), `map_keys` 1,224 (17,111). With a value of its own for each
+task they take 19, 32, 4.2, 32, 26, 457, and 1,060. Programs of one thread pay for it.
+Median cycles: `events` 3.5% more, `loop` 2.5%, `json` 2.4%, `trees` 2.1%, `wordfreq` 0.8%,
+and the others within 0.3%; the noise is about 1%. Instructions: `trees` 3.6% more, `json`
+3.0%, `events` 2.7%, `wordfreq`, `loop`, and `stations` 1.2%, the others at most 0.7%. In
+a build with one codegen unit the cycles are 1.6% more at most (`events`). `tasks`,
+`tree`, and `channels` take the time they took. The handles of tasks, channels, and
+sockets still count as before. Measured 2026-12-24 on macOS arm64.
+
 A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
 only the changed files and rechecks only the changed definitions, through the
 functions `rift_edit` uses. On 100,000 definitions in 500 files, from the

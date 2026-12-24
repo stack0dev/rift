@@ -3166,6 +3166,7 @@ impl<'h> Run<'h> {
     /// A task stopped holding steps: it waits for another task, or it ended. On one
     /// thread the entry's task is the only one, and no task waits for steps after it.
     fn release(&self) {
+        crate::loan::settle();
         if self.tasks == 1 || !self.holders.limited {
             return;
         }
@@ -3334,6 +3335,9 @@ impl<'h> Run<'h> {
             if let Some(run) = self.take_ready(me) {
                 return Some(Work::Resume(run));
             }
+            // This thread may sleep, and what it borrowed can be the last references of
+            // values that hold a connection.
+            crate::loan::settle();
             // Every stack run that was ready ran: the tasks that gave them a turn go on,
             // behind one job when one is queued. Before this thread spins or sleeps:
             // they count in `running`, and nothing else would put them on a queue.
@@ -7897,6 +7901,7 @@ impl Effects for Here<'_, '_> {
         if let Some(result) = begun {
             return result;
         }
+        crate::loan::settle();
         // Without the host's lock, so that other tasks print, read, and write meanwhile.
         self.run.in_c.fetch_add(1, Ordering::Relaxed);
         let result = crate::ffi::call(spec, args);
@@ -7928,6 +7933,7 @@ impl Effects for Here<'_, '_> {
     }
 
     fn take_steps(&mut self) -> Result<u64, String> {
+        crate::loan::settle();
         if self.is_cancelled() {
             return Err(TASK_CANCELLED.into());
         }

@@ -2920,3 +2920,86 @@ fn a_half_close_wakes_the_tasks_that_wait_in_a_write_and_they_get_err() {
         }
     }
 }
+
+/// Four tasks copy a record that holds a connection, again and again, and nobody closes the
+/// connection: it closes when its last copy is gone. The client sees that while the entry
+/// still waits for it.
+const SHARED_CONNECTION: &str = "type Held = record {
+  conn: Conn
+  name: Text
+}
+
+function copies(h: Held, n: I64) -> I64 {
+  var total = 0
+  var i = 0
+  while i < n {
+    const k = [h]
+    total = total + text_length(k[0].name)
+    i = i + 1
+  }
+  return total
+}
+
+function serve(l: Listener) -> I64
+effects { net }
+{
+  match net_accept(l) {
+    Ok(c) => {
+      const h = Held { conn: c, name: \"name\" }
+      var tasks: List<Task<I64>> = []
+      for k in list_range(0, 4) {
+        tasks = list_push<Task<I64>>(tasks, spawn copies(h, 20000))
+      }
+      var total = 0
+      for t in tasks {
+        total = total + wait<I64>(t)
+      }
+      return total
+    }
+    Err(_) => return -1
+  }
+}
+
+function client(address: Text) -> Text
+effects { net }
+{
+  return match net_connect(address) {
+    Ok(c) => match net_read(c, 10) {
+      Ok(b) => \"read \" + text_of_int(bytes_length(b))
+      Err(e) => e
+    }
+    Err(e) => e
+  }
+}
+
+function main() -> Unit
+effects { io, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      const t = spawn client(net_listener_address(l))
+      print(text_of_int(serve(l)))
+      print(wait<Text>(t))
+    }
+    Err(e) => print(e)
+  }
+}
+";
+
+#[test]
+fn a_connection_in_a_record_that_tasks_copied_closes_when_the_last_copy_is_gone() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(SHARED_CONNECTION))]);
+    for mode in MODES {
+        for tasks in TASKS {
+            for _ in 0..10 {
+                let what = format!("{mode:?} on {tasks}");
+                let before = descriptors();
+                let (out, r, _) = record(&ws, mode, None, tasks);
+                assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+                assert_eq!(out, "320000\nread 0\n", "{what}");
+                descriptors_back(before, &what);
+            }
+        }
+    }
+}

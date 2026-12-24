@@ -36,6 +36,7 @@ pub mod json_value;
 pub mod law_lock;
 pub mod lexer;
 pub mod liveness;
+pub mod loan;
 pub mod lock;
 pub mod lsp;
 pub mod map;

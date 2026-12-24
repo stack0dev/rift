@@ -16,7 +16,7 @@ use crate::handle::{Handle, Held};
 use crate::items::View as Elements;
 pub use crate::items::{Bytes, Items};
 pub use crate::map::MapData;
-use crate::thin::{Fill, Grow, Last, Thin};
+use crate::thin::{Fill, Grow, Last, One, Thin};
 
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
@@ -286,9 +286,9 @@ impl Key {
 /// only reference can change it in place.
 ///
 /// The handle is in a `ManuallyDrop` because `Map`'s own `drop` gives it up with
-/// `Arc::into_inner`, as `Fields` does with its handle.
+/// `One::into_inner`, as `Fields` does with its handle.
 #[derive(Clone, Default, PartialEq)]
-pub struct Map(ManuallyDrop<Arc<MapData>>);
+pub struct Map(ManuallyDrop<One<MapData>>);
 
 impl std::fmt::Debug for Map {
     /// `Map(MapData { .. })`, as when the handle was not in a `ManuallyDrop`.
@@ -312,20 +312,25 @@ impl Map {
     }
 
     pub(crate) fn from_data(data: MapData) -> Map {
-        Map(ManuallyDrop::new(Arc::new(data)))
+        Map(ManuallyDrop::new(One::new(data)))
     }
 
     /// The map to change: this one, if this is the only reference, or a copy.
     pub fn make_mut(&mut self) -> &mut MapData {
-        Arc::make_mut(&mut self.0)
+        self.0.make_mut()
     }
 
     pub(crate) fn as_ptr(&self) -> *const u8 {
-        Arc::as_ptr(&self.0).cast()
+        self.0.as_ptr()
     }
 
     pub(crate) fn count(&self) -> usize {
-        Arc::strong_count(&self.0)
+        self.0.count()
+    }
+
+    /// The reference count loaded with `Acquire` ordering, for cycle collection.
+    pub(crate) fn count_acquire(&self) -> usize {
+        self.0.count_acquire()
     }
 
     /// Removes `key`. A missing key leaves the map as it is, without a copy.
@@ -334,7 +339,7 @@ impl Map {
     }
 
     pub(crate) fn remove_value(&mut self, key: &Value) {
-        match Arc::get_mut(&mut self.0) {
+        match self.0.get_mut() {
             Some(data) => data.remove_value(key),
             None => {
                 if self.value_of(key).is_some() {
@@ -353,8 +358,8 @@ impl Map {
         let mut this = ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so `Map::drop` does not run for it, and its
         // handle is taken once here and not used again.
-        let arc = unsafe { ManuallyDrop::take(&mut this.0) };
-        if let Some(data) = Arc::into_inner(arc) {
+        let one = unsafe { ManuallyDrop::take(&mut this.0) };
+        if let Some(data) = one.into_inner() {
             for v in data.into_values() {
                 each(v);
             }
@@ -365,8 +370,8 @@ impl Map {
 impl Drop for Map {
     fn drop(&mut self) {
         // SAFETY: `drop` runs once, and `self.0` is not used after it.
-        let arc = unsafe { ManuallyDrop::take(&mut self.0) };
-        let this = Map(ManuallyDrop::new(arc));
+        let one = unsafe { ManuallyDrop::take(&mut self.0) };
+        let this = Map(ManuallyDrop::new(one));
         drop_contents(|below| this.release_each(|v| below.drop(v)));
     }
 }
@@ -406,9 +411,9 @@ pub struct FuncData {
 /// values never change, so function values cannot form a cycle.
 ///
 /// The handle is in a `ManuallyDrop` because `Func`'s own `drop` gives it up with
-/// `Arc::into_inner`, as `Fields` does with its handle.
+/// `One::into_inner`, as `Fields` does with its handle.
 #[derive(Clone)]
-pub struct Func(pub ManuallyDrop<Arc<FuncData>>);
+pub struct Func(pub ManuallyDrop<One<FuncData>>);
 
 impl std::fmt::Debug for Func {
     /// `Func(FuncData { .. })`, as when the handle was not in a `ManuallyDrop`.
@@ -419,15 +424,20 @@ impl std::fmt::Debug for Func {
 
 impl Func {
     pub fn new(callee: Callee, captures: Vec<Value>) -> Func {
-        Func(ManuallyDrop::new(Arc::new(FuncData { callee, captures })))
+        Func(ManuallyDrop::new(One::new(FuncData { callee, captures })))
     }
 
     pub(crate) fn as_ptr(&self) -> *const u8 {
-        Arc::as_ptr(&self.0).cast()
+        self.0.as_ptr()
     }
 
     pub(crate) fn count(&self) -> usize {
-        Arc::strong_count(&self.0)
+        self.0.count()
+    }
+
+    /// The reference count loaded with `Acquire` ordering, for cycle collection.
+    pub(crate) fn count_acquire(&self) -> usize {
+        self.0.count_acquire()
     }
 
     /// Gives up this reference. When it was the last, moves each capture out into
@@ -436,8 +446,8 @@ impl Func {
         let mut this = ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so `Func::drop` does not run for it, and its
         // handle is taken once here and not used again.
-        let arc = unsafe { ManuallyDrop::take(&mut this.0) };
-        if let Some(data) = Arc::into_inner(arc) {
+        let one = unsafe { ManuallyDrop::take(&mut this.0) };
+        if let Some(data) = one.into_inner() {
             for v in data.captures {
                 each(v);
             }
@@ -448,8 +458,8 @@ impl Func {
 impl Drop for Func {
     fn drop(&mut self) {
         // SAFETY: `drop` runs once, and `self.0` is not used after it.
-        let arc = unsafe { ManuallyDrop::take(&mut self.0) };
-        let this = Func(ManuallyDrop::new(arc));
+        let one = unsafe { ManuallyDrop::take(&mut self.0) };
+        let this = Func(ManuallyDrop::new(one));
         drop_func_contents(|below| this.release_each(|v| below.drop(v)));
     }
 }
@@ -1349,10 +1359,21 @@ impl Drop for Fields {
     fn drop(&mut self) {
         // SAFETY: `drop` runs once, and `self.0` is not used after it.
         let thin = unsafe { ManuallyDrop::take(&mut self.0) };
-        // Most drops give up one reference of several, and need no work list.
-        if let Some(last) = thin.give_up() {
-            free_fields(last);
+        match thin.give_up_unthreaded() {
+            // Most drops give up one reference of several, and need no work list.
+            Ok(None) => {}
+            Ok(Some(last)) => free_fields(last),
+            Err(thin) => drop_threaded_fields(thin),
         }
+    }
+}
+
+/// The drop of fields while a run has more than one thread. Out of line for the reason
+/// given at `Thin::give_up_unthreaded`.
+#[inline(never)]
+fn drop_threaded_fields(thin: Thin<Value>) {
+    if let Some(last) = thin.give_up() {
+        free_fields(last);
     }
 }
 
@@ -1424,8 +1445,8 @@ impl<const L: u32> Below<'_, L> {
 }
 
 /// Gives up `v`, a container at `depth`. When this was its last reference, its values go
-/// to `Below::drop` at that depth. One atomic subtraction (`Thin::release_each`,
-/// `Items::release_each`, `Arc::into_inner`) decides whether this drop frees it, so of
+/// to `Below::drop` at that depth. The count (`Thin::release_each`, `Items::release_each`,
+/// `One::into_inner`, `Arc::into_inner`) decides whether this drop frees it, so of
 /// two threads that give up the last two references at once, exactly one frees it.
 fn free<const L: u32>(v: Value, depth: u32, work: &mut Vec<Value>) {
     #[cfg(test)]
@@ -1640,6 +1661,22 @@ impl Clone for Value {
     }
 }
 
+#[cfg(test)]
+impl Value {
+    /// A clone that takes a loan (`crate::loan`), as one that finds another thread changing
+    /// the count.
+    pub(crate) fn clone_lent(&self) -> Value {
+        match self {
+            Value::Text(t) => Value::Text(Text(t.0.clone_lent())),
+            Value::Record(f) => Value::Record(Fields(ManuallyDrop::new(f.0.clone_lent()))),
+            Value::List(l) => Value::List(l.clone_lent()),
+            Value::Map(m) => Value::Map(Map(ManuallyDrop::new(m.0.clone_lent()))),
+            Value::Func(f) => Value::Func(Func(ManuallyDrop::new(f.0.clone_lent()))),
+            other => other.clone(),
+        }
+    }
+}
+
 impl PartialEq for Value {
     /// `==` of the language (plan 092): by structure, for values of every depth
     /// (`equal`). A value without parts compares here, inline.
@@ -1731,7 +1768,7 @@ fn equal_at<'a>(
                     .all(|pair| pair.is_some_and(|(p, q)| equal_below(p, q, depth, later)))
         }
         (Value::Handle(x), Value::Handle(y)) => x == y,
-        (Value::Func(x), Value::Func(y)) => Arc::ptr_eq(&x.0, &y.0),
+        (Value::Func(x), Value::Func(y)) => One::ptr_eq(&x.0, &y.0),
         _ => false,
     }
 }
@@ -1814,8 +1851,8 @@ impl Value {
         match self {
             Value::Text(t) => Some(t.count()),
             Value::Record(f) | Value::Variant(_, Some(f)) => Some(f.count()),
-            Value::Map(m) => Some(Arc::strong_count(&m.0)),
-            Value::Func(f) => Some(Arc::strong_count(&f.0)),
+            Value::Map(m) => Some(m.count()),
+            Value::Func(f) => Some(f.count()),
             Value::Handle(h) => Some(h.count()),
             Value::Bytes(b) => Some(b.count()),
             _ => None,

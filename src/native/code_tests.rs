@@ -1337,3 +1337,43 @@ fn a_pass_of_a_loop_of_bytes_push_tests_the_bytes_once_on_the_way_in() {
     assert_eq!((kinds, counts), (0, 0), "{pass:08x?}");
     assert!(!pass.iter().any(|&w| loads_from_frame(w)), "{pass:08x?}");
 }
+
+/// The code of a function that copies and drops a record, and calls itself or spawns that.
+fn copies_a_record(spawns: bool) -> Vec<u32> {
+    let next = match spawns {
+        true => "wait<I64>(spawn copies(r, n - 1))",
+        false => "copies(r, n - 1)",
+    };
+    let src = format!(
+        "type R = record {{
+  n: I64
+  name: Text
+}}
+
+function copies(r: R, n: I64) -> I64 {{
+  if n < 1 {{
+    return 0
+  }}
+  const k = [r, r]
+  return {next} + k[0].n
+}}
+"
+    );
+    code(&src, "copies")
+}
+
+/// `lsr x12, x12, #40`: the test of a count for a loan (`typed::lent`).
+const TESTS_A_LOAN: u32 = 0xd368_fd8c;
+
+#[test]
+fn only_code_of_a_program_with_a_spawn_tests_counts_for_loans() {
+    let (with, without) = (copies_a_record(true), copies_a_record(false));
+    let adds = |code: &[u32]| {
+        code.iter()
+            .filter(|&&w| w & 0xFFE0_FC00 == 0xF820_0000)
+            .count()
+    };
+    assert!(adds(&with) > 0 && adds(&without) > 0, "both add references");
+    assert!(with.contains(&TESTS_A_LOAN));
+    assert!(!without.contains(&TESTS_A_LOAN));
+}
