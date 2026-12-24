@@ -92,8 +92,8 @@ fn edits(f: &FnDef, sig: &FnSig, text: &str) -> Vec<Change> {
 }
 
 fn check(ws: &mut Workspace) -> Option<Located> {
-    ws.run_examples();
     ws.prove_stops();
+    ws.run_examples();
     user_diagnostics(ws)
         .into_iter()
         .find(|d| !rift::diag::is_lint(d.code))

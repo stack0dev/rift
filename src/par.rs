@@ -1,9 +1,33 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::{Builder, Scope, ScopedJoinHandle};
+use std::time::{Duration, Instant};
 
 /// The stack of a checker or daemon thread. Nesting limits in the parser keep recursion
 /// far below this; the size is a margin.
 pub const STACK_BYTES: usize = 16 << 20;
+
+/// Starts up to `n` threads that run `work`, and fewer when the system refuses one. The
+/// caller runs `work` too, which takes items until none is left, so every item is done
+/// with any number of helpers.
+fn start_helpers<'scope, R: Send + 'scope>(
+    s: &'scope Scope<'scope, '_>,
+    n: usize,
+    work: &'scope (impl Fn() -> R + Sync),
+) -> Vec<ScopedJoinHandle<'scope, R>> {
+    (0..n)
+        .map_while(|_| {
+            #[cfg(test)]
+            if tests::REFUSE.get() {
+                return None;
+            }
+            Builder::new()
+                .stack_size(STACK_BYTES)
+                .spawn_scoped(s, work)
+                .ok()
+        })
+        .collect()
+}
 
 /// Maps `f` over `items` on up to `threads` scoped threads, keeping input order.
 pub fn par_map<T: Sync, R: Send>(
@@ -18,6 +42,35 @@ pub fn par_map<T: Sync, R: Send>(
     let mut out = Vec::with_capacity(items.len());
     for chunk in chunks {
         out.extend(chunk);
+    }
+    out
+}
+
+/// How long `par_map_slow` works alone. Starting a thread takes tens of microseconds.
+const ALONE: Duration = Duration::from_millis(1);
+
+/// Maps `f` over `items`, keeping input order, for an `f` whose time varies by item from a
+/// microsecond to many milliseconds: running a definition's examples, or proving its
+/// sites. The calling thread starts alone and calls up to `threads - 1` others only for
+/// the items left after `ALONE`, so short work costs no thread.
+pub fn par_map_slow<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(usize, &T) -> R + Sync,
+) -> Vec<R> {
+    let start = Instant::now();
+    let mut out = Vec::with_capacity(items.len());
+    for (i, x) in items.iter().enumerate() {
+        if threads > 1 && items.len() - i > 1 && start.elapsed() >= ALONE {
+            break;
+        }
+        out.push(f(i, x));
+    }
+    let done = out.len();
+    if done < items.len() {
+        let rest = &items[done..];
+        let chunks = par_map_chunks(rest, threads, 0, 1, || (), |_, i, x| f(done + i, x));
+        out.extend(chunks.into_iter().flatten());
     }
     out
 }
@@ -69,12 +122,7 @@ pub fn par_map_chunks<T: Sync, S, R: Send>(
         }
     };
     std::thread::scope(|s| {
-        for _ in 1..workers {
-            std::thread::Builder::new()
-                .stack_size(STACK_BYTES)
-                .spawn_scoped(s, work)
-                .expect("cannot start a checker thread");
-        }
+        start_helpers(s, workers - 1, &work);
         work();
     });
     out.into_iter()
@@ -125,15 +173,7 @@ pub fn par_chunks_mut<T: Send, R: Send + Default>(
     };
     let mut results = Vec::with_capacity(workers);
     std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(workers - 1);
-        for _ in 1..workers {
-            handles.push(
-                std::thread::Builder::new()
-                    .stack_size(STACK_BYTES)
-                    .spawn_scoped(s, run_worker)
-                    .expect("cannot start a checker thread"),
-            );
-        }
+        let handles = start_helpers(s, workers - 1, &run_worker);
         results.push(run_worker());
         for h in handles {
             results.push(h.join().expect("checker thread panicked"));
@@ -180,16 +220,48 @@ pub fn par_zip2_mut<A: Send, B: Send>(
         f(base, ca, cb);
     };
     std::thread::scope(|s| {
-        for _ in 1..workers {
-            std::thread::Builder::new()
-                .stack_size(STACK_BYTES)
-                .spawn_scoped(s, run_worker)
-                .expect("cannot start a checker thread");
-        }
+        start_helpers(s, workers - 1, &run_worker);
         run_worker();
     });
 }
 
 pub fn default_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Whether the system refuses each thread that this one starts.
+        pub(super) static REFUSE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn the_calling_thread_does_every_item_when_the_system_refuses_a_thread() {
+        REFUSE.set(true);
+        let items: Vec<usize> = (0..1000).collect();
+        let expected: Vec<usize> = (1..1001).collect();
+        let slow = par_map_slow(&items[..20], 4, |_, &x| {
+            std::thread::sleep(ALONE);
+            x + 1
+        });
+        assert_eq!(slow, expected[..20]);
+        assert_eq!(par_map(&items, 4, |_, &x| x + 1), expected);
+
+        let mut a = items.clone();
+        let counts = par_chunks_mut(&mut a, 4, 1, |_, chunk, n: &mut usize| {
+            chunk.iter_mut().for_each(|x| *x += 1);
+            *n += chunk.len();
+        });
+        assert_eq!((&a, counts), (&expected, vec![1000]));
+
+        let (mut a, mut b) = (items.clone(), items);
+        par_zip2_mut(&mut a, &mut b, 4, 1, |_, a, b| {
+            a.iter_mut().chain(b).for_each(|x| *x += 1);
+        });
+        assert_eq!((&a, &b), (&expected, &expected));
+    }
 }

@@ -1246,10 +1246,10 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             .as_ref()
             .is_some_and(|(pol, _)| pol.block_open_stops);
     ws.stops_of_prelude = false;
-    ws.run_examples();
     let before_stops = Instant::now();
     ws.prove_stops();
     let stops_time = before_stops.elapsed();
+    ws.run_examples();
     let elapsed = start.elapsed();
     let diags = user_diagnostics(&ws);
     let errors = diags
@@ -1656,8 +1656,8 @@ fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
     let (mut ws, _) = Workspace::build(inputs.clone(), threads);
     ws.deny_open = strict || policy_val.block_open_stops;
     ws.stops_of_prelude = false;
-    ws.run_examples();
     ws.prove_stops();
+    ws.run_examples();
     let elapsed = start.elapsed();
 
     let diags = user_diagnostics(&ws);
