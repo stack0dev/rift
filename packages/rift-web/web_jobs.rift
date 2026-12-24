@@ -201,9 +201,11 @@ effects { ffi, ..clock }
       return Err(e)
     }
   }
+  // One query for each status reads `_rift_jobs_due_idx` in order. With `OR`, SQLite reads and
+  // sorts every job of the queue, and finished jobs stay in the table.
   const pick = web_sqlite.query_one(
     conn,
-    "SELECT id FROM _rift_jobs WHERE queue = $1 AND ((status = 'pending' AND run_at_ms <= $2) OR (status = 'running' AND lease_until_ms <= $2 AND attempts < max_attempts)) ORDER BY run_at_ms ASC, id ASC LIMIT 1",
+    "SELECT id FROM (SELECT * FROM (SELECT id, run_at_ms FROM _rift_jobs WHERE queue = $1 AND status = 'pending' AND run_at_ms <= $2 ORDER BY run_at_ms ASC, id ASC LIMIT 1) UNION ALL SELECT * FROM (SELECT id, run_at_ms FROM _rift_jobs WHERE queue = $1 AND status = 'running' AND lease_until_ms <= $2 AND attempts < max_attempts ORDER BY run_at_ms ASC, id ASC LIMIT 1)) ORDER BY run_at_ms ASC, id ASC LIMIT 1",
     [web_db.SqlValue.Text(queue), web_db.SqlValue.Int(now_ms)]
   )
   match pick {
