@@ -26,8 +26,9 @@
 //! A value can be freed late, never early: when its last handle is gone, the last loan of
 //! it frees it. A thread gives back all its loans (`settle`) at each chunk of steps
 //! (`Here::take_steps`), when it finds no work (`Run::next_work`), before it waits without
-//! leaving its thread (`Run::release`), before a C function, and when its part of a run
-//! ends (`finish`). A thread that ends gives back what is left (the drop of `Table`).
+//! leaving its thread (`Run::release`), before a slow effect or a C function, and when its
+//! part of a run ends (`finish`). The threads of no run do after each call (`blocking`) and
+//! each pass (`poller`). A thread that ends gives back what is left (the drop of `Table`).
 //!
 //! No function here that reads a thread's variable is inlined: its caller may go on on
 //! another thread after a switch of stacks (`tasks::StackRun`).

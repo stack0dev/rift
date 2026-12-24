@@ -68,8 +68,8 @@ fn the_last_handle_of_a_lent_value_leaves_the_free_to_the_loan() {
     let (n, d) = drops();
     let a = Thin::new(false, [d]);
     let b = a.clone_lent();
-    assert!(a.release().is_none());
-    assert!(b.release().is_none());
+    a.release_each(|_| panic!("the loan has a reference"));
+    b.release_each(|_| panic!("the loan has a reference"));
     assert_eq!(n.load(Ordering::SeqCst), 0);
     settle();
     assert_eq!(n.load(Ordering::SeqCst), 1);
@@ -87,6 +87,18 @@ fn a_thread_that_ends_gives_back_its_loans() {
     assert_eq!(a.count(), 1);
     drop(a);
     assert_eq!(n.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_call_on_a_thread_for_blocking_calls_leaves_no_loan() {
+    let _threaded = threaded();
+    let a: Thin<u32> = Thin::new(false, [1, 2]);
+    let on = a.clone();
+    crate::blocking::run_here(Box::new(move || {
+        drop(on.clone_lent());
+        assert_eq!(held(), 1);
+    }));
+    assert_eq!((a.count(), held()), (1, 0));
 }
 
 #[test]

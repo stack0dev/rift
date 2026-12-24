@@ -32,7 +32,9 @@ const _: () = {
     assert!(FLAG as u64 == layout::THIN_FLAG);
 };
 
-pub struct Thin<T> {
+/// `T` is `'static` because a loan can drop the elements after the last handle is gone
+/// (`crate::loan`).
+pub struct Thin<T: 'static> {
     ptr: NonNull<Head>,
     _owns: PhantomData<T>,
 }
@@ -543,22 +545,9 @@ impl<T> Clone for Thin<T> {
 }
 
 impl<T> Thin<T> {
-    /// Gives up this handle. When it was the last, returns it again as the only handle,
-    /// so the caller can move elements out before it is freed; else `None`. The count
-    /// decides which (`loan::sub`), so of two handles given up at once on two threads,
-    /// exactly one comes back.
-    pub fn release(self) -> Option<Thin<T>> {
-        let this = ManuallyDrop::new(self);
-        if !this.sub_one() {
-            return None;
-        }
-        // Acquire pairs with the Release of every other handle's drop, so their uses
-        // happen before this handle's.
-        atomic::fence(Ordering::Acquire);
-        // No other handle exists, so no other thread reads the count.
-        this.head().count.store(1, Ordering::Relaxed);
-        Some(ManuallyDrop::into_inner(this))
-    }
+    // A handle is not the last while a thread has a loan of the array (`crate::loan`). So of
+    // two handles given up at once on two threads, at most one is the last. When none is,
+    // the end of the last loan drops the elements and frees the memory.
 
     /// Gives up this handle. When it was the last, calls `last` with the elements, which
     /// it may change (move values out of), then drops them and frees the memory.
@@ -659,7 +648,7 @@ impl<T> Thin<T> {
 /// An allocation whose last handle was given up (`Thin::give_up`). Dropping it leaks the
 /// elements and their memory.
 #[must_use = "the memory is leaked unless it is freed"]
-pub struct Last<T>(ManuallyDrop<Thin<T>>);
+pub struct Last<T: 'static>(ManuallyDrop<Thin<T>>);
 
 impl<T> Last<T> {
     /// Moves each element out into `each` and frees the memory, as `Thin::release_each`.
@@ -808,7 +797,7 @@ impl<T> Drop for Thin<T> {
 /// is `THIN_DATA` bytes into the allocation, after the count, as in an `Arc`. A map and a
 /// function value use it in place of an `Arc`, so that their counts can be lent
 /// (`crate::loan`).
-pub struct One<T>(Thin<T>);
+pub struct One<T: 'static>(Thin<T>);
 
 #[cfg(test)]
 impl<T> One<T> {
@@ -1205,20 +1194,6 @@ mod tests {
         assert!(made.is_err());
     }
 
-    #[test]
-    fn release_returns_the_last_handle_only() {
-        let a: Thin<u32> = Thin::new(false, [1, 2]);
-        let b = a.clone();
-        assert!(a.release().is_none());
-        assert_eq!(b.count(), 1);
-        let mut last = b.release().expect("the last handle comes back");
-        assert_eq!(last.count(), 1);
-        assert_eq!(last.as_slice(), &[1, 2]);
-        last.get_mut().expect("it is the only handle")[0] = 7;
-        let copy = last.clone();
-        assert_eq!(copy.as_slice(), &[7, 2]);
-    }
-
     #[derive(Clone)]
     struct Count(Arc<AtomicUsize>);
     impl Drop for Count {
@@ -1301,7 +1276,7 @@ mod tests {
     }
 
     #[test]
-    fn of_two_handles_given_up_with_release_each_on_two_threads_exactly_one_frees() {
+    fn of_two_handles_given_up_at_once_on_two_threads_at_most_one_gets_the_elements() {
         let rounds = if cfg!(miri) { 20 } else { 2000 };
         for round in 0..rounds {
             let counter = Arc::new(AtomicUsize::new(0));
@@ -1317,22 +1292,13 @@ mod tests {
             };
             let (one, two) = (release(a), release(b));
             let got = [one.join().unwrap(), two.join().unwrap()];
-            assert!(got == [len, 0] || got == [0, len], "{got:?}");
+            // Neither gets them when a thread took a loan, which another test's run on
+            // several threads lets it do. The end of the thread then drops them.
+            assert!(
+                [[len, 0], [0, len], [0, 0]].contains(&got),
+                "{got:?} of {len}"
+            );
             assert_eq!(counter.load(Ordering::SeqCst), len);
-        }
-    }
-
-    #[test]
-    fn of_two_handles_released_at_once_on_two_threads_exactly_one_comes_back() {
-        let rounds = if cfg!(miri) { 20 } else { 2000 };
-        for _ in 0..rounds {
-            let a: Thin<u64> = Thin::new(false, [5]);
-            let b = a.clone();
-            let one = std::thread::spawn(move || a.release().map(|t| t.as_slice()[0]));
-            let two = std::thread::spawn(move || b.release().map(|t| t.as_slice()[0]));
-            let got = [one.join().unwrap(), two.join().unwrap()];
-            assert_eq!(got.iter().flatten().count(), 1);
-            assert!(got.contains(&Some(5)));
         }
     }
 
