@@ -83,6 +83,9 @@ scene of three. The folder can be removed at any time.
   ITU-R BS.1770, with its highest level under -1.5 dB, unless `film.Sound` has other numbers.
 - `studio.rift` draws frames and writes files. `letters.rift` and `form.rift` read the fonts and
   make the solid letters.
+- `carve.rift` makes solids from paths and from other solids: raised, turned, joined, and cut, with
+  round seams. `measure.rift` finds their sizes, pieces, holes, and gaps, for the `check` and `solids`
+  commands.
 
 ## Footage
 

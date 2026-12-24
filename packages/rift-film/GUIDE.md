@@ -9,6 +9,7 @@ files of the package are only needed for more than this page has, such as drawin
 
 ```sh
 sh packages/rift-film/film.sh ad.rift check                  # finds stutter, shakes, text that is covered or hard to read, and the levels of the sound
+sh packages/rift-film/film.sh ad.rift solids 2.5             # lists the solids of a frame: sizes, places, holes, and which ones touch
 sh packages/rift-film/film.sh ad.rift sheet sheet.png 24     # 24 moments in one picture
 sh packages/rift-film/film.sh ad.rift still 4.8 still.png    # one frame, full size
 sh packages/rift-film/film.sh ad.rift render ad.mp4          # the video; later only what changed is drawn again
@@ -146,6 +147,45 @@ turns inside it: `film.turn_x`, `turn_y`, and `turn_z` in degrees, and more than
 - `film.wax(color, 0.4, deep)` and `film.skin(color, 0.4, deep)` let light into the solid, so thin
   parts shine when a lamp is behind them. `deep` is how far light goes inside, about a fifth of how
   thick the solid is. A number that is too large takes the colour away. It needs a closed body.
+
+Bodies can be made from paths and from other bodies:
+
+```rift
+// In `main`, before the scenes: a cup, a plate with a hole, and a logo.
+const cup = film.turned([film.point(0.0, 0.0, 0.0), film.point(0.45, 0.0, 0.0), film.point(0.45, 1.0, 0.0),
+  film.point(0.39, 1.0, 0.0), film.point(0.39, 0.07, 0.0), film.point(0.0, 0.07, 0.0)], 0.03)
+const handle = film.part(film.Body.Ring(0.18), film.places([film.move(0.5, 0.52, 0.0), film.scale(0.27, 0.27, 0.27)]))
+const room = film.part(film.raised(pen.circle(0.4), 2.0, 0.0), film.places([film.move(0.0, 1.07, 0.0), film.turn_x(90.0)]))
+const mug = film.without(film.together([film.part(cup, film.move(0.0, 0.0, 0.0)), handle], 0.04), [room], 0.01)
+const plate = film.without(film.Body.Block(1.0, 0.6, 0.05, 0.02), [film.part(film.raised(pen.circle(0.2), 1.0, 0.0), film.move(0.5, 0.0, 0.0))], 0.01)
+const logo = film.raised(pen.changed(pen.svg("M0 0L10 0L5 8Z")?, fn(q: film.Point) -> film.Point { return film.times(q, 0.1) }), 0.2, 0.03)
+```
+
+- `film.raised(path, depth, round)` gives a path a depth, such as a logo or a hole for a drill.
+- `film.turned(points, round)` turns a line around the y axis, such as a cup, a wheel, or a vase. The
+  line goes from one end of the axis to the other, and `x` is how far it is from the axis. A line that
+  ends where it starts makes a ring.
+- `film.together(parts, round)` makes one body from all, `film.without(body, parts, round)` cuts the
+  parts out of the body, and `film.shared(parts, round)` keeps what is in every part.
+  `film.part(body, place)` puts a body at a place. `round` is the radius of the seam: a joint gets
+  filled, and the edge of a cut gets round. These bodies can be parts of others.
+- A tube, the ground, fur, and smoke cannot be a part.
+- Such a body takes 0.2 to 3 seconds to make, once. So make it outside of `draw`, and move it with its
+  place. Its smallest detail is 1/160 of its longest side, and each edge is round over that at least.
+
+`check` finds what is wrong with solids: two that almost touch (a gap under 1% of the smaller one), a
+body in more than one piece, a solid inside another one where nobody sees it, and one that is never in
+the picture. `solids SECONDS` lists the solids of a frame, so a model can be put right without a look
+at it:
+
+```
+solid 1 (2 bodies together): middle -1.894 0.475 0.000, size 1.068 0.950 0.855, on the stage -926 to -526 across and -197 to 207 up, 1 piece, 1 hole, volume 0.164
+solid 0 (ground) and solid 1 (2 bodies together) touch
+solid 0 (ground) and solid 4 (raised path): a gap of 0.071
+```
+
+The middle, the size, and the gaps are in the lengths of the world. A hole goes through the body, as in
+a ring. A hollow is closed on all sides.
 
 Smoke and fur are solids too:
 

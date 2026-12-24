@@ -32,8 +32,20 @@ function outline(face: letters.Face, glyph: I64) -> List<ttf.Edge> {
   return list_map(edges, fn(e: ttf.Edge) -> ttf.Edge { return ttf.Edge { x0: e.x0, y0: 0.0 - e.y0, x1: e.x1, y1: 0.0 - e.y1 } })
 }
 
+/// Where an edge is at a height, or its end when it does not go as far.
 function x_at(e: ttf.Edge, y: F64) -> F64 {
-  return e.x0 + (e.x1 - e.x0) * (y - e.y0) / (e.y1 - e.y0)
+  return e.x0 + (e.x1 - e.x0) * f64_max(0.0, f64_min(1.0, (y - e.y0) / (e.y1 - e.y0)))
+}
+
+/// Sorted heights without those that are at the one before. Bands between them have no gap.
+function apart(levels: List<F64>) -> List<F64>
+example apart([0.0, 0.5, 0.50000000001, 1.0]) == [0.0, 0.5, 1.0]
+{
+  var out: List<F64> = []
+  for y in levels {
+    if out == [] || y - out[list_length(out) - 1] > 0.0000001 { out = list_push(out, y) }
+  }
+  return out
 }
 
 /// Where two edges cross, if they do so away from their ends.
@@ -68,28 +80,26 @@ function bands_by(edges: List<ttf.Edge>, even: Bool) -> List<Band> {
       }
     }
   }
-  levels = list_sort(levels)
+  levels = apart(list_sort(levels))
   var out: List<Band> = []
   for i in list_range(1, list_length(levels)) {
     const low = levels[i - 1]
     const high = levels[i]
-    if high - low > 0.0000001 {
-      const middle = (low + high) * 0.5
-      var here: List<ttf.Edge> = []
-      for e in edges {
-        if (e.y0 < middle) != (e.y1 < middle) { here = list_push(here, e) }
-      }
-      here = list_sort_by(here, fn(a: ttf.Edge, b: ttf.Edge) -> Bool { return x_at(a, middle) < x_at(b, middle) })
-      var winding = 0
-      var start = 0
-      for k in list_range(0, list_length(here)) {
-        const e = here[k]
-        if winding == 0 { start = k }
-        winding = if even { 1 - winding } else if e.y1 > e.y0 { winding + 1 } else { winding - 1 }
-        if winding == 0 {
-          const left = here[start]
-          out = list_push(out, Band { low: low, high: high, left_low: x_at(left, low), left_high: x_at(left, high), right_low: x_at(e, low), right_high: x_at(e, high) })
-        }
+    const middle = (low + high) * 0.5
+    var here: List<ttf.Edge> = []
+    for e in edges {
+      if (e.y0 < middle) != (e.y1 < middle) { here = list_push(here, e) }
+    }
+    here = list_sort_by(here, fn(a: ttf.Edge, b: ttf.Edge) -> Bool { return x_at(a, middle) < x_at(b, middle) })
+    var winding = 0
+    var start = 0
+    for k in list_range(0, list_length(here)) {
+      const e = here[k]
+      if winding == 0 { start = k }
+      winding = if even { 1 - winding } else if e.y1 > e.y0 { winding + 1 } else { winding - 1 }
+      if winding == 0 {
+        const left = here[start]
+        out = list_push(out, Band { low: low, high: high, left_low: x_at(left, low), left_high: x_at(left, high), right_low: x_at(e, low), right_high: x_at(e, high) })
       }
     }
   }
@@ -179,8 +189,7 @@ type Field = record {
   values: List<F64>
 }
 
-function field(edges: List<ttf.Edge>, cell: F64) -> Field {
-  const inside = bands(edges)
+function field(inside: List<Band>, cell: F64) -> Field {
   const line = border(inside)
   var x0 = 1000000000.0
   var y0 = 1000000000.0
@@ -235,8 +244,9 @@ type Front = record {
   edge: Bool
 }
 
-/// The point of the front between two corners of the grid, or at the first with `t` = 0.
-function front(f: Field, i0: I64, j0: I64, i1: I64, j1: I64, t: F64, half: F64, round: F64) -> Front {
+/// The point of the front between two corners of the grid, or at the first with `t` = 0. A point on the
+/// `edge` is on the outline.
+function front(f: Field, i0: I64, j0: I64, i1: I64, j1: I64, t: F64, edge: Bool, half: F64, round: F64) -> Front {
   const slope = fn(i: I64, j: I64, di: I64, dj: I64) -> F64 {
     const i_low = int_max(0, i - di)
     const j_low = int_max(0, j - dj)
@@ -248,7 +258,7 @@ function front(f: Field, i0: I64, j0: I64, i1: I64, j1: I64, t: F64, half: F64, 
   const gy = slope(i0, j0, 0, 1) * (1.0 - t) + slope(i1, j1, 0, 1) * t
   const long = f64_max(f64_sqrt(gx * gx + gy * gy), 0.000000001)
   const d = f.values[j0 * f.wide + i0] * (1.0 - t) + f.values[j1 * f.wide + i1] * t
-  const depth = f64_max(0.0, f64_min(1.0, (round - d) / round))
+  const depth = if edge { 1.0 } else { f64_max(0.0, f64_min(1.0, (round - d) / round)) }
   const up = f64_sqrt(1.0 - depth * depth)
   return Front {
     x: f.x + (f64_of_int(i0) * (1.0 - t) + f64_of_int(i1) * t) * f.cell,
@@ -257,7 +267,7 @@ function front(f: Field, i0: I64, j0: I64, i1: I64, j1: I64, t: F64, half: F64, 
     nx: 0.0 - gx / long * depth,
     ny: 0.0 - gy / long * depth,
     nz: up,
-    edge: t > 0.0,
+    edge: edge,
   }
 }
 
@@ -265,13 +275,13 @@ function place_front(inout mesh: List<F64>, p: Front, side: F64) -> Unit {
   corner(inout mesh, p.x, p.y, p.z * side, p.nx, p.ny, p.nz * side)
 }
 
-/// A solid from an outline: `depth` thick, with edges that are round over `round`. A `round` of
-/// half the depth or more gives a letter like a balloon. The grid has `cells` points for a size
-/// of 1.
-function solid(edges: List<ttf.Edge>, depth: F64, round: F64, cells: I64) -> List<F64> {
+/// A solid from the inside of an outline: `depth` thick, with edges that are round over `round`. A
+/// `round` of half the depth or more gives a letter like a balloon. The points of its grid are `cell`
+/// apart.
+function solid(inside: List<Band>, depth: F64, round: F64, cell: F64) -> List<F64> {
   var mesh: List<F64> = []
-  if list_length(edges) == 0 { return mesh }
-  const f = field(edges, 1.0 / f64_of_int(cells))
+  if inside == [] { return mesh }
+  const f = field(inside, cell)
   const half = f64_max(depth * 0.5, round)
   for j in list_range(0, f.high - 1) {
     for i in list_range(0, f.wide - 1) {
@@ -283,10 +293,10 @@ function solid(edges: List<ttf.Edge>, depth: F64, round: F64, cells: I64) -> Lis
         const j1 = j + (if k == 1 || k == 2 { 1 } else { 0 })
         const d0 = f.values[j0 * f.wide + i0]
         const d1 = f.values[j1 * f.wide + i1]
-        if d0 > 0.0 { around = list_push(around, front(f, i0, j0, i0, j0, 0.0, half, round)) }
-        if (d0 > 0.0) != (d1 > 0.0) {
-          around = list_push(around, front(f, i0, j0, i1, j1, f64_max(0.000001, d0 / (d0 - d1)), half, round))
-        }
+        if d0 > 0.0 { around = list_push(around, front(f, i0, j0, i0, j0, 0.0, false, half, round)) }
+        // From the inside to the outside, so that the two cells at a line of the grid get the same point.
+        if d0 > 0.0 && d1 <= 0.0 { around = list_push(around, front(f, i0, j0, i1, j1, d0 / (d0 - d1), true, half, round)) }
+        if d1 > 0.0 && d0 <= 0.0 { around = list_push(around, front(f, i1, j1, i0, j0, d1 / (d1 - d0), true, half, round)) }
       }
       const n = list_length(around)
       for k in list_range(2, int_max(2, n)) {

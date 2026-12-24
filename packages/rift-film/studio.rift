@@ -1,5 +1,6 @@
 module studio
 
+import carve
 import film
 import form
 import letters
@@ -220,29 +221,18 @@ effects { ffi }
   }
 }
 
-/// A name for a body: two with the same name are the same.
-function body_name(body: film.Body) -> Text {
-  return match body {
-    film.Body.Letter(face, glyph, depth, round) => f"solid {face} {glyph} {depth} {round}"
-    film.Body.Ball => "ball"
-    film.Body.Block(x, y, z, round) => f"block {x} {y} {z} {round}"
-    film.Body.Ring(thick) => f"ring {thick}"
-    film.Body.Ground => "ground"
-    film.Body.Tube(tube) => tube.name
-    film.Body.Fur(fur) => f"fur {fur.hairs} {fur.long} {fur.thick} {fur.lean.x} {fur.lean.y} {fur.lean.z} {fur.wild} {fur.curl} on {body_name(fur.on)}"
-    film.Body.Smoke(_) => "smoke"
-  }
-}
-
 /// The triangles of a body, three rows of 6 numbers for each. Fur and smoke have none.
 function body_mesh(s: Stock, body: film.Body) -> Result<List<F64>, Text> {
   return match body {
-    film.Body.Letter(face, glyph, depth, round) => Ok(form.solid(form.outline(face_of(s, face)?, glyph), depth, round, 160))
+    film.Body.Letter(face, glyph, depth, round) => Ok(form.solid(form.bands(form.outline(face_of(s, face)?, glyph)), depth, round, 1.0 / 160.0))
     film.Body.Ball => Ok(form.ball())
     film.Body.Block(x, y, z, round) => Ok(form.block(x, y, z, round))
     film.Body.Ring(thick) => Ok(form.ring(thick))
     film.Body.Ground => Ok(form.ground())
     film.Body.Tube(tube) => Ok(form.tube(tube.sections, tube.round))
+    film.Body.Raised(raised) => Ok(carve.raised(raised))
+    film.Body.Turned(turned) => Ok(carve.turned(turned))
+    film.Body.Mix(mix) => carve.mixed(mix, fn(face: I64, glyph: I64) -> Result<List<form.Band>, Text> { return Ok(form.bands(form.outline(face_of(s, face)?, glyph))) })
     film.Body.Fur(_) => Err("fur cannot grow on fur")
     film.Body.Smoke(_) => Err("fur cannot grow on smoke")
   }
@@ -251,7 +241,7 @@ function body_mesh(s: Stock, body: film.Body) -> Result<List<F64>, Text> {
 function body_id(inout s: Stock, body: film.Body) -> Result<I64, Text>
 effects { ffi }
 {
-  const key = body_name(body)
+  const key = film.body_name(body)
   match map_get(s.shapes, key) {
     Some(id) => return Ok(id)
     None => {}

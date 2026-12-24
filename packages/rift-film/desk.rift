@@ -3,6 +3,7 @@ module desk
 import contrast
 import film
 import letters
+import measure
 import paint
 import review
 import studio
@@ -14,7 +15,10 @@ function usage() -> Text {
     "  play [SECONDS]            show it in a window, from a time",
     "  still SECONDS FILE.png    write one frame",
     "  check                     look for clips that stutter or shake, text that an app covers or",
-    "                            that is hard to read, and the levels of the sound",
+    "                            that is hard to read, solids that almost touch, are in pieces, or are",
+    "                            never seen, and the levels of the sound",
+    "  solids SECONDS            list the solids of one frame: their sizes, where they are in the",
+    "                            picture, their pieces and holes, and which ones touch",
     "  sheet FILE.png [COUNT]    write many frames in one picture",
     "  render FILE.mp4 [draft] [small]",
     "                            write the video; draft is quick, small is for a phone. After an edit,",
@@ -41,7 +45,17 @@ effects { ffi, fs, io, clock }
     "check" => {
       for line in list_concat(review.sounds(f)?, review.sights(f)?) { print(line) }
       for line in contrast.hard_text(inout s, f, faces)? { print(line) }
+      for line in measure.wrong(s, f)? { print(line) }
       return Ok(())
+    }
+    "solids" => {
+      match f64_of_text(path) {
+        Some(time) => {
+          for line in measure.list(s, f, time)? { print(line) }
+          return Ok(())
+        }
+        None => {}
+      }
     }
     "sheet" => if path != "" { return studio.sheet(inout s, f, option_unwrap_or(int_of_text(word(2)), 24), 480, path) }
     "render" => if path != "" {

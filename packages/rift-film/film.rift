@@ -225,8 +225,48 @@ type Body = union {
   /// A flat square that looks up, with a half side of 1.
   Ground
   Tube(Tube)
+  Raised(Raised)
+  Turned(Turned)
+  Mix(Mix)
   Fur(Fur)
   Smoke(Smoke)
+}
+
+/// The inside of a path with a depth, such as a logo. `raised` makes one.
+type Raised = record {
+  path: Path
+  depth: F64
+  round: F64
+}
+
+/// A line that turns around the y axis, such as a cup or a wheel. `turned` makes one.
+type Turned = record {
+  name: Text
+  points: List<Point>
+  round: F64
+}
+
+/// A body at a place in another body.
+type Part = record {
+  body: Body
+  place: Place
+}
+
+type Way = union {
+  /// All parts as one body.
+  Together
+  /// The first part without the others.
+  Without
+  /// What is in every part.
+  Shared
+}
+
+/// A body from others. `together`, `without`, and `shared` make one.
+type Mix = record {
+  name: Text
+  way: Way
+  parts: List<Part>
+  round: F64
 }
 
 /// Hairs on another body, without that body. `fur` makes one.
@@ -726,6 +766,70 @@ function section(x: F64, y: F64, z: F64, wide: F64, deep: F64) -> Section {
 function tube(sections: List<Section>, round: F64) -> Body {
   const numbers = list_flat_map(sections, fn(s: Section) -> List<F64> { return [s.at.x, s.at.y, s.at.z, s.wide, s.deep] })
   return Body.Tube(Tube { name: f"tube {round} " + hex_of_bytes(bytes_pack_f32_le(numbers)), sections: sections, round: round })
+}
+
+/// A path with a depth, such as a logo from `pen.svg` or `svg.read`. Its middle is at a `z` of 0. The
+/// edges of its front and its back are round over `round`.
+function raised(path: Path, depth: F64, round: F64) -> Body {
+  return Body.Raised(Raised { path: path, depth: depth, round: round })
+}
+
+/// A line that turns around the y axis: a bottle, a cup, a wheel, a lamp. The `x` of a point is how far
+/// it is from the axis. The ends are joined to the axis, so the line of a cup goes up on its outside
+/// and down on its inside. A line that ends where it starts makes a ring. The corners are round over
+/// `round`, or as much as the lines between them allow. Make it outside `draw`.
+function turned(points: List<Point>, round: F64) -> Body {
+  const numbers = list_flat_map(points, fn(p: Point) -> List<F64> { return [p.x, p.y] })
+  return Body.Turned(Turned { name: f"turned {round} " + hex_of_bytes(bytes_pack_f32_le(numbers)), points: points, round: round })
+}
+
+function part(body: Body, place: Place) -> Part {
+  return Part { body: body, place: place }
+}
+
+function mix(way: Way, parts: List<Part>, round: F64) -> Body {
+  const word = match way {
+    Way.Together => "together"
+    Way.Without => "without"
+    Way.Shared => "shared"
+  }
+  const names = list_map(parts, fn(p: Part) -> Text {
+    const at = p.place
+    return hex_of_bytes(bytes_pack_f32_le([at.xx, at.xy, at.xz, at.x, at.yx, at.yy, at.yz, at.y, at.zx, at.zy, at.zz, at.z])) + " " + body_name(p.body)
+  })
+  return Body.Mix(Mix { name: f"{word} {round} (" + text_join(names, ", ") + ")", way: way, parts: parts, round: round })
+}
+
+/// Some bodies as one, with a round seam between them. Make it outside `draw`, as `without` and `shared`.
+function together(parts: List<Part>, round: F64) -> Body {
+  return mix(Way.Together, parts, round)
+}
+
+/// A body with others cut out of it. The new edges are round over `round`.
+function without(body: Body, others: List<Part>, round: F64) -> Body {
+  return mix(Way.Without, list_concat([part(body, move(0.0, 0.0, 0.0))], others), round)
+}
+
+/// What is inside every one of some bodies.
+function shared(parts: List<Part>, round: F64) -> Body {
+  return mix(Way.Shared, parts, round)
+}
+
+/// A name for a body: two with the same name are the same.
+function body_name(body: film.Body) -> Text {
+  return match body {
+    Body.Letter(face, glyph, depth, round) => f"solid {face} {glyph} {depth} {round}"
+    Body.Ball => "ball"
+    Body.Block(x, y, z, round) => f"block {x} {y} {z} {round}"
+    Body.Ring(thick) => f"ring {thick}"
+    Body.Ground => "ground"
+    Body.Tube(tube) => tube.name
+    Body.Raised(raised) => f"raised {raised.depth} {raised.round} {raised.path.even} {raised.path.name}"
+    Body.Turned(turned) => turned.name
+    Body.Mix(mix) => mix.name
+    Body.Fur(fur) => f"fur {fur.hairs} {fur.long} {fur.thick} {fur.lean.x} {fur.lean.y} {fur.lean.z} {fur.wild} {fur.curl} on {body_name(fur.on)}"
+    Body.Smoke(_) => "smoke"
+  }
 }
 
 /// Hairs that stand on a body. Put it at the place of the body, with a material whose colour is that of

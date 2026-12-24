@@ -1,0 +1,674 @@
+module measure
+
+import carve
+import film
+import studio
+
+// Measures the solids of a film, so that a model can be put right without a look at a picture: how
+// large each one is, its pieces and holes, where it is in the picture, and which ones touch.
+
+/// What the triangles of a body say about it, in its own lengths.
+type Shape = record {
+  /// Three corners of 3 numbers for each triangle.
+  triangles: List<F64>
+  box: carve.Box
+  /// Every side of a triangle is a side of another one.
+  closed: Bool
+  /// How many parts do not touch each other, and how many hollows are inside them.
+  pieces: I64
+  hollows: I64
+  /// The ways through it, such as 1 for a ring. It is less than 0 when the triangles do not tell.
+  holes: I64
+  volume: F64
+}
+
+/// A solid of a frame that has a surface.
+type Seen = record {
+  /// Its number in the list of the world, from 0.
+  number: I64
+  solid: film.Solid
+  shape: Shape
+  /// The box around it in the world.
+  box: carve.Box
+}
+
+/// How two solids are to each other.
+type Meeting = union {
+  Touch
+  Gap(F64)
+  /// The first is inside the second one, or the second is inside the first one.
+  Inside(Bool)
+  Apart
+}
+
+/// The shapes of bodies by their names, because a body stays the same in many frames.
+type Shapes = record {
+  known: Map<Text, Shape>
+}
+
+function no_shapes() -> Shapes {
+  return Shapes { known: map_empty() }
+}
+
+// --- One body ---
+
+/// The box around some triangles. Without any, its low corner is above its high one.
+function box_around(t: List<F64>, some: List<I64>) -> carve.Box {
+  const far = 1000000000000000000.0
+  var lx = far
+  var ly = far
+  var lz = far
+  var hx = 0.0 - far
+  var hy = 0.0 - far
+  var hz = 0.0 - far
+  for i in some {
+    for k in list_range(0, 3) {
+      const at = i * 9 + k * 3
+      lx = f64_min(lx, t[at])
+      ly = f64_min(ly, t[at + 1])
+      lz = f64_min(lz, t[at + 2])
+      hx = f64_max(hx, t[at])
+      hy = f64_max(hy, t[at + 1])
+      hz = f64_max(hz, t[at + 2])
+    }
+  }
+  return carve.Box { low: film.point(lx, ly, lz), high: film.point(hx, hy, hz) }
+}
+
+function every(t: List<F64>) -> List<I64> {
+  return list_range(0, list_length(t) / 9)
+}
+
+/// The largest side of a box.
+function largest(b: carve.Box) -> F64 {
+  const size = film.minus(b.high, b.low)
+  return f64_max(size.x, f64_max(size.y, size.z))
+}
+
+/// The first of the corners that are joined with this one.
+function root(joined: List<I64>, i: I64) -> I64 {
+  var at = i
+  while joined[at] != at { at = joined[at] }
+  return at
+}
+
+/// The corners of some triangles by numbers: corners at one place have one number.
+type Welded = record {
+  /// Three for each triangle, without the triangles that are only a line or a point.
+  corners: List<I64>
+  /// The triangle that each three are from.
+  from: List<I64>
+}
+
+function weld(t: List<F64>, box: carve.Box) -> Welded {
+  // The grid is not at a round number, where many corners are.
+  const by = 1000000.0 / f64_max(largest(box), 0.000000000001)
+  const cell = fn(x: F64, low: F64) -> I64 { return int_of_f64(f64_floor((x - low) * by + 0.4142)) }
+  var ids: Map<I64, I64> = map_empty()
+  var corners: List<I64> = []
+  var from: List<I64> = []
+  for i in every(t) {
+    var three_ids: List<I64> = []
+    for k in list_range(0, 3) {
+      const p = corner(t, i, k)
+      const key = (cell(p.x, box.low.x) * 2097152 + cell(p.y, box.low.y)) * 2097152 + cell(p.z, box.low.z)
+      const next = map_size(ids)
+      const id = map_get_or(ids, key, next)
+      if id == next { ids = map_set(ids, key, id) }
+      three_ids = list_push(three_ids, id)
+    }
+    if three_ids[0] != three_ids[1] && three_ids[1] != three_ids[2] && three_ids[2] != three_ids[0] {
+      for id in three_ids { corners = list_push(corners, id) }
+      from = list_push(from, i)
+    }
+  }
+  return Welded { corners: corners, from: from }
+}
+
+/// Measures the rows of 6 numbers that `studio.body_mesh` makes.
+function shape_of(mesh: List<F64>) -> Shape {
+  var t: List<F64> = []
+  for i in list_range(0, list_length(mesh) / 6) {
+    for k in list_range(0, 3) { t = list_push(t, mesh[i * 6 + k]) }
+  }
+  const box = box_around(t, every(t))
+  const welded = weld(t, box)
+  const corners = welded.corners
+  const faces = list_length(welded.from)
+  const points = list_fold(corners, 0, fn(most: I64, id: I64) -> I64 { return int_max(most, id + 1) })
+  // A side goes one way in one triangle and the other way in the next one, so the sum is 0.
+  var sides: Map<I64, I64> = map_empty()
+  var joined = list_range(0, points)
+  for i in list_range(0, faces) {
+    for k in list_range(0, 3) {
+      const p = corners[i * 3 + k]
+      const q = corners[i * 3 + (k + 1) % 3]
+      const key = int_min(p, q) * points + int_max(p, q)
+      sides = map_set(sides, key, map_get_or(sides, key, 0) + (if p < q { 1 } else { -1 }))
+      const from = root(joined, p)
+      const to = root(joined, q)
+      joined = list_set(joined, int_max(from, to), int_min(from, to))
+      // A short way to the first corner keeps the next search short.
+      joined = list_set(list_set(joined, p, int_min(from, to)), q, int_min(from, to))
+    }
+  }
+  const closed = faces > 0 && list_all(map_values(sides), fn(sum: I64) -> Bool { return sum == 0 })
+  // How much each piece holds. The surface of a hollow looks the other way, so it holds less than 0.
+  var holds: Map<I64, F64> = map_empty()
+  var used: List<Bool> = list_map(list_range(0, points), fn(_: I64) -> Bool { return false })
+  const m = carve.middle(box)
+  for i in list_range(0, faces) {
+    for k in list_range(0, 3) { used = list_set(used, corners[i * 3 + k], true) }
+    const p = film.minus(corner(t, welded.from[i], 0), m)
+    const q = film.minus(corner(t, welded.from[i], 1), m)
+    const r = film.minus(corner(t, welded.from[i], 2), m)
+    const first = root(joined, corners[i * 3])
+    holds = map_set(holds, first, map_get_or(holds, first, 0.0) + carve.dot(p, film.cross(q, r)) / 6.0)
+  }
+  const volumes = map_values(holds)
+  const sum = list_fold(volumes, 0.0, fn(all: F64, v: F64) -> F64 { return all + v })
+  // The triangles of a body can all look in or all look out.
+  const side = if sum < 0.0 { -1.0 } else { 1.0 }
+  const hollows = list_length(list_filter(volumes, fn(v: F64) -> Bool { return v * side < 0.0 }))
+  const surfaces = list_length(volumes)
+  // The rule of Euler: corners less sides plus faces is 2 for each surface, and 2 less for each hole.
+  const euler = list_length(list_filter(used, fn(u: Bool) -> Bool { return u })) - map_size(sides) + faces
+  const through = surfaces * 2 - euler
+  return Shape {
+    triangles: t, box: box, closed: closed, pieces: surfaces - hollows, hollows: hollows,
+    holes: if closed && through >= 0 && through % 2 == 0 { through / 2 } else { -1 },
+    volume: f64_abs(sum),
+  }
+}
+
+function corner(t: List<F64>, i: I64, k: I64) -> film.Point {
+  const at = i * 9 + k * 3
+  return film.point(t[at], t[at + 1], t[at + 2])
+}
+
+/// The solids of a world that have a surface and a size.
+function seen(inout shapes: Shapes, stock: studio.Stock, world: film.World) -> Result<List<Seen>, Text> {
+  var out: List<Seen> = []
+  for i in list_range(0, list_length(world.solids)) {
+    const solid = world.solids[i]
+    const has_surface = match solid.body {
+      film.Body.Fur(_) => false
+      film.Body.Smoke(_) => false
+      _ => carve.undone(solid.place) != None
+    }
+    if !has_surface { continue }
+    const name = film.body_name(solid.body)
+    const shape = match map_get(shapes.known, name) {
+      Some(s) => s
+      None => {
+        const made = shape_of(studio.body_mesh(stock, solid.body)?)
+        shapes = Shapes { known: map_set(shapes.known, name, made) }
+        made
+      }
+    }
+    if shape.triangles != [] { out = list_push(out, Seen { number: i, solid: solid, shape: shape, box: carve.box_at(shape.box, solid.place) }) }
+  }
+  return Ok(out)
+}
+
+// --- Two bodies ---
+
+/// How far two boxes are from each other, or 0 when they meet.
+function between(a: carve.Box, b: carve.Box) -> F64 {
+  const side = fn(low: F64, high: F64, other_low: F64, other_high: F64) -> F64 { return f64_max(0.0, f64_max(low - other_high, other_low - high)) }
+  return film.long(film.point(side(a.low.x, a.high.x, b.low.x, b.high.x), side(a.low.y, a.high.y, b.low.y, b.high.y), side(a.low.z, a.high.z, b.low.z, b.high.z)))
+}
+
+/// Whether a point of the plane of a triangle is in it. `n` is the direction out of the triangle.
+function in_triangle(a: film.Point, b: film.Point, c: film.Point, n: film.Point, p: film.Point) -> Bool {
+  const left = fn(from: film.Point, to: film.Point) -> Bool { return carve.dot(film.cross(film.minus(to, from), film.minus(p, from)), n) >= 0.0 }
+  return left(a, b) && left(b, c) && left(c, a)
+}
+
+/// The distance of two lines with ends (Ericson, Real-Time Collision Detection, 5.1.9).
+function line_distance(p: film.Point, p_end: film.Point, q: film.Point, q_end: film.Point) -> F64
+example line_distance(film.point(0.0, 0.0, 0.0), film.point(2.0, 0.0, 0.0), film.point(1.0, 3.0, -1.0), film.point(1.0, 3.0, 1.0)) == 3.0
+example line_distance(film.point(0.0, 0.0, 0.0), film.point(1.0, 0.0, 0.0), film.point(4.0, 4.0, 0.0), film.point(4.0, 9.0, 0.0)) == 5.0
+{
+  const d = film.minus(p_end, p)
+  const e = film.minus(q_end, q)
+  const r = film.minus(p, q)
+  const dd = carve.dot(d, d)
+  const ee = carve.dot(e, e)
+  const de = carve.dot(d, e)
+  const dr = carve.dot(d, r)
+  const er = carve.dot(e, r)
+  const held = fn(x: F64) -> F64 { return f64_max(0.0, f64_min(1.0, x)) }
+  const part = fn(over: F64, under: F64) -> F64 { return if under > 0.0 { held(over / under) } else { 0.0 } }
+  const flat = dd * ee - de * de
+  var s = if flat > dd * ee * 0.000000000001 { held((de * er - dr * ee) / flat) } else { 0.0 }
+  var t = if ee > 0.0 { (de * s + er) / ee } else { 0.0 }
+  if t < 0.0 || ee <= 0.0 {
+    t = 0.0
+    s = part(0.0 - dr, dd)
+  } else if t > 1.0 {
+    t = 1.0
+    s = part(de - dr, dd)
+  }
+  return film.long(film.minus(film.plus(p, film.times(d, s)), film.plus(q, film.times(e, t))))
+}
+
+/// How far the corners and the inside of one triangle are from each other, or 0 when a side of the
+/// first goes through the second.
+function to_face(p: List<film.Point>, q: List<film.Point>) -> F64 {
+  const none = 1000000000000000000.0
+  const n = film.cross(film.minus(q[1], q[0]), film.minus(q[2], q[0]))
+  const long = film.long(n)
+  if long <= 0.0 { return none }
+  var best = none
+  const over = list_map(p, fn(c: film.Point) -> F64 { return carve.dot(n, film.minus(c, q[0])) / long })
+  for i in list_range(0, 3) {
+    if in_triangle(q[0], q[1], q[2], n, p[i]) { best = f64_min(best, f64_abs(over[i])) }
+    const j = (i + 1) % 3
+    if (over[i] < 0.0) != (over[j] < 0.0) {
+      const at = film.plus(p[i], film.times(film.minus(p[j], p[i]), over[i] / (over[i] - over[j])))
+      if in_triangle(q[0], q[1], q[2], n, at) { return 0.0 }
+    }
+  }
+  return best
+}
+
+/// The distance of two triangles.
+function triangle_distance(p: List<film.Point>, q: List<film.Point>) -> F64
+example triangle_distance([film.point(0.0, 0.0, 0.0), film.point(4.0, 0.0, 0.0), film.point(0.0, 4.0, 0.0)], [film.point(1.0, 1.0, 2.0), film.point(1.0, 1.0, 5.0), film.point(2.0, 1.0, 5.0)]) == 2.0
+example triangle_distance([film.point(0.0, 0.0, 0.0), film.point(4.0, 0.0, 0.0), film.point(0.0, 4.0, 0.0)], [film.point(1.0, 1.0, -2.0), film.point(1.0, 1.0, 5.0), film.point(2.0, 1.0, 5.0)]) == 0.0
+{
+  var best = f64_min(to_face(p, q), to_face(q, p))
+  if best <= 0.0 { return 0.0 }
+  for i in list_range(0, 3) {
+    for j in list_range(0, 3) { best = f64_min(best, line_distance(p[i], p[(i + 1) % 3], q[j], q[(j + 1) % 3])) }
+  }
+  return best
+}
+
+/// Some triangles in the two halves of their box, or in two halves of the list when all are in one.
+function halves(t: List<F64>, some: List<I64>, box: carve.Box) -> List<List<I64>> {
+  const size = film.minus(box.high, box.low)
+  const axis = if size.x >= size.y && size.x >= size.z { 0 } else if size.y >= size.z { 1 } else { 2 }
+  const m = carve.middle(box)
+  const limit = 3.0 * (if axis == 0 { m.x } else if axis == 1 { m.y } else { m.z })
+  var low: List<I64> = []
+  var high: List<I64> = []
+  for i in some {
+    if t[i * 9 + axis] + t[i * 9 + 3 + axis] + t[i * 9 + 6 + axis] < limit { low = list_push(low, i) } else { high = list_push(high, i) }
+  }
+  if low != [] && high != [] { return [low, high] }
+  const n = list_length(some)
+  return [list_take(some, n / 2), list_drop(some, n / 2)]
+}
+
+/// The distance of the nearest of some triangles of `a` and `b`, or `best` when none are nearer. It can
+/// be a twentieth too large. A distance up to `touch` ends the search.
+function nearest(a: List<F64>, some: List<I64>, box: carve.Box, b: List<F64>, others: List<I64>, other_box: carve.Box, best: F64, touch: F64) -> F64 {
+  if best <= touch || between(box, other_box) >= best * 0.95 { return best }
+  const n = list_length(some)
+  const m = list_length(others)
+  if n * m <= 4 {
+    var least = best
+    for i in some {
+      const p = [corner(a, i, 0), corner(a, i, 1), corner(a, i, 2)]
+      for j in others { least = f64_min(least, triangle_distance(p, [corner(b, j, 0), corner(b, j, 1), corner(b, j, 2)])) }
+    }
+    return least
+  }
+  // The larger box is cut, unless it is one triangle.
+  if n == 1 || (m > 1 && largest(other_box) > largest(box)) { return nearest(b, others, other_box, a, some, box, best, touch) }
+  const parts = halves(a, some, box)
+  const boxes = list_map(parts, fn(l: List<I64>) -> carve.Box { return box_around(a, l) })
+  const first = if between(boxes[0], other_box) <= between(boxes[1], other_box) { 0 } else { 1 }
+  const least = nearest(a, parts[first], boxes[first], b, others, other_box, best, touch)
+  return nearest(a, parts[1 - first], boxes[1 - first], b, others, other_box, least, touch)
+}
+
+/// The triangles of a solid in the world.
+function in_world(s: Seen) -> List<F64> {
+  const t = s.shape.triangles
+  var out: List<F64> = []
+  for i in list_range(0, list_length(t) / 3) {
+    const p = carve.moved(s.solid.place, t[i * 3], t[i * 3 + 1], t[i * 3 + 2])
+    out = list_push(out, p.x)
+    out = list_push(out, p.y)
+    out = list_push(out, p.z)
+  }
+  return out
+}
+
+/// Whether a point is inside a closed surface: a line out of it goes through the surface an odd number
+/// of times.
+function is_inside(t: List<F64>, p: film.Point, size: F64) -> Bool {
+  // No side of a body has this direction.
+  const away = film.times(film.unit(film.point(0.5377, 0.7259, 0.4291)), size * 4.0)
+  var within = false
+  for i in every(t) {
+    const a = corner(t, i, 0)
+    const b = corner(t, i, 1)
+    const c = corner(t, i, 2)
+    const n = film.cross(film.minus(b, a), film.minus(c, a))
+    const from = carve.dot(n, film.minus(p, a))
+    const to = from + carve.dot(n, away)
+    if (from < 0.0) != (to < 0.0) && in_triangle(a, b, c, n, film.plus(p, film.times(away, from / (from - to)))) { within = !within }
+  }
+  return within
+}
+
+/// Whether a box is in another one.
+function holds_box(outer: carve.Box, inner: carve.Box) -> Bool {
+  return carve.lowest(outer.low, inner.low) == outer.low && carve.highest(outer.high, inner.high) == outer.high
+}
+
+/// How two solids are to each other, when they are nearer than `limit`.
+function meeting(a: Seen, b: Seen, limit: F64) -> Meeting {
+  if between(a.box, b.box) >= limit { return Meeting.Apart }
+  const p = in_world(a)
+  const q = in_world(b)
+  // Only what is near the box of the other one can be near it.
+  const close = fn(t: List<F64>, box: carve.Box) -> List<I64> {
+    return list_filter(every(t), fn(i: I64) -> Bool { return between(box_around(t, [i]), box) < limit })
+  }
+  const some = close(p, b.box)
+  const others = close(q, a.box)
+  const touch = f64_min(largest(a.box), largest(b.box)) * 0.0001
+  const gap = if some == [] || others == [] { limit } else { nearest(p, some, box_around(p, some), q, others, box_around(q, others), limit, touch) }
+  if gap <= touch { return Meeting.Touch }
+  if holds_box(b.box, a.box) && b.shape.closed && is_inside(q, corner(p, 0, 0), largest(b.box)) { return Meeting.Inside(true) }
+  if holds_box(a.box, b.box) && a.shape.closed && is_inside(p, corner(q, 0, 0), largest(a.box)) { return Meeting.Inside(false) }
+  return if gap < limit { Meeting.Gap(gap) } else { Meeting.Apart }
+}
+
+// --- The picture ---
+
+/// The part of the stage that a solid covers.
+type Cover = record {
+  left: F64
+  right: F64
+  low: F64
+  high: F64
+}
+
+/// Where the camera sees a body with these corners, 3 numbers for each, in the units of the stage, or
+/// nothing when it is behind the camera. One that is partly behind the camera covers the whole stage.
+function cover(c: film.Camera, corners: List<F64>, stage: film.Point) -> Option<Cover> {
+  const forward = film.unit(film.minus(c.to, c.eye))
+  const right = film.unit(film.cross(forward, film.point(0.0, 1.0, 0.0)))
+  const up = film.cross(right, forward)
+  const half = c.angle * 0.5 * 0.017453292519943295
+  const units = stage.y * 0.5 * f64_cos(half) / f64_sin(half)
+  var out: Option<Cover> = None
+  var behind = false
+  for i in list_range(0, list_length(corners) / 3) {
+    const way = film.minus(film.point(corners[i * 3], corners[i * 3 + 1], corners[i * 3 + 2]), c.eye)
+    const far = carve.dot(way, forward)
+    if far <= 0.0 {
+      behind = true
+      continue
+    }
+    const x = carve.dot(way, right) * units / far
+    const y = carve.dot(way, up) * units / far
+    out = Some(match out {
+      Some(o) => Cover { left: f64_min(o.left, x), right: f64_max(o.right, x), low: f64_min(o.low, y), high: f64_max(o.high, y) }
+      None => Cover { left: x, right: x, low: y, high: y }
+    })
+  }
+  if behind && out != None { return Some(Cover { left: stage.x * -0.5, right: stage.x * 0.5, low: stage.y * -0.5, high: stage.y * 0.5 }) }
+  return out
+}
+
+/// The corners of a box, 3 numbers for each.
+function box_corners(box: carve.Box) -> List<F64> {
+  return list_flat_map(list_range(0, 8), fn(i: I64) -> List<F64> {
+    return [if i % 2 == 0 { box.low.x } else { box.high.x }, if i / 2 % 2 == 0 { box.low.y } else { box.high.y }, if i < 4 { box.low.z } else { box.high.z }]
+  })
+}
+
+/// Whether some of what a solid covers is on the stage.
+function in_view(c: Option<Cover>, stage: film.Point) -> Bool {
+  return match c {
+    Some(v) => v.left < stage.x * 0.5 && v.right > stage.x * -0.5 && v.low < stage.y * 0.5 && v.high > stage.y * -0.5
+    None => false
+  }
+}
+
+// --- Words ---
+
+function counted(count: I64, word: Text) -> Text
+example counted(1, "hole") == "1 hole"
+example counted(0, "hole") == "0 holes"
+{
+  return if count == 1 { f"1 {word}" } else { f"{count} {word}s" }
+}
+
+function whole(x: F64) -> Text {
+  return text_of_f64_fixed(x, 0)
+}
+
+/// A number with 3 digits after the first ones that are not 0.
+function number(x: F64) -> Text
+example number(12.34567) == "12.346"
+example number(0.00012345) == "0.000123"
+{
+  return text_of_f64_fixed(x, if x != 0.0 && f64_abs(x) < 0.01 { 6 } else { 3 })
+}
+
+function kind(body: film.Body) -> Text {
+  return match body {
+    film.Body.Letter(_, _, _, _) => "letter"
+    film.Body.Ball => "ball"
+    film.Body.Block(_, _, _, _) => "block"
+    film.Body.Ring(_) => "ring"
+    film.Body.Ground => "ground"
+    film.Body.Tube(_) => "tube"
+    film.Body.Raised(_) => "raised path"
+    film.Body.Turned(_) => "turned line"
+    film.Body.Mix(m) => match m.way {
+      film.Way.Together => f"{list_length(m.parts)} bodies together"
+      film.Way.Without => f"{kind(m.parts[0].body)} without {counted(list_length(m.parts) - 1, "other")}"
+      film.Way.Shared => f"what {list_length(m.parts)} bodies share"
+    }
+    film.Body.Fur(_) => "fur"
+    film.Body.Smoke(_) => "smoke"
+  }
+}
+
+function name(s: Seen) -> Text {
+  return f"solid {s.number} ({kind(s.solid.body)})"
+}
+
+function three(p: film.Point) -> Text {
+  return f"{number(p.x)} {number(p.y)} {number(p.z)}"
+}
+
+/// How much larger the volume of a body is after a place.
+function volume_scale(p: film.Place) -> F64
+example volume_scale(film.scale(2.0, 3.0, 4.0)) == 24.0
+{
+  return f64_abs(carve.dot(film.point(p.xx, p.yx, p.zx), film.cross(film.point(p.xy, p.yy, p.zy), film.point(p.xz, p.yz, p.zz))))
+}
+
+/// The facts about the inside of a solid.
+function build(s: Seen) -> Text {
+  const shape = s.shape
+  if !shape.closed { return "a surface that is not closed" }
+  const holes = if shape.holes < 0 { "" } else { f", {counted(shape.holes, "hole")}" }
+  const hollows = if shape.hollows == 0 { "" } else { f", {counted(shape.hollows, "hollow")}" }
+  return f"{counted(shape.pieces, "piece")}{holes}{hollows}, volume {number(shape.volume * volume_scale(s.solid.place))}"
+}
+
+// --- A frame, and a film ---
+
+/// The facts about the solids of one frame.
+function list(stock: studio.Stock, f: film.Film, time: F64) -> Result<List<Text>, Text> {
+  const world = match f.draw(time).world {
+    Some(w) => w
+    None => { return Ok(["this frame has no solids"]) }
+  }
+  const stage = film.stage(f.width, f.height)
+  var shapes = no_shapes()
+  const all = seen(inout shapes, stock, world)?
+  var out: List<Text> = []
+  for s in all {
+    const corners = in_world(s)
+    const box = box_around(corners, every(corners))
+    const covered = cover(world.camera, corners, stage)
+    const where = match covered {
+      Some(c) => if in_view(covered, stage) {
+        const past = c.left < stage.x * -0.5 || c.right > stage.x * 0.5 || c.low < stage.y * -0.5 || c.high > stage.y * 0.5
+        const part = if past { ", partly out of the picture" } else { "" }
+        f"on the stage {whole(c.left)} to {whole(c.right)} across and {whole(c.low)} to {whole(c.high)} up{part}"
+      } else { "out of the picture" }
+      None => "behind the camera"
+    }
+    out = list_push(out, f"{name(s)}: middle {three(carve.middle(box))}, size {three(film.minus(box.high, box.low))}, {where}, {build(s)}")
+  }
+  for i in list_range(0, list_length(all)) {
+    for j in list_range(i + 1, list_length(all)) {
+      const a = all[i]
+      const b = all[j]
+      if both_letters(a, b) { continue }
+      match meeting(a, b, smaller(a, b) * 0.1) {
+        Meeting.Touch => { out = list_push(out, f"{name(a)} and {name(b)} touch") }
+        Meeting.Gap(gap) => { out = list_push(out, f"{name(a)} and {name(b)}: a gap of {number(gap)}") }
+        Meeting.Inside(first) => { out = list_push(out, if first { f"{name(a)} is inside {name(b)}" } else { f"{name(b)} is inside {name(a)}" }) }
+        Meeting.Apart => {}
+      }
+    }
+  }
+  return Ok(out)
+}
+
+/// The largest side of the smaller one of two solids.
+function smaller(a: Seen, b: Seen) -> F64 {
+  return f64_min(largest(a.box), largest(b.box))
+}
+
+/// Letters of a word stand near each other.
+function both_letters(a: Seen, b: Seen) -> Bool {
+  return kind(a.solid.body) == "letter" && kind(b.solid.body) == "letter"
+}
+
+/// Light does not go through it.
+function opaque(m: film.Material) -> Bool {
+  return m.clear < 0.5 && m.deep.r <= 0.0 && m.deep.g <= 0.0 && m.deep.b <= 0.0
+}
+
+/// What is wrong with how two solids are to each other.
+function pair_fault(a: Seen, b: Seen, limit: F64) -> Option<Text> {
+  match meeting(a, b, limit) {
+    Meeting.Gap(gap) => return Some(f"{name(a)} and {name(b)} almost touch: the gap is {number(gap)}")
+    Meeting.Inside(first) => {
+      const inner = if first { a } else { b }
+      const outer = if first { b } else { a }
+      return if opaque(outer.solid.material) { Some(f"{name(inner)} is inside {name(outer)}, where nobody sees it") } else { None }
+    }
+    _ => return None
+  }
+}
+
+/// The most bodies that `wrong` measures. A film can have a new body in each frame.
+function most_bodies() -> I64 {
+  return 60
+}
+
+/// The solids of a film at one time.
+type Moment = record {
+  time: F64
+  world: film.World
+}
+
+/// Two moments or more of each second that have solids.
+function moments(f: film.Film) -> List<Moment> {
+  const steps = int_max(2, int_of_f64(f64_ceil(f.seconds * 2.0)))
+  return list_flat_map(list_range(0, steps), fn(i: I64) -> List<Moment> {
+    const time = f64_of_int(i) * f.seconds / f64_of_int(steps)
+    return match f.draw(time).world {
+      Some(w) => [Moment { time: time, world: w }]
+      None => []
+    }
+  })
+}
+
+/// What is wrong with the solids of a film: bodies in pieces, solids that nobody sees, and solids that
+/// almost touch while they stay at the same place to each other.
+function wrong(stock: studio.Stock, f: film.Film) -> Result<List<Text>, Text> {
+  const stage = film.stage(f.width, f.height)
+  var shapes = no_shapes()
+  var out: List<Text> = []
+  // Solids by their names: when each was first there, and whether it was in the picture.
+  var first: Map<Text, Text> = map_empty()
+  var viewed: Map<Text, Bool> = map_empty()
+  // Where each pair was in the frame before, and the places that were measured.
+  var before: Map<Text, Text> = map_empty()
+  var done: Map<Text, Bool> = map_empty()
+  var broken: Map<Text, Bool> = map_empty()
+  for moment in moments(f) {
+    const time = moment.time
+    const world = moment.world
+    if map_size(shapes.known) > most_bodies() {
+      out = list_push(out, f"{number(time)} s: the film has more than {most_bodies()} bodies, so the solids after this time were not measured")
+      break
+    }
+    const all = seen(inout shapes, stock, world)?
+    const at = f"{text_of_f64_fixed(time, 1)} s"
+    var pairs: Map<Text, Text> = map_empty()
+    var same: Map<Text, I64> = map_empty()
+    var keys: List<Text> = []
+    for s in all {
+      // Two solids with one body are told apart by their order.
+      const body = film.body_name(s.solid.body)
+      const nth = map_get_or(same, body, 0)
+      same = map_set(same, body, nth + 1)
+      const key = f"{body} {nth}"
+      keys = list_push(keys, key)
+      if !map_has(first, key) { first = map_set(first, key, f"{at}, {name(s)}") }
+      viewed = map_set(viewed, key, map_get_or(viewed, key, false) || in_view(cover(world.camera, box_corners(s.box), stage), stage))
+      if is_mix(s.solid.body) && s.shape.closed && s.shape.pieces > 1 && !map_has(broken, body) {
+        broken = map_set(broken, body, true)
+        out = list_push(out, f"{at}, {name(s)}: it is in {s.shape.pieces} pieces that do not touch")
+      }
+    }
+    for i in list_range(0, list_length(all)) {
+      const a = all[i]
+      const back = option_unwrap_or(carve.undone(a.solid.place), film.move(0.0, 0.0, 0.0))
+      for j in list_range(i + 1, list_length(all)) {
+        const b = all[j]
+        const limit = smaller(a, b) * 0.01
+        if both_letters(a, b) || between(a.box, b.box) >= limit { continue }
+        const pair = f"{keys[i]}|{keys[j]}"
+        const to = place_text(film.within(back, b.solid.place), largest(a.shape.box))
+        pairs = map_set(pairs, pair, to)
+        if map_get_or(before, pair, "") != to || map_has(done, f"{pair}|{to}") { continue }
+        done = map_set(done, f"{pair}|{to}", true)
+        match pair_fault(a, b, limit) {
+          Some(fault) => { out = list_push(out, f"{at}, {fault}") }
+          None => {}
+        }
+      }
+    }
+    before = pairs
+  }
+  for key in map_keys(first) {
+    if !map_get_or(viewed, key, true) { out = list_push(out, f"{map_get_or(first, key, "")}: it is never in the picture") }
+  }
+  return Ok(out)
+}
+
+function is_mix(body: film.Body) -> Bool {
+  return match body {
+    film.Body.Mix(_) => true
+    _ => false
+  }
+}
+
+/// A place as text, without the differences that come from rounding.
+function place_text(p: film.Place, size: F64) -> Text {
+  const of = fn(x: F64, by: F64) -> Text { return text_of_int(int_of_f64(f64_round(x / by * 10000.0))) }
+  return text_join([
+    of(p.xx, 1.0), of(p.xy, 1.0), of(p.xz, 1.0), of(p.x, size),
+    of(p.yx, 1.0), of(p.yy, 1.0), of(p.yz, 1.0), of(p.y, size),
+    of(p.zx, 1.0), of(p.zy, 1.0), of(p.zz, 1.0), of(p.z, size),
+  ], " ")
+}

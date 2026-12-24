@@ -1,0 +1,630 @@
+module carve
+
+import film
+import form
+import pen
+
+// Bodies from paths and from other bodies. A body that others are cut out of is a distance: `far_from`
+// tells how far a point is from its surface. A grid finds the surface, and each corner of the mesh is
+// then moved onto it, so round things are round and edges have their radius.
+
+/// The lines between the inside and the outside of a flat shape.
+type Outline = record {
+  lines: List<form.Segment>
+  left: F64
+  low: F64
+  right: F64
+  high: F64
+}
+
+/// A body as a distance.
+type Form = union {
+  Ball
+  /// Half of each side, and how round the edges are.
+  Block(F64, F64, F64, F64)
+  Ring(F64)
+  /// The outline, half the depth, and how round the edges are.
+  Raised(Outline, F64, F64)
+  /// The outline on both sides of the axis.
+  Turned(Outline)
+  Mix(film.Way, List<Placed>, F64)
+}
+
+/// A form in another one.
+type Placed = record {
+  form: Form
+  /// From the other form to this one.
+  to: film.Place
+  /// What a length of 1 in this form is in the other one, in the direction where it is shortest.
+  by: F64
+  box: Box
+}
+
+/// A form and a box around it.
+type Made = record {
+  form: Form
+  box: Box
+}
+
+/// The corners of a box around a form.
+type Box = record {
+  low: film.Point
+  high: film.Point
+}
+
+// --- Paths ---
+
+function outline(inside: List<form.Band>) -> Outline {
+  const lines = form.border(inside)
+  const some = fn(of: fn(form.Segment) -> F64, better: fn(F64, F64) -> F64) -> F64 {
+    return list_fold(lines, if lines == [] { 0.0 } else { of(lines[0]) }, fn(so_far: F64, s: form.Segment) -> F64 { return better(so_far, of(s)) })
+  }
+  return Outline {
+    lines: lines,
+    left: some(fn(s: form.Segment) -> F64 { return f64_min(s.x0, s.x1) }, f64_min),
+    low: some(fn(s: form.Segment) -> F64 { return f64_min(s.y0, s.y1) }, f64_min),
+    right: some(fn(s: form.Segment) -> F64 { return f64_max(s.x0, s.x1) }, f64_max),
+    high: some(fn(s: form.Segment) -> F64 { return f64_max(s.y0, s.y1) }, f64_max),
+  }
+}
+
+function inside_of(path: film.Path) -> List<form.Band> {
+  return form.bands_by(pen.edges(path), path.even)
+}
+
+/// The triangles of `film.raised`.
+function raised(r: film.Raised) -> List<F64> {
+  const inside = inside_of(r.path)
+  const o = outline(inside)
+  const size = f64_max(o.right - o.left, o.high - o.low)
+  if size <= 0.0 { return [] }
+  // An edge without any round part would catch no light.
+  return form.solid(inside, r.depth, f64_max(r.round, size * 0.001), size / 200.0)
+}
+
+/// The points of a line with an arc at each corner. A line that is `closed` has a corner at its ends.
+function rounded(points: List<film.Point>, round: F64, closed: Bool) -> List<film.Point> {
+  const n = list_length(points)
+  return list_flat_map(list_range(0, n), fn(i: I64) -> List<film.Point> {
+    const p = points[i]
+    if !closed && (i == 0 || i == n - 1) { return [p] }
+    const back = film.minus(points[(i + n - 1) % n], p)
+    const on = film.minus(points[(i + 1) % n], p)
+    const a = film.unit(back)
+    const b = film.unit(on)
+    // The angle by which the line turns, and how far from the corner the arc starts.
+    const turns = f64_atan2(f64_abs(a.x * b.y - a.y * b.x), 0.0 - a.x * b.x - a.y * b.y)
+    if turns < 0.001 || turns > 3.14 { return [p] }
+    const slant = f64_sin(turns * 0.5) / f64_cos(turns * 0.5)
+    const from = f64_min(round * slant, 0.499 * f64_min(film.long(back), film.long(on)))
+    const radius = from / slant
+    const middle = film.plus(p, film.times(film.unit(film.plus(a, b)), radius / f64_cos(turns * 0.5)))
+    const start = film.minus(film.plus(p, film.times(a, from)), middle)
+    const steps = int_max(2, int_of_f64(f64_ceil(turns / 0.1)))
+    return list_map(list_range(0, steps + 1), fn(k: I64) -> film.Point {
+      const angle = turns * f64_of_int(k) / f64_of_int(steps)
+      return film.plus(middle, film.plus(film.times(start, f64_cos(angle)), film.times(a, 0.0 - radius * f64_sin(angle))))
+    })
+  })
+}
+
+/// The line of `film.turned` from the axis to the axis, or around a ring, with its round corners. It has
+/// its inside at the left. The flag tells whether it is a ring.
+type Profile = record {
+  points: List<film.Point>
+  closed: Bool
+}
+
+function profile(t: film.Turned) -> Profile {
+  // No point is on the other side of the axis, and none is there twice.
+  var points: List<film.Point> = []
+  for q in t.points {
+    const p = film.point(f64_max(0.0, q.x), q.y, 0.0)
+    if points == [] || points[list_length(points) - 1] != p { points = list_push(points, p) }
+  }
+  const n = list_length(points)
+  if n < 2 { return Profile { points: [], closed: false } }
+  const closed = n > 3 && points[0] == points[n - 1]
+  if closed {
+    points = list_take(points, n - 1)
+  } else {
+    if points[0].x > 0.0 { points = list_insert(points, 0, film.point(0.0, points[0].y, 0.0)) }
+    const last = points[list_length(points) - 1]
+    if last.x > 0.0 { points = list_push(points, film.point(0.0, last.y, 0.0)) }
+  }
+  const all = points
+  const count = list_length(all)
+  const area = list_fold(list_range(0, count), 0.0, fn(sum: F64, i: I64) -> F64 {
+    const a = all[i]
+    const b = all[(i + 1) % count]
+    return sum + a.x * b.y - a.y * b.x
+  })
+  const size = list_fold(all, 0.0, fn(most: F64, p: film.Point) -> F64 { return f64_max(most, film.long(film.minus(p, all[0]))) })
+  const way = if area < 0.0 { list_reverse(all) } else { all }
+  return Profile { points: rounded(way, f64_max(t.round, size * 0.001), closed), closed: closed }
+}
+
+/// The triangles of `film.turned`.
+function turned(t: film.Turned) -> List<F64> {
+  const line = profile(t)
+  const points = line.points
+  const n = list_length(points)
+  var mesh: List<F64> = []
+  if n < 2 { return mesh }
+  const around = 128
+  const out = fn(a: film.Point, b: film.Point) -> film.Point { return film.unit(film.point(b.y - a.y, a.x - b.x, 0.0)) }
+  const pieces = if line.closed { n } else { n - 1 }
+  // The direction out of the line at each point: between those of its two sides.
+  const outs = list_map(list_range(0, n), fn(i: I64) -> film.Point {
+    const before = out(points[(i + n - 1) % n], points[i])
+    const after = out(points[i], points[(i + 1) % n])
+    if !line.closed && i == 0 { return after }
+    if !line.closed && i == n - 1 { return before }
+    return film.unit(film.plus(before, after))
+  })
+  const at = fn(i: I64, k: I64) -> form.Front {
+    const angle = f64_of_int(k % around) / f64_of_int(around) * form.turn()
+    const c = f64_cos(angle)
+    const s = f64_sin(angle)
+    return form.point(points[i].x * c, points[i].y, points[i].x * s, outs[i].x * c, outs[i].y, outs[i].x * s)
+  }
+  for i in list_range(0, pieces) {
+    const j = (i + 1) % n
+    for k in list_range(0, around) {
+      const a = at(i, k)
+      const b = at(j, k)
+      const c = at(j, k + 1)
+      const d = at(i, k + 1)
+      // At the axis two of the corners are one.
+      if points[j].x > 0.0 { for p in [a, b, c] { form.place_front(inout mesh, p, 1.0) } }
+      if points[i].x > 0.0 { for p in [a, c, d] { form.place_front(inout mesh, p, 1.0) } }
+    }
+  }
+  return mesh
+}
+
+// --- Distances ---
+
+function moved(p: film.Place, x: F64, y: F64, z: F64) -> film.Point {
+  return film.point(p.xx * x + p.xy * y + p.xz * z + p.x, p.yx * x + p.yy * y + p.yz * z + p.y, p.zx * x + p.zy * y + p.zz * z + p.z)
+}
+
+/// The place that undoes another one, or nothing when that one is flat.
+function undone(p: film.Place) -> Option<film.Place> {
+  const xx = p.yy * p.zz - p.yz * p.zy
+  const yx = p.yz * p.zx - p.yx * p.zz
+  const zx = p.yx * p.zy - p.yy * p.zx
+  const all = p.xx * xx + p.xy * yx + p.xz * zx
+  if f64_abs(all) < 0.000000000000001 { return None }
+  const by = 1.0 / all
+  const turned_back = film.Place {
+    xx: xx * by, xy: (p.xz * p.zy - p.xy * p.zz) * by, xz: (p.xy * p.yz - p.xz * p.yy) * by, x: 0.0,
+    yx: yx * by, yy: (p.xx * p.zz - p.xz * p.zx) * by, yz: (p.xz * p.yx - p.xx * p.yz) * by, y: 0.0,
+    zx: zx * by, zy: (p.xy * p.zx - p.xx * p.zy) * by, zz: (p.xx * p.yy - p.xy * p.yx) * by, z: 0.0,
+  }
+  const from = moved(turned_back, p.x, p.y, p.z)
+  return Some(film.Place { ..turned_back, x: 0.0 - from.x, y: 0.0 - from.y, z: 0.0 - from.z })
+}
+
+/// How far a point is from an outline, less than 0 inside.
+function flat_distance(o: Outline, x: F64, y: F64) -> F64 {
+  var near = 1000000000000000000.0
+  var within = false
+  for s in o.lines {
+    const dx = s.x1 - s.x0
+    const dy = s.y1 - s.y0
+    const long = dx * dx + dy * dy
+    const t = if long > 0.0 { f64_max(0.0, f64_min(1.0, ((x - s.x0) * dx + (y - s.y0) * dy) / long)) } else { 0.0 }
+    const ex = s.x0 + dx * t - x
+    const ey = s.y0 + dy * t - y
+    near = f64_min(near, ex * ex + ey * ey)
+    if (s.y0 > y) != (s.y1 > y) && x < s.x0 + dx * (y - s.y0) / dy { within = !within }
+  }
+  return if within { 0.0 - f64_sqrt(near) } else { f64_sqrt(near) }
+}
+
+/// The corner between two distances: inside both, with an edge that is round over `round`.
+function corner(a: F64, b: F64, round: F64) -> F64
+example corner(-3.0, -2.0, 1.0) == -2.0
+example corner(4.0, 3.0, 0.0) == 5.0
+{
+  const u = f64_max(0.0, round + a)
+  const v = f64_max(0.0, round + b)
+  return f64_min(0.0 - round, f64_max(a, b)) + f64_sqrt(u * u + v * v)
+}
+
+/// How far a point is from the surface of a form, less than 0 inside. It is never more than it should be
+/// by more than a half.
+function far_from(f: Form, x: F64, y: F64, z: F64) -> F64 {
+  match f {
+    Form.Ball => return f64_sqrt(x * x + y * y + z * z) - 1.0
+    Form.Block(a, b, c, round) => {
+      const qx = f64_abs(x) - a + round
+      const qy = f64_abs(y) - b + round
+      const qz = f64_abs(z) - c + round
+      const ox = f64_max(qx, 0.0)
+      const oy = f64_max(qy, 0.0)
+      const oz = f64_max(qz, 0.0)
+      return f64_sqrt(ox * ox + oy * oy + oz * oz) + f64_min(f64_max(qx, f64_max(qy, qz)), 0.0) - round
+    }
+    Form.Ring(thick) => {
+      const away = f64_sqrt(x * x + y * y) - 1.0
+      return f64_sqrt(away * away + z * z) - thick
+    }
+    Form.Raised(o, half, round) => return corner(flat_distance(o, x, y), f64_abs(z) - half, round)
+    Form.Turned(o) => return flat_distance(o, f64_sqrt(x * x + z * z), y)
+    Form.Mix(way, parts, round) => return mix_distance(way, parts, list_length(parts), round, x, y, z)
+  }
+}
+
+/// The distance of the first `count` parts of a mix.
+function mix_distance(way: film.Way, parts: List<Placed>, count: I64, round: F64, x: F64, y: F64, z: F64) -> F64 {
+  const joins = way == film.Way.Together
+  // Bodies are joined as the outsides of what is in both of their outsides.
+  const side = if joins { -1.0 } else { 1.0 }
+  const other_side = if way == film.Way.Shared { 1.0 } else { -1.0 }
+  var all = part_distance(parts[0], x, y, z) * side
+  for i in list_range(1, count) {
+    // A part that is farther away than the surface and the seam changes nothing.
+    if way != film.Way.Shared && far_from_box(parts[i], x, y, z) >= f64_max(round, 0.0 - all) { continue }
+    const one = part_distance(parts[i], x, y, z) * other_side
+    const most = f64_max(all, one)
+    all = if f64_min(all, one) <= 0.0 - round || most > 0.0 {
+      // No seam is here. Past the surface of one of the two, the distance to that surface is the least.
+      most
+    } else {
+      seam(
+        fn(u: F64, v: F64, w: F64) -> F64 { return mix_distance(way, parts, i, round, u, v, w) * side },
+        fn(u: F64, v: F64, w: F64) -> F64 { return part_distance(parts[i], u, v, w) * other_side },
+        all, one, film.point(x, y, z), round)
+    }
+  }
+  return all * side
+}
+
+function part_distance(p: Placed, x: F64, y: F64, z: F64) -> F64 {
+  const t = p.to
+  return far_from(p.form, t.xx * x + t.xy * y + t.xz * z + t.x, t.yx * x + t.yy * y + t.yz * z + t.y, t.zx * x + t.zy * y + t.zz * z + t.z) * p.by
+}
+
+/// The distance near the edge where two surfaces meet, for a point that is inside both: `one` and `two`
+/// are its distances from them, both less than 0. A ball with the radius `round` that rolls along the
+/// edge and touches both surfaces makes the seam: it covers every point that is not farther than its
+/// radius from a place where its middle can be. Each pass takes the surfaces as flat where the middle was
+/// in the pass before, so flat sides need one pass, and the end of an edge needs the most.
+function seam(first: fn(F64, F64, F64) -> F64, second: fn(F64, F64, F64) -> F64, one: F64, two: F64, p: film.Point, round: F64) -> F64 {
+  const most = f64_max(one, two)
+  var ball = p
+  var rolled = most
+  for pass in list_range(0, 12) {
+    const q = ball
+    const a = film.unit(rise(first, q, round * 0.01))
+    const b = film.unit(rise(second, q, round * 0.01))
+    const c = f64_max(-0.999, f64_min(0.999, dot(a, b)))
+    const from = film.minus(q, p)
+    // How far the middle has to be from the point, along the direction out of each surface.
+    const u = round + (if pass == 0 { one } else { first(q.x, q.y, q.z) }) - dot(a, from)
+    const v = round + (if pass == 0 { two } else { second(q.x, q.y, q.z) }) - dot(b, from)
+    const by = 1.0 / (1.0 - c * c)
+    const both = u > c * v && v > c * u
+    // A ball that touches only one of the surfaces leaves no seam.
+    if !both && pass == 0 { return most }
+    const s = if both { (u - c * v) * by } else if u >= v { f64_max(0.0, u) } else { 0.0 }
+    const t = if both { (v - c * u) * by } else if u >= v { 0.0 } else { f64_max(0.0, v) }
+    const away = film.plus(film.times(a, s), film.times(b, t))
+    ball = film.minus(p, away)
+    rolled = film.long(away) - round
+    if rolled <= most { return most }
+    if film.long(film.minus(ball, q)) < round * 0.002 { break }
+  }
+  return rolled
+}
+
+function dot(a: film.Point, b: film.Point) -> F64 {
+  return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// A distance that a point has from a part at least, from the box around that part.
+function far_from_box(p: Placed, x: F64, y: F64, z: F64) -> F64 {
+  const t = p.to
+  const side = fn(at: F64, low: F64, high: F64) -> F64 { return f64_max(0.0, f64_max(low - at, at - high)) }
+  const dx = side(t.xx * x + t.xy * y + t.xz * z + t.x, p.box.low.x, p.box.high.x)
+  const dy = side(t.yx * x + t.yy * y + t.yz * z + t.y, p.box.low.y, p.box.high.y)
+  const dz = side(t.zx * x + t.zy * y + t.zz * z + t.z, p.box.low.z, p.box.high.z)
+  return f64_sqrt(dx * dx + dy * dy + dz * dz) * p.by
+}
+
+// --- Forms from bodies ---
+
+function box_of(x: F64, y: F64, z: F64) -> Box {
+  return Box { low: film.point(0.0 - x, 0.0 - y, 0.0 - z), high: film.point(x, y, z) }
+}
+
+function lowest(a: film.Point, b: film.Point) -> film.Point {
+  return film.point(f64_min(a.x, b.x), f64_min(a.y, b.y), f64_min(a.z, b.z))
+}
+
+function highest(a: film.Point, b: film.Point) -> film.Point {
+  return film.point(f64_max(a.x, b.x), f64_max(a.y, b.y), f64_max(a.z, b.z))
+}
+
+function middle(b: Box) -> film.Point {
+  return film.times(film.plus(b.low, b.high), 0.5)
+}
+
+/// The box around a box at a place.
+function box_at(b: Box, place: film.Place) -> Box {
+  const first = moved(place, b.low.x, b.low.y, b.low.z)
+  var out = Box { low: first, high: first }
+  for x in [b.low.x, b.high.x] {
+    for y in [b.low.y, b.high.y] {
+      for z in [b.low.z, b.high.z] {
+        const p = moved(place, x, y, z)
+        out = Box { low: lowest(out.low, p), high: highest(out.high, p) }
+      }
+    }
+  }
+  return out
+}
+
+/// How long a length of 1 is after a place, in the direction where it gets longest: the root of the
+/// largest eigenvalue of the rows times the columns (Smith 1961).
+function most_scale(p: film.Place) -> F64
+example most_scale(film.scale(2.0, 5.0, 3.0)) == 5.0
+{
+  const a = p.xx * p.xx + p.yx * p.yx + p.zx * p.zx
+  const b = p.xy * p.xy + p.yy * p.yy + p.zy * p.zy
+  const c = p.xz * p.xz + p.yz * p.yz + p.zz * p.zz
+  const d = p.xx * p.xy + p.yx * p.yy + p.zx * p.zy
+  const e = p.xy * p.xz + p.yy * p.yz + p.zy * p.zz
+  const f = p.xx * p.xz + p.yx * p.yz + p.zx * p.zz
+  const off = d * d + e * e + f * f
+  if off < (a + b + c) * (a + b + c) * 0.000000000000000001 { return f64_sqrt(f64_max(a, f64_max(b, c))) }
+  const middle = (a + b + c) / 3.0
+  const u = a - middle
+  const v = b - middle
+  const w = c - middle
+  const wide = f64_sqrt((u * u + v * v + w * w + 2.0 * off) / 6.0)
+  const half = (u * (v * w - e * e) - d * (d * w - e * f) + f * (d * e - v * f)) / (2.0 * wide * wide * wide)
+  const held = f64_max(-1.0, f64_min(1.0, half))
+  return f64_sqrt(middle + 2.0 * wide * f64_cos(f64_atan2(f64_sqrt(1.0 - held * held), held) / 3.0))
+}
+
+/// The distance of a body. No edge is rounder than `least` lets it, because the grid would not see it.
+/// `letter` gives the inside of a letter.
+function form_of(body: film.Body, least: F64, letter: fn(I64, I64) -> Result<List<form.Band>, Text>) -> Result<Made, Text> {
+  const deep = fn(inside: List<form.Band>, depth: F64, round: F64) -> Made {
+    const o = outline(inside)
+    const edge = f64_max(round, least)
+    const half = f64_max(depth * 0.5, edge)
+    return Made { form: Form.Raised(o, half, edge), box: Box { low: film.point(o.left, o.low, 0.0 - half), high: film.point(o.right, o.high, half) } }
+  }
+  match body {
+    film.Body.Ball => return Ok(Made { form: Form.Ball, box: box_of(1.0, 1.0, 1.0) })
+    film.Body.Block(x, y, z, round) => {
+      const edge = f64_min(f64_max(round, least), f64_min(x, f64_min(y, z)))
+      return Ok(Made { form: Form.Block(x, y, z, edge), box: box_of(x, y, z) })
+    }
+    film.Body.Ring(thick) => return Ok(Made { form: Form.Ring(thick), box: box_of(1.0 + thick, 1.0 + thick, thick) })
+    film.Body.Letter(face, glyph, depth, round) => return Ok(deep(letter(face, glyph)?, depth, round))
+    film.Body.Raised(r) => return Ok(deep(inside_of(r.path), r.depth, r.round))
+    film.Body.Turned(t) => {
+      const line = profile(film.Turned { ..t, round: f64_max(t.round, least) })
+      const points = line.points
+      const n = list_length(points)
+      if n < 2 { return Err("a turned body has two points or more, and some of them are not on the axis") }
+      const lines = list_map(list_range(0, if line.closed { n } else { n - 1 }), fn(i: I64) -> form.Segment {
+        const q = points[(i + 1) % n]
+        return form.Segment { x0: points[i].x, y0: points[i].y, x1: q.x, y1: q.y }
+      })
+      const wide = list_fold(points, 0.0, fn(most: F64, p: film.Point) -> F64 { return f64_max(most, p.x) })
+      const low = list_fold(points, points[0].y, fn(l: F64, p: film.Point) -> F64 { return f64_min(l, p.y) })
+      const high = list_fold(points, points[0].y, fn(h: F64, p: film.Point) -> F64 { return f64_max(h, p.y) })
+      return Ok(Made { form: Form.Turned(Outline { lines: lines, left: 0.0 - wide, low: low, right: wide, high: high }), box: Box { low: film.point(0.0 - wide, low, 0.0 - wide), high: film.point(wide, high, wide) } })
+    }
+    film.Body.Mix(mix) => {
+      if mix.parts == [] { return Err("a body from others has one part or more") }
+      var parts: List<Placed> = []
+      var box = box_of(0.0, 0.0, 0.0)
+      for i in list_range(0, list_length(mix.parts)) {
+        const part = mix.parts[i]
+        const back = match undone(part.place) {
+          Some(p) => p
+          None => { return Err("a part of a body has a size of 0") }
+        }
+        const by = 1.0 / most_scale(back)
+        const made = form_of(part.body, least / by, letter)?
+        parts = list_push(parts, Placed { form: made.form, to: back, by: by, box: made.box })
+        const around = box_at(made.box, part.place)
+        box = if i == 0 {
+          around
+        } else {
+          match mix.way {
+            film.Way.Together => Box { low: lowest(box.low, around.low), high: highest(box.high, around.high) }
+            film.Way.Without => box
+            film.Way.Shared => Box { low: highest(box.low, around.low), high: lowest(box.high, around.high) }
+          }
+        }
+      }
+      return Ok(Made { form: Form.Mix(mix.way, parts, f64_max(mix.round, least)), box: box })
+    }
+    film.Body.Tube(_) => return Err("a tube cannot be cut or joined. `film.turned` makes round bodies, and `film.raised` makes paths with a depth")
+    film.Body.Ground => return Err("the ground cannot be cut or joined. Use a wide `film.Body.Block`")
+    film.Body.Fur(_) => return Err("fur cannot be cut or joined. Put it on the body that you made")
+    film.Body.Smoke(_) => return Err("smoke cannot be cut or joined")
+  }
+}
+
+// --- The mesh of a distance ---
+
+/// The points of a grid around a form. The first is at `low`.
+type Grid = record {
+  low: film.Point
+  cell: F64
+  wide: I64
+  high: I64
+  deep: I64
+}
+
+/// The cells of the longest side of a body.
+function cells() -> I64 {
+  return 160
+}
+
+/// The small blocks of 4 cells on a side that the surface can go through, by their first cell.
+function crossed(f: Form, g: Grid) -> List<I64> {
+  // Far from the surface, a distance is more than a half diagonal of a block.
+  const near = fn(i: I64, j: I64, k: I64, size: I64) -> Bool {
+    const half = f64_of_int(size) * 0.5
+    const at = fn(first: F64, n: I64) -> F64 { return first + (f64_of_int(n) + half) * g.cell }
+    return f64_abs(far_from(f, at(g.low.x, i), at(g.low.y, j), at(g.low.z, k))) <= half * 1.7321 * 1.5 * g.cell
+  }
+  var out: List<I64> = []
+  for kk in list_range(0, (g.deep + 15) / 16) {
+    for jj in list_range(0, (g.high + 15) / 16) {
+      for ii in list_range(0, (g.wide + 15) / 16) {
+        if near(ii * 16, jj * 16, kk * 16, 16) {
+          for c in list_range(0, 64) {
+            const i = ii * 16 + c % 4 * 4
+            const j = jj * 16 + c / 4 % 4 * 4
+            const k = kk * 16 + c / 16 * 4
+            if i < g.wide && j < g.high && k < g.deep && near(i, j, k, 4) { out = list_push(out, (k * g.high + j) * g.wide + i) }
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+/// The direction in which a distance grows, times how fast it does.
+function rise(far: fn(F64, F64, F64) -> F64, p: film.Point, step: F64) -> film.Point {
+  const a = far(p.x + step, p.y - step, p.z - step)
+  const b = far(p.x - step, p.y - step, p.z + step)
+  const c = far(p.x - step, p.y + step, p.z - step)
+  const d = far(p.x + step, p.y + step, p.z + step)
+  const by = 0.25 / step
+  return film.point((a - b - c + d) * by, (c + d - a - b) * by, (b + d - a - c) * by)
+}
+
+/// A point of the surface near `p`, with the direction out of it.
+function on_surface(f: Form, p: film.Point, cell: F64) -> form.Front {
+  const far = fn(x: F64, y: F64, z: F64) -> F64 { return far_from(f, x, y, z) }
+  var at = p
+  var up = film.point(0.0, 0.0, 0.0)
+  for _ in list_range(0, 3) {
+    up = rise(far, at, cell * 0.02)
+    const steep = f64_max(up.x * up.x + up.y * up.y + up.z * up.z, 0.01)
+    const by = f64_max(0.0 - cell * 0.5, f64_min(cell * 0.5, far(at.x, at.y, at.z) / steep))
+    at = film.minus(at, film.times(up, by))
+  }
+  // Over a part of a cell, so that a crease between two corners of the mesh does not look like a saw.
+  const n = film.unit(rise(far, at, cell * 0.4))
+  return form.point(at.x, at.y, at.z, n.x, n.y, n.z)
+}
+
+/// The triangles of a form in a box: a corner in each cell that the surface goes through, and two
+/// triangles around each line of the grid that it crosses (Gibson 1998).
+function mesh_of(f: Form, box: Box, cell: F64) -> List<F64> {
+  const size = film.minus(box.high, box.low)
+  // The cells around the box are outside of the form.
+  const count = fn(long: F64) -> I64 { return int_of_f64(f64_ceil(long / cell)) + 4 }
+  const m = middle(box)
+  const wide = count(size.x)
+  const high = count(size.y)
+  const deep = count(size.z)
+  const half = fn(n: I64) -> F64 { return f64_of_int(n) * cell * 0.5 }
+  const g = Grid { low: film.point(m.x - half(wide), m.y - half(high), m.z - half(deep)), cell: cell, wide: wide, high: high, deep: deep }
+  const row = wide + 1
+  const layer = row * (high + 1)
+  const unknown = 1000000000000000000000.0
+  var values = list_map(list_range(0, layer * (deep + 1)), fn(_: I64) -> F64 { return unknown })
+  const blocks = crossed(f, g)
+  for b in blocks {
+    const i0 = b % wide
+    const j0 = b / wide % high
+    const k0 = b / wide / high
+    for k in list_range(k0, int_min(deep, k0 + 4) + 1) {
+      const z = g.low.z + f64_of_int(k) * cell
+      for j in list_range(j0, int_min(high, j0 + 4) + 1) {
+        const y = g.low.y + f64_of_int(j) * cell
+        for i in list_range(i0, int_min(wide, i0 + 4) + 1) {
+          const at = k * layer + j * row + i
+          if values[at] == unknown { values = list_set(values, at, far_from(f, g.low.x + f64_of_int(i) * cell, y, z)) }
+        }
+      }
+    }
+  }
+  // The corner of the mesh in each cell.
+  var corners: List<form.Front> = []
+  var corner_of = list_map(list_range(0, layer * (deep + 1)), fn(_: I64) -> I64 { return -1 })
+  const ends = [0, 1, 0, row, 0, layer, 1, 1 + row, 1, 1 + layer, row, row + 1, row, row + layer, layer, layer + 1, layer, layer + row, 1 + row, 1 + row + layer, 1 + layer, 1 + row + layer, row + layer, 1 + row + layer]
+  const offset = fn(at: I64) -> film.Point { return film.point(f64_of_int(at % layer % row), f64_of_int(at % layer / row), f64_of_int(at / layer)) }
+  for b in blocks {
+    for k in list_range(b / wide / high, int_min(deep, b / wide / high + 4)) {
+      for j in list_range(b / wide % high, int_min(high, b / wide % high + 4)) {
+        for i in list_range(b % wide, int_min(wide, b % wide + 4)) {
+          const at = k * layer + j * row + i
+          var sum = film.point(0.0, 0.0, 0.0)
+          var crossings = 0
+          for e in list_range(0, 12) {
+            const a = values[at + ends[e * 2]]
+            const c = values[at + ends[e * 2 + 1]]
+            if (a < 0.0) != (c < 0.0) {
+              const t = a / (a - c)
+              sum = film.plus(sum, film.plus(film.times(offset(ends[e * 2]), 1.0 - t), film.times(offset(ends[e * 2 + 1]), t)))
+              crossings += 1
+            }
+          }
+          if crossings > 0 {
+            const inner = film.plus(film.times(sum, 1.0 / f64_of_int(crossings)), film.point(f64_of_int(i), f64_of_int(j), f64_of_int(k)))
+            corner_of = list_set(corner_of, at, list_length(corners))
+            corners = list_push(corners, on_surface(f, film.plus(g.low, film.times(inner, cell)), cell))
+          }
+        }
+      }
+    }
+  }
+  var mesh: List<F64> = []
+  for b in blocks {
+    for k in list_range(b / wide / high, int_min(deep, b / wide / high + 4)) {
+      for j in list_range(b / wide % high, int_min(high, b / wide % high + 4)) {
+        for i in list_range(b % wide, int_min(wide, b % wide + 4)) {
+          const at = k * layer + j * row + i
+          const inside = values[at] < 0.0
+          // The line along each axis, and the steps to the other cells around it.
+          for axis in list_range(0, 3) {
+            const along = if axis == 0 { 1 } else if axis == 1 { row } else { layer }
+            if inside != (values[at + along] < 0.0) {
+              const u = if axis == 0 { row } else if axis == 1 { layer } else { 1 }
+              const v = if axis == 0 { layer } else if axis == 1 { 1 } else { row }
+              const p = corners[corner_of[at - u - v]]
+              const q = corners[corner_of[if inside { at - v } else { at - u }]]
+              const r = corners[corner_of[at]]
+              const s = corners[corner_of[if inside { at - u } else { at - v }]]
+              // The shorter line across makes the flatter pair.
+              const all = if apart(p, r) <= apart(q, s) { [p, q, r, p, r, s] } else { [q, r, s, q, s, p] }
+              for c in all { form.place_front(inout mesh, c, 1.0) }
+            }
+          }
+        }
+      }
+    }
+  }
+  return mesh
+}
+
+function apart(a: form.Front, b: form.Front) -> F64 {
+  return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)
+}
+
+/// The triangles of `film.together`, `film.without`, and `film.shared`.
+function mixed(mix: film.Mix, letter: fn(I64, I64) -> Result<List<form.Band>, Text>) -> Result<List<F64>, Text> {
+  const box = form_of(film.Body.Mix(mix), 0.0, letter)?.box
+  const size = film.minus(box.high, box.low)
+  if size.x <= 0.0 || size.y <= 0.0 || size.z <= 0.0 { return Err("nothing is left of a body: its parts do not meet") }
+  const cell = f64_max(size.x, f64_max(size.y, size.z)) / f64_of_int(cells())
+  const mesh = mesh_of(form_of(film.Body.Mix(mix), cell, letter)?.form, box, cell)
+  if mesh == [] { return Err("nothing is left of a body: its parts do not meet, or the others cut all of it") }
+  return Ok(mesh)
+}
