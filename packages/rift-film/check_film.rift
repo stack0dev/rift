@@ -190,6 +190,45 @@ effects { ffi, fs, io, env }
   const in_group = pixels(inout s, over(list_push(halves, film.grouped(film.group([film.world_layer(1.0)]))), [pane]), 0.0, studio.good())?
   ok(stronger(in_group, 56, 0) && stronger(in_group, 150, 2), "glass in a group is clear")?
 
+  // Smoke, light inside solids, and fur. A length of 1 has 54 pixels, and the middle is at the pixel 96, 54.
+  const seen_from = fn(layers: List<film.Layer>, all: List<film.Solid>, lamps: List<film.Lamp>) -> film.Film {
+    const camera = film.Camera { eye: film.point(0.0, 0.0, 5.0), to: film.point(0.0, 0.0, 0.0), angle: 22.62, lens: 0.0 }
+    const world = film.World { camera: camera, solids: all, lamps: lamps, sky: dim, horizon: dim, ground: dim, backdrop: false }
+    return film_of(192, 108, fn(t: F64) -> film.Frame { return film.Frame { ..plain_frame(list_push(layers, film.world_layer(1.0))), world: Some(world) } })
+  }
+  const green_of = fn(p: Bytes, x: I64, y: I64) -> I64 { return int_of_u8(p[(y * 192 + x) * 4 + 1]) }
+  const sized = fn(x: F64, y: F64, z: F64, size: F64) -> film.Place { return film.places([film.move(x, y, z), film.scale(size, size, size)]) }
+  const beacon = film.solid(film.Body.Ball, sized(0.0, 0.0, -1.0, 0.5), glowing)
+  const dark_fog = film.smoke(film.fog(1.5), sized(0.0, 0.0, 0.5, 0.4), film.gray(0.0))
+  const free = pixels(inout s, seen_from([], [beacon], []), 0.0, studio.good())?
+  const fogged = pixels(inout s, seen_from([], [beacon, dark_fog], []), 0.0, studio.good())?
+  ok(green_of(free, 96, 54) > 240 && green_of(fogged, 96, 54) > 40 && green_of(fogged, 96, 54) < 220, "fog hides a part of what is behind it")?
+  const white = [film.box(0.0, 0.0, 1920.0, 1080.0, 0.0, film.gray(1.0))]
+  const puff = film.smoke(film.Smoke { ..film.cloud(60.0, 0.0), gaps: 0.0 }, sized(-0.6, 0.3, 0.0, 0.4), film.gray(0.0))
+  const puffed = pixels(inout s, seen_from(white, [puff], []), 0.0, studio.good())?
+  ok(green_of(puffed, 64, 38) < 30 && green_of(puffed, 96, 54) > 240 && green_of(puffed, 64, 70) > 240, "a cloud covers the layers where it is, and no others")?
+  const behind = film.lamp(film.point(0.0, 0.0, -2.0), film.point(0.0, 0.0, 0.0), 0.5, 0.5, film.gray(60.0))
+  const slab = fn(material: film.Material) -> film.Film { return seen_from([], [film.solid(film.Body.Block(0.6, 0.6, 0.05, 0.0), sized(0.0, 0.0, 0.0, 1.0), material)], [behind]) }
+  const hard = pixels(inout s, slab(film.plastic(film.gray(0.9), 0.5)), 0.0, studio.good())?
+  const waxen = pixels(inout s, slab(film.wax(film.gray(0.9), 0.5, 0.03)), 0.0, studio.good())?
+  ok(green_of(hard, 96, 54) < 10 && green_of(waxen, 96, 54) > 60, "light goes through thin wax, and not through plastic")?
+  const front = film.lamp(film.point(0.0, 1.0, 5.0), film.point(0.0, 0.0, 0.0), 1.0, 1.0, film.gray(60.0))
+  const bald = film.solid(film.Body.Ball, sized(0.6, 0.0, 0.0, 0.4), film.plastic(film.gray(0.8), 0.9))
+  const coat = film.solid(film.Body.Fur(film.fur(film.Body.Ball, 20000, 0.5, 0.02)), sized(0.6, 0.0, 0.0, 0.4), film.plastic(film.gray(0.8), 0.4))
+  const bare = pixels(inout s, seen_from([], [bald], [front]), 0.0, studio.good())?
+  const furry = pixels(inout s, seen_from([], [bald, coat], [front]), 0.0, studio.good())?
+  // The ball ends 22 pixels from its middle, and its hairs up to 11 pixels further.
+  ok(green_of(bare, 128, 28) < 10 && green_of(furry, 128, 28) > 30 && green_of(furry, 128, 12) < 10 && green_of(furry, 64, 54) < 10, "fur stands on its body")?
+  const all_three = cut.scene(1.0, fn(t: F64) -> film.Frame { return (seen_from(white, [puff, dark_fog, bald, coat, film.solid(film.Body.Ball, sized(0.0, -0.6, 0.0, 0.3), film.skin(film.gray(0.7), 0.4, 0.05))], [front]).draw)(t) })
+  ok(same(inout s, all_three, 0.5)?, "smoke, skin, and fur give the same bytes twice")?
+  const bad = fn(solid: film.Solid) -> film.Film { return seen_from([], [solid], []) }
+  const coated = fn(how: film.Fur) -> film.Film { return bad(film.solid(film.Body.Fur(how), sized(0.0, 0.0, 0.0, 1.0), glowing)) }
+  ok(refused(pixels(inout s, coated(film.fur(film.Body.Ball, 0, 0.3, 0.01)), 0.0, studio.draft())), "fur without hairs is an error")?
+  ok(refused(pixels(inout s, coated(film.fur(film.Body.Fur(film.fur(film.Body.Ball, 10, 0.3, 0.01)), 10, 0.3, 0.01)), 0.0, studio.draft())), "fur on fur is an error")?
+  ok(refused(pixels(inout s, bad(film.smoke(film.Smoke { ..film.fog(1.0), forward: 1.0 }, sized(0.0, 0.0, 0.0, 1.0), film.gray(1.0))), 0.0, studio.draft())), "smoke that sends all light ahead is an error")?
+  const thin = film.smoke(film.fog(0.0), sized(0.0, 0.0, 0.5, 0.4), film.gray(0.0))
+  ok(pixels(inout s, seen_from([], [beacon, thin], []), 0.0, studio.good())? == free, "fog that is not there yet changes nothing")?
+
   // Paths, groups, and sparks.
   const red = film.rgb(255, 0, 0)
   const blue = film.rgb(0, 0, 255)

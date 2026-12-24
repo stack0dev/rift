@@ -10,6 +10,9 @@ import window
 extern "C" "librift_native" function rn_film_mesh(points: Bytes, length: I64) -> I64
 effects { ffi }
 
+extern "C" "librift_native" function rn_film_hairs(points: Bytes, length: I64, each: I64) -> I64
+effects { ffi }
+
 extern "C" "librift_native" function rn_film_forget() -> Unit
 effects { ffi }
 
@@ -37,7 +40,7 @@ effects { ffi }
 extern "C" "librift_native" function rn_film_begin(look: Bytes, length: I64) -> Bool
 effects { ffi }
 
-extern "C" "librift_native" function rn_film_step(step: Bytes, length: I64, flats: I64, solids: I64, lamps: I64) -> Bool
+extern "C" "librift_native" function rn_film_step(step: Bytes, length: I64, flats: I64, solids: I64, lamps: I64, smokes: I64) -> Bool
 effects { ffi }
 
 extern "C" "librift_native" function rn_film_end() -> Bool
@@ -173,10 +176,17 @@ function face_of(s: Stock, id: I64) -> Result<letters.Face, Text> {
 function keep(inout s: Stock, key: Text, points: List<F64>) -> Result<I64, Text>
 effects { ffi }
 {
+  return keep_rows(inout s, key, points, 0)
+}
+
+/// As `keep`, for hairs with `each` rows of 4 numbers, or for rows of 6 numbers when it is 0.
+function keep_rows(inout s: Stock, key: Text, points: List<F64>, each: I64) -> Result<I64, Text>
+effects { ffi }
+{
   var id = -1
   if list_length(points) > 0 {
     const bytes = bytes_pack_f32_le(points)
-    id = rn_film_mesh(bytes, bytes_length(bytes))
+    id = if each > 0 { rn_film_hairs(bytes, bytes_length(bytes), each) } else { rn_film_mesh(bytes, bytes_length(bytes)) }
     if id == 0 { return window.failed<I64>() }
   }
   // The map leaves the stock for a moment: one that two values hold is copied at each change.
@@ -210,30 +220,49 @@ effects { ffi }
   }
 }
 
-function body_id(inout s: Stock, body: film.Body) -> Result<I64, Text>
-effects { ffi }
-{
-  const key = match body {
+/// A name for a body: two with the same name are the same.
+function body_name(body: film.Body) -> Text {
+  return match body {
     film.Body.Letter(face, glyph, depth, round) => f"solid {face} {glyph} {depth} {round}"
     film.Body.Ball => "ball"
     film.Body.Block(x, y, z, round) => f"block {x} {y} {z} {round}"
     film.Body.Ring(thick) => f"ring {thick}"
     film.Body.Ground => "ground"
     film.Body.Tube(tube) => tube.name
+    film.Body.Fur(fur) => f"fur {fur.hairs} {fur.long} {fur.thick} {fur.lean.x} {fur.lean.y} {fur.lean.z} {fur.wild} {fur.curl} on {body_name(fur.on)}"
+    film.Body.Smoke(_) => "smoke"
   }
+}
+
+/// The triangles of a body, three rows of 6 numbers for each. Fur and smoke have none.
+function body_mesh(s: Stock, body: film.Body) -> Result<List<F64>, Text> {
+  return match body {
+    film.Body.Letter(face, glyph, depth, round) => Ok(form.solid(form.outline(face_of(s, face)?, glyph), depth, round, 160))
+    film.Body.Ball => Ok(form.ball())
+    film.Body.Block(x, y, z, round) => Ok(form.block(x, y, z, round))
+    film.Body.Ring(thick) => Ok(form.ring(thick))
+    film.Body.Ground => Ok(form.ground())
+    film.Body.Tube(tube) => Ok(form.tube(tube.sections, tube.round))
+    film.Body.Fur(_) => Err("fur cannot grow on fur")
+    film.Body.Smoke(_) => Err("fur cannot grow on smoke")
+  }
+}
+
+function body_id(inout s: Stock, body: film.Body) -> Result<I64, Text>
+effects { ffi }
+{
+  const key = body_name(body)
   match map_get(s.shapes, key) {
     Some(id) => return Ok(id)
     None => {}
   }
-  const points = match body {
-    film.Body.Letter(face, glyph, depth, round) => form.solid(form.outline(face_of(s, face)?, glyph), depth, round, 160)
-    film.Body.Ball => form.ball()
-    film.Body.Block(x, y, z, round) => form.block(x, y, z, round)
-    film.Body.Ring(thick) => form.ring(thick)
-    film.Body.Ground => form.ground()
-    film.Body.Tube(tube) => form.tube(tube.sections, tube.round)
+  match body {
+    film.Body.Fur(fur) => {
+      if fur.hairs < 1 || fur.hairs > 2000000 { return Err(f"fur has 1 to 2000000 hairs, and this one has {fur.hairs}") }
+      return keep_rows(inout s, key, form.fur(body_mesh(s, fur.on)?, fur), form.hair_rows())
+    }
+    _ => return keep(inout s, key, body_mesh(s, body)?)
   }
-  return keep(inout s, key, points)
 }
 
 // --- The numbers of rift_film.h ---
@@ -446,6 +475,7 @@ effects { ffi }
 {
   var out: List<F64> = []
   for o in world.solids {
+    if is_smoke(o) { continue }
     const id = body_id(inout s, o.body)?
     if id >= 0 {
       const m = o.material
@@ -453,9 +483,37 @@ effects { ffi }
       put_color(inout out, m.color, m.rough)
       put_color(inout out, m.light, m.metal)
       four(inout out, m.clear, m.index, m.spread, f64_of_int(id))
+      put_color(inout out, m.deep, 0.0)
     }
   }
   return Ok(out)
+}
+
+function is_smoke(o: film.Solid) -> Bool {
+  return match o.body {
+    film.Body.Smoke(_) => true
+    _ => false
+  }
+}
+
+function smokes(world: film.World) -> List<F64> {
+  var out: List<F64> = []
+  for o in world.solids {
+    match o.body {
+      film.Body.Smoke(smoke) => {
+        // Smoke with nothing in it takes time and shows nothing.
+        if smoke.density > 0.0 {
+          put_place(inout out, o.place)
+          put_color(inout out, o.material.color, smoke.density)
+          put_color(inout out, o.material.light, smoke.forward)
+          four(inout out, smoke.drift.x, smoke.drift.y, smoke.drift.z, smoke.change)
+          four(inout out, if smoke.round { 1.0 } else { 0.0 }, smoke.swirl, smoke.gaps, smoke.soft)
+        }
+      }
+      _ => {}
+    }
+  }
+  return out
 }
 
 function lamps(world: film.World) -> List<F64> {
@@ -560,16 +618,18 @@ effects { ffi }
     flats(inout s, inout flat, now.layers, film.move(0.0, 0.0, 0.0))?
     var solid: List<F64> = []
     var lamp: List<F64> = []
+    var smoke: List<F64> = []
     match now.world {
       Some(w) => {
         solid = solids(inout s, w)?
         lamp = lamps(w)
+        smoke = smokes(w)
       }
       None => {}
     }
-    const step = bytes_pack_f32_le(list_concat(list_concat(list_concat(step_numbers(now, size), flat), solid), lamp))
-    // The numbers of a layer, a solid, and a lamp.
-    window.done(rn_film_step(step, bytes_length(step), list_length(flat) / flat_length(), list_length(solid) / 24, list_length(lamp) / 16))?
+    const step = bytes_pack_f32_le(list_concat(list_concat(list_concat(list_concat(step_numbers(now, size), flat), solid), lamp), smoke))
+    // The numbers of a layer, a solid, a lamp, and a smoke.
+    window.done(rn_film_step(step, bytes_length(step), list_length(flat) / flat_length(), list_length(solid) / 28, list_length(lamp) / 16, list_length(smoke) / 28))?
   }
   return Ok(())
 }

@@ -96,6 +96,7 @@ typedef struct {
     float index;        // of refraction
     float spread;       // how much the index differs between red and blue
     float mesh;
+    float deep[4];      // how far red, green, and blue light goes inside it, 0 for a surface, and 0
 } RFSolid;
 
 // A lamp: a rectangle that gives light on the side of cross(u, v).
@@ -106,10 +107,25 @@ typedef struct {
     float color[4];     // r, g, b, and 1 when the camera sees it
 } RFLamp;
 
+// Smoke, dust, or fog in a box or a ball with a half side or a radius of 1.
+typedef struct {
+    float place[3][4];  // three rows, from the box or the ball to the world
+    float color[4];     // r, g, b, and how many times light meets it in a length of 1 where it is densest
+    float light[4];     // the light that it gives, r, g, b, and how much light goes on ahead, -1 to 1
+    float drift[4];     // how far its swirls have moved against the wind, and how far they have changed
+    float round;        // 1 for a ball
+    float swirl;        // the size of the largest swirls, or 0 for none
+    float gaps;         // how much is clear between the swirls, 0 to 1
+    float soft;         // the part from its sides to its middle over which it gets denser, 0 to 1
+} RFSmoke;
+
 // Keeps a shape of rows of 6 floats. A mesh has three rows for a triangle: x, y, z and the normal of
 // each corner. A stroke has one for each straight part: x, y, and the part of the path at its start,
 // then at its end. Sparks are one RFSparks. 0 is an error.
 int64_t rn_film_mesh(const uint8_t *points, int64_t length);
+// Keeps a shape of hairs for solids: smooth curves with `each` rows of 4 floats, x, y, z and the radius.
+// A hair goes from its second row to the one before its last. 0 is an error.
+int64_t rn_film_hairs(const uint8_t *points, int64_t length, int64_t each);
 // Lets go of all shapes, but not between rn_film_begin and rn_film_end.
 void rn_film_forget(void);
 // Opens a picture or a video, turned as its camera noted it. rn_film_media_width and rn_film_media_height give the size of the
@@ -128,8 +144,8 @@ uint64_t rn_film_movement_bytes(void);
 
 // A frame is rn_film_begin, rn_film_step for each step, and rn_film_end.
 bool rn_film_begin(const uint8_t *look, int64_t length);
-// A step is an RFStep, then its layers, its solids, and its lamps.
-bool rn_film_step(const uint8_t *step, int64_t length, int64_t flats, int64_t solids, int64_t lamps);
+// A step is an RFStep, then its layers, its solids, its lamps, and its smoke.
+bool rn_film_step(const uint8_t *step, int64_t length, int64_t flats, int64_t solids, int64_t lamps, int64_t smokes);
 bool rn_film_end(void);
 // Keeps the frame in place of drawing it, so that a program can find out first whether it drew the
 // same frames before.

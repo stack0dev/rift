@@ -143,9 +143,40 @@ turns inside it: `film.turn_x`, `turn_y`, and `turn_z` in degrees, and more than
   sections at one place with other widths make a step.
 - `film.plastic(color, 0.3)`, `film.metal(color, 0.2)`, `film.glass(color, 0.02, 0.0)`, and
   `film.lit(color)`, which gives light. The number is 0 for a mirror and 1 for matt.
+- `film.wax(color, 0.4, deep)` and `film.skin(color, 0.4, deep)` let light into the solid, so thin
+  parts shine when a lamp is behind them. `deep` is how far light goes inside, about a fifth of how
+  thick the solid is. A number that is too large takes the colour away. It needs a closed body.
+
+Smoke and fur are solids too:
+
+```rift
+const coat = film.Fur { ..film.fur(film.Body.Ball, 60000, 0.3, 0.008), lean: film.point(0.0, -0.5, 0.0) } // in `main`
+
+const at = solids.place(-300.0, 0.0, 0.0, 200.0)
+const all = [
+  film.solid(film.Body.Ball, at, film.plastic(film.hex("6b4a2a"), 0.9)),         // the skin under the fur, darker
+  film.solid(film.Body.Fur(coat), at, film.plastic(film.hex("c98a4b"), 0.3)),    // the hairs, at the same place
+  film.smoke(film.Smoke { ..film.cloud(16.0, 0.5), drift: film.point(0.0, 0.0 - t * 0.5, 0.0), change: t * 0.3 },
+    solids.place(400.0, 0.0, 0.0, 150.0), film.gray(0.95)),
+]
+```
+
+- `film.fur(body, hairs, long, thick)` has its lengths in those of the body, up to 2,000,000 hairs.
+  `lean` is the way the hairs lie, `wild` how much they differ, and `curl` how much they curl. `rough`
+  of the material is 0.2 for shiny hair and 0.5 for wool. Make the fur outside of `draw`: 100,000
+  hairs take 0.4 seconds to grow, once.
+- `film.fog(density)` fills a box evenly. With 0.1 to 0.3 and a small strong lamp behind letters, it
+  shows beams of light. A density that grows from 0 lets it come in. `film.cloud(density, swirl)` is a
+  ball with swirls of that size. `drift` and `change` move the swirls.
+
+`deep`, `density`, and `swirl` count in the lengths of the world. With `solids.world`, 100 of the stage are 1:
+a ball with a size of 200 is 4 thick, so its `deep` is up to 0.8, and light meets fog of 0.2 once in
+500 of the stage.
 
 A scene with solid letters takes 40 to 130 milliseconds a frame to draw, so 3 seconds take 4 to 12.
-Solids inside glass that fill the frame take 400 to 700, so 3 seconds take up to a minute. Use one
+Solids inside glass that fill the frame take 400 to 700, so 3 seconds take up to a minute. Fog, clouds,
+wax, and fur take longer: a frame of 1920 by 1080 in full quality took 1 second with wax, 2 to 6 with
+smoke, and 8 to 15 with fur that fills it. Keep such scenes short, and look at them with `draft`. Use one
 tube and not many balls that overlap, which take up to ten times as long. A frame has one world, so
 put all its solids in one list. In a change of scenes only one of the two shows its solids, so for a
 title that stays while the footage changes, make one scene and fade the footage in it.

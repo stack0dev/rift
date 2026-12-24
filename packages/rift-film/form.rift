@@ -557,3 +557,96 @@ function tube(sections: List<film.Section>, round: F64) -> List<F64> {
   }
   return mesh
 }
+
+/// The rows of each hair of `fur`. The first and the last only bend its ends.
+function hair_rows() -> I64 {
+  return 8
+}
+
+/// The next random number, from which `part` makes one from 0 to 1.
+function shuffled(seed: I64) -> I64 {
+  return (seed * 48271) % 2147483647
+}
+
+function part(seed: I64) -> F64 {
+  return f64_of_int(seed) / 2147483647.0
+}
+
+/// The corner `k` of the triangle `i` of a mesh, or the normal there with an `offset` of 3.
+function row_of(mesh: List<F64>, i: I64, k: I64, offset: I64) -> film.Point {
+  const at = i * 18 + k * 6 + offset
+  return film.point(mesh[at], mesh[at + 1], mesh[at + 2])
+}
+
+function mixed(a: film.Point, b: film.Point, c: film.Point, u: F64, v: F64) -> film.Point {
+  return film.plus(film.times(a, 1.0 - u - v), film.plus(film.times(b, u), film.times(c, v)))
+}
+
+/// The hairs of `film.fur` on a mesh, spread evenly over its surface. Each has `hair_rows` rows of a
+/// place and a radius.
+function fur(mesh: List<F64>, how: film.Fur) -> List<F64> {
+  var out: List<F64> = []
+  const triangles = list_length(mesh) / 18
+  // The surface up to the end of each triangle.
+  var ends: List<F64> = []
+  var all = 0.0
+  for i in list_range(0, triangles) {
+    const a = row_of(mesh, i, 0, 0)
+    all = all + film.long(film.cross(film.minus(row_of(mesh, i, 1, 0), a), film.minus(row_of(mesh, i, 2, 0), a)))
+    ends = list_push(ends, all)
+  }
+  if all <= 0.0 { return out }
+  const pieces = hair_rows() - 3
+  var seed = 20861
+  var i = 0
+  for h in list_range(0, how.hairs) {
+    seed = shuffled(seed)
+    const target = (f64_of_int(h) + part(seed)) / f64_of_int(how.hairs) * all
+    while i < triangles - 1 && ends[i] < target { i = i + 1 }
+    var numbers: List<F64> = []
+    for _ in list_range(0, 7) {
+      seed = shuffled(seed)
+      numbers = list_push(numbers, part(seed))
+    }
+    // A place in the triangle, by the area.
+    const root = f64_sqrt(numbers[0])
+    const u = root * (1.0 - numbers[1])
+    const v = root * numbers[1]
+    const from = mixed(row_of(mesh, i, 0, 0), row_of(mesh, i, 1, 0), row_of(mesh, i, 2, 0), u, v)
+    const normal = film.unit(mixed(row_of(mesh, i, 0, 3), row_of(mesh, i, 1, 3), row_of(mesh, i, 2, 3), u, v))
+    // Hairs close to each other lean the same way, in tufts about as wide as half a hair is long.
+    const close = 6.0 / how.long
+    const tuft = film.point(
+      f64_sin(from.y * close + 1.7 * f64_sin(from.z * close * 0.7)),
+      f64_sin(from.z * close + 1.7 * f64_sin(from.x * close * 0.7 + 2.0)),
+      f64_sin(from.x * close + 1.7 * f64_sin(from.y * close * 0.7 + 4.0)))
+    const own = film.point(numbers[2] * 2.0 - 1.0, numbers[3] * 2.0 - 1.0, numbers[4] * 2.0 - 1.0)
+    const stray = film.times(film.plus(film.times(tuft, 0.5), own), how.wild * 0.6)
+    const length = how.long * (1.0 - how.wild * 0.6 * numbers[5])
+    // The sides of the hair, for its curls.
+    const side = film.unit(film.cross(normal, if f64_abs(normal.y) > 0.9 { film.point(1.0, 0.0, 0.0) } else { film.point(0.0, 1.0, 0.0) }))
+    const front = film.cross(side, normal)
+    var at = film.minus(from, film.times(normal, length * 0.03))
+    var places: List<film.Point> = []
+    for k in list_range(0, pieces + 1) {
+      const along = f64_of_int(k) / f64_of_int(pieces)
+      const angle = (numbers[6] + along * 1.6) * turn()
+      const curled = film.times(film.plus(film.times(side, f64_cos(angle)), film.times(front, f64_sin(angle))), how.curl * 0.16 * length * along)
+      places = list_push(places, film.plus(at, curled))
+      const way = film.unit(film.plus(normal, film.times(film.plus(film.times(how.lean, 2.0), stray), 0.35 + along)))
+      at = film.plus(at, film.times(way, length / f64_of_int(pieces)))
+    }
+    const first = film.minus(film.times(places[0], 2.0), places[1])
+    const last = film.minus(film.times(places[pieces], 2.0), places[pieces - 1])
+    for k in list_range(0, hair_rows()) {
+      const p = if k == 0 { first } else if k > pieces + 1 { last } else { places[k - 1] }
+      const along = f64_clamped(f64_of_int(k - 1) / f64_of_int(pieces))
+      for number in [p.x, p.y, p.z, how.thick * 0.5 * (1.0 - 0.9 * along * along)] { out = list_push(out, number) }
+    }
+  }
+  return out
+}
+
+function f64_clamped(x: F64) -> F64 {
+  return f64_max(0.0, f64_min(1.0, x))
+}

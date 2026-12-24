@@ -225,6 +225,40 @@ type Body = union {
   /// A flat square that looks up, with a half side of 1.
   Ground
   Tube(Tube)
+  Fur(Fur)
+  Smoke(Smoke)
+}
+
+/// Hairs on another body, without that body. `fur` makes one.
+type Fur = record {
+  on: Body
+  hairs: I64
+  /// How long the longest hairs are, and how thick they are where they start.
+  long: F64
+  thick: F64
+  /// The way the hairs lie, such as down and to the back. A length of 1 bends them half over.
+  lean: Point
+  /// How much the hairs differ, and how much they curl, 0 to 1.
+  wild: F64
+  curl: F64
+}
+
+/// Smoke, dust, or fog. Its place makes a box or a ball from a half side or a radius of 1. `fog` and
+/// `cloud` make one.
+type Smoke = record {
+  round: Bool
+  /// How many times light meets it in a length of 1, where it is densest.
+  density: F64
+  /// The part from its sides to its middle over which it gets denser, 0 to 1.
+  soft: F64
+  /// The size of its largest swirls, or 0 for none, and how much is clear between them, 0 to 1.
+  swirl: F64
+  gaps: F64
+  /// How far the swirls have moved against the wind, and how far they have changed. Both grow with the time.
+  drift: Point
+  change: F64
+  /// How much light goes on ahead: 0 is to all sides, and 0.6 shines when the light is behind it.
+  forward: F64
 }
 
 type Material = record {
@@ -240,6 +274,8 @@ type Material = record {
   /// How much glass bends light, such as 1.5, and how much more it bends blue than red.
   index: F64
   spread: F64
+  /// How far red, green, and blue light goes inside it before it bounces. Black for a surface.
+  deep: Color
 }
 
 type Solid = record {
@@ -651,7 +687,7 @@ function clipped(layers: List<Layer>, area: Area) -> List<Layer> {
 // --- Solids ---
 
 function plastic(color: Color, rough: F64) -> Material {
-  return Material { color: color, rough: rough, metal: 0.0, light: gray(0.0), clear: 0.0, index: 1.5, spread: 0.0 }
+  return Material { color: color, rough: rough, metal: 0.0, light: gray(0.0), clear: 0.0, index: 1.5, spread: 0.0, deep: gray(0.0) }
 }
 
 function metal(color: Color, rough: F64) -> Material {
@@ -661,6 +697,18 @@ function metal(color: Color, rough: F64) -> Material {
 /// Clear glass. `spread` of 0.03 shows some rainbow colours at its edges.
 function glass(color: Color, rough: F64, spread: F64) -> Material {
   return Material { ..plastic(color, rough), clear: 1.0, spread: spread }
+}
+
+/// Wax, milk, marble, or a leaf: light goes in and comes out at another place. `deep` is how far it goes
+/// before it bounces, in the lengths of the world. A fifth of how thick the solid is looks like wax, and
+/// more takes its colour away. It is for closed bodies.
+function wax(color: Color, rough: F64, deep: F64) -> Material {
+  return Material { ..plastic(color, rough), deep: gray(deep) }
+}
+
+/// Skin, in which red light goes farthest. `deep` is as in `wax`, for red.
+function skin(color: Color, rough: F64, deep: F64) -> Material {
+  return Material { ..plastic(color, rough), deep: Color { r: deep, g: deep * 0.35, b: deep * 0.18, a: 1.0 } }
 }
 
 function lit(color: Color) -> Material {
@@ -678,6 +726,27 @@ function section(x: F64, y: F64, z: F64, wide: F64, deep: F64) -> Section {
 function tube(sections: List<Section>, round: F64) -> Body {
   const numbers = list_flat_map(sections, fn(s: Section) -> List<F64> { return [s.at.x, s.at.y, s.at.z, s.wide, s.deep] })
   return Body.Tube(Tube { name: f"tube {round} " + hex_of_bytes(bytes_pack_f32_le(numbers)), sections: sections, round: round })
+}
+
+/// Hairs that stand on a body. Put it at the place of the body, with a material whose colour is that of
+/// the hair, and whose `rough` is 0.2 for shiny hair and 0.5 for wool. Make it outside `draw`.
+function fur(on: Body, hairs: I64, long: F64, thick: F64) -> Fur {
+  return Fur { on: on, hairs: hairs, long: long, thick: thick, lean: point(0.0, 0.0, 0.0), wild: 0.4, curl: 0.0 }
+}
+
+/// The same fog everywhere in a box.
+function fog(density: F64) -> Smoke {
+  return Smoke { round: false, density: density, soft: 0.0, swirl: 0.0, gaps: 0.0, drift: point(0.0, 0.0, 0.0), change: 0.0, forward: 0.4 }
+}
+
+/// A round cloud with swirls of a size, which gets thin at its sides.
+function cloud(density: F64, swirl: F64) -> Smoke {
+  return Smoke { ..fog(density), round: true, soft: 0.6, swirl: swirl, gaps: 0.5 }
+}
+
+/// Smoke of a colour. A dark colour keeps the light.
+function smoke(smoke: Smoke, place: Place, color: Color) -> Solid {
+  return solid(Body.Smoke(smoke), place, plastic(color, 1.0))
 }
 
 function solid(body: Body, place: Place, material: Material) -> Solid {
