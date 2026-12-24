@@ -769,6 +769,12 @@ impl TaskData {
             })
     }
 
+    /// Whether the task still has its job. Once false, it stays false: a job is only
+    /// taken.
+    fn has_job(&self) -> bool {
+        self.slot.load(Ordering::Acquire).addr() & JOB != 0
+    }
+
     /// Takes the job: of two threads that take at once, one gets it.
     #[inline]
     fn take_job(&self) -> Option<crate::tasks::Job> {
@@ -965,10 +971,9 @@ impl Drop for TaskData {
 
 impl std::fmt::Debug for TaskData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let has_job = self.slot.load(Ordering::Acquire).addr() & JOB != 0;
         (f.debug_struct("TaskData"))
             .field("outcome", &self.outcome())
-            .field("has_job", &has_job)
+            .field("has_job", &self.has_job())
             .finish()
     }
 }
@@ -1185,6 +1190,11 @@ impl Task {
     /// How the task's call ended, or `None` while it runs or has not started.
     pub fn outcome(&self) -> Option<OutcomeGuard<'_>> {
         self.0.outcome()
+    }
+
+    /// Whether no thread took the task's job yet.
+    pub(crate) fn has_job(&self) -> bool {
+        self.0.has_job()
     }
 
     /// The task's job, for the thread that runs it, or `None` when it was taken.
