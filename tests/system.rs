@@ -26,6 +26,60 @@ fn check_codes(files: Vec<(&str, &str)>) -> Vec<&'static str> {
         .collect()
 }
 
+/// `types`, and a function that never consumes a parameter of type `last`: `SYS005` when
+/// that type has a linear value inside.
+fn unused_parameter(types: &str, last: &str) -> Vec<&'static str> {
+    let src = format!(
+        "module t\n\ntype Handle = linear nominal U64\n\n{types}\nfunction unused(t: {last}) -> I64 {{\n  return 1\n}}\n"
+    );
+    check_codes(vec![("t.rift", &src)])
+}
+
+#[test]
+fn a_type_that_types_reach_by_many_ways_is_searched_for_a_linear_type_once() {
+    // Each type holds the one before it twice, so there are 2^60 ways to the first.
+    let chain = |first: &str| {
+        let mut types = format!("type T0 = record {{ a: {first} }}\n");
+        for i in 1..=60 {
+            let p = i - 1;
+            types += &format!("type T{i} = record {{ l: List<T{p}>, r: Option<T{p}> }}\n");
+        }
+        common::bounded("the check of a chain of types", || {
+            unused_parameter(&types, "T60")
+        })
+    };
+    assert_eq!(chain("I64"), Vec::<&str>::new());
+    assert_eq!(chain("Handle"), ["SYS005"]);
+}
+
+#[test]
+fn a_linear_type_is_found_behind_types_that_name_each_other() {
+    // `A` and `B` name each other, and only the last field of `B` leads to the handle.
+    let types = |end: &str| {
+        format!(
+            "type A = record {{ b: List<B>, self_: List<A> }}\n\
+             type B = union {{ Back(List<A>), Both(List<A>, List<B>), End({end}) }}\n\
+             type Pair<T> = record {{ l: T, r: Option<A> }}\n\
+             type Plain<T> = record {{ l: T, r: List<Plain<T>> }}\n"
+        )
+    };
+    for last in ["A", "B", "Map<Text, A>", "Result<I64, B>", "Pair<I64>"] {
+        assert_eq!(
+            unused_parameter(&types("Handle"), last),
+            ["SYS005"],
+            "{last}"
+        );
+        assert_eq!(
+            unused_parameter(&types("I64"), last),
+            Vec::<&str>::new(),
+            "{last}"
+        );
+    }
+    // The handle is an argument of a type already walked.
+    let twice = "Result<Plain<I64>, Plain<Handle>>";
+    assert_eq!(unused_parameter(&types("I64"), twice), ["SYS005"]);
+}
+
 #[test]
 fn sys001_forbids_gc_types_and_closures() {
     let codes = check_codes(vec![(
