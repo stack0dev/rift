@@ -10,6 +10,22 @@ type CacheEntry = record {
   value: Text
   expires_at_ms: Option<I64>
   touched_seq: I64
+  /// The `touched_seq` of the `set` that stored the value.
+  stored_seq: I64
+}
+
+/// A `set` or a hit of `key`. It is out of date when the entry has a later `touched_seq` or is gone.
+type Touch = record {
+  key: Text
+  seq: I64
+}
+
+/// The time at which the value that a `set` stored expires. It is out of date when the entry has
+/// another `stored_seq` or is gone.
+type Expiry = record {
+  at_ms: I64
+  key: Text
+  seq: I64
 }
 
 type CacheStats = record {
@@ -80,27 +96,94 @@ function prune_expired_map(m: Map<Text, CacheEntry>, now: I64) -> Map<Text, Cach
   return next
 }
 
-function oldest_key(m: Map<Text, CacheEntry>) -> Option<Text> {
-  var best_key = ""
-  var best_seq = 0
-  var found = false
-  for k in map_keys<Text, CacheEntry>(m) {
-    match map_get<Text, CacheEntry>(m, k) {
-      Some(e) => {
-        if !found || e.touched_seq < best_seq {
-          best_key = k
-          best_seq = e.touched_seq
-          found = true
-        }
-      }
-      None => {
+function swap_expiries(inout heap: List<Expiry>, a: I64, b: I64) -> Unit {
+  const at_a = heap[a]
+  heap = list_set<Expiry>(heap, a, heap[b])
+  heap = list_set<Expiry>(heap, b, at_a)
+}
+
+function add_expiry(inout heap: List<Expiry>, e: Expiry) -> Unit {
+  heap = list_push<Expiry>(heap, e)
+  var i = list_length<Expiry>(heap) - 1
+  while i > 0 && heap[i].at_ms < heap[(i - 1) / 2].at_ms {
+    swap_expiries(inout heap, i, (i - 1) / 2)
+    i = (i - 1) / 2
+  }
+}
+
+function drop_first_expiry(inout heap: List<Expiry>) -> Unit {
+  const last = list_length<Expiry>(heap) - 1
+  swap_expiries(inout heap, 0, last)
+  heap = list_remove<Expiry>(heap, last)
+  var i = 0
+  while true {
+    var least = i
+    for child in [2 * i + 1, 2 * i + 2] {
+      if child < last && heap[child].at_ms < heap[least].at_ms {
+        least = child
       }
     }
+    if least == i { break }
+    swap_expiries(inout heap, i, least)
+    i = least
   }
-  if found {
-    return Some(best_key)
+}
+
+/// Removes the entries that are expired at `now`.
+function drop_expired(inout m: Map<Text, CacheEntry>, inout heap: List<Expiry>, now: I64) -> Unit {
+  while list_length<Expiry>(heap) > 0 && heap[0].at_ms <= now {
+    const x = heap[0]
+    drop_first_expiry(inout heap)
+    if expiry_is_current(m, x) {
+      m = map_remove<Text, CacheEntry>(m, x.key)
+    }
   }
-  return None
+}
+
+/// Removes the entry that was set or hit the longest time ago. `m` is not empty.
+function drop_oldest(inout m: Map<Text, CacheEntry>, touches: List<Touch>, inout first: I64) -> Unit {
+  while !touch_is_current(m, touches[first]) {
+    first += 1
+  }
+  m = map_remove<Text, CacheEntry>(m, touches[first].key)
+  first += 1
+}
+
+function touch_is_current(m: Map<Text, CacheEntry>, t: Touch) -> Bool {
+  match map_get<Text, CacheEntry>(m, t.key) {
+    Some(e) => return e.touched_seq == t.seq
+    None => return false
+  }
+}
+
+function expiry_is_current(m: Map<Text, CacheEntry>, x: Expiry) -> Bool {
+  match map_get<Text, CacheEntry>(m, x.key) {
+    Some(e) => return e.stored_seq == x.seq
+    None => return false
+  }
+}
+
+/// Whether a list of `length` holds so many parts out of date that it is time to take them out. The
+/// work is then in proportion to the `set`s and hits since the last time.
+function is_mostly_old(length: I64, entries: I64) -> Bool {
+  return length - 64 > 2 * entries
+}
+
+function note_touch(inout touches: List<Touch>, inout first: I64, m: Map<Text, CacheEntry>, t: Touch) -> Unit {
+  touches = list_push<Touch>(touches, t)
+  if is_mostly_old(list_length<Touch>(touches), map_size<Text, CacheEntry>(m)) {
+    touches = list_filter<Touch>(list_drop<Touch>(touches, first), fn(x: Touch) -> Bool { return touch_is_current(m, x) })
+    first = 0
+  }
+}
+
+function note_expiry(inout heap: List<Expiry>, m: Map<Text, CacheEntry>, x: Expiry) -> Unit {
+  add_expiry(inout heap, x)
+  if is_mostly_old(list_length<Expiry>(heap), map_size<Text, CacheEntry>(m)) {
+    const current = list_filter<Expiry>(heap, fn(e: Expiry) -> Bool { return expiry_is_current(m, e) })
+    // A sorted list is a heap.
+    heap = list_sort_by_keys<Expiry, I64>(current, list_map<Expiry, I64>(current, fn(e: Expiry) -> I64 { return e.at_ms }))
+  }
 }
 
 function count_live(m: Map<Text, CacheEntry>, now: I64) -> I64 {
@@ -127,6 +210,11 @@ function cache_actor(inbox: Channel<CacheCmd>, max_entries: I64, default_ttl_ms:
   var misses = 0
   var evictions = 0
   var seq = 0
+  // Oldest first, from index `first` on. Every entry has one touch that is up to date.
+  var touches: List<Touch> = []
+  var first = 0
+  // A binary heap with the earliest at index 0. Every entry with a TTL has one that is up to date.
+  var expiries: List<Expiry> = []
   while true {
     match receive<CacheCmd>(inbox) {
       None => break
@@ -134,16 +222,10 @@ function cache_actor(inbox: Channel<CacheCmd>, max_entries: I64, default_ttl_ms:
         match cmd {
           CacheCmd.Set(key, value, ttl_ms, now, reply) => {
             if !map_has<Text, CacheEntry>(entries, key) && map_size<Text, CacheEntry>(entries) >= max_entries {
-              entries = prune_expired_map(entries, now)
+              drop_expired(inout entries, inout expiries, now)
               if map_size<Text, CacheEntry>(entries) >= max_entries {
-                match oldest_key(entries) {
-                  Some(victim) => {
-                    entries = map_remove<Text, CacheEntry>(entries, victim)
-                    evictions = evictions + 1
-                  }
-                  None => {
-                  }
-                }
+                drop_oldest(inout entries, touches, inout first)
+                evictions = evictions + 1
               }
             }
             seq = seq + 1
@@ -157,7 +239,13 @@ function cache_actor(inbox: Channel<CacheCmd>, max_entries: I64, default_ttl_ms:
               value: value,
               expires_at_ms: exp,
               touched_seq: seq,
+              stored_seq: seq,
             })
+            note_touch(inout touches, inout first, entries, Touch { key: key, seq: seq })
+            match exp {
+              Some(at_ms) => note_expiry(inout expiries, entries, Expiry { at_ms: at_ms, key: key, seq: seq })
+              None => {}
+            }
             const _ = send<Unit>(reply, ())
           }
           CacheCmd.Get(key, now, reply) => {
@@ -171,6 +259,7 @@ function cache_actor(inbox: Channel<CacheCmd>, max_entries: I64, default_ttl_ms:
                   seq = seq + 1
                   const out_val = e.value
                   entries = map_set<Text, CacheEntry>(entries, key, CacheEntry { ..e, touched_seq: seq })
+                  note_touch(inout touches, inout first, entries, Touch { key: key, seq: seq })
                   hits = hits + 1
                   const _ = send<Option<Text>>(reply, Some(out_val))
                 }
@@ -200,6 +289,9 @@ function cache_actor(inbox: Channel<CacheCmd>, max_entries: I64, default_ttl_ms:
           }
           CacheCmd.Clear(reply) => {
             entries = map_empty<Text, CacheEntry>()
+            touches = []
+            first = 0
+            expiries = []
             const _ = send<Unit>(reply, ())
           }
           CacheCmd.Stats(now, reply) => {
@@ -352,4 +444,35 @@ example verify_cache_behavior()
   const huge_ok = get(c, "huge", 2000) == Some("h")
   close_cache(c)
   return hit_a && evicted_b && kept_a && st_after_exp.entries == 1 && expired_a && st.hits == 2 && st.evictions == 1 && neg_live && neg_exp && huge_ok
+}
+
+/// Checks which entry a full cache drops after a repeated `set`, a hit, a clock that goes back, and
+/// a `clear`, with enough hits that the touches out of date are taken out.
+function verify_eviction_order() -> Bool
+example verify_eviction_order()
+{
+  const c = new_cache(CacheConfig { max_entries: 3, default_ttl_ms: 0 })
+  set(c, "a", "1", 10, 100)
+  set(c, "b", "2", 0, 100)
+  set(c, "c", "3", 0, 100)
+  // The new value of "a" has no TTL, so the first one must not take it out at 200.
+  set(c, "a", "4", 0, 100)
+  for _ in list_range(0, 200) {
+    const _ = get(c, "b", 100)
+  }
+  set(c, "d", "5", 5, 200)
+  const dropped_c = !has(c, "c", 200) && has(c, "a", 200) && has(c, "b", 200)
+  // "d" is expired at 205, so nothing else leaves.
+  set(c, "e", "6", 5, 205)
+  const dropped_d = has(c, "a", 205) && has(c, "b", 205) && stats(c, 205).evictions == 1
+  // At 50 "e" is not expired, so the oldest leaves.
+  set(c, "f", "7", 0, 50)
+  const dropped_a = !has(c, "a", 50) && has(c, "e", 50) && stats(c, 50).evictions == 2
+  clear(c)
+  for key in ["g", "h", "i", "j"] {
+    set(c, key, "8", 0, 300)
+  }
+  const dropped_g = !has(c, "g", 300) && stats(c, 300).entries == 3 && stats(c, 300).evictions == 3
+  close_cache(c)
+  return dropped_c && dropped_d && dropped_a && dropped_g
 }
