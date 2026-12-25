@@ -6185,18 +6185,28 @@ fn emit_int_arith(
     }
 }
 
-fn emit_jump(out: &mut String, func: &Func, target: &Target, indent: &str) {
+fn emit_jump(
+    out: &mut String,
+    func: &Func,
+    plan: Option<&opt::Plan>,
+    target: &Target,
+    indent: &str,
+) {
     let params = &func.blocks[target.block.0 as usize].params;
     if !params.is_empty() {
-        let _ = writeln!(out, "{indent}{{");
-        for (i, (&p, &a)) in params.iter().zip(&target.args).enumerate() {
+        let mut reads = String::new();
+        let mut writes = String::new();
+        let mut n = 0;
+        for (&p, &a) in params.iter().zip(&target.args) {
             let ty = c_type_of_kind(func.kind(p));
-            let _ = writeln!(out, "{indent}  {ty} _arg_{i} = {};", vname(a));
+            let moves = plan.map_or_else(|| vec![(vname(a), vname(p))], |plan| plan.moved(a, p));
+            for (from, to) in moves {
+                let _ = writeln!(reads, "{indent}  {ty} _arg_{n} = {from};");
+                let _ = writeln!(writes, "{indent}  {to} = _arg_{n};");
+                n += 1;
+            }
         }
-        for (i, &p) in params.iter().enumerate() {
-            let _ = writeln!(out, "{indent}  {} = _arg_{i};", vname(p));
-        }
-        let _ = writeln!(out, "{indent}}}");
+        let _ = writeln!(out, "{indent}{{\n{reads}{writes}{indent}}}");
     }
     let _ = writeln!(out, "{indent}goto bb_{};", target.block.0);
 }
@@ -8154,17 +8164,17 @@ fn emit_func_def(
         match &block.end {
             End::Entry { checked, proved } => {
                 let _ = writeln!(out, "  if (_proved) {{");
-                emit_jump(out, f, proved, "    ");
+                emit_jump(out, f, plan, proved, "    ");
                 let _ = writeln!(out, "  }} else {{");
-                emit_jump(out, f, checked, "    ");
+                emit_jump(out, f, plan, checked, "    ");
                 let _ = writeln!(out, "  }}");
             }
-            End::Jump(t) => emit_jump(out, f, t, "  "),
+            End::Jump(t) => emit_jump(out, f, plan, t, "  "),
             End::Branch { cond, then, els } => {
                 let _ = writeln!(out, "  if ({}) {{", vname(*cond));
-                emit_jump(out, f, then, "    ");
+                emit_jump(out, f, plan, then, "    ");
                 let _ = writeln!(out, "  }} else {{");
-                emit_jump(out, f, els, "    ");
+                emit_jump(out, f, plan, els, "    ");
                 let _ = writeln!(out, "  }}");
             }
             End::Return(v) => {

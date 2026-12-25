@@ -4174,6 +4174,175 @@ effects {{ io }}
 }
 
 #[test]
+fn aot_c_records_that_stay_in_one_function_make_no_allocation_and_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "private_records",
+        r#"module private_records
+
+type Point = record { x: I64, y: I64 }
+type State = record { n: I64, half: F64, odd: Bool, name: Text, seen: List<I64> }
+
+/// Two records trade places in each pass, so a jump moves the fields of both.
+function trade(n: I64) -> I64 {
+  var a = Point { x: 1, y: 2 }
+  var b = Point { x: 30, y: 40 }
+  for i in list_range(0, n) {
+    const old = a
+    a = Point { ..b, x: b.x + i }
+    b = Point { ..old, y: old.y - i }
+  }
+  return a.x * 1000000 + a.y * 10000 + b.x * 100 + b.y
+}
+
+/// A new record replaces the one before it on one side of a branch.
+function replaced(n: I64) -> I64 {
+  var p = Point { x: 0, y: 1 }
+  for i in list_range(0, n) {
+    if i % 3 == 0 { p = Point { x: p.y, y: p.x + i } } else { p = Point { ..p, y: p.y + 1 } }
+  }
+  return p.x * 1000 + p.y
+}
+
+/// The copy keeps its own text and list when the first record changes.
+function copied(n: I64) -> Text {
+  var s = State { n: 0, half: 0.5, odd: false, name: "s", seen: [] }
+  var kept = s
+  for i in list_range(0, n) {
+    if i == n / 2 { kept = s }
+    s = State { ..s, n: s.n + i, half: s.half * 1.5, odd: !s.odd, name: s.name + text_of_int(i), seen: list_push<I64>(s.seen, i * i) }
+  }
+  const last = if s.odd { "odd" } else { "even" }
+  return f"{s.n} {s.half} {last} {s.name} {list_length(s.seen)} / {kept.n} {kept.half} {kept.name} {list_length(kept.seen)}"
+}
+
+function early(n: I64, stop: I64) -> Text {
+  var s = State { n: 0, half: 1.0, odd: true, name: "e", seen: [7, 8] }
+  while s.n < n {
+    if s.n == stop { return s.name + text_of_int(s.seen[0]) }
+    s = State { ..s, n: s.n + 1, name: s.name + "." }
+  }
+  return text_of_int(list_length(s.seen))
+}
+
+/// The record itself leaves the function, so it is made as before.
+function escapes(n: I64) -> Point {
+  var p = Point { x: n, y: 0 }
+  for i in list_range(0, n) { p = Point { ..p, y: p.y + i } }
+  return p
+}
+
+function main() -> Unit
+effects { io }
+{
+  for n in [0, 1, 2, 7, 10] {
+    print(text_of_int(trade(n)) + " " + text_of_int(replaced(n)) + " " + text_of_int(escapes(n).y))
+    print(copied(n))
+    print(early(n, 3))
+  }
+}
+"#,
+    );
+    // `escapes` alone makes a record in memory.
+    let made = code
+        .matches("RiftRecord *_r = (RiftRecord *)malloc")
+        .count();
+    assert_eq!(made, 1, "{code}");
+    assert!(code.contains("_field_v"), "{code}");
+}
+
+#[test]
+fn aot_c_folds_of_powers_match_bytecode_at_the_ends_of_the_ranges() {
+    let code = compare_aot_with_bytecode(
+        "powers",
+        r#"module powers
+
+function plain(xs: List<I64>, start: I64) -> I64 {
+  return list_fold<I64, I64>(xs, start, fn(total: I64, x: I64) -> I64 { return (total * 31 + x) % 1000000007 })
+}
+
+function swapped(xs: List<I64>, start: I64) -> I64 {
+  return list_fold<I64, I64>(xs, start, fn(total: I64, x: I64) -> I64 { return (x + 4000000000 * total) % 97 })
+}
+
+function mapped(xs: List<I64>, start: I64) -> I64 {
+  const m = 2147483647
+  const ys = list_map<I64, I64>(xs, fn(x: I64) -> I64 { return (x * 3 + 1) % m })
+  return list_fold<I64, I64>(ys, start, fn(total: I64, x: I64) -> I64 { return (total * 257 + x) % m })
+}
+
+/// A mapped value can be negative, so each step is taken alone.
+function lowered(xs: List<I64>, start: I64) -> I64 {
+  const ys = list_map<I64, I64>(xs, fn(x: I64) -> I64 { return x - 5 })
+  return list_fold<I64, I64>(ys, start, fn(total: I64, x: I64) -> I64 { return (total * 31 + x) % 1009 })
+}
+
+function main() -> Unit
+effects { io }
+{
+  var lists: List<List<I64>> = [[], [4294967295, 4294967295, 4294967295, 4294967295, 4294967295]]
+  for n in list_range(1, 14) {
+    var xs: List<I64> = []
+    for i in list_range(0, n) { xs = list_push<I64>(xs, i * 987654321 % 4294967296) }
+    lists = list_push<List<I64>>(lists, xs)
+    lists = list_push<List<I64>>(lists, list_set<I64>(xs, n - 1, -3))
+    lists = list_push<List<I64>>(lists, list_set<I64>(xs, n / 2, 4294967296))
+    lists = list_push<List<I64>>(lists, list_set<I64>(xs, n / 3, 9007199254740993))
+  }
+  for xs in lists {
+    for start in [0, 7, 96, 97, 1000000006, 1000000007, 2147483646, 2147483647, -1, -2000000000] {
+      print(f"{plain(xs, start)} {swapped(xs, start)} {mapped(xs, start)} {lowered(xs, start)}")
+    }
+  }
+}
+"#,
+    );
+    assert_eq!(code.matches("uint64_t _x0 = ").count(), 3, "{code}");
+}
+
+#[test]
+fn aot_c_folds_of_powers_stop_at_an_overflow() {
+    let dir = common::TestDir::new("powers-stop");
+    let src = dir.join("stop.rift");
+    let exe = dir.join("stop");
+    for item in ["9223372036854775807", "3074457345618258603"] {
+        std::fs::write(
+            &src,
+            format!(
+                r#"module stop
+
+function main() -> Unit
+effects {{ io }}
+{{
+  var xs = list_range(0, 9)
+  xs = list_set<I64>(xs, 6, {item})
+  const ys = list_map<I64, I64>(xs, fn(x: I64) -> I64 {{ return (x * 3 + 1) % 1009 }})
+  print(text_of_int(list_fold<I64, I64>(ys, 5, fn(total: I64, x: I64) -> I64 {{ return (total * 31 + x) % 1009 }})))
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let built = common::bounded("build the program", || {
+            Command::new(rift_bin())
+                .args(["build", "--aot-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap()
+        });
+        assert!(built.status.success(), "{built:?}");
+        let ran = common::bounded("run the program", || Command::new(&exe).output().unwrap());
+        assert!(!ran.status.success(), "{item} did not stop");
+        assert!(ran.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("overflow"),
+            "{item}: {ran:?}"
+        );
+    }
+}
+
+#[test]
 fn aot_c_repeated_parse_and_code_views_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "temporary_inputs",
