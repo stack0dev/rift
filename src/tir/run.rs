@@ -753,11 +753,11 @@ struct Code {
     ins: Vec<Ins>,
     /// The span of each instruction, for errors.
     spans: Vec<Span>,
-    /// The `Block::inlined` of each instruction's block, which names its `around`.
+    /// The body each instruction is in (`Block::inlined`), which names its `around`.
     inlined: Vec<u32>,
-    /// The spans of the calls around the blocks of each `Block::inlined`, innermost
-    /// first (`Func::calls_around`): the frames a stop there reports below its own.
-    around: Vec<Box<[Span]>>,
+    /// The calls around the instructions of each body, innermost first
+    /// (`Func::calls_around`): the frames a stop there reports below its own.
+    around: Vec<Box<[(SymbolId, Span)]>>,
     /// A frame's word slots when it starts: the constants in place, zero elsewhere.
     template: Vec<u64>,
     owned: u32,
@@ -1472,6 +1472,8 @@ fn translate<'f>(
             _ => None,
         };
         let skip_last = fused_compare.is_some() || fused_step.is_some();
+        // The body the current instruction is in.
+        let mut inside = b.inlined;
         for (ii, inst) in b.insts.iter().enumerate() {
             if skip_last && Some(ii) == last {
                 break;
@@ -1617,8 +1619,8 @@ fn translate<'f>(
                     b: args.get(1).map_or(0, |b| word_of(*b)),
                 },
                 Op::Step => Ins::Step,
-                Op::Enter => Ins::Enter,
-                Op::Leave => Ins::Leave,
+                Op::Enter(_) => Ins::Enter,
+                Op::Leave(_) => Ins::Leave,
                 Op::Check {
                     cond,
                     message,
@@ -1993,7 +1995,8 @@ fn translate<'f>(
             };
             code.ins.push(ins);
             code.spans.push(span);
-            code.inlined.push(b.inlined);
+            code.inlined.push(inside);
+            inside = func.context_after(inside, &inst.op);
         }
         let end_span = b.insts.last().map_or(Span::default(), |i| i.span);
         let mut target = |t: &'f Target| -> u32 {
@@ -2074,7 +2077,7 @@ fn translate<'f>(
             End::Stop { span, .. } => *span,
             _ => fused_step.unwrap_or(end_span),
         });
-        code.inlined.push(b.inlined);
+        code.inlined.push(inside);
     }
     let mut stub_starts = Vec::with_capacity(stubs.len());
     for (t, span) in stubs {
@@ -3596,7 +3599,7 @@ fn stop(
         let c = &codes[ci as usize];
         frames.push((c.symbol, c.spans[pc - 1]));
         let around = &c.around[c.inlined[pc - 1] as usize];
-        frames.extend(around.iter().map(|&s| (c.symbol, s)));
+        frames.extend(around.iter());
     };
     let mut out = inner.unwrap_or(Stop {
         message,

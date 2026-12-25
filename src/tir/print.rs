@@ -53,10 +53,10 @@ impl Display for Func {
             self.ret
         )?;
         for (i, b) in self.blocks.iter().enumerate() {
-            // A block of a function value's body lowered in place of its call names the
-            // line and column of the call.
+            // A block of a body in place of its call names the line and column of the
+            // call.
             let at = match self.calls_around(b.inlined).first() {
-                Some(call) => {
+                Some((_, call)) => {
                     let (l, c) = line_col(&self.text, call.start);
                     format!(" inlined at {l}:{c}")
                 }
@@ -218,8 +218,8 @@ impl Func {
                 }
             }
             Op::Step => "step".to_string(),
-            Op::Enter => "enter".to_string(),
-            Op::Leave => "leave".to_string(),
+            Op::Enter(_) => "enter".to_string(),
+            Op::Leave(_) => "leave".to_string(),
             Op::Check {
                 cond,
                 message,

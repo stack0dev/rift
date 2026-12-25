@@ -51,7 +51,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Block, BlockId, Builtin, End, Func, Op, Proved, Target, Val};
+use super::{BlockId, Builtin, End, Func, Op, Proved, Target, Val};
 use crate::compile::{Arith, BitOp};
 use crate::span::Span;
 use crate::stops::{Kind, Site, Verdict};
@@ -331,7 +331,7 @@ fn sweep(func: &mut Func, read: &mut HashSet<Val>) -> bool {
         };
         func.blocks[bi].params.remove(pi);
         for b in &mut func.blocks {
-            each_target_mut(b, |t| {
+            b.end.each_target_mut(|t| {
                 if t.block == BlockId(bi as u32) {
                     read.insert(t.args.remove(pi));
                 }
@@ -409,7 +409,7 @@ fn drop_unreached(func: &mut Func) {
         reached[at - 1]
     });
     for b in &mut func.blocks {
-        each_target_mut(b, |t| t.block = new[t.block.0 as usize]);
+        b.end.each_target_mut(|t| t.block = new[t.block.0 as usize]);
     }
 }
 
@@ -448,22 +448,5 @@ fn renumber(func: &mut Func) {
             i.op.each_operand_mut(rename);
         }
         b.end.each_operand_mut(rename);
-    }
-}
-
-fn each_target_mut(b: &mut Block, mut f: impl FnMut(&mut Target)) {
-    match &mut b.end {
-        End::Jump(t) => f(t),
-        End::Branch {
-            then: x, els: y, ..
-        }
-        | End::Entry {
-            checked: x,
-            proved: y,
-        } => {
-            f(x);
-            f(y);
-        }
-        End::Return(_) | End::Stop { .. } => {}
     }
 }

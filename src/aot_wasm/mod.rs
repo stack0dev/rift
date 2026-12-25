@@ -1835,7 +1835,7 @@ fn emit_inst(
     let helpers = ctx.helpers;
     let dst = inst.dst;
     match &inst.op {
-        Op::Step | Op::Enter | Op::Leave | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}
+        Op::Step | Op::Enter(_) | Op::Leave(_) | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}
         Op::Const(cv) => {
             let d = dst.unwrap();
             match *cv {

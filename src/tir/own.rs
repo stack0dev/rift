@@ -319,9 +319,8 @@ fn rewrite_edges(
             func.blocks[b].end = End::Jump(target);
             continue;
         }
-        // The drops on an edge stop nothing; they keep the context of the block the
-        // edge leaves.
-        let inlined = func.blocks[b].inlined;
+        // The drops on an edge stop nothing; they are in the body the edge leaves.
+        let inlined = func.context_at_end(&func.blocks[b]);
         func.blocks.push(Block {
             params: Vec::new(),
             insts: actions,

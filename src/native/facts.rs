@@ -480,6 +480,10 @@ pub struct Make {
     /// allocates nothing unless as many steps are left, since a run can end at a `Step`
     /// that finds none.
     pub steps: u32,
+    /// The `Enter`s of the body's block before that instruction: the way in copies or
+    /// allocates nothing unless as many calls may still nest, since the program stops at
+    /// an `Enter` that finds none.
+    pub enters: u32,
 }
 
 /// What the code does on the way into a loop: the facts it makes there, and the facts
@@ -511,10 +515,11 @@ struct Wanted {
     /// The first instruction of the block that reads the list, when `inst` is a write
     /// after it: the kind is made for that one when the one reference cannot be.
     read: Option<usize>,
-    /// That instruction's index operand, and the `Step`s of the block before it
-    /// (`Make::index`, `Make::steps`).
+    /// That instruction's index operand, and the `Step`s and `Enter`s of the block
+    /// before it (`Make::index`, `Make::steps`, `Make::enters`).
     index: Option<Val>,
     steps: u32,
+    enters: u32,
 }
 
 /// A fact some instruction relies on, of one slot.
@@ -769,6 +774,7 @@ impl Facts {
                         extra: w.extra,
                         index: w.index,
                         steps: w.steps,
+                        enters: w.enters,
                     }
                 })
                 .filter(|m| m.test_kind || m.test_unique)
@@ -952,11 +958,12 @@ fn wanted(
         if (blocks.iter().flat_map(|b| &b.insts)).any(|i| calls_out(&i.op)) {
             continue;
         }
-        let mut steps = 0;
+        let (mut steps, mut enters) = (0, 0);
         // Whether every instruction of the block so far goes on to the next.
         let mut sure = true;
         for (k, inst) in func.blocks[l.body].insts.iter().enumerate() {
             steps += matches!(inst.op, Op::Step) as u32;
+            enters += matches!(inst.op, Op::Enter(_)) as u32;
             if let Some(o) = list_op(func, inst)
                 && let Some(kind) = o.kind
                 && let Some(slot) = slot_of(o.list)
@@ -985,6 +992,7 @@ fn wanted(
                         read: None,
                         index: o.index.filter(|&i| readable(i)),
                         steps,
+                        enters,
                     });
                 }
             }
@@ -1114,14 +1122,16 @@ fn disturbed(func: &Func, slot_of: &dyn Fn(Val) -> Option<u32>, l: &Entered, slo
 
 /// Whether the instruction after `op` in its block runs whenever `op` does, in a run
 /// that goes on: `op` stops no program for what the program computes. A `Step` counts
-/// as going on, though a run with a step limit can end there: the run ends for good,
-/// and what was made ready for the instructions after the `Step` is dropped unseen
-/// (`rt_list_ready` in `typed_rt.rs`). A `ListPush`, the copy of a constant, and a `Dup`,
-/// which adds a reference, stop no program. A read or a write at an index does: its
+/// as going on, though a run with a step limit can end there, and an `Enter`, though the
+/// program stops there at the nesting limit: the way in makes nothing ready unless the
+/// steps and the calls left reach past them (`Make::steps`, `Make::enters`). A
+/// `ListPush`, the copy of a constant, and a `Dup`, which adds a reference, stop no program. A read or a write at an index does: its
 /// index can be outside the list.
 fn goes_on(op: &Op) -> bool {
     match op {
         Op::Step
+        | Op::Enter(_)
+        | Op::Leave(_)
         | Op::Const(_)
         | Op::ConstValue(_)
         | Op::Dup { .. }

@@ -454,6 +454,9 @@ impl CodeStore {
         for (f, body) in forms.iter().zip(optimized) {
             copies.add(ws, f.unit, body);
         }
+        for f in &mut forms {
+            copies.add_names(f);
+        }
         // Each unit's own checks, its registers, and its frames, on the workspace's
         // threads.
         let mut prepared: Vec<Option<Prepared>> = par_map_slow(&forms, ws.threads, |_, f| {
@@ -621,8 +624,11 @@ impl CodeStore {
             return;
         };
         for site in &mut g.sites {
-            if let Some(original) = copies.owner(site.func) {
-                site.func = original;
+            let frames = site.around.iter_mut().map(|(func, _)| func);
+            for func in std::iter::once(&mut site.func).chain(frames) {
+                if let Some(original) = copies.owner(*func) {
+                    *func = original;
+                }
             }
         }
         if !g.dumped.is_empty() {

@@ -1,0 +1,420 @@
+//! Puts the body of a small function in place of a call of it, in the private copies of
+//! machine code (`native::store::private`). The typed form that the typed interpreter
+//! runs is not changed.
+//!
+//! A body stands between `Op::Enter` and `Op::Leave`, as the body of a function value of
+//! `list_update` does (`Lowerer::inline`), so the nesting limit is checked where the call
+//! checked it. It keeps every `Step`, and `Func::inlined` names its function
+//! (`Inlined::func`), so a stop reports the frames the call would have. A body of one
+//! block goes into the block of the call, which stays one block.
+//!
+//! The ownership rule holds without new copies. A parameter the function takes is the
+//! argument the call gave up. A parameter it borrows is a value the caller holds until
+//! after the call. `verify` checks the result.
+
+use super::{Block, BlockId, End, Func, Inlined, Inst, Op, Target, Val};
+use crate::check::SymbolId;
+
+/// The most instructions of a body put in place of a call, without its constants and
+/// steps, which cost little or nothing where they stand.
+const MOST_INSTS: usize = 24;
+
+/// The most blocks of such a body.
+const MOST_BLOCKS: usize = 12;
+
+/// The most instructions, constants and steps too, that bodies add to one function.
+const MOST_ADDED: usize = 400;
+
+/// How deep bodies nest: a call inside more of them than this stays a call.
+const MOST_NESTED: usize = 3;
+
+/// `f` and its function values with the bodies of the small functions they call, or
+/// `None` when they call none. `form` gives the typed form of a function that may be
+/// written in place of a call.
+pub(crate) fn lower<'a>(
+    f: &Func,
+    form: impl Fn(SymbolId) -> Option<&'a Func>,
+    audited: bool,
+) -> Option<Func> {
+    let mut out = lower_one(f, &form);
+    for (i, lambda) in f.lambdas.iter().enumerate() {
+        if let Some(lambda) = lower_one(lambda, &form) {
+            out.get_or_insert_with(|| f.clone()).lambdas[i] = lambda;
+        }
+    }
+    let out = out?;
+    for g in std::iter::once(&out).chain(&out.lambdas) {
+        if g.has_code() {
+            let verified = super::verify(g, audited);
+            debug_assert!(verified.is_ok(), "{verified:?}\n{g}");
+            verified.ok()?;
+        }
+    }
+    Some(out)
+}
+
+fn lower_one<'a>(f: &Func, form: &impl Fn(SymbolId) -> Option<&'a Func>) -> Option<Func> {
+    let mut out: Option<Func> = None;
+    let mut left = MOST_ADDED;
+    let (mut block, mut from) = (0, 0);
+    // What is put in place is read in its turn, for the calls in it.
+    while block < out.as_ref().unwrap_or(f).blocks.len() {
+        let g = out.as_ref().unwrap_or(f);
+        let mut inside = g.blocks[block].inlined;
+        let found = (g.blocks[block].insts.iter().enumerate()).find_map(|(at, inst)| {
+            let context = inside;
+            inside = g.context_after(inside, &inst.op);
+            let Op::Call { func, proved, .. } = inst.op else {
+                return None;
+            };
+            if at < from || stays_a_call(g, context, func) {
+                return None;
+            }
+            let body = Body::of(form(func)?, proved)?;
+            (body.size <= left).then_some((at, context, body))
+        });
+        let Some((at, context, body)) = found else {
+            (block, from) = (block + 1, 0);
+            continue;
+        };
+        left -= body.size;
+        put(
+            out.get_or_insert_with(|| f.clone()),
+            (block, at),
+            context,
+            &body,
+        );
+        from = at + 1;
+    }
+    out
+}
+
+/// Whether a call of `func` in body `at` stays a call: it stands in `func`'s own body, or
+/// in as many bodies as may be nested.
+fn stays_a_call(f: &Func, mut at: u32, func: SymbolId) -> bool {
+    let mut nested = 0;
+    while at != 0 {
+        let body = &f.inlined[at as usize - 1];
+        nested += 1;
+        if body.func == Some(func) || nested > MOST_NESTED {
+            return true;
+        }
+        at = body.outer;
+    }
+    f.symbol == func
+}
+
+/// The body of a function that may be put in place of a call.
+struct Body<'a> {
+    func: &'a Func,
+    /// The side of an `End::Entry` that the call enters.
+    proved: bool,
+    /// The blocks the call can reach, in order, the entry first.
+    blocks: Vec<usize>,
+    /// The number of their instructions.
+    size: usize,
+}
+
+impl<'a> Body<'a> {
+    /// `None` when `func` is not small, has a loop, makes or calls a function value of its
+    /// own, or never returns.
+    fn of(func: &'a Func, proved: bool) -> Option<Body<'a>> {
+        // A function value's code belongs to the definition it is written in. One lowered
+        // in place of its call has no code.
+        if func.blocks.len() > 4 * MOST_BLOCKS || func.lambdas.iter().any(Func::has_code) {
+            return None;
+        }
+        let mut body = Body {
+            func,
+            proved,
+            blocks: Vec::new(),
+            size: 0,
+        };
+        let mut reached = vec![false; func.blocks.len()];
+        reached[0] = true;
+        let (mut cost, mut returns) = (0, false);
+        for (i, b) in func.blocks.iter().enumerate() {
+            if !reached[i] {
+                continue;
+            }
+            body.blocks.push(i);
+            body.size += b.insts.len() + 1;
+            cost += (b.insts.iter())
+                .filter(|i| !matches!(i.op, Op::Const(_) | Op::Step))
+                .count();
+            returns |= matches!(b.end, End::Return(_));
+            for t in body.end(b).each_target() {
+                // A jump back is a loop.
+                if t.block.0 as usize <= i {
+                    return None;
+                }
+                reached[t.block.0 as usize] = true;
+            }
+        }
+        (returns && cost <= MOST_INSTS && body.blocks.len() <= MOST_BLOCKS).then_some(body)
+    }
+
+    /// The end of block `b` of the function, for this call.
+    fn end(&self, b: &Block) -> End {
+        match &b.end {
+            End::Entry { checked, proved } => {
+                End::Jump(if self.proved { proved } else { checked }.clone())
+            }
+            end => end.clone(),
+        }
+    }
+}
+
+/// Puts `body` in place of the call at `at` in `f`, a block and an index in it, which is
+/// in body `context`.
+fn put(f: &mut Func, at: (usize, usize), context: u32, body: &Body) {
+    let callee = body.func;
+    let (block, at) = at;
+    let before = &mut f.blocks[block];
+    let mut rest = before.insts.split_off(at);
+    let call = rest.remove(0);
+    let (Op::Call { args, .. }, Some(result), span) = (call.op, call.dst, call.span) else {
+        unreachable!("`lower_one` found a call, which defines its result");
+    };
+
+    // The body's number: the ones inside it follow.
+    f.inlined.push(Inlined {
+        call: span,
+        outer: context,
+        func: Some(callee.symbol),
+    });
+    let own = f.inlined.len() as u32;
+    f.inlined.extend(callee.inlined.iter().map(|i| Inlined {
+        outer: own + i.outer,
+        ..*i
+    }));
+    let edge = |op| Inst {
+        dst: None,
+        op,
+        span,
+    };
+    before.insts.push(edge(Op::Enter(own)));
+    rest.insert(0, edge(Op::Leave(own)));
+
+    let mut blocks = copy_blocks(f, &args, own, body);
+    if let [
+        Block {
+            insts,
+            end: End::Return(v),
+            ..
+        },
+    ] = blocks.as_mut_slice()
+    {
+        let v = *v;
+        let before = &mut f.blocks[block].insts;
+        before.append(insts);
+        before.append(&mut rest);
+        rename(f, result, v);
+        return;
+    }
+
+    // The blocks of the body follow the block, then one with the instructions after the
+    // call, so a loop around the call stays a range of blocks.
+    let shift = blocks.len() as u32 + 1;
+    let (first, after) = (block as u32 + 1, block as u32 + shift);
+    for b in &mut f.blocks {
+        b.end.each_target_mut(|t| {
+            if t.block.0 as usize > block {
+                t.block.0 += shift;
+            }
+        });
+    }
+    let jump = |to: u32, args| {
+        End::Jump(Target {
+            block: BlockId(to),
+            args,
+        })
+    };
+    let end = std::mem::replace(&mut f.blocks[block].end, jump(first, Vec::new()));
+    let returned: Vec<Val> = (blocks.iter())
+        .filter_map(|b| match b.end {
+            End::Return(v) => Some(v),
+            _ => None,
+        })
+        .collect();
+    // One `return` gives the result a value that every later read can name.
+    let single = match returned[..] {
+        [v] => Some(v),
+        _ => None,
+    };
+    let joined = |v: Val| match single {
+        Some(_) => Vec::new(),
+        None => vec![v],
+    };
+    for b in &mut blocks {
+        b.end.each_target_mut(|t| t.block.0 += first);
+        if let End::Return(v) = b.end {
+            b.end = jump(after, joined(v));
+        }
+    }
+    blocks.push(Block {
+        params: joined(result),
+        insts: rest,
+        end,
+        inlined: own,
+    });
+    f.blocks.splice(block + 1..block + 1, blocks);
+    if let Some(v) = single {
+        rename(f, result, v);
+    }
+}
+
+/// The blocks of `body` that a call with `args` can reach, with their values, constants,
+/// and callees added to `f`, as body `own`. A target is a place in the list returned.
+fn copy_blocks(f: &mut Func, args: &[Val], own: u32, body: &Body) -> Vec<Block> {
+    let callee = body.func;
+    // Each parameter is its argument, and the other values are new.
+    let mut vals = vec![None; callee.kinds.len()];
+    for (&p, &a) in callee.params.iter().zip(args) {
+        vals[p.0 as usize] = Some(a);
+    }
+    let vals: Vec<Val> = (vals.into_iter().zip(&callee.kinds))
+        .map(|(v, &kind)| {
+            v.unwrap_or_else(|| {
+                f.kinds.push(kind);
+                Val(f.kinds.len() as u32 - 1)
+            })
+        })
+        .collect();
+    let new = |v: &mut Val| *v = vals[v.0 as usize];
+    let constants = f.values.len() as u32;
+    f.values.extend(callee.values.iter().cloned());
+    for (to, from) in [
+        (&mut f.callees, &callee.callees),
+        (&mut f.externs, &callee.externs),
+    ] {
+        for c in from {
+            if !to.contains(c) {
+                to.push(c.clone());
+            }
+        }
+    }
+    let mut place = vec![0; callee.blocks.len()];
+    for (k, &b) in body.blocks.iter().enumerate() {
+        place[b] = k as u32;
+    }
+    (body.blocks.iter())
+        .map(|&b| {
+            let from = &callee.blocks[b];
+            let mut b = Block {
+                params: from.params.clone(),
+                insts: from.insts.clone(),
+                end: body.end(from),
+                inlined: own + from.inlined,
+            };
+            b.params.iter_mut().for_each(new);
+            for inst in &mut b.insts {
+                inst.dst.iter_mut().for_each(new);
+                inst.op.each_operand_mut(new);
+                match &mut inst.op {
+                    Op::ConstValue(k) => *k += constants,
+                    Op::Enter(k) | Op::Leave(k) => *k += own,
+                    _ => {}
+                }
+            }
+            b.end.each_operand_mut(new);
+            b.end
+                .each_target_mut(|t| t.block.0 = place[t.block.0 as usize]);
+            b
+        })
+        .collect()
+}
+
+/// Makes every read of `from`, which nothing defines now, a read of `to`.
+fn rename(f: &mut Func, from: Val, to: Val) {
+    let new = |v: &mut Val| {
+        if *v == from {
+            *v = to;
+        }
+    };
+    for b in &mut f.blocks {
+        for inst in &mut b.insts {
+            inst.op.each_operand_mut(new);
+        }
+        b.end.each_operand_mut(new);
+    }
+    super::own::compact(f);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Workspace;
+
+    /// The form of `t.f` with small bodies in it, of the module body `src`, and how many
+    /// calls it had and has.
+    fn inlined(src: &str) -> (Option<Func>, usize, usize) {
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), format!("module t\n{src}"))], 1);
+        let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+        let g = lower(f, |s| ws.typed(s).ok(), false);
+        let calls = |f: &Func| {
+            (f.blocks.iter().flat_map(|b| &b.insts))
+                .filter(|i| matches!(i.op, Op::Call { .. }))
+                .count()
+        };
+        let after = calls(g.as_ref().unwrap_or(f));
+        (g, calls(f), after)
+    }
+
+    #[test]
+    fn a_body_of_one_block_goes_into_the_block_of_its_call() {
+        let (g, before, after) = inlined(
+            "function g(x: I64) -> I64 { return x * 2 }
+function h(x: I64) -> I64 { return g(x) + g(x + 1) }
+function f(x: I64) -> I64 { return h(x) - h(g(x)) }",
+        );
+        let g = g.unwrap();
+        assert_eq!((before, after), (3, 0));
+        assert_eq!(g.blocks.len(), 1);
+        let count =
+            |edge: fn(&Op) -> bool| g.blocks[0].insts.iter().filter(|i| edge(&i.op)).count();
+        // Two bodies of `h` with two of `g` in each, and one of `g`.
+        assert_eq!(count(|o| matches!(o, Op::Enter(_))), 7);
+        assert_eq!(count(|o| matches!(o, Op::Leave(_))), 7);
+        assert_eq!(g.inlined.len(), 7);
+    }
+
+    #[test]
+    fn a_function_with_a_loop_or_a_long_body_or_that_calls_itself_stays_a_call() {
+        let long = "  t = t + x * t\n".repeat(MOST_INSTS);
+        for (name, helper, stays) in [
+            ("small", "{ return x + 1 }".to_string(), 0),
+            ("branch", "{ if x > 1 { return 1 }\n return x }".into(), 0),
+            (
+                "loop",
+                "{ var i = x\n while i > 9 { i = i - 1 }\n return i }".into(),
+                1,
+            ),
+            ("long", format!("{{ var t = 1\n{long} return t }}"), 1),
+        ] {
+            let (_, before, after) = inlined(&format!(
+                "function g(x: I64) -> I64 {helper}\nfunction f(x: I64) -> I64 {{ return g(x) }}"
+            ));
+            assert_eq!((before, after), (1, stays), "{name}");
+        }
+        // One pass through `g` and `f` each, and then the call that would repeat them.
+        let (g, _, after) = inlined(
+            "function g(x: I64) -> I64 { if x < 1 { return 0 }\n return f(x - 1) }
+function f(x: I64) -> I64 { return g(x) }",
+        );
+        assert_eq!((g.unwrap().inlined.len(), after), (1, 1));
+    }
+
+    #[test]
+    fn what_bodies_add_to_one_function_is_bounded() {
+        let calls = "  t = t + g(t)\n".repeat(200);
+        let (g, before, after) = inlined(&format!(
+            "function g(x: I64) -> I64 {{ return x * 2 + 1 }}
+function f(x: I64) -> I64 {{ var t = x\n{calls} return t }}"
+        ));
+        let g = g.unwrap();
+        assert_eq!(before, 200);
+        assert!(after > 100 && after < 200, "{after}");
+        assert_eq!(g.inlined.len(), before - after);
+    }
+}
