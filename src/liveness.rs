@@ -589,11 +589,12 @@ impl<'a> Analysis<'a> {
 ///    not read after `S` before `v` is written. When the read of `v.f` is itself the
 ///    last read, the compiler moves the whole variable out instead, which also releases
 ///    the other fields.
-/// 3. Every other read of `v` inside `S` is a field read `v.g` of a different field, or
-///    the base of a record update `T { ..v, ... }` that writes `f`. Any other read
-///    disqualifies: `v` passed or returned whole, compared, used as a `match` or `for`
-///    subject, captured by a function value written in `S`, a second read of `v.f`, or
-///    the base of an update that does not write `f`.
+/// 3. Every other read of `v` inside `S` is a field read `v.g` of a different field, a
+///    read of `v.f` that runs before this one, or the base of a record update
+///    `T { ..v, ... }` that writes `f`. Any other read disqualifies: `v` passed or
+///    returned whole, compared, used as a `match` or `for` subject, captured by a
+///    function value written in `S`, a later read of `v.f`, or the base of an update
+///    that does not write `f`.
 /// 4. `S` is not a `for`, `while`, `if`, or `match` statement. Only `const`, `var`,
 ///    assignment, `return`, and expression statements qualify. A statement inside a loop
 ///    or branch body is its own `S`.
@@ -653,6 +654,7 @@ struct Use<'a> {
 
 #[derive(Default)]
 struct StatementUses<'a> {
+    /// In the order in which they run, but for the base of an update that is read last.
     reads: Vec<Use<'a>>,
     may_return: bool,
 }
@@ -729,7 +731,7 @@ impl<'a> TakeScan<'a> {
             if !plain || !last {
                 continue;
             }
-            for u in &mine {
+            for (at, u) in mine.iter().enumerate() {
                 let Role::Field(read, field) = u.role else {
                     continue;
                 };
@@ -744,15 +746,13 @@ impl<'a> TakeScan<'a> {
                 if !other_last {
                     continue;
                 }
-                let once = mine
+                let read_again = mine[at + 1..]
                     .iter()
-                    .filter(|o| matches!(o.role, Role::Field(_, g) if g == field))
-                    .count()
-                    == 1;
+                    .any(|o| matches!(o.role, Role::Field(_, g) if g == field));
                 let updates_write = mine
                     .iter()
                     .all(|o| !matches!(o.role, Role::Update(w) if !w.contains(&field)));
-                if once && updates_write {
+                if !read_again && updates_write {
                     self.takes.insert(read);
                 }
             }
@@ -808,11 +808,12 @@ impl<'a> TakeScan<'a> {
                 _ => self.uses(*base, conditional, out),
             },
             ExprKind::Call { callee, args, .. } => {
-                for &a in args {
-                    self.uses(a, conditional, out);
-                }
+                // A function value is read before the arguments.
                 if matches!(self.ann.res[id.0 as usize], Res::CallValue) {
                     self.uses(*callee, conditional, out);
+                }
+                for &a in args {
+                    self.uses(a, conditional, out);
                 }
             }
             ExprKind::Try(inner) => {
