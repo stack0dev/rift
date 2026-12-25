@@ -1,6 +1,10 @@
 //! Compare live POSIX operations in standalone programs with the Rift runtime.
 #![cfg(unix)]
 
+mod common;
+
+use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -345,4 +349,426 @@ effects { net, io, clock }
 "#,
         "hel\ntimed out\nthe UDP socket is closed\n",
     );
+}
+
+fn compile(src: &Path, exe: &Path) {
+    output(
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["build", "--aot-c"])
+            .arg(src)
+            .arg("-o")
+            .arg(exe),
+    );
+}
+
+/// Runs a program compiled and in the interpreter, and gives the exit status, the lines of
+/// the output, sorted, and the first line of the error of each.
+fn both(label: &str, source: &str) -> [(Option<i32>, Vec<String>, String); 2] {
+    let dir = common::TestDir::new(label);
+    let src = dir.join("app.rift");
+    let exe = dir.join("app");
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    let mut interpreted = Command::new(env!("CARGO_BIN_EXE_rift"));
+    interpreted.arg("run").arg(&src);
+    [Command::new(&exe), interpreted].map(|mut command| {
+        let out = common::bounded(label, || command.output().unwrap());
+        let mut lines: Vec<String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        lines.sort();
+        let error = String::from_utf8(out.stderr).unwrap();
+        let first = error.lines().next().unwrap_or_default();
+        let first = first.strip_prefix("rift: ").unwrap_or(first).to_string();
+        (out.status.code(), lines, first)
+    })
+}
+
+fn both_agree(label: &str, source: &str, code: i32, lines: &[&str], error: &str) {
+    for (status, printed, message) in both(label, source) {
+        assert_eq!(status, Some(code), "{printed:?} {message}");
+        assert_eq!(printed, lines);
+        assert_eq!(message, error);
+    }
+}
+
+#[test]
+fn tasks_that_nobody_waits_for_run_to_their_end() {
+    let source = r#"module app
+
+function say(n: I64) -> Unit
+effects { io, clock }
+{
+  if n % 2 == 0 { sleep_ms(20) }
+  print(text_of_int(n))
+  if n > 3 { const t = spawn say(n - 4) }
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  for i in list_range(4, 8) { const t = spawn say(i) }
+}
+"#;
+    both_agree(
+        "unwaited",
+        source,
+        0,
+        &["0", "1", "2", "3", "4", "5", "6", "7"],
+        "",
+    );
+}
+
+#[test]
+fn an_error_of_a_task_stops_only_the_tasks_that_wait_for_it() {
+    let fragment = r#"
+function divide(n: I64) -> I64 { return 10 / n }
+
+function twice(n: I64) -> I64 {
+  const t = spawn divide(n)
+  return wait<I64>(t) * 2
+}
+
+function say(text: Text) -> Unit
+effects { io, clock }
+{
+  sleep_ms(30)
+  print(text)
+}
+"#;
+    let ignored = format!(
+        r#"module app
+{fragment}
+function main() -> Unit
+effects {{ io, clock }}
+{{
+  const a = spawn say("kept")
+  const b = spawn twice(0)
+  sleep_ms(10)
+  print(text_of_int(wait<I64>(spawn twice(5))))
+}}
+"#
+    );
+    both_agree("ignored-error", &ignored, 0, &["4", "kept"], "");
+    let waited = format!(
+        r#"module app
+{fragment}
+function shout(text: Text) -> Unit
+effects {{ io }}
+{{
+  print(text)
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const a = spawn shout("kept")
+  print(text_of_int(wait<I64>(spawn twice(0))))
+}}
+"#
+    );
+    both_agree(
+        "waited-error",
+        &waited,
+        1,
+        &["kept"],
+        "run-time error: division by zero",
+    );
+}
+
+#[test]
+fn a_program_whose_tasks_all_wait_says_so() {
+    let source = r#"module app
+
+function take(c: Channel<I64>) -> Unit
+effects { io }
+{
+  match receive<I64>(c) { Some(n) => print(text_of_int(n)) None => print("closed") }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(1)
+  const a = spawn take(c)
+  const b = spawn take(c)
+  send<I64>(c, 7)
+  END
+}
+"#;
+    for (label, end) in [
+        ("stuck-after-main", "print(\"main\")"),
+        (
+            "stuck-main",
+            "wait<Unit>(a)\n  wait<Unit>(b)\n  print(\"not reached\")",
+        ),
+    ] {
+        let mut lines = vec!["7"];
+        if label == "stuck-after-main" {
+            lines.push("main");
+        }
+        let error = "run-time error: every task is waiting";
+        both_agree(label, &source.replace("END", end), 1, &lines, error);
+    }
+}
+
+#[test]
+fn a_task_that_waits_on_the_network_when_main_ends_stops_the_program() {
+    let source = r#"module app
+
+function accept(l: Listener) -> Unit
+effects { net, io }
+{
+  match net_accept(l) { Ok(_) => print("connected") Err(e) => print(e) }
+}
+
+function main() -> Unit
+effects { net, io }
+{
+  match net_listen("127.0.0.1:0") { Ok(l) => { const t = spawn accept(l) } Err(e) => print(e) }
+  print("main")
+}
+"#;
+    let error = "run-time error: the entry returned while tasks waited on the network";
+    both_agree("stranded", source, 1, &["main"], error);
+}
+
+#[test]
+fn trees_chains_and_pools_of_tasks_give_the_results_of_the_interpreter() {
+    let source = r#"module app
+
+function sum(seed: I64, depth: I64) -> I64 {
+  if depth == 0 { return seed % 1000 }
+  const left = spawn sum(seed * 2, depth - 1)
+  const right = spawn sum(seed * 2 + 1, depth - 1)
+  return (wait<I64>(right) + wait<I64>(left)) % 1000000007
+}
+
+/// A chain of waits deeper than the stack of a thread has room for.
+function chain(n: I64) -> I64 {
+  if n == 0 { return 0 }
+  const t = spawn chain(n - 1)
+  return wait<I64>(t) + 1
+}
+
+function worker(jobs: Channel<I64>, results: Channel<I64>) -> Unit {
+  var going = true
+  while going {
+    match receive<I64>(jobs) {
+      Some(n) => { send<I64>(results, n * n) }
+      None => { going = false }
+    }
+  }
+}
+
+function pool(size: I64, count: I64) -> I64 {
+  const jobs = channel<I64>(3)
+  const results = channel<I64>(0)
+  var workers: List<Task<Unit>> = []
+  for i in list_range(0, size) { workers = list_push<Task<Unit>>(workers, spawn worker(jobs, results)) }
+  var sent = 0
+  var got = 0
+  var total = 0
+  while got < count {
+    if sent < count {
+      select {
+        send<I64>(jobs, sent) => { sent = sent + 1 }
+        receive<I64>(results) as r => { match r { Some(v) => { total = total + v got = got + 1 } None => {} } }
+      }
+    } else {
+      match receive<I64>(results) { Some(v) => { total = total + v got = got + 1 } None => {} }
+    }
+  }
+  close<I64>(jobs)
+  for w in workers { wait<Unit>(w) }
+  return total
+}
+
+function main() -> Unit
+effects { io }
+{
+  print("tree " + text_of_int(sum(1, 12)))
+  print("chain " + text_of_int(chain(20000)))
+  print("pool " + text_of_int(pool(8, 3000)))
+}
+"#;
+    let [compiled, interpreted] = both("small-tasks", source);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(compiled.0, Some(0), "{compiled:?}");
+}
+
+/// How many threads a process has.
+fn threads(pid: u32) -> usize {
+    if cfg!(target_os = "linux") {
+        return fs::read_dir(format!("/proc/{pid}/task")).unwrap().count();
+    }
+    let listing = output(Command::new("ps").args(["-M", "-p", &pid.to_string()]));
+    String::from_utf8(listing).unwrap().lines().count() - 1
+}
+
+#[test]
+fn thousands_of_small_tasks_start_few_threads() {
+    let source = r#"module app
+
+function sum(seed: I64, depth: I64) -> I64 {
+  if depth == 0 { return seed % 1000 }
+  const left = spawn sum(seed * 2, depth - 1)
+  const right = spawn sum(seed * 2 + 1, depth - 1)
+  return wait<I64>(right) + wait<I64>(left)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(sum(1, 12)))
+  match read_line() { Some(_) => {} None => {} }
+}
+"#;
+    let dir = common::TestDir::new("few-threads");
+    let src = dir.join("app.rift");
+    let exe = dir.join("app");
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    let mut child = Command::new(&exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    common::bounded("the sum", || out.read_line(&mut line).unwrap());
+    // A thread without work stays for a second. The program made 8,190 tasks.
+    let count = threads(child.id());
+    drop(child.stdin.take());
+    assert!(common::bounded("the end", || child.wait().unwrap()).success());
+    assert!(count < 400, "{count} threads");
+}
+
+#[test]
+fn calls_that_block_their_threads_do_not_stop_the_other_tasks() {
+    // The runtime does not see that the C function sleeps.
+    let source = r#"module app
+
+extern "C" "libc" function usleep(us: I32) -> I32
+effects { ffi }
+
+function block(n: I64) -> I64
+effects { ffi }
+{
+  const r = usleep(i32_wrap(300000))
+  return n
+}
+
+function quick(c: Channel<I64>) -> Unit {
+  send<I64>(c, 0 - 1)
+}
+
+function slow(c: Channel<I64>, n: I64) -> Unit
+effects { ffi }
+{
+  send<I64>(c, block(n))
+}
+
+function main() -> Unit
+effects { io, ffi }
+{
+  const c = channel<I64>(200)
+  for i in list_range(0, 100) { const t = spawn slow(c, i) }
+  const q = spawn quick(c)
+  var total = 0
+  for i in list_range(0, 101) {
+    match receive<I64>(c) { Some(n) => { total = total + n } None => {} }
+  }
+  print(text_of_int(total))
+}
+"#;
+    both_agree("blocked-threads", source, 0, &["4949"], "");
+}
+
+#[test]
+fn a_cancelled_task_ends_with_the_tasks_it_spawned() {
+    let source = r#"module app
+
+function outer(c: Channel<I64>) -> I64
+effects { clock }
+{
+  const inner = spawn hang(c)
+  return wait<I64>(inner)
+}
+
+function hang(c: Channel<I64>) -> I64
+effects { clock }
+{
+  sleep_ms(1)
+  match receive<I64>(c) { Some(n) => { return n } None => { return 0 - 1 } }
+}
+
+function nap() -> I64
+effects { clock }
+{
+  sleep_ms(100000)
+  return 1
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const c = channel<I64>(0)
+  for i in list_range(0, 40) {
+    const t = spawn outer(c)
+    const n = spawn nap()
+    if i % 2 == 0 { sleep_ms(2) }
+    match cancel<I64>(t) { Some(_) => print("the task ended") None => {} }
+    match cancel<I64>(n) { Some(_) => print("the nap ended") None => {} }
+  }
+  // A cancelled receiver does not take the message.
+  const last = spawn hang(c)
+  send<I64>(c, 7)
+  print(text_of_int(wait<I64>(last)))
+}
+"#;
+    both_agree("cancel-tree", source, 0, &["7"], "");
+}
+
+#[test]
+fn a_program_shows_its_output_before_it_waits() {
+    let waits = [
+        ("clock", "sleep_ms(60000)"),
+        ("io", "match read_line() { Some(_) => {} None => {} }"),
+        (
+            "net",
+            "match net_listen(\"127.0.0.1:0\") { Ok(l) => { match net_accept(l) { Ok(_) => {} Err(_) => {} } } Err(e) => print(e) }",
+        ),
+        ("clock", "const t = spawn nap()\n  wait<Unit>(t)"),
+    ];
+    let dir = common::TestDir::new("shown");
+    for (i, (effect, wait)) in waits.iter().enumerate() {
+        let src = dir.join(format!("app{i}.rift"));
+        let exe = dir.join(format!("app{i}"));
+        let effects = if *effect == "io" {
+            "io"
+        } else {
+            &format!("io, {effect}")
+        };
+        let source = format!(
+            "module app{i}\n\nfunction nap() -> Unit\neffects {{ clock }}\n{{\n  sleep_ms(60000)\n}}\n\nfunction main() -> Unit\neffects {{ {effects} }}\n{{\n  print(\"ready\")\n  {wait}\n}}\n"
+        );
+        fs::write(&src, source).unwrap();
+        compile(&src, &exe);
+        let mut child = Command::new(&exe)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        common::bounded(wait, || out.read_line(&mut line).unwrap());
+        let running = child.try_wait().unwrap().is_none();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(line, "ready\n", "{wait}");
+        assert!(running, "{wait}");
+    }
 }
