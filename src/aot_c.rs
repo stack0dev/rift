@@ -2334,6 +2334,30 @@ static inline bool rift_search_check(const char *s, size_t len, RiftNeedle *need
   return true;
 }
 
+#ifdef __aarch64__
+/* Marks the places among 16 where three bytes of the pattern are right. */
+static inline uint8x16_t rift_search_mask(const char *s, size_t p1, size_t p2, size_t p3,
+                                          uint8x16_t v1, uint8x16_t v2, uint8x16_t v3) {
+  uint8x16_t m = vandq_u8(vceqq_u8(vld1q_u8((const uint8_t *)(s + p1)), v1),
+                          vceqq_u8(vld1q_u8((const uint8_t *)(s + p2)), v2));
+  return vandq_u8(m, vceqq_u8(vld1q_u8((const uint8_t *)(s + p3)), v3));
+}
+
+/* Compares the pattern at each place that `found` marks among the 16 from `at`
+   on. Out of line, so that the loop that finds no place stays short. */
+static __attribute__((noinline)) bool rift_search_hits(const char *s, size_t len, RiftNeedle *needle, size_t at,
+                                                       uint8x16_t found, size_t *charge, size_t *result) {
+  /* Four bits for each place. */
+  uint64_t hits = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(found), 4)), 0);
+  while (hits != 0) {
+    size_t k = (size_t)__builtin_ctzll(hits) / 4;
+    if (rift_search_check(s, len, needle, at + k, charge, result)) return true;
+    hits &= ~(UINT64_C(15) << (4 * k));
+  }
+  return false;
+}
+#endif
+
 static size_t rift_search_next(const char *sh, size_t lh, RiftNeedle *needle) {
   const char *sn = needle->data;
   size_t ln = needle->len;
@@ -2370,18 +2394,25 @@ static size_t rift_search_next(const char *sh, size_t lh, RiftNeedle *needle) {
     uint8x16_t v1 = vdupq_n_u8((uint8_t)sn[p1]);
     uint8x16_t v2 = vdupq_n_u8((uint8_t)sn[p2]);
     uint8x16_t v3 = vdupq_n_u8((uint8_t)sn[p3]);
+    unsigned quiet = 0;
     while (i + 16 <= max_start + 1) {
-      uint8x16_t m = vandq_u8(
-          vceqq_u8(vld1q_u8((const uint8_t *)(sh + i + p1)), v1),
-          vceqq_u8(vld1q_u8((const uint8_t *)(sh + i + p2)), v2));
-      m = vandq_u8(m, vceqq_u8(vld1q_u8((const uint8_t *)(sh + i + p3)), v3));
-      if (__builtin_expect(vmaxvq_u8(m) != 0, 0)) {
-        uint8_t lanes[16];
-        vst1q_u8(lanes, m);
-        for (int k = 0; k < 16; k++) {
-          if (lanes[k] && rift_search_check(sh, lh, needle, i + (size_t)k, &charge, &result)) return result;
+      if (quiet >= 4) {
+        /* No place was found in a while: look at 64 with one branch. */
+        while (i + 64 <= max_start + 1) {
+          uint8x16_t any = vorrq_u8(
+              vorrq_u8(rift_search_mask(sh + i, p1, p2, p3, v1, v2, v3),
+                       rift_search_mask(sh + i + 16, p1, p2, p3, v1, v2, v3)),
+              vorrq_u8(rift_search_mask(sh + i + 32, p1, p2, p3, v1, v2, v3),
+                       rift_search_mask(sh + i + 48, p1, p2, p3, v1, v2, v3)));
+          if (vmaxvq_u8(any) != 0) break;
+          i += 64;
         }
+        quiet = 0;
+        if (i + 16 > max_start + 1) break;
       }
+      uint8x16_t m = rift_search_mask(sh + i, p1, p2, p3, v1, v2, v3);
+      if (vmaxvq_u8(m) == 0) quiet++;
+      else if (rift_search_hits(sh, lh, needle, i, m, &charge, &result)) return result;
       i += 16;
     }
   }
@@ -4706,24 +4737,34 @@ static RiftVal rift_text_replace(RiftVal s_v, RiftVal from_v, RiftVal to_v) {
     if (needle.back) free(needle.back);
     return rift_dup(s_v);
   }
-  size_t len = slen;
-  if (flen != tlen) {
-    for (size_t at = first; at < slen; at = rift_replace_find(s, slen, at + flen, &needle)) {
-      len -= flen;
-      if (tlen > SIZE_MAX - len) rift_trap("out of memory");
-      len += tlen;
+  /* Each match is searched for once. Its place is kept until the length of
+     the result is known. */
+  size_t few[64], *places = few, room = 64, n = 0, len = slen;
+  for (size_t at = first; at < slen; at = rift_replace_find(s, slen, at + flen, &needle)) {
+    if (n == room) {
+      size_t *more = (size_t *)malloc(room * 2 * sizeof(size_t));
+      if (!more) rift_trap("out of memory");
+      memcpy(more, places, n * sizeof(size_t));
+      if (places != few) free(places);
+      places = more;
+      room *= 2;
     }
-  }
-  RiftText *out = rift_text_alloc_in(NULL, len);
-  size_t pos = 0, used = 0;
-  for (size_t at = first; at < slen; at = rift_replace_find(s, slen, pos, &needle)) {
-    memcpy(out->data + used, s + pos, at - pos);
-    used += at - pos;
-    memcpy(out->data + used, to, tlen);
-    used += tlen;
-    pos = at + flen;
+    places[n++] = at;
+    len -= flen;
+    if (tlen > SIZE_MAX - len) rift_trap("out of memory");
+    len += tlen;
   }
   if (needle.back) free(needle.back);
+  RiftText *out = rift_text_alloc_in(NULL, len);
+  size_t pos = 0, used = 0;
+  for (size_t k = 0; k < n; k++) {
+    memcpy(out->data + used, s + pos, places[k] - pos);
+    used += places[k] - pos;
+    memcpy(out->data + used, to, tlen);
+    used += tlen;
+    pos = places[k] + flen;
+  }
+  if (places != few) free(places);
   memcpy(out->data + used, s + pos, slen - pos);
   return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = out };
 }
@@ -4797,11 +4838,25 @@ static RiftVal rift_text_chars(RiftVal s_v) {
   return rift_val_list(out);
 }
 
-/* The loop test guarantees that at least one byte remains. */
+/* The loop test guarantees that at least one byte remains. The common
+   characters of two and three bytes are read here, and the others, the last
+   bytes of the text and invalid bytes by the function for one character. */
 static inline int64_t rift_next_code(const uint8_t *s, size_t len, size_t *i) {
+  const uint8_t *p = s + *i;
+  uint32_t lead = p[0];
+  if (lead < 0x80) { *i += 1; return lead; }
+  if (len - *i >= 3) {
+    uint32_t b = p[1] ^ 0x80u, c = p[2] ^ 0x80u;
+    if (lead - 0xc2 < 0x1e && b < 0x40) { *i += 2; return ((lead & 0x1f) << 6) | b; }
+    /* E0 and ED restrict the second byte. */
+    if (lead - 0xe1 < 0x0f && lead != 0xed && (b | c) < 0x40) {
+      *i += 3;
+      return ((lead & 0x0f) << 12) | (b << 6) | c;
+    }
+  }
   uint32_t cp = 0;
-  size_t step = rift_utf8_decode_one(s + *i, len - *i, &cp);
-  if (!step) { cp = s[*i]; step = 1; }
+  size_t step = rift_utf8_decode_one(p, len - *i, &cp);
+  if (!step) { cp = p[0]; step = 1; }
   *i += step;
   return (int64_t)cp;
 }
