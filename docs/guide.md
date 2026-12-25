@@ -1778,7 +1778,8 @@ match command {
   list, like `const saved = items`, makes the next change copy it once.
   A list in a record field also changes in place in
   `h = Holder { ..h, items: list_push<I64>(h.items, x) }`, where the statement
-  replaces `h` and reads `h.items` once.
+  replaces `h` and no read of `h.items` runs after that one. A read that runs before
+  it, such as `count: list_length<I64>(h.items)` written before `items`, is free.
 - A record read with `items[i]` is shared with the list. Changing it and storing it back
   with `list_set` copies the record and the lists inside it. `list_update` and
   `map_update` change the element without that copy.
