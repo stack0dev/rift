@@ -106,6 +106,7 @@ pub const OP_I64_XOR: u8 = 0x85;
 pub const OP_I64_SHL: u8 = 0x86;
 pub const OP_I64_SHR_S: u8 = 0x87;
 pub const OP_I64_SHR_U: u8 = 0x88;
+pub const OP_I64_ROTL: u8 = 0x89;
 
 pub const OP_F64_ABS: u8 = 0x99;
 pub const OP_F64_NEG: u8 = 0x9a;
@@ -144,6 +145,8 @@ pub const SCRATCH_EXIT_STATUS: i32 = 520; // 4-byte exit status set by `set_exit
 pub const SCRATCH_WASI: i32 = 528; // 16-byte scratch for WASI clock/random/args
 pub const SCRATCH_TASK_HEAD: i32 = 544; // 4-byte head of pending FIFO task queue
 pub const SCRATCH_TASK_TAIL: i32 = 548; // 4-byte tail of pending FIFO task queue
+pub const SCRATCH_HASH_KEY: i32 = 552; // 16-byte key of the hash of map keys
+pub const SCRATCH_HASH_KEY_SET: i32 = 568; // 4 bytes, 1 once the key is read
 pub const SCRATCH_FREELIST: i32 = 576; // 22 power-of-2 size-class free-list heads (88 bytes: 576..664)
 pub const FREELIST_CLASSES: i32 = 22; // 16 B .. 32 MiB (`16 << cls`)
 pub const CALL_STACK_BASE: i32 = 1024; // 7 KiB call-value argument stack (1024..8192)
