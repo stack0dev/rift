@@ -1891,7 +1891,7 @@ entries! {
         vm::int_div_checked(a, b);
     IntRemChecked => rt_int_rem_checked(|_, _| a: int, b: int) -> value ok =
         vm::int_rem_checked(a, b);
-    ListSlice => rt_list_slice(|_, _| items: read, start: int, end: int) -> value fails =
+    ListSlice => rt_list_slice(|_, _| items: take, start: int, end: int) -> value fails =
         vm::list_slice(items, start, end);
     ListSort => rt_list_sort(|cx, site| items: take) -> value ok = {
         let elem = call_types(cx, site)
@@ -1914,6 +1914,8 @@ entries! {
         vm::list_insert(items, index, item);
     ListRemove => rt_list_remove(|_, _| items: take, index: int) -> value fails =
         vm::list_remove(items, index);
+    ListPart => rt_list_part(|_, _| items: read, start: int, end: int) -> value fails =
+        vm::list_part(items, start, end);
     ListFill => rt_list_fill(|_, _| value: take, n: int) -> value ok =
         vm::list_fill(value, n);
     RangeLength => rt_range_length(|_, _| start: int, end: int) -> int fails =

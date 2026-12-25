@@ -795,6 +795,19 @@ fn matrix_products_match_scalar_sums_in_c_wasm_and_rift() {
 }
 
 #[test]
+fn list_slices_match_in_c_wasm_and_rift() {
+    let source = include_str!("common/list_slices.rift");
+    compare_aot_with_bytecode("list_slices", source);
+    let dir = common::TestDir::new("build-wasm-list-slices");
+    let src = dir.join("list_slices.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(
+        &src,
+        "548423\n872400\n66296\n928084\n923755\n646196\n[row 0:0 row 1:1 row 2:2]27 30\n",
+    );
+}
+
+#[test]
 fn float32_bytes_match_in_c_wasm_and_rift() {
     let source = include_str!("common/f32_bytes.rift");
     compare_aot_with_bytecode("f32_bytes", source);

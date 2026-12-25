@@ -1,0 +1,102 @@
+module list_slices
+
+type Row = record {
+  n: I64
+  name: Text
+}
+
+type Holder = record {
+  rows: List<Row>
+  cuts: I64
+}
+
+function next(seed: I64) -> I64 {
+  return (seed * 48271 + 11) % 2147483647
+}
+
+/// What `list_slice` gives, built one element at a time.
+function part<T>(items: List<T>, start: I64, end: I64) -> List<T> {
+  var out: List<T> = []
+  var i = start
+  while i < end {
+    out = list_push<T>(out, items[i])
+    i = i + 1
+  }
+  return out
+}
+
+function shown<T>(items: List<T>, show: fn(T) -> Text) -> Text {
+  return "[" + text_join(list_map<T, Text>(items, show), " ") + "]"
+}
+
+/// Cuts a list that nothing else holds, then one that another name holds, and grows both.
+function cut<T>(make: fn(I64) -> T, show: fn(T) -> Text, first: I64) -> Text {
+  var seed = first
+  var digest = 0
+  for size in [0, 1, 2, 5, 17, 40] {
+    var xs: List<T> = []
+    for i in list_range(0, size) {
+      xs = list_push<T>(xs, make(i))
+    }
+    var model = part<T>(xs, 0, size)
+    while list_length<T>(xs) > 0 {
+      const n = list_length<T>(xs)
+      seed = next(seed)
+      const start = seed % 3 % (n + 1)
+      seed = next(seed)
+      const end = n - seed % 4 % (n - start + 1)
+      const kept = if seed % 5 == 0 { xs } else { [] }
+      const before = shown<T>(kept, show)
+      xs = list_slice<T>(xs, start, end)
+      model = part<T>(model, start, end)
+      if seed % 3 == 0 {
+        xs = list_push<T>(xs, make(seed % 100))
+        model = list_push<T>(model, make(seed % 100))
+      }
+      if shown<T>(xs, show) != shown<T>(model, show) || shown<T>(kept, show) != before {
+        return "different at size " + text_of_int(size)
+      }
+      if list_length<T>(xs) > 0 && seed % 7 == 0 {
+        xs = list_slice<T>(xs, 1, list_length<T>(xs))
+        model = part<T>(model, 1, list_length<T>(model))
+      }
+      digest = (digest * 31 + text_length(shown<T>(xs, show)) + seed) % 1000003
+    }
+  }
+  return text_of_int(digest)
+}
+
+/// Shortens a list in a record that the statement replaces.
+function shorten(h: Holder) -> Holder {
+  var out = h
+  while list_length<Row>(out.rows) > 3 {
+    out = Holder {
+      ..out,
+      rows: list_slice<Row>(out.rows, 0, list_length<Row>(out.rows) - 1),
+      cuts: out.cuts + 1
+    }
+  }
+  return out
+}
+
+function row(i: I64) -> Row {
+  return Row { n: i, name: "row " + text_of_int(i) }
+}
+
+function show_row(r: Row) -> Text {
+  return r.name + ":" + text_of_int(r.n)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(cut<I64>(fn(i: I64) -> I64 { return i * 3 - 7 }, fn(n: I64) -> Text { return text_of_int(n) }, 1))
+  print(cut<Bool>(fn(i: I64) -> Bool { return i % 3 == 0 }, fn(b: Bool) -> Text { return if b { "t" } else { "f" } }, 2))
+  print(cut<F64>(fn(i: I64) -> F64 { return f64_of_int(i) / 2.0 }, fn(x: F64) -> Text { return if x > 3.0 { "high" } else { "low" } }, 3))
+  print(cut<Text>(fn(i: I64) -> Text { return "text " + text_of_int(i) }, fn(t: Text) -> Text { return t }, 4))
+  print(cut<Row>(row, show_row, 5))
+  print(cut<List<Row>>(fn(i: I64) -> List<Row> { return [row(i), row(i + 1)] }, fn(l: List<Row>) -> Text { return shown<Row>(l, show_row) }, 6))
+  const whole = Holder { rows: list_map<I64, Row>(list_range(0, 30), row), cuts: 0 }
+  const short = shorten(whole)
+  print(shown<Row>(short.rows, show_row) + text_of_int(short.cuts) + " " + text_of_int(list_length<Row>(whole.rows)))
+}

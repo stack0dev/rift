@@ -1079,12 +1079,29 @@ static RiftVal rift_list_range(int64_t start, int64_t end) {
   return rift_val_list(l);
 }
 
+/* Consumes `v`. The only reference to a list keeps its allocation, unless
+   less than a quarter of it would stay in use. */
 static RiftVal rift_list_slice(RiftVal v, int64_t start, int64_t end) {
   RiftList *l = (v.tag == RK_LIST) ? (RiftList *)v.data.p : NULL;
   int64_t len = l ? l->len : 0;
   if (start < 0 || start > end || end > len) rift_trap("list_slice out of range");
   int64_t n = end - start;
-  if (n == 0 || !l || l->kind == LK_EMPTY) return rift_val_list(rift_list_alloc(LK_EMPTY, 0));
+  if (n == len) return v;
+  if (n == 0) {
+    rift_drop(v);
+    return rift_val_list(rift_list_alloc(LK_EMPTY, 0));
+  }
+  if (rift_count(l) == 1 && n >= l->cap / 4) {
+    size_t es = rift_list_elem_size(l->kind);
+    if (l->kind == LK_VAL) {
+      RiftVal *items = (RiftVal *)l->data;
+      for (int64_t i = 0; i < start; i++) rift_drop(items[i]);
+      for (int64_t i = end; i < len; i++) rift_drop(items[i]);
+    }
+    if (start > 0) memmove(l->data, (const uint8_t *)l->data + (size_t)start * es, (size_t)n * es);
+    l->len = n;
+    return v;
+  }
   RiftList *out = rift_list_alloc(l->kind, n);
   out->len = n;
   if (l->kind == LK_VAL) {
@@ -1095,6 +1112,7 @@ static RiftVal rift_list_slice(RiftVal v, int64_t start, int64_t end) {
     size_t es = rift_list_elem_size(l->kind);
     memcpy(out->data, (const uint8_t *)l->data + (size_t)start * es, (size_t)n * es);
   }
+  rift_drop(v);
   return rift_val_list(out);
 }
 
@@ -8925,6 +8943,20 @@ fn emit_inst(
                     let _ = writeln!(out, "  {d} = ({cty})(({uty}){a0} {sym} ({uty}){a1});");
                 }
             }
+        }
+        Op::CallExtern {
+            builtin: Some(vm::Builtin::ListPart),
+            args,
+            ..
+        } => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_list_slice(rift_dup({}), {}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1]),
+                vname(args[2])
+            );
         }
         Op::CallExtern {
             func, args, types, ..

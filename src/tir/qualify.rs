@@ -32,6 +32,7 @@ use super::lower::{kind_of, owned_type};
 use super::{Callee, Func, Kind, Op, Tests, Val};
 use crate::check::{Iface, SymbolId, Ty};
 use crate::store::Workspace;
+use crate::vm::Builtin;
 
 /// What the workspace keeps about the call graph of one function, or of the tests of one
 /// definition: whether it runs in the typed form, and, built the first time a run needs
@@ -527,9 +528,13 @@ fn check_calls(ws: &Workspace, f: &Func, lambdas: &[Func]) {
         } = &inst.op
         {
             check_extern(ws, f, *func, args, inst.dst);
+            let mut runs = super::lower::extern_call(ws, *func);
+            if (*builtin, runs.0) == (Some(Builtin::ListPart), Some(Builtin::ListSlice)) {
+                runs = (*builtin, Builtin::ListPart.row().reads());
+            }
             assert_eq!(
                 (*builtin, *borrows),
-                super::lower::extern_call(ws, *func),
+                runs,
                 "the typed form of `{}` names another built-in than `{}`, or passes borrowed other arguments than it only reads",
                 f.name,
                 ws.qualified_name(*func)

@@ -1675,12 +1675,15 @@ fn translate<'f>(
                     func: callee,
                     types,
                     args,
+                    builtin,
                     borrows,
-                    ..
                 } => {
                     code.externs.push(ExternSite {
                         func: *callee,
-                        kind: vm::resolve_extern(ws, *callee),
+                        kind: match builtin {
+                            Some(b) => vm::Extern::Builtin(*b),
+                            None => vm::resolve_extern(ws, *callee),
+                        },
                         types: types.clone(),
                         lent: *borrows,
                         args: args
