@@ -799,6 +799,28 @@ pub mod modes {
         (base, stats)
     }
 
+    /// Asserts that the new run was in the typed form and that calls went to its number
+    /// functions. In `typed` mode the body of a small function can be in place in its
+    /// caller (`tir::inline`), and then no call enters it, so the assertion there is
+    /// that code of the run was machine code.
+    fn assert_ran_typed(m: Modes, stats: &Stats, what: &str) {
+        assert!(
+            stats.entry_typed,
+            "the run was not in the typed form: {what}"
+        );
+        if m.new == Native::Typed {
+            assert!(
+                stats.machine_entries + stats.owned_machine_entries > 0,
+                "no function ran as machine code: {what}"
+            );
+        } else {
+            assert!(
+                stats.typed_entries > 0,
+                "no call went to a number function: {what}"
+            );
+        }
+    }
+
     /// Runs `t.name` with `args` in both modes, checks that the runs agree and that a
     /// number function ran, and returns the outcome and what the new run counted.
     pub fn agree_entry_counted(
@@ -811,10 +833,7 @@ pub mod modes {
         let entry = ws.lookup("t", name).expect("the program defines the entry");
         let what = format!("t.{name}({args:?})");
         let (o, stats) = agree_counted(m, ws, entry, args, max_steps, &what);
-        assert!(
-            stats.typed_entries > 0,
-            "no call went to a number function: {what}"
-        );
+        assert_ran_typed(m, &stats, &what);
         (o, stats)
     }
 
@@ -849,10 +868,7 @@ pub mod modes {
     /// function ran. Also returns what the new run counted.
     pub fn agree_counted_src(m: Modes, src: &str, max_steps: Option<u64>) -> (Outcome, Stats) {
         let (o, stats) = agree_main(m, &workspace(&[("t.rift", src)]), max_steps, src);
-        assert!(
-            stats.typed_entries > 0,
-            "no call went to a number function: {src}"
-        );
+        assert_ran_typed(m, &stats, src);
         (o, stats)
     }
 
@@ -1753,7 +1769,7 @@ effects { io }
         let mut ws = workspace(&[("t.rift", &src)]);
         let (o, stats) = agree_main(m, &ws, None, "before the edit");
         assert_eq!(o.output, "84\n");
-        assert_eq!(stats.typed_entries, 1);
+        assert_ran_typed(m, &stats, &src);
         let helper = ws.lookup("t", "helper").unwrap();
         // The signature stays, so the caller's bytecode and typed form stay.
         let body = "return n - 39";
@@ -1766,12 +1782,12 @@ effects { io }
         assert!(errors.is_empty(), "{errors:#?}");
         let (o, stats) = agree_main(m, &ws, None, "after the edit");
         assert_eq!(o.output, "4\n");
-        assert_eq!(stats.typed_entries, 1);
+        assert_ran_typed(m, &stats, &src);
         let text = ws.def_text(helper).replace(body, "return n - 1");
         ws.replace_def(helper, text);
         let (o, stats) = agree_main(m, &ws, None, "after the second edit");
         assert_eq!(o.output, "80\n");
-        assert_eq!(stats.typed_entries, 1);
+        assert_ran_typed(m, &stats, &src);
     }
 
     pub fn an_overflow_in_x_equals_x_plus_a_negative_literal_reports_x(m: Modes) {

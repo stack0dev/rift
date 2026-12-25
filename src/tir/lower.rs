@@ -1119,10 +1119,15 @@ impl<'a> Lowerer<'a> {
         let params: Vec<Val> = (args.into_iter().zip(&kinds))
             .map(|(a, &k)| self.unboxed(a, k, span))
             .collect();
-        self.emit(Op::Enter, None, span);
         let outer = self.context;
-        self.inlined.push(super::Inlined { call: span, outer });
-        self.context = self.inlined.len() as u32;
+        self.inlined.push(super::Inlined {
+            call: span,
+            outer,
+            func: None,
+        });
+        let at = self.inlined.len() as u32;
+        self.emit(Op::Enter(at), None, span);
+        self.context = at;
         let body = self.new_block();
         self.end(End::Jump(Target {
             block: BlockId(body as u32),
@@ -1173,14 +1178,14 @@ impl<'a> Lowerer<'a> {
         self.loops = loops;
         let returns = std::mem::replace(&mut self.epilogue, epilogue).expect("set above");
         self.vars.truncate(base);
-        self.context = outer;
         let result = self.finish(returns);
         if self.cur.is_none() {
             // Every path through a body ends in a return or at its end: a loop's exit
             // and a `match`'s arms are never folded away.
             self.bug("a function value whose body never returns");
         }
-        self.emit(Op::Leave, None, span);
+        self.emit(Op::Leave(at), None, span);
+        self.context = outer;
         self.boxed(result[0], span)
     }
 

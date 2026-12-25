@@ -502,7 +502,7 @@ b0:
 b1: inlined at 2:10
   v5 = add.I64 v4, v2           ; 2:64
   jump b2(v5)
-b2(v6: I64):
+b2(v6: I64): inlined at 2:10
   leave                         ; 2:10
   v7 = box v6                   ; 2:10
   v8 = list_put_at v0, v1, v7   ; 2:10

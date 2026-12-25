@@ -57,6 +57,11 @@ pub(crate) mod direct;
     any(target_os = "macos", target_os = "linux")
 ))]
 pub(crate) mod fill;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod inline;
 mod lend;
 mod live;
 pub(crate) mod loops;
@@ -174,8 +179,7 @@ pub struct Func {
     /// its one call (`Op::Enter`) has a form with its parameters, its result kind, and no
     /// blocks: no code is made for it.
     pub lambdas: Vec<Func>,
-    /// The bodies of function values lowered in place of their calls, which
-    /// `Block::inlined` names.
+    /// The bodies in place of their calls, which `Block::inlined` names.
     pub inlined: Vec<Inlined>,
 }
 
@@ -260,21 +264,26 @@ pub struct Block {
     pub params: Vec<Val>,
     pub insts: Vec<Inst>,
     pub end: End,
-    /// The body of the function value this block is lowered from, when it is put in
-    /// place of its call (`Func::inlined`): `k + 1` for `Func::inlined[k]`, or 0 for a
-    /// block of the function itself.
+    /// The body in place of its call that the block starts in: `k + 1` for
+    /// `Func::inlined[k]`, or 0 for the function itself. An `Op::Enter` or `Op::Leave` in
+    /// the block changes it for the instructions after it (`Func::context_after`), and
+    /// every jump goes to a block that starts where it ends (`verify`).
     pub inlined: u32,
 }
 
-/// The body of a function value written at a call of `list_update` or `map_update`,
-/// lowered in place of the call (`Op::Enter`). A stop inside it reports the function
-/// value's frame above the caller's, as a call would.
+/// A body in place of a call (`Op::Enter`): of a function value written at a call of
+/// `list_update` or `map_update`, or, in the private copies of machine code, of a small
+/// function (`inline`). A stop inside it reports the body's frame above the caller's, as
+/// a call would.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inlined {
     /// The span of the call the body stands for: the frame of the caller.
     pub call: Span,
     /// The body the call is in, as `Block::inlined` names it: 0 for the function itself.
     pub outer: u32,
+    /// The function whose body it is, or `None` for a function value of the definition
+    /// that the call is in.
+    pub func: Option<SymbolId>,
 }
 
 /// One instruction: the value it defines, if any, what it does, and the source it came
@@ -586,13 +595,14 @@ pub enum Op {
         args: Vec<Val>,
         borrows: Borrows,
     },
-    /// The start of the body of a function value lowered in place of its call, after the
-    /// call's `Step`, with the call's span: stops the program when the call would nest
-    /// too deeply, as `CallLambda` does, and else counts one call more toward the depth.
-    /// The body's blocks follow, with their `Block::inlined`.
-    Enter,
-    /// The end of such a body, where its `return`s join: counts one call fewer.
-    Leave,
+    /// The start of body `k` in place of its call (`Func::inlined`, counted from 1 as
+    /// `Block::inlined` does), after the call's `Step`, with the call's span: stops the
+    /// program when the call would nest too deeply, as a call does, and else counts one
+    /// call more toward the depth. The instructions after it are the body's.
+    Enter(u32),
+    /// The end of body `k`, where its `return`s join: counts one call fewer. The
+    /// instructions after it are of the code that the call is in.
+    Leave(u32),
     /// `spawn`: defines a task (a `Value::Handle` of kind `KIND_TASK`) whose job calls the function with a typed
     /// form `func` with `args`, and puts it on the run's queue; the call runs at a `wait`
     /// for the task or when a thread has no other work, and the task holds its result,
@@ -1047,8 +1057,8 @@ impl Op {
             | Op::ConstValue(_)
             | Op::FuncRef(_)
             | Op::Step
-            | Op::Enter
-            | Op::Leave
+            | Op::Enter(_)
+            | Op::Leave(_)
             | Op::Received
             | Op::Selected => {}
             Op::Select { arms, last, .. } => {
@@ -1207,8 +1217,8 @@ impl Op {
             | Op::ConstValue(_)
             | Op::FuncRef(_)
             | Op::Step
-            | Op::Enter
-            | Op::Leave
+            | Op::Enter(_)
+            | Op::Leave(_)
             | Op::Received
             | Op::Selected => {}
             Op::Select { arms, last, .. } => {
@@ -1382,6 +1392,24 @@ impl End {
         a.into_iter().chain(b)
     }
 
+    /// Calls `f` with each target, in the order of `each_target`, to change it.
+    pub fn each_target_mut(&mut self, mut f: impl FnMut(&mut Target)) {
+        match self {
+            End::Jump(t) => f(t),
+            End::Branch {
+                then: a, els: b, ..
+            }
+            | End::Entry {
+                checked: a,
+                proved: b,
+            } => {
+                f(a);
+                f(b);
+            }
+            End::Return(_) | End::Stop { .. } => {}
+        }
+    }
+
     /// The values the end reads, in order: the condition or the returned value, then the
     /// arguments of each target.
     pub fn uses(&self) -> Vec<Val> {
@@ -1551,16 +1579,44 @@ impl Func {
             .collect()
     }
 
-    /// The spans of the calls that a block with `Block::inlined` `at` stands in, the
-    /// innermost first: the frames a stop there reports below its own.
-    pub fn calls_around(&self, mut at: u32) -> Vec<Span> {
+    /// The body that the instruction after `op` is in, where `op` is in body `at`, both as
+    /// `Block::inlined` names them.
+    pub fn context_after(&self, at: u32, op: &Op) -> u32 {
+        match *op {
+            Op::Enter(body) => body,
+            Op::Leave(body) => self.inlined[body as usize - 1].outer,
+            _ => at,
+        }
+    }
+
+    /// The body that the end of block `b` is in, as `Block::inlined` names it.
+    pub fn context_at_end(&self, b: &Block) -> u32 {
+        (b.insts.iter()).fold(b.inlined, |at, i| self.context_after(at, &i.op))
+    }
+
+    /// The calls that an instruction in body `at` stands in, each with the
+    /// definition it is written in, the innermost first: the frames a stop there reports
+    /// below its own.
+    pub fn calls_around(&self, mut at: u32) -> Vec<(SymbolId, Span)> {
         let mut out = Vec::new();
         while at != 0 {
             let i = self.inlined[at as usize - 1];
-            out.push(i.call);
+            out.push((self.definition_at(i.outer), i.call));
             at = i.outer;
         }
         out
+    }
+
+    /// The definition that an instruction in body `at` is written in.
+    pub fn definition_at(&self, mut at: u32) -> SymbolId {
+        while at != 0 {
+            let i = self.inlined[at as usize - 1];
+            if let Some(func) = i.func {
+                return func;
+            }
+            at = i.outer;
+        }
+        self.symbol
     }
 
     /// Whether the function's code is made: false for the form of a function value
