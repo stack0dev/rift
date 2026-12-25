@@ -227,41 +227,41 @@ effects { net, clock }
   return Ok(())
 }
 
-function chunked_complete(raw: Bytes) -> Bool
-example chunked_complete(b"5\r\nhello\r\n0\r\n\r\n")
-example !chunked_complete(b"7\r\n0\r\n\r\nab")
-example !chunked_complete(b"5\r\nhello\r\n0\r\n")
+/// How far a chunked body was read: `next` is the start of the first chunk that is not
+/// complete, and `done` is true when the body has its last chunk and trailer.
+type ChunkScan = record { next: I64, done: Bool }
+
+/// Reads the complete chunks of `raw` from `start`, which is 0 or the `next` of an earlier scan.
+/// A reader passes `next` back after each read, so it reads each chunk once.
+function scan_chunks(raw: Bytes, start: I64) -> ChunkScan
+example scan_chunks(b"5\r\nhello\r\n0\r\n\r\n", 0).done
+example !scan_chunks(b"7\r\n0\r\n\r\nab", 0).done
+example scan_chunks(b"5\r\nhello\r\n0\r\n", 0).next == 10
+example scan_chunks(b"5\r\nhello\r\n0\r\n\r\n", 10).done
 {
-  var pos = 0
+  var pos = start
   const n = bytes_length(raw)
   while pos < n {
-    var line_end = -1
-    match find_crlf_from(raw, pos) {
-      Some(i) => line_end = i
-      None => return false
+    const line_end = match find_crlf_from(raw, pos) {
+      Some(i) => i
+      None => { return ChunkScan { next: pos, done: false } }
     }
-    const size_txt = text_of_bytes_lossy(bytes_slice(raw, pos, line_end))
-    var sz = -1
-    match parse_hex_digits(size_txt) {
-      Ok(v) => sz = v
-      Err(_) => return false
+    const size = match parse_hex_digits(text_of_bytes_lossy(bytes_slice(raw, pos, line_end))) {
+      Ok(v) => v
+      Err(_) => { return ChunkScan { next: pos, done: false } }
     }
-    pos = line_end + 2
-    if sz == 0 {
-      if pos + 2 <= n && bytes_slice(raw, pos, pos + 2) == b"\r\n" {
-        return true
-      }
-      return bytes_find(raw, b"\r\n\r\n", pos) != None
+    const data = line_end + 2
+    if size == 0 {
+      const no_trailer = data + 2 <= n && bytes_slice(raw, data, data + 2) == b"\r\n"
+      return ChunkScan { next: pos, done: no_trailer || bytes_find(raw, b"\r\n\r\n", data) != None }
     }
-    if pos + sz + 2 > n {
-      return false
+    const end = data + size
+    if end + 2 > n || bytes_slice(raw, end, end + 2) != b"\r\n" {
+      return ChunkScan { next: pos, done: false }
     }
-    if bytes_slice(raw, pos + sz, pos + sz + 2) != b"\r\n" {
-      return false
-    }
-    pos = pos + sz + 2
+    pos = end + 2
   }
-  return false
+  return ChunkScan { next: pos, done: false }
 }
 
 type ReadRespResult = union {
@@ -295,6 +295,7 @@ effects { net, clock }
   var header_end = -1
   var content_length = -1
   var chunked = false
+  var next_chunk = 0
   var status_code: Option<I64> = None
 
   while true {
@@ -305,10 +306,11 @@ effects { net, clock }
       }
     }
     if header_end >= 0 && chunked {
-      const tail = bytes_slice(buf, header_end, bytes_length(buf))
-      if chunked_complete(tail) {
+      const scan = scan_chunks(buf, next_chunk)
+      if scan.done {
         return ReadRespResult.Complete(buf)
       }
+      next_chunk = scan.next
     }
     const left = deadline - now_ms()
     if left <= 0 {
@@ -327,10 +329,7 @@ effects { net, clock }
         return ReadRespResult.Error(status_code, "HTTP connection closed before Content-Length body completed")
       }
       if chunked {
-        const tail = bytes_slice(buf, header_end, bytes_length(buf))
-        if !chunked_complete(tail) {
-          return ReadRespResult.Error(status_code, "HTTP connection closed before chunked body completed")
-        }
+        return ReadRespResult.Error(status_code, "HTTP connection closed before chunked body completed")
       }
       return ReadRespResult.Complete(buf)
     }
@@ -363,6 +362,7 @@ effects { net, clock }
             continue
           }
           header_end = pos + 4
+          next_chunk = header_end
           status_code = parsed_st
           for line in text_split(head_txt, "\r\n") {
             const low = text_lower_ascii(line)
