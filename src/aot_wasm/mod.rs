@@ -1858,6 +1858,11 @@ fn emit_inst(
                     c.i32_const(addr);
                     c.local_set(lay.loc(d));
                 }
+                Value::Bytes(b) => {
+                    let addr = data.intern_bytes(b.as_slice());
+                    c.i32_const(addr);
+                    c.local_set(lay.loc(d));
+                }
                 Value::Unit => {
                     c.i32_const(0);
                     c.local_set(lay.loc(d));
