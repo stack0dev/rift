@@ -525,6 +525,17 @@ effects {{ io, ffi }}
   print(if wait_for_line() {{ "read" }} else {{ "no line" }})
   wait<Unit>(task)
 }}
+
+/// The task ends, and its thread sleeps, long before the C function is called.
+function lines_later() -> Unit
+effects {{ io, ffi }}
+{{
+  const task = spawn helper("ready")
+  var x = 1
+  for i in list_range(0, 100000000) {{ x = (x * 31 + i) % 1000003 }}
+  print(if wait_for_line() && x >= 0 {{ "read" }} else {{ "no line" }})
+  wait<Unit>(task)
+}}
 "#
     );
     let (ws, _) = Workspace::build(vec![("app.rift".into(), src.clone())], 1);
@@ -575,24 +586,26 @@ effects {{ io, ffi }}
     // What the task prints reaches a pipe while the C function still waits.
     let app = dir.join("app.rift");
     std::fs::write(&app, src).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["run", "--tasks", "4", "--entry", "app.lines"])
-        .arg(&app)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    common::bounded("the line of the task", || {
-        std::io::BufRead::read_line(&mut stdout, &mut line).unwrap()
-    });
-    assert_eq!(line, "ready\n");
-    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"go\n").unwrap();
-    line.clear();
-    common::bounded("the end of the run", || {
-        std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
-        assert!(child.wait().unwrap().success());
-    });
-    assert_eq!(line, "read\n");
+    for entry in ["app.lines", "app.lines_later"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["run", "--tasks", "4", "--entry", entry])
+            .arg(&app)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        common::bounded("the line of the task", || {
+            std::io::BufRead::read_line(&mut stdout, &mut line).unwrap()
+        });
+        assert_eq!(line, "ready\n", "{entry}");
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"go\n").unwrap();
+        line.clear();
+        common::bounded("the end of the run", || {
+            std::io::BufRead::read_line(&mut stdout, &mut line).unwrap();
+            assert!(child.wait().unwrap().success());
+        });
+        assert_eq!(line, "read\n", "{entry}");
+    }
 }

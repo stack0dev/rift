@@ -2622,6 +2622,9 @@ pub struct Run<'h> {
     flying: AtomicUsize,
     /// How many threads are in a C function that the program called.
     in_c: AtomicUsize,
+    /// Whether a thread went to sleep and left the host's output in its buffer
+    /// (`next_work`), because nothing waited for the world then.
+    unflushed: AtomicBool,
     /// How many tasks wait in a call that never ends, in a replay of a run that did not
     /// end well: an effect (`Begun::Never`), a `select` (`SelectTurn::Never`), a
     /// `receive_within` (`TimedReceive::Never`), a channel operation (`Turn::Never` in
@@ -2778,6 +2781,7 @@ impl<'h> Run<'h> {
             flights: Mutex::new(Vec::new()),
             flying: AtomicUsize::new(0),
             in_c: AtomicUsize::new(0),
+            unflushed: AtomicBool::new(false),
             never: AtomicUsize::new(0),
             sockets_made: Mutex::new((Vec::new(), 0)),
             cycles: crate::cycle::Cycles::new(),
@@ -3448,8 +3452,16 @@ impl<'h> Run<'h> {
             // may wait for the world with nothing else to do, so the output tasks wrote
             // goes out first (`flush_before_sleep`). Once per sleep, then the thread looks
             // again.
-            // A C function can wait for the world too, such as one that shows a window.
-            if !flushed && (self.waits_for_world() || self.in_c.load(Ordering::Relaxed) > 0) {
+            // A C function can wait for the world too, such as one that shows a window. It
+            // can be called after this thread slept, so this thread says that it leaves
+            // the output, and the call writes it (`call_c`). This thread stores
+            // `unflushed` and then reads `in_c`, and the call does the reverse, so one of
+            // the two sees the other.
+            let waits = self.waits_for_world();
+            if !flushed && !waits {
+                self.unflushed.store(true, Ordering::SeqCst);
+            }
+            if !flushed && (waits || self.in_c.load(Ordering::SeqCst) > 0) {
                 drop(p);
                 self.flush_before_sleep();
                 flushed = true;
@@ -3542,6 +3554,19 @@ impl<'h> Run<'h> {
     #[cold]
     fn flush_before_sleep(&self) {
         let _ = self.host(|h| h.flush());
+    }
+
+    /// Calls a C function, which can wait for the world for as long as it wants. The
+    /// output that a sleeping thread left in the host's buffer goes out first
+    /// (`next_work`).
+    fn call_c<T>(&self, call: impl FnOnce() -> T) -> T {
+        self.in_c.fetch_add(1, Ordering::SeqCst);
+        if self.unflushed.load(Ordering::SeqCst) && self.unflushed.swap(false, Ordering::SeqCst) {
+            self.flush_before_sleep();
+        }
+        let result = call();
+        self.in_c.fetch_sub(1, Ordering::Relaxed);
+        result
     }
 
     /// Whether slow effects are in flight or tasks wait on sockets or for a time: the run
@@ -7973,9 +7998,7 @@ impl Effects for Here<'_, '_> {
         }
         crate::loan::settle();
         // Without the host's lock, so that other tasks print, read, and write meanwhile.
-        self.run.in_c.fetch_add(1, Ordering::Relaxed);
-        let result = crate::ffi::call(spec, args);
-        self.run.in_c.fetch_sub(1, Ordering::Relaxed);
+        let result = self.run.call_c(|| crate::ffi::call(spec, args));
         let ended = self.run.host(|h| {
             h.end(&id, effect_name, args, &result);
             h.ended()
