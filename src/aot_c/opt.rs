@@ -6,6 +6,7 @@ mod fusion;
 mod lists;
 mod maps;
 mod ranges;
+mod skip;
 mod split;
 mod stream;
 mod trees;
@@ -17,6 +18,7 @@ pub(super) struct Plan {
     pub(super) trees: BTreeSet<trees::Tree>,
     pub(super) tree_builder: bool,
     pub(super) json_pool: bool,
+    pub(super) fixed_rows: bool,
     pub(super) searches: BTreeSet<Val>,
     omit_drop: BTreeSet<Val>,
     packed: BTreeSet<Val>,
@@ -227,6 +229,9 @@ impl Plan {
             }
         }
         plan.stream(f, &facts);
+        for bi in 0..f.blocks.len() {
+            plan.skip_flags(f, &facts, bi);
+        }
         plan
     }
 

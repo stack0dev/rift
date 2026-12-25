@@ -4001,6 +4001,179 @@ effects { io }
 }
 
 #[test]
+fn aot_c_loops_that_skip_flags_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "skip_flags",
+        r#"module skip_flags
+
+function flags(n: I64, every: I64, at: I64) -> List<Bool> {
+  var out: List<Bool> = []
+  var i = 0
+  while i < n {
+    out = list_push<Bool>(out, i % every == at)
+    i = i + 1
+  }
+  return out
+}
+
+/// The body of a flag that is set calls a function, so the others are skipped.
+function places(xs: List<Bool>, from: I64, to: I64) -> Text {
+  var out = ""
+  var i = from
+  while i < to {
+    if xs[i] { out = out + " " + text_of_int(i) }
+    i = i + 1
+  }
+  return out
+}
+
+function clear(xs: List<Bool>, from: I64, last: I64) -> Text {
+  var out = ""
+  var i = from
+  while i <= last {
+    if !xs[i] { out = out + " " + text_of_int(i) }
+    i = i + 1
+  }
+  return out
+}
+
+function each(xs: List<Bool>) -> Text {
+  var out = ""
+  var i = 0
+  while i < list_length<Bool>(xs) {
+    if xs[i] { out = out + " " + text_of_int(i) }
+    i = i + 1
+  }
+  return out
+}
+
+/// Both sides change something, so no element is skipped.
+function both(xs: List<Bool>) -> Text {
+  var out = ""
+  var other = 0
+  var i = 0
+  while i < list_length<Bool>(xs) {
+    if xs[i] { out = out + " " + text_of_int(i) } else { other = other + i }
+    i = i + 1
+  }
+  return out + " / " + text_of_int(other)
+}
+
+/// The counter moves by two, so the elements between are not read.
+function by_two(xs: List<Bool>) -> Text {
+  var out = ""
+  var i = 0
+  while i < list_length<Bool>(xs) {
+    if xs[i] { out = out + " " + text_of_int(i) }
+    i = i + 2
+  }
+  return out
+}
+
+function primes(n: I64) -> I64 {
+  var composite: List<Bool> = []
+  var i = 0
+  while i <= n {
+    composite = list_push<Bool>(composite, false)
+    i = i + 1
+  }
+  var count = 0
+  var p = 2
+  while p <= n {
+    if !composite[p] {
+      count = count + 1
+      var m = p * p
+      while m <= n {
+        composite = list_set<Bool>(composite, m, true)
+        m = m + p
+      }
+    }
+    p = p + 1
+  }
+  return count
+}
+
+function main() -> Unit
+effects { io }
+{
+  var n = 0
+  while n < 40 {
+    for every in [1, 2, 7, 9, 50] {
+      const xs = flags(n, every, every - 1)
+      print(places(xs, 0, n) + " |" + clear(xs, 0, n - 1) + " |" + each(xs))
+      print(places(xs, n / 3, n) + " |" + clear(xs, n / 2, n - 1))
+      print(both(xs) + " |" + by_two(xs))
+    }
+    print(text_of_int(primes(n)))
+    n = n + 1
+  }
+  print(places(flags(64, 64, 63), 0, 64) + places(flags(9, 9, 8), 5, 3))
+  print(text_of_int(primes(20000)))
+}
+"#,
+    );
+    let calls = code.matches(" = rift_skip_flags(").count();
+    assert_eq!(calls, 4, "places, clear, each and primes skip flags");
+}
+
+#[test]
+fn aot_c_loops_that_skip_flags_stop_at_an_index_outside_the_list() {
+    let dir = common::TestDir::new("skip-flags-stops");
+    for (name, from, to, prints) in [
+        ("past", 0, 21, "3"),
+        ("far", 30, 40, ""),
+        ("negative", -1, 4, ""),
+        ("huge", 5, i64::MAX, ""),
+    ] {
+        let src = dir.join(format!("{name}.rift"));
+        let exe = dir.join(name);
+        std::fs::write(
+            &src,
+            format!(
+                r#"module {name}
+
+function show(xs: List<Bool>, from: I64, to: I64) -> Unit
+effects {{ io }}
+{{
+  var i = from
+  while i < to {{
+    if xs[i] {{ print(text_of_int(i)) }}
+    i = i + 1
+  }}
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  var xs: List<Bool> = []
+  for i in list_range(0, 20) {{ xs = list_push<Bool>(xs, i == 3) }}
+  show(xs, {from}, {to})
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let built = common::bounded("build the program", || {
+            Command::new(rift_bin())
+                .args(["build", "--aot-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap()
+        });
+        assert!(built.status.success(), "{built:?}");
+        let ran = common::bounded("run the program", || Command::new(&exe).output().unwrap());
+        assert!(!ran.status.success(), "{name} did not stop");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), prints);
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("list index out of range"),
+            "{name}: {ran:?}"
+        );
+    }
+}
+
+#[test]
 fn aot_c_repeated_parse_and_code_views_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "temporary_inputs",

@@ -3464,9 +3464,9 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
         }
         if let Some(bin_path) = &out_path {
             if static_link {
-                rift::aot_c::compile_c_static(&emitted.c_source, &emitted.libs, bin_path)?;
+                rift::aot_c::compile_c_static(&emitted, bin_path)?;
             } else {
-                rift::aot_c::compile_c(&emitted.c_source, &emitted.libs, bin_path)?;
+                rift::aot_c::compile_c(&emitted, bin_path)?;
             }
             say!("built {} (aot-c, entry {})", bin_path.display(), entry_name);
         } else if let Some(c_path) = &emit_c_path {

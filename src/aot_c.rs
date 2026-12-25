@@ -41,6 +41,9 @@ pub struct EmitResult {
     pub c_source: String,
     /// Non-default C libraries referenced by `extern "C"` declarations.
     pub libs: Vec<String>,
+    /// Whether a list of records is kept as rows of a fixed count. Its loops have few
+    /// passes, and written out in full the numbers of the rows stay in registers.
+    pub fixed_rows: bool,
 }
 
 fn c_type_of_kind(k: Kind) -> &'static str {
@@ -817,6 +820,28 @@ static inline uint8_t rift_list_get_byte(RiftVal v, int64_t idx) {
     return ((uint8_t *)l->data)[idx];
   }
   return rift_list_get_byte_slow(v, idx);
+}
+
+// Return the first index from i to last whose flag differs from skip, or the
+// last index of the list in that range. The caller reads that element with
+// its own check. The flags are bytes of 0 or 1.
+static inline int64_t rift_skip_flags(RiftVal v, int64_t i, int64_t last, uint8_t skip) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || l->kind != LK_BOOL || i < 0) return i;
+  if (last >= (int64_t)l->len) last = (int64_t)l->len - 1;
+  const uint8_t *flags = (const uint8_t *)l->data;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  const uint64_t same = skip * 0x0101010101010101ULL;
+  while (last - i >= 8) {
+    uint64_t word;
+    memcpy(&word, flags + i, 8);
+    word ^= same;
+    if (word) return i + (__builtin_ctzll(word) >> 3);
+    i += 8;
+  }
+#endif
+  while (i < last && flags[i] == skip) i++;
+  return i;
 }
 
 static __attribute__((noinline)) RiftVal rift_list_borrow_val_slow(RiftVal v, int64_t idx) {
@@ -8404,6 +8429,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
 
     // Emit each private tree layout once, before its first caller.
     let mut trees = BTreeSet::new();
+    let mut fixed_rows = false;
     let mut emit = |out: &mut String, id, name: &str, f: &Func| -> Result<(), String> {
         let sums = if can_cancel || ws.audits_proofs() {
             None
@@ -8413,6 +8439,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         let f = sums.as_ref().unwrap_or(f);
         let plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs));
         if let Some(plan) = &plan {
+            fixed_rows |= plan.fixed_rows;
             for &tree in &plan.trees {
                 if trees.insert(tree) {
                     let body = funcs[&tree.func];
@@ -8474,6 +8501,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     Ok(EmitResult {
         c_source: out,
         libs: libs.into_iter().collect(),
+        fixed_rows,
     })
 }
 
@@ -11136,13 +11164,13 @@ pub(crate) fn is_msvc_cl(cc: &str) -> bool {
 }
 
 /// Compiles generated C99 source to a native executable at `out_path` via the host C compiler.
-pub fn compile_c(c_source: &str, libs: &[String], out_path: &Path) -> Result<(), String> {
-    link_c(c_source, libs, out_path, false)
+pub fn compile_c(emitted: &EmitResult, out_path: &Path) -> Result<(), String> {
+    link_c(emitted, out_path, false)
 }
 
 /// Ask the configured C compiler for a static executable. Do not retry with dynamic linking.
-pub fn compile_c_static(c_source: &str, libs: &[String], out_path: &Path) -> Result<(), String> {
-    link_c(c_source, libs, out_path, true)
+pub fn compile_c_static(emitted: &EmitResult, out_path: &Path) -> Result<(), String> {
+    link_c(emitted, out_path, true)
 }
 
 /// A path for a temporary C file that no other call returns. The clock separates
@@ -11157,12 +11185,36 @@ pub(crate) fn temp_c_path(prefix: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{prefix}-{}-{stamp}-{call}.c", std::process::id()))
 }
 
-fn link_c(
-    c_source: &str,
-    libs: &[String],
-    out_path: &Path,
-    static_link: bool,
-) -> Result<(), String> {
+/// The largest loop, in the compiler's own count of instructions, that is written out in full
+/// for rows of a fixed count. In clang the five bodies of `nbody` need at most 600. A limit of
+/// 20,000 made clang take over 25 seconds for a program of two loops, so keep it low.
+const UNROLL_LIMIT: u32 = 1000;
+
+/// The arguments that raise the compiler's limit on writing out a loop of few passes. The
+/// name `cc` does not say which compiler it is, so ask it. No argument for one not known.
+fn unroll_args(cc: &str) -> Vec<String> {
+    let Ok(output) = Command::new(cc).arg("--version").output() else {
+        return Vec::new();
+    };
+    let version = String::from_utf8_lossy(&output.stdout);
+    if version.contains("clang") {
+        vec!["-mllvm".into(), format!("-unroll-threshold={UNROLL_LIMIT}")]
+    } else if version.contains("Free Software Foundation") {
+        vec![
+            "--param".into(),
+            format!("max-completely-peeled-insns={UNROLL_LIMIT}"),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+fn link_c(emitted: &EmitResult, out_path: &Path, static_link: bool) -> Result<(), String> {
+    let EmitResult {
+        c_source,
+        libs,
+        fixed_rows,
+    } = emitted;
     let cc = pick_c_compiler();
     if static_link && is_msvc_cl(&cc) {
         return Err("`--static` requires a C compiler that supports `-static`".into());
@@ -11190,6 +11242,9 @@ fn link_c(
     } else {
         if static_link {
             cmd.arg("-static");
+        }
+        if *fixed_rows {
+            cmd.args(unroll_args(&cc));
         }
         cmd.arg("-O3")
             .arg("-std=c99")
