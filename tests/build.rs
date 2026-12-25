@@ -1848,6 +1848,51 @@ effects { io }
     assert!(stderr.contains("shapes do not match"), "stderr: {stderr}");
 }
 
+/// Characters at each end of each length in UTF-8, at every distance from the end of a text,
+/// patterns that repeat closely and far apart, and more matches than the C stack keeps.
+#[test]
+fn aot_c_replaces_searches_and_decodes_text_as_bytecode_does() {
+    compare_aot_with_bytecode(
+        "decoded",
+        r#"module decoded
+
+function told(text: Text, from: Text, to: Text) -> Text {
+  const out = text_replace(text, from, to)
+  var hash = 7
+  var count = 0
+  for c in text_codes(out) {
+    hash = (hash * 31 + c) % 1000000007
+    count = count + 1
+  }
+  const at = match text_find(text, from) { Some(i) => i None => -1 }
+  return f"{count} {hash} {at} {list_length(text_split(text, from))} {list_length(text_codes(out))}"
+}
+
+function repeated(text: Text, n: I64) -> Text {
+  return text_join(list_map<I64, Text>(list_range(0, n), fn(_: I64) -> Text { return text }), "")
+}
+
+function main() -> Unit
+effects { io }
+{
+  const ends = text_of_codes([1, 127, 128, 2047, 2048, 4095, 4096, 53247, 53248, 55295, 57344, 65533, 65535, 65536, 262144, 1114111])
+  for i in list_range(0, 17) {
+    const text = text_slice(ends, 0, i) + "東京"
+    print(told(text, "東", "x") + " " + told(text, "京", "東京駅"))
+  }
+  for n in [1, 3, 63, 64, 65, 300] {
+    print(told(repeated("東京 a", n), "東京", "東京駅") + " " + told(repeated("東京 a", n), "京 a東", ""))
+    print(told(repeated("aab", n), "aab", "b") + " " + told(repeated("a", n), "aa", "bcd"))
+  }
+  for gap in list_range(0, 200) {
+    const text = repeated("ab", gap) + "needle;" + repeated("-dle", gap) + "needle"
+    print(told(text, "needle", "é") + " " + told(text, "needle;", "") + " " + told(text, "needles", ""))
+  }
+}
+"#,
+    );
+}
+
 #[test]
 fn aot_c_matches_vm_on_cli_stdlib_text_bytes_lists_and_fs() {
     let dir = common::TestDir::new("build-aot-c-cli-stdlib");
