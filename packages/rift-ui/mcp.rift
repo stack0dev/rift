@@ -14,7 +14,8 @@ import visual_diff
 /// Stateful MCP server session wrapping any `rift-ui` app with visual-diff baseline tracking.
 type McpUiSession<S> = record {
   hs: headless.HeadlessSession<S>
-  prev_canvas: Option<preview.Canvas>
+  /// The session before the last action. `ui_diff` draws it.
+  before: Option<headless.HeadlessSession<S>>
 }
 
 type RpcStep<S> = record {
@@ -125,6 +126,11 @@ function wrap_tool_reply(id: Json, payload: Json, is_err: Bool) -> Json {
   ]))
 }
 
+/// Draws a session at scale 1, as `ui_diff` compares it.
+function draw_session<S>(hs: headless.HeadlessSession<S>, inout glyphs: Map<Text, ttf.RasterGlyph>) -> preview.Canvas {
+  return preview.rasterize_with_cache(headless.current_display_list(hs, false), hs.font, inout glyphs, 1)
+}
+
 function handle_rpc<S>(
   sess0: McpUiSession<S>,
   msg: Json,
@@ -175,7 +181,6 @@ effects { fs }
       return RpcStep<S> { session: sess0, response: Some(wrap_tool_reply(id, snap, false)) }
     }
     if tool_name == "ui_click" {
-      const before_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
       const aid = option_unwrap_or(std_json.get_text(args, "action_id"), "")
       const next_hs = if aid != "" {
         headless.click_id(sess0.hs, aid, update, view)
@@ -184,32 +189,29 @@ effects { fs }
         const y = option_unwrap_or(std_json.get_int(args, "y"), 0)
         headless.click_xy(sess0.hs, x, y, update, view)
       }
-      const next_sess = McpUiSession<S> { hs: next_hs, prev_canvas: Some(before_c) }
+      const next_sess = McpUiSession<S> { hs: next_hs, before: Some(sess0.hs) }
       return RpcStep<S> { session: next_sess, response: Some(wrap_tool_reply(id, headless.snapshot_json(next_hs), false)) }
     }
     if tool_name == "ui_type" {
-      const before_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
       const aid = option_unwrap_or(std_json.get_text(args, "action_id"), "")
       const val = option_unwrap_or(std_json.get_text(args, "value"), "")
       const next_hs = headless.type_text(sess0.hs, aid, val, update, view)
-      const next_sess = McpUiSession<S> { hs: next_hs, prev_canvas: Some(before_c) }
+      const next_sess = McpUiSession<S> { hs: next_hs, before: Some(sess0.hs) }
       return RpcStep<S> { session: next_sess, response: Some(wrap_tool_reply(id, headless.snapshot_json(next_hs), false)) }
     }
     if tool_name == "ui_key" {
-      const before_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
       const key = option_unwrap_or(std_json.get_text(args, "key"), "Tab")
       const next_hs = headless.press_key(sess0.hs, key, update, view)
-      const next_sess = McpUiSession<S> { hs: next_hs, prev_canvas: Some(before_c) }
+      const next_sess = McpUiSession<S> { hs: next_hs, before: Some(sess0.hs) }
       return RpcStep<S> { session: next_sess, response: Some(wrap_tool_reply(id, headless.snapshot_json(next_hs), false)) }
     }
     if tool_name == "ui_job" {
-      const before_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
       const kind = option_unwrap_or(std_json.get_text(args, "event"), "")
       const job = option_unwrap_or(std_json.get_text(args, "id"), "")
       const text = option_unwrap_or(std_json.get_text(args, "text"), "")
       match headless.answer_job(sess0.hs, kind, job, text, update, view) {
         Ok(next_hs) => {
-          const next_sess = McpUiSession<S> { hs: next_hs, prev_canvas: Some(before_c) }
+          const next_sess = McpUiSession<S> { hs: next_hs, before: Some(sess0.hs) }
           return RpcStep<S> { session: next_sess, response: Some(wrap_tool_reply(id, headless.snapshot_json(next_hs), false)) }
         }
         Err(err) => {
@@ -247,8 +249,12 @@ effects { fs }
       }
     }
     if tool_name == "ui_diff" {
-      const after_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
-      const before_c = option_unwrap_or(sess0.prev_canvas, after_c)
+      var glyphs: Map<Text, ttf.RasterGlyph> = map_empty()
+      const after_c = draw_session(sess0.hs, inout glyphs)
+      const before_c = match sess0.before {
+        Some(hs) => draw_session(hs, inout glyphs)
+        None => after_c
+      }
       const thr = option_unwrap_or(std_json.get_int(args, "threshold"), 2)
       const d = visual_diff.compare_canvases(before_c, after_c, thr)
       const out_path = option_unwrap_or(std_json.get_text(args, "path"), "")
@@ -287,7 +293,7 @@ effects { io, fs }
 {
   const font_opt = ttf.load_system_sans()
   const hs0 = headless.start(initial, view, vp, dark, font_opt)
-  var sess = McpUiSession<S> { hs: hs0, prev_canvas: None }
+  var sess = McpUiSession<S> { hs: hs0, before: None }
   while true {
     match read_line() {
       None => { break }
