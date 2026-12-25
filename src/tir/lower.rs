@@ -715,6 +715,139 @@ pub(super) fn extern_call(ws: &Workspace, func: SymbolId) -> (Option<vm::Builtin
     }
 }
 
+/// Whether a call of the prelude function `name` is an instruction of its own.
+fn has_instruction(name: &str) -> bool {
+    matches!(
+        name,
+        "list_length"
+            | "bytes_length"
+            | "list_set"
+            | "list_push"
+            | "bytes_push"
+            | "bytes_u16_le"
+            | "bytes_u16_be"
+            | "bytes_u32_le"
+            | "bytes_u32_be"
+            | "bytes_u64_le"
+            | "bytes_u64_be"
+    )
+}
+
+/// The instruction for a call of the prelude function `name` (`has_instruction`), and the
+/// kind of its result. The new element of `list_set` and `list_push` is a number for a
+/// flat list and an owned value for any other.
+fn instruction(name: &str, args: &[Val]) -> Option<(Op, Kind)> {
+    use crate::vm::Width;
+    let i64 = Kind::Int(IntKind::I64);
+    let read = |width, big, kind: IntKind| match *args {
+        [bytes, at] => Some((
+            Op::BytesRead {
+                bytes,
+                at,
+                width,
+                big,
+            },
+            Kind::Int(kind),
+        )),
+        _ => None,
+    };
+    match (name, args) {
+        ("list_length", &[list]) => Some((Op::ListLen { list }, i64)),
+        ("bytes_length", &[bytes]) => Some((Op::BytesLen { bytes }, i64)),
+        ("list_set", &[list, index, value]) => {
+            Some((Op::ListSet { list, index, value }, Kind::Value))
+        }
+        ("list_push", &[list, value]) => Some((Op::ListPush { list, value }, Kind::Value)),
+        ("bytes_push", &[bytes, byte]) => Some((Op::BytesPush { bytes, byte }, Kind::Value)),
+        ("bytes_u16_le", _) => read(Width::U16, false, IntKind::I64),
+        ("bytes_u16_be", _) => read(Width::U16, true, IntKind::I64),
+        ("bytes_u32_le", _) => read(Width::U32, false, IntKind::U32),
+        ("bytes_u32_be", _) => read(Width::U32, true, IntKind::U32),
+        ("bytes_u64_le", _) => read(Width::U64, false, IntKind::U64),
+        ("bytes_u64_be", _) => read(Width::U64, true, IntKind::U64),
+        _ => None,
+    }
+}
+
+/// A function with a body that calls `func`, a function the runtime implements, and has
+/// its symbol. The C and WASM backends make a function value of it, where the other ways
+/// of running call the runtime by the symbol. A generic function is never a function
+/// value (`TYP004`). `None` for a function that only the compiler can write out.
+pub(super) fn extern_wrapper(ws: &Workspace, func: SymbolId) -> Option<Func> {
+    let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
+        return None;
+    };
+    if !sig.is_extern || matches!(vm::resolve_extern(ws, func), vm::Extern::Missing) {
+        return None;
+    }
+    let mut kinds = (sig.params.iter())
+        .map(|(_, t)| kind_of(ws, t))
+        .collect::<Option<Vec<Kind>>>()?;
+    let params: Vec<Val> = (0..kinds.len() as u32).map(Val).collect();
+    let name = &ws.headers[func as usize].as_ref()?.name;
+    let native = sig.extern_c.is_none();
+    let (op, ret) = if native
+        && sig.effects.0 == 0
+        && let Some(builtin) = Builtin::of(name)
+    {
+        let args = params.clone();
+        (Op::CallBuiltin { builtin, args }, kind_of(ws, &sig.ret)?)
+    } else if native && let Some(found) = instruction(name, &params) {
+        found
+    } else {
+        let (builtin, borrows) = extern_call(ws, func);
+        let op = Op::CallExtern {
+            func,
+            types: Box::default(),
+            args: params.clone(),
+            builtin,
+            borrows,
+        };
+        (op, kind_of(ws, &sig.ret)?)
+    };
+    // The caller keeps an owned value that the instruction only reads.
+    let mut borrows = Borrows::NONE;
+    op.each_operand(|v, how| {
+        if how == super::Use::Borrow && kinds[v.0 as usize] == Kind::Value {
+            borrows = borrows.with(v.0 as usize);
+        }
+    });
+    let result = Val(kinds.len() as u32);
+    kinds.push(ret);
+    let span = Span::default();
+    let step = Inst {
+        dst: None,
+        op: Op::Step,
+        span,
+    };
+    let call = Inst {
+        dst: Some(result),
+        op,
+        span,
+    };
+    let name: Box<str> = ws.qualified_name(func).into();
+    Some(Func {
+        symbol: func,
+        name: name.clone(),
+        params: params.clone(),
+        borrows,
+        ret,
+        kinds,
+        blocks: vec![Block {
+            params,
+            insts: vec![step, call],
+            end: End::Return(result),
+            inlined: 0,
+        }],
+        callees: Vec::new(),
+        externs: vec![Callee { symbol: func, name }],
+        values: Vec::new(),
+        text: "".into(),
+        lambdas: Vec::new(),
+        inlined: Vec::new(),
+    })
+}
+
 /// Whether the bytecode compiler treats a value of type `t` as one that can hold a list
 /// or map (`may_hold_list` in `src/compile.rs`): it moves such a field out of a record
 /// with `TakeField`.
@@ -3227,82 +3360,28 @@ impl<'a> Lowerer<'a> {
         self.value(op, Kind::Value, span)
     }
 
-    /// `list_length`, `list_set`, and `list_push` of any list, as their typed
-    /// instructions: the arguments in order, a step, then the instruction, as for the
-    /// call they stand for. The element of a list stored flat is the number itself; any
-    /// other is an owned value, boxed as `CallExtern` boxes an argument of a type
-    /// parameter. `None` for any other prelude function, which is called through
-    /// `CallExtern`.
+    /// A prelude function that is an instruction (`has_instruction`): the arguments in
+    /// order, a step, then the instruction, as for the call it stands for. The element
+    /// of a list stored flat is the number itself; any other is an owned value, boxed
+    /// as `CallExtern` boxes an argument of a type parameter. `None` for any other
+    /// prelude function, which is called through `CallExtern`.
     fn list_op(&mut self, name: Option<&str>, args: &[ExprId], span: Span) -> Option<Val> {
-        let flat = || match args.first().map(|&a| self.ty(a)) {
+        let name = name?;
+        if !has_instruction(name) {
+            return None;
+        }
+        let flat = match args.first().map(|&a| self.ty(a)) {
             Some(Ty::List(t)) => self.kind_of_type(t).is_flat(),
             _ => false,
         };
-        let i64 = Kind::Int(IntKind::I64);
-        match (name?, args) {
-            ("list_length", [items]) => {
-                let list = self.expr(*items);
-                self.emit(Op::Step, None, span);
-                Some(self.value(Op::ListLen { list }, i64, span))
-            }
-            ("bytes_length", [bytes]) => {
-                let bytes = self.expr(*bytes);
-                self.emit(Op::Step, None, span);
-                Some(self.value(Op::BytesLen { bytes }, i64, span))
-            }
-            ("list_set", [items, index, item]) => {
-                let flat = flat();
-                let list = self.expr(*items);
-                let index = self.expr(*index);
-                let value = self.expr(*item);
-                let value = if flat { value } else { self.boxed(value, span) };
-                self.emit(Op::Step, None, span);
-                let op = Op::ListSet { list, index, value };
-                Some(self.value(op, Kind::Value, span))
-            }
-            ("list_push", [items, item]) => {
-                let flat = flat();
-                let list = self.expr(*items);
-                let value = self.expr(*item);
-                let value = if flat { value } else { self.boxed(value, span) };
-                self.emit(Op::Step, None, span);
-                Some(self.value(Op::ListPush { list, value }, Kind::Value, span))
-            }
-            ("bytes_push", [bytes, byte]) => {
-                let bytes = self.expr(*bytes);
-                let byte = self.expr(*byte);
-                self.emit(Op::Step, None, span);
-                Some(self.value(Op::BytesPush { bytes, byte }, Kind::Value, span))
-            }
-            (
-                name @ ("bytes_u16_le" | "bytes_u16_be" | "bytes_u32_le" | "bytes_u32_be"
-                | "bytes_u64_le" | "bytes_u64_be"),
-                [bytes, at],
-            ) => {
-                let (width, big, ret) = match name {
-                    "bytes_u16_le" => (crate::vm::Width::U16, false, Kind::Int(IntKind::I64)),
-                    "bytes_u16_be" => (crate::vm::Width::U16, true, Kind::Int(IntKind::I64)),
-                    "bytes_u32_le" => (crate::vm::Width::U32, false, Kind::Int(IntKind::U32)),
-                    "bytes_u32_be" => (crate::vm::Width::U32, true, Kind::Int(IntKind::U32)),
-                    "bytes_u64_le" => (crate::vm::Width::U64, false, Kind::Int(IntKind::U64)),
-                    _ => (crate::vm::Width::U64, true, Kind::Int(IntKind::U64)),
-                };
-                let bytes = self.expr(*bytes);
-                let at = self.expr(*at);
-                self.emit(Op::Step, None, span);
-                Some(self.value(
-                    Op::BytesRead {
-                        bytes,
-                        at,
-                        width,
-                        big,
-                    },
-                    ret,
-                    span,
-                ))
-            }
-            _ => None,
+        let mut vals: Vec<Val> = args.iter().map(|&a| self.expr(a)).collect();
+        if matches!(name, "list_set" | "list_push") && !flat {
+            let item = vals.pop()?;
+            vals.push(self.boxed(item, span));
         }
+        self.emit(Op::Step, None, span);
+        let (op, kind) = instruction(name, &vals)?;
+        Some(self.value(op, kind, span))
     }
 
     /// `list_update(items, index, f)`, as the bytecode compiles it (`list_update` in

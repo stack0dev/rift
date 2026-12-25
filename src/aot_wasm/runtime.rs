@@ -4643,22 +4643,26 @@ fn build_bytes_alloc_body(alloc_idx: u32) -> Vec<u8> {
 
 fn build_bytes_unique_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     // param 0: b -> i32
-    // locals: 1: len, 2: cap, 3: nb
+    // locals: 1: len, 2: cap, 3: nb, 4: rc
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 0);
+    c.local_tee(4);
     c.i32_const(1);
-    c.op(OP_I32_LE_S);
+    c.op(OP_I32_EQ);
     c.if_(TY_VOID);
     c.local_get(0);
     c.op(OP_RETURN);
     c.op(OP_END);
+    // A constant has the count 0: it is copied, and its count stays 0.
+    c.local_get(4);
+    c.if_(TY_VOID);
     c.local_get(0);
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 0);
+    c.local_get(4);
     c.i32_const(1);
     c.op(OP_I32_SUB);
     c.store(OP_I32_STORE, 2, 0);
+    c.op(OP_END);
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
     c.local_tee(1);
@@ -4687,7 +4691,7 @@ fn build_bytes_unique_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.call(memcpy_idx);
     c.op(OP_END);
     c.local_get(3);
-    c.finish_body(&[(3, TY_I32)])
+    c.finish_body(&[(4, TY_I32)])
 }
 
 fn build_bytes_reserve_body(alloc_idx: u32, free_idx: u32, memcpy_idx: u32) -> Vec<u8> {
@@ -5519,7 +5523,7 @@ fn build_val_eq_body(
 
 fn build_val_hash_body() -> Vec<u8> {
     // param 0: v -> i32 (32-bit FNV-1a / Murmur mix)
-    // locals: 1: tag, 2: h, 3: len, 4: i, 5: lo (i64)
+    // locals: 1: tag, 2: h, 3: len, 4: i, 5: data, 6: lo (i64)
     let mut c = Code::new();
     c.local_get(0);
     c.op(OP_I32_EQZ);
@@ -5534,8 +5538,25 @@ fn build_val_hash_body() -> Vec<u8> {
     c.local_get(1);
     c.i32_const(TAG_TEXT);
     c.op(OP_I32_EQ);
+    c.local_get(1);
+    c.i32_const(TAG_BYTES);
+    c.op(OP_I32_EQ);
+    c.op(OP_I32_OR);
     c.if_(TY_VOID);
     {
+        // The bytes of a text follow its header. A `Bytes` points to its own.
+        c.local_get(1);
+        c.i32_const(TAG_TEXT);
+        c.op(OP_I32_EQ);
+        c.if_(TY_I32);
+        c.local_get(0);
+        c.i32_const(12);
+        c.op(OP_I32_ADD);
+        c.op(OP_ELSE);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.op(OP_END);
+        c.local_set(5);
         c.i32_const(-2128831035_i32); // 0x811c9dc5
         c.local_set(2);
         c.local_get(0);
@@ -5548,10 +5569,10 @@ fn build_val_hash_body() -> Vec<u8> {
         c.op(OP_I32_GE_U);
         c.br_if(1);
         c.local_get(2);
-        c.local_get(0);
+        c.local_get(5);
         c.local_get(4);
         c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD8_U, 0, 12);
+        c.load(OP_I32_LOAD8_U, 0, 0);
         c.op(OP_I32_XOR);
         c.i32_const(16777619); // FNV prime
         c.op(OP_I32_MUL);
@@ -5575,9 +5596,9 @@ fn build_val_hash_body() -> Vec<u8> {
     {
         c.local_get(0);
         c.load(OP_I64_LOAD, 3, 8);
-        c.local_tee(5);
+        c.local_tee(6);
         c.op(OP_I32_WRAP_I64);
-        c.local_get(5);
+        c.local_get(6);
         c.i64_const(32);
         c.op(OP_I64_SHR_U);
         c.op(OP_I32_WRAP_I64);
@@ -5589,7 +5610,7 @@ fn build_val_hash_body() -> Vec<u8> {
     c.op(OP_END);
 
     c.i32_const(0);
-    c.finish_body(&[(4, TY_I32), (1, TY_I64)])
+    c.finish_body(&[(5, TY_I32), (1, TY_I64)])
 }
 
 // ---------------------------------------------------------------------------

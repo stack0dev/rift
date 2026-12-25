@@ -282,6 +282,7 @@ impl TypePool {
 pub struct DataPool {
     pub bytes: Vec<u8>,
     texts: BTreeMap<String, i32>,
+    byte_strings: BTreeMap<Vec<u8>, i32>,
 }
 
 impl DataPool {
@@ -289,6 +290,7 @@ impl DataPool {
         Self {
             bytes: Vec::new(),
             texts: BTreeMap::new(),
+            byte_strings: BTreeMap::new(),
         }
     }
 
@@ -296,10 +298,7 @@ impl DataPool {
         if let Some(&addr) = self.texts.get(s) {
             return addr;
         }
-        while !self.bytes.len().is_multiple_of(8) {
-            self.bytes.push(0);
-        }
-        let addr = (DATA_START as usize + self.bytes.len()) as i32;
+        let addr = self.align();
         // Header: [0: rc=0 (immortal)][4: tag=TAG_TEXT][8: len][12..: utf-8 bytes]
         self.bytes.extend_from_slice(&0i32.to_le_bytes());
         self.bytes.extend_from_slice(&TAG_TEXT.to_le_bytes());
@@ -308,6 +307,30 @@ impl DataPool {
         self.bytes.extend_from_slice(s.as_bytes());
         self.texts.insert(s.to_string(), addr);
         addr
+    }
+
+    /// The address of a `Bytes` that is never freed or changed: its count is 0,
+    /// and its capacity is 0, so a push or a set copies it first.
+    pub fn intern_bytes(&mut self, b: &[u8]) -> i32 {
+        if let Some(&addr) = self.byte_strings.get(b) {
+            return addr;
+        }
+        let addr = self.align();
+        // Header: [0: rc=0][4: TAG_BYTES][8: len][12: cap][16: 0][20: data_ptr]
+        for word in [0, TAG_BYTES, b.len() as i32, 0, 0, addr + 24] {
+            self.bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        self.bytes.extend_from_slice(b);
+        self.byte_strings.insert(b.to_vec(), addr);
+        addr
+    }
+
+    /// Pads the data to 8 bytes and returns the address of what is added next.
+    fn align(&mut self) -> i32 {
+        while !self.bytes.len().is_multiple_of(8) {
+            self.bytes.push(0);
+        }
+        (DATA_START as usize + self.bytes.len()) as i32
     }
 
     pub fn heap_start(&self) -> i32 {
