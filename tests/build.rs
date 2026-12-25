@@ -821,6 +821,35 @@ fn float32_bytes_match_in_c_wasm_and_rift() {
 }
 
 #[test]
+fn byte_literals_and_bytes_map_keys_match_in_c_wasm_and_rift() {
+    let source = include_str!("common/byte_literals.rift");
+    compare_aot_with_bytecode("byte_literals", source);
+    let dir = common::TestDir::new("build-wasm-byte-literals");
+    let src = dir.join("byte_literals.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(
+        &src,
+        concat!(
+            "0062210102\n",
+            "25797a\n",
+            "61620d0a6162\n",
+            "21\n",
+            "0062210102\n",
+            "78257a\n",
+            "61620d0a6162\n",
+            "21\n",
+            "0062210102\n",
+            "787925\n",
+            "61620d0a6162\n",
+            "21\n",
+            "61626162 ff00 2\n",
+            "get empty other 69\n",
+            "101 2 321\n",
+        ),
+    );
+}
+
+#[test]
 fn specialized_generic_returns_match_on_payload_and_default_paths() {
     let source = r#"module ret
 function choose(x: Option<I64>) -> I64 {
