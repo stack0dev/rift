@@ -42,81 +42,158 @@ pub struct Impact {
 
 /// Finds what a change to `roots` can reach.
 pub fn of(ws: &Workspace, roots: &[SymbolId]) -> Impact {
-    let place = places(ws, roots);
-    let mut level = roots.to_vec();
-    level.sort_unstable_by_key(|id| place[id]);
-    level.dedup();
-    let mut found: Vec<SymbolId> = level.clone();
-    let mut seen: HashSet<SymbolId> = level.iter().copied().collect();
-    let mut reached = Vec::new();
+    let levels = levels(ws, roots);
+    // A chain goes through the first definition in program order that gives its length.
+    // In that order a definition is found by the first one of the level before.
     let mut via = HashMap::new();
-    let mut depth = 0;
-    while !level.is_empty() {
-        depth += 1;
-        let mut next = Vec::new();
-        for &from in &level {
-            for id in ws.dependents(from) {
-                if seen.insert(id) {
-                    via.insert(id, from);
-                    next.push(id);
-                }
+    let mut seen: HashSet<SymbolId> = levels[0].iter().copied().collect();
+    for &from in levels.iter().flatten() {
+        for id in ws.dependents(from) {
+            if seen.insert(id) {
+                via.insert(id, from);
             }
         }
-        next.sort_unstable_by_key(|id| place[id]);
-        reached.extend(next.iter().map(|&id| Reached {
-            id,
-            depth,
-            via: via[&id],
-        }));
-        found.extend(&next);
-        level = next;
     }
-    reached.retain(|r| !ws.is_builtin_def(r.id));
-    found.retain(|&id| !ws.is_builtin_def(id));
-
-    let mut laws = Vec::new();
-    let mut examples = Vec::new();
-    for &id in &found {
-        let parsed = ws.defs[id as usize]
-            .as_ref()
-            .and_then(|e| e.parsed.as_ref());
-        match parsed.map(|def| &def.kind) {
-            Some(DefKind::Law(_)) => laws.push(id),
-            Some(DefKind::Function(f)) if !f.examples.is_empty() => {
-                examples.push((id, f.examples.len()));
-            }
-            _ => {}
-        }
-    }
-    let entries = found
-        .into_iter()
-        .filter(|&id| vm::is_entry(ws, id))
-        .collect();
-    Impact {
-        reached,
-        laws,
-        examples,
-        entries,
+    let mut out = Impact {
+        reached: Vec::new(),
+        laws: Vec::new(),
+        examples: Vec::new(),
+        entries: Vec::new(),
         via,
+    };
+    for (depth, id) in own(ws, &levels) {
+        if depth > 0 {
+            let via = out.via[&id];
+            out.reached.push(Reached { id, depth, via });
+        }
+        match checked_by(ws, id) {
+            Some(Check::Law) => out.laws.push(id),
+            Some(Check::Examples(n)) => out.examples.push((id, n)),
+            None => {}
+        }
+        if vm::is_entry(ws, id) {
+            out.entries.push(id);
+        }
+    }
+    out
+}
+
+/// What a change can reach, in counts, with the first names of two of its lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// How many definitions depend on a changed one and did not change themselves.
+    pub affected: usize,
+    pub first_affected: Vec<String>,
+    pub laws: usize,
+    /// How many functions have examples.
+    pub functions_with_examples: usize,
+    pub entries: usize,
+    pub first_entries: Vec<String>,
+}
+
+/// The counts of `of` and the first `most` names of what it reaches and of the entries.
+/// An edit makes one each time, so it finds no chains and makes no other names.
+pub fn summary(ws: &Workspace, roots: &[SymbolId], most: usize) -> Summary {
+    let mut out = Summary::default();
+    for (depth, id) in own(ws, &levels(ws, roots)) {
+        if depth > 0 {
+            out.affected += 1;
+            if out.first_affected.len() < most {
+                out.first_affected.push(ws.qualified_name(id));
+            }
+        }
+        match checked_by(ws, id) {
+            Some(Check::Law) => out.laws += 1,
+            Some(Check::Examples(_)) => out.functions_with_examples += 1,
+            None => {}
+        }
+        if vm::is_entry(ws, id) {
+            out.entries += 1;
+            if out.first_entries.len() < most {
+                out.first_entries.push(ws.qualified_name(id));
+            }
+        }
+    }
+    out
+}
+
+/// The definitions of `levels` outside the prelude and the built-in modules, each with
+/// its depth.
+fn own<'a>(
+    ws: &'a Workspace,
+    levels: &'a [Vec<SymbolId>],
+) -> impl Iterator<Item = (usize, SymbolId)> + 'a {
+    (levels.iter().enumerate())
+        .flat_map(|(depth, level)| level.iter().map(move |&id| (depth, id)))
+        .filter(|&(_, id)| !ws.is_builtin_def(id))
+}
+
+/// What a definition is to a check.
+enum Check {
+    Law,
+    /// A function with this many `example` lines, at least one.
+    Examples(usize),
+}
+
+fn checked_by(ws: &Workspace, id: SymbolId) -> Option<Check> {
+    let parsed = ws.defs[id as usize].as_ref()?.parsed.as_ref()?;
+    match &parsed.kind {
+        DefKind::Law(_) => Some(Check::Law),
+        DefKind::Function(f) if !f.examples.is_empty() => Some(Check::Examples(f.examples.len())),
+        _ => None,
     }
 }
 
-/// The rank in program order of `roots` and of everything that depends on them. An id
-/// says when a definition was added, so an order by id would differ after a restart.
-fn places(ws: &Workspace, roots: &[SymbolId]) -> HashMap<SymbolId, usize> {
-    let mut seen: HashSet<SymbolId> = roots.iter().copied().collect();
-    let mut all: Vec<SymbolId> = seen.iter().copied().collect();
-    let mut at = 0;
-    while at < all.len() {
-        for id in ws.dependents(all[at]) {
-            if seen.insert(id) {
-                all.push(id);
+/// `roots`, then the definitions whose shortest chain to one of them has one step, then
+/// two, and so on. Each level is in program order: an id says when a definition was
+/// added, so an order by id would differ after a restart.
+///
+/// The most used definition of a large program reaches most of it, and every edit asks,
+/// so nothing here hashes or sorts: the walk writes the depth of each definition by its
+/// id, and one pass over the files it came to puts the definitions in their levels.
+fn levels(ws: &Workspace, roots: &[SymbolId]) -> Vec<Vec<SymbolId>> {
+    /// Marks a definition that the walk did not come to. The others have their depth and
+    /// one more, so the table starts as zeros, which cost nothing until they are written.
+    const UNSEEN: u32 = 0;
+    let mut depths = vec![UNSEEN; ws.defs.len()];
+    let mut in_file = vec![false; ws.files.len()];
+    let mut found: Vec<SymbolId> = Vec::new();
+    let mut come_to = |id: SymbolId, depth: u32, found: &mut Vec<SymbolId>| {
+        let at = &mut depths[id as usize];
+        if *at != UNSEEN {
+            return;
+        }
+        if let Some(def) = &ws.defs[id as usize] {
+            *at = depth;
+            in_file[def.file as usize] = true;
+            found.push(id);
+        }
+    };
+    for &id in roots {
+        come_to(id, 1, &mut found);
+    }
+    let mut sizes = Vec::new();
+    let mut from = 0;
+    while from < found.len() || sizes.is_empty() {
+        let to = found.len();
+        sizes.push(to - from);
+        let depth = sizes.len() as u32 + 1;
+        for at in from..to {
+            for id in ws.dependents(found[at]) {
+                come_to(id, depth, &mut found);
             }
         }
-        at += 1;
+        from = to;
     }
-    ws.sort_in_program_order(&mut all, |id| *id);
-    all.into_iter().enumerate().map(|(i, id)| (id, i)).collect()
+    let mut levels: Vec<Vec<SymbolId>> = sizes.into_iter().map(Vec::with_capacity).collect();
+    for (file, _) in ws.files.iter().zip(&in_file).filter(|(_, came)| **came) {
+        for &id in &file.chunks {
+            if depths[id as usize] != UNSEEN {
+                levels[depths[id as usize] as usize - 1].push(id);
+            }
+        }
+    }
+    levels
 }
 
 impl Impact {
