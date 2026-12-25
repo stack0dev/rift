@@ -289,6 +289,11 @@ struct State {
     /// Every batch made and maybe still mapped, for the bound.
     made: Vec<Weak<Batch>>,
     targets: Targets,
+    /// Whether a batch had a `spawn`. The code of the batches from that one on tests for
+    /// loans (`crate::loan`), which costs programs without tasks up to 1% of their
+    /// instructions and which they do not need. A unit is not made again when this
+    /// changes: code without the test is right, and slower where threads share a value.
+    lends: bool,
     /// The tables runs read; `None` after a change, made again on next use.
     tables: Option<Arc<Tables>>,
 }
@@ -601,6 +606,7 @@ impl CodeStore {
         }
         let named_funcs: Vec<(SymbolId, &Func)> =
             named.iter().map(|&s| (s, typed_form(ws, s))).collect();
+        st.lends |= good.iter().any(typed::spawns);
         let id = self
             .ids
             .lock()
@@ -609,7 +615,15 @@ impl CodeStore {
         let generated = (!good.is_empty())
             .then(|| {
                 let audit = ws.audits_proofs();
-                typed::generate(id, &good, &number_set, &outside, &named_funcs, audit)
+                typed::generate(
+                    id,
+                    &good,
+                    &number_set,
+                    &outside,
+                    &named_funcs,
+                    audit,
+                    st.lends,
+                )
             })
             .flatten();
         let mapped = generated.and_then(|g| Some((ExecMem::linked(&g.words, &g.far)?, g)));

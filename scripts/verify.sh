@@ -118,9 +118,9 @@ else
 fi
 
 # Miri checks the unsafe code in src/items.rs, src/thin.rs, src/search.rs, and the
-# runtime concurrency primitives. `--all` runs all 10 modules unconditionally; default
+# runtime concurrency primitives. `--all` runs all 11 modules unconditionally; default
 # mode runs the reverse-dependency closure of whichever unsafe runtime files changed.
-ALL_MIRI_MODS="items:: map:: thin:: value:: handle:: search:: tasks:: channel:: lock:: pool::"
+ALL_MIRI_MODS="items:: map:: thin:: value:: handle:: search:: tasks:: channel:: lock:: pool:: loan::"
 MIRI_MODS=""
 add_miri_mod() {
   case " $MIRI_MODS " in
@@ -134,10 +134,11 @@ if [ "$MODE" = "all" ]; then
 elif git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   CHANGED="$(git diff --name-only HEAD -- \
     src/items.rs src/map.rs src/thin.rs src/value.rs src/handle.rs \
-    src/search.rs src/tasks.rs src/channel.rs src/lock.rs src/pool.rs 2>/dev/null || true)"
+    src/search.rs src/tasks.rs src/channel.rs src/lock.rs src/pool.rs \
+    src/loan.rs 2>/dev/null || true)"
   for f in $CHANGED; do
     case "$f" in
-      src/thin.rs|src/value.rs)
+      src/thin.rs|src/value.rs|src/loan.rs)
         MIRI_MODS="$ALL_MIRI_MODS"
         break
         ;;

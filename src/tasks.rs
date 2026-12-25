@@ -3204,6 +3204,7 @@ impl<'h> Run<'h> {
     /// A task stopped holding steps: it waits for another task, or it ended. On one
     /// thread the entry's task is the only one, and no task waits for steps after it.
     fn release(&self) {
+        crate::loan::settle();
         if self.tasks == 1 || !self.holders.limited {
             return;
         }
@@ -3382,6 +3383,9 @@ impl<'h> Run<'h> {
             if let Some(run) = self.take_ready(me) {
                 return Some(Work::Resume(run));
             }
+            // This thread may sleep, and what it borrowed can be the last references of
+            // values that hold a connection.
+            crate::loan::settle();
             // Every stack run that was ready ran: the tasks that gave them a turn go on,
             // behind one job when one is queued. Before this thread spins or sleeps:
             // they count in `running`, and nothing else would put them on a queue.
@@ -5358,6 +5362,7 @@ impl Here<'_, '_> {
         let Some(leave) = self.leave else {
             // Blocking fallback when no stack switching is available.
             let caller = self.tree();
+            crate::loan::settle();
             let mut p = lock(&self.run.pool);
             self.run.blocked.fetch_add(1, Ordering::SeqCst);
             fence(Ordering::SeqCst);
@@ -5772,6 +5777,8 @@ impl Here<'_, '_> {
         perform: Perform,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Result<Value, String>, String> {
+        // The call can take long, also on this thread.
+        crate::loan::settle();
         let has_timeout = self.run.timeout_ms().is_some();
         let leaves = match perform.kind() {
             Slow::Fs => self.run.overlaps() || has_timeout,
@@ -6972,6 +6979,7 @@ impl Here<'_, '_> {
             // Nothing else could run (or the task has no stack run): the output written
             // so far goes out before this thread sleeps in the system.
             let _ = self.run.host(|h| h.flush());
+            crate::loan::settle();
             match waiting {
                 SocketWait::Ready(_) => net::wait_fd(socket.wait_fd(dir), dir, deadline),
                 SocketWait::Turn(ticket) => {
@@ -7069,6 +7077,7 @@ enum Found {
 /// has no stack run to suspend, for no longer than until `deadline`: `Unit` when the
 /// time ended first, as a flight with a time limit ends (`Flight`).
 fn blocking_here(perform: Perform, deadline: Option<u64>) -> Result<Value, String> {
+    crate::loan::settle();
     let (sent, got) = std::sync::mpsc::channel();
     blocking::submit(Box::new(move || {
         let _ = sent.send(catch_unwind(AssertUnwindSafe(|| {
@@ -7962,6 +7971,7 @@ impl Effects for Here<'_, '_> {
         if let Some(result) = begun {
             return result;
         }
+        crate::loan::settle();
         // Without the host's lock, so that other tasks print, read, and write meanwhile.
         self.run.in_c.fetch_add(1, Ordering::Relaxed);
         let result = crate::ffi::call(spec, args);
@@ -7993,6 +8003,7 @@ impl Effects for Here<'_, '_> {
     }
 
     fn take_steps(&mut self) -> Result<u64, String> {
+        crate::loan::settle();
         if self.is_cancelled() {
             return Err(TASK_CANCELLED.into());
         }

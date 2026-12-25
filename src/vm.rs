@@ -4137,6 +4137,7 @@ fn end_run(
     result: Result<Value, Trap>,
     lost: Option<Box<dyn std::any::Any + Send>>,
 ) -> Result<Value, Trap> {
+    crate::loan::finish();
     let mut result = end_of(ws, run, result, lost);
     // A replay that follows a stop and stopped with lines of its trace not matched.
     if !run.over()
@@ -4362,9 +4363,12 @@ fn run_on_threads(
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
     let native = limits.native;
     let mut lost = None;
+    // From the first `spawn` until the threads are joined.
+    let threaded = crate::loan::Threaded::default();
     let root = std::thread::scope(|scope| {
         let threads = Mutex::new(Vec::new());
         let start = || {
+            threaded.start();
             for me in 1..limits.tasks {
                 let thread = std::thread::Builder::new()
                     .name("rift-task".into())
@@ -4482,6 +4486,7 @@ fn serve_run(ws: &Workspace, native: Native, run: &Run, until_done: bool, me: us
         true => serve::<true>(ws, native, run, until_done, me),
         false => serve::<false>(ws, native, run, until_done, me),
     }
+    crate::loan::finish();
 }
 
 /// Stops the process when a panic unwinds past the value this returns, which a thread
