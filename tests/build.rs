@@ -5617,3 +5617,187 @@ effects { ffi, io }
         );
     }
 }
+
+/// SipHash-1-3 of `bytes` under the key of two zero words, by Rust's own code.
+fn sip_of_zero_key(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_compiled_program_hashes_map_keys_with_siphash_under_a_key_of_its_process() {
+    let dir = common::TestDir::new("aot-siphash");
+    let src = dir.join("app.rift");
+    std::fs::write(
+        &src,
+        r#"module app
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(map_size<Text, I64>(map_set<Text, I64>(map_empty<Text, I64>(), "a", 1))))
+}
+"#,
+    )
+    .unwrap();
+    let app = dir.join("app.c");
+    let emit = Command::new(rift_bin())
+        .args(["build", "--emit-c"])
+        .args([&app, &src])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&emit.stderr);
+    assert!(emit.status.success(), "{error}");
+    let probe = dir.join("probe.c");
+    std::fs::write(
+        &probe,
+        r#"#define main app_main
+#include "app.c"
+#undef main
+int main(int argc, char **argv) {
+  app_main(argc, argv);
+  printf("%d\n", rift_sip_start.v0 != 0 && rift_sip_start.v1 != 0x646f72616e646f6dULL);
+  rift_hash_key(0, 0);
+  for (size_t n = 0; n < 40; n++) {
+    /* A block of its own, so a sanitizer sees a read past the text. */
+    char *text = malloc(n ? n : 1);
+    for (size_t i = 0; i < n; i++) text[i] = (char)(200 + i);
+    printf("%" PRIu64 "\n", rift_hash_text((RiftSpan){ text, n }));
+    free(text);
+  }
+  printf("%" PRIu64 "\n", rift_hash_val(rift_val_int(-7)));
+  return 0;
+}
+"#,
+    )
+    .unwrap();
+    let exe = dir.join("probe");
+    let build = Command::new("cc")
+        .args(["-O1", "-w", "-o"])
+        .args([&exe, &probe])
+        .arg("-lm")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&build.stderr);
+    assert!(build.status.success(), "{error}");
+    let run = Command::new(&exe).output().unwrap();
+    assert!(run.status.success());
+    let mut expected = String::from("1\n1\n");
+    for n in 0..40u8 {
+        let text: Vec<u8> = (0..n).map(|i| i.wrapping_add(200)).collect();
+        expected += &format!("{}\n", sip_of_zero_key(&text));
+    }
+    expected += &format!("{}\n", sip_of_zero_key(&(-7i64).to_le_bytes()));
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), expected);
+}
+
+#[test]
+fn a_wasm_module_hashes_map_keys_with_siphash_under_a_key_from_its_host() {
+    if !Command::new("node")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let dir = common::TestDir::new("wasm-siphash");
+    let compile = |name: &str, body: &str| {
+        let src = dir.join(format!("{name}.rift"));
+        let out = dir.join(format!("{name}.wasm"));
+        std::fs::write(&src, format!("module {name}\n{body}")).unwrap();
+        let build = Command::new(rift_bin())
+            .args(["build", "--wasm"])
+            .args([&src, std::path::Path::new("-o"), &out])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&build.stderr);
+        assert!(build.status.success(), "{error}");
+        out
+    };
+    let keyed = compile(
+        "keyed",
+        r#"
+function main() -> Unit
+effects { io }
+{
+  var texts = map_empty<Text, I64>()
+  var bytes = map_empty<Bytes, I64>()
+  var ints = map_empty<I64, I64>()
+  var key = ""
+  for i in list_range(0, 26) {
+    texts = map_set<Text, I64>(texts, key, i)
+    bytes = map_set<Bytes, I64>(bytes, bytes_of_text(key + "."), i)
+    ints = map_set<I64, I64>(ints, i - 3, i)
+    key = key + text_slice("abcdefghijklmnopqrstuvwxyz", i, i + 1)
+  }
+  print("made")
+  print(text_of_int(map_size<Text, I64>(texts) + map_size<Bytes, I64>(bytes) + map_size<I64, I64>(ints)))
+}
+"#,
+    );
+    let plain = compile(
+        "plain",
+        r#"
+function shown(x: F64) -> Text
+{
+  return text_of_f64(x)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(shown(1.5))
+}
+"#,
+    );
+    let mut hashes = Vec::new();
+    for i in 0..26u8 {
+        let mut key: Vec<u8> = (0..i).map(|c| b'a' + c).collect();
+        hashes.push(sip_of_zero_key(&key) as u32);
+        key.push(b'.');
+        hashes.push(sip_of_zero_key(&key) as u32);
+        hashes.push(sip_of_zero_key(&(i64::from(i) - 3).to_le_bytes()) as u32);
+    }
+    let js = format!(
+        r#"
+const fs = require('fs');
+const module = (path) => new WebAssembly.Module(fs.readFileSync(path));
+const imports = (path) => WebAssembly.Module.imports(module(path)).map((i) => i.name);
+const keyed = {keyed:?};
+if (imports({plain:?}).includes('random_get')) throw new Error('no map key is hashed there');
+const hashes = {hashes:?};
+let memory, reads = 0, missing = null, status = 0;
+const wasi = {{
+  random_get(at, length) {{
+    if (length !== 16) throw new Error('a key of ' + length);
+    reads++;
+    new Uint8Array(memory.buffer, at, length).fill(0);
+    return status;
+  }},
+  fd_write() {{
+    // The maps are alive at the first line, and hold the hash of each key.
+    missing ??= hashes.filter((h) => !new Uint32Array(memory.buffer).includes(h));
+    return 0;
+  }},
+}};
+const run = () => {{
+  const app = new WebAssembly.Instance(module(keyed), {{ wasi_snapshot_preview1: wasi }});
+  memory = app.exports.memory;
+  app.exports._start();
+}};
+run();
+if (reads !== 1) throw new Error(reads + ' reads of the key');
+if (missing.length) throw new Error('hashes not found: ' + missing);
+status = 52;
+let stopped = false;
+try {{ run(); }} catch (e) {{ stopped = e instanceof WebAssembly.RuntimeError; }}
+if (!stopped) throw new Error('ran without a key');
+"#
+    );
+    let run = Command::new("node").args(["-e", &js]).output().unwrap();
+    let error = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{error}");
+}
