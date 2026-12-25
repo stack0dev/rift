@@ -7,9 +7,10 @@ mod common;
 #[path = "common/counting.rs"]
 mod counting;
 
+use common::modes::Modes;
 use common::*;
 use rift::host::LiveHost;
-use rift::vm::{self, Limits};
+use rift::vm::{self, Limits, Native};
 
 const HOLDER: &str = "type Holder = record {\n  items: List<I64>\n  count: I64\n}\n\n";
 
@@ -173,6 +174,80 @@ fn the_same_field_read_twice_in_one_statement_gives_both_reads_the_list() {
     ))
     .unwrap();
     assert_eq!(out, "1,2,1,1,2\n");
+}
+
+#[test]
+fn a_list_field_changes_in_place_when_an_earlier_read_only_looks_at_it() {
+    in_place(|n| {
+        let src = program(
+            "",
+            &format!(
+                r#"  var h = Holder {{ items: [], count: 0 }}
+  var i = 0
+  while i < {n} {{
+    h = Holder {{ ..h, count: h.count + list_length<I64>(h.items) % 2, items: list_push<I64>(h.items, i) }}
+    i = i + 1
+  }}
+  print(text_of_int(list_length<I64>(h.items)) + " " + text_of_int(h.count))"#
+            ),
+        );
+        (src, format!("{n} {}\n", n / 2))
+    });
+}
+
+#[test]
+fn every_read_of_a_field_before_the_last_one_keeps_its_list() {
+    let source = r#"module t
+
+type Box = record {
+  xs: List<I64>
+  n: I64
+  f: fn(List<I64>, List<I64>) -> List<I64>
+}
+
+type Chain = record { next: fn(List<I64>) -> List<I64>, n: I64 }
+
+function show(xs: List<I64>) -> Text {
+  return "[" + text_join(list_map<I64, Text>(xs, text_of_int), " ") + "]"
+}
+
+function both(a: List<I64>, b: List<I64>) -> List<I64> {
+  return list_concat<I64>(a, list_push<I64>(b, -1))
+}
+
+/// The function value is a field too, and it is read before its arguments.
+function wrap(f: fn(List<I64>) -> List<I64>, xs: List<I64>) -> fn(List<I64>) -> List<I64> {
+  return fn(ys: List<I64>) -> List<I64> { return list_concat<I64>(f(ys), xs) }
+}
+
+function main() -> Unit
+effects { io }
+{
+  var b = Box { xs: [1, 2], n: 0, f: both }
+  const first = b
+  for i in list_range(0, 4) {
+    b = Box { ..b, n: list_length<I64>(list_push<I64>(b.xs, i)) * 10 + b.xs[0], xs: list_push<I64>(b.xs, i) }
+    b = Box { ..b, xs: list_concat<I64>([list_length<I64>(b.xs)], list_set<I64>(b.xs, 0, b.n)) }
+    b = Box { ..b, xs: b.f(list_push<I64>(b.xs, i), b.xs) }
+    print(show(b.xs) + " " + text_of_int(b.n))
+  }
+  print(show(first.xs))
+  var c = Chain { next: fn(xs: List<I64>) -> List<I64> { return list_push<I64>(xs, 5) }, n: 0 }
+  for i in list_range(0, 3) {
+    c = Chain { ..c, next: wrap(c.next, c.next([i])) }
+  }
+  print(show(c.next([])))
+}
+"#;
+    let ws = build(&[("t.rift", source)]);
+    for new in [Native::Tir, Native::Typed] {
+        let modes = Modes {
+            base: Native::Off,
+            new,
+        };
+        let out = modes::agree_ws(modes, &ws, None, "reads of one field");
+        assert!(out.result.is_ok(), "{:?}", out.result);
+    }
 }
 
 #[test]
