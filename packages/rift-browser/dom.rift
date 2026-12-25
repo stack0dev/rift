@@ -429,7 +429,7 @@ function descendant_elements(doc: Document, root_id: I64) -> List<I64> {
   while list_length(stack) > 0 {
     const last_idx = list_length(stack) - 1
     const cur_id = stack[last_idx]
-    stack = list_slice(stack, 0, last_idx)
+    stack = list_remove(stack, last_idx)
     match get_node(doc, cur_id) {
       Some(cur) => {
         if is_element(cur) {
@@ -489,7 +489,7 @@ function text_content(doc: Document, node_id: I64) -> Text {
   while list_length(stack) > 0 {
     const last = list_length(stack) - 1
     const cid = stack[last]
-    stack = list_slice(stack, 0, last)
+    stack = list_remove(stack, last)
     match get_node(doc, cid) {
       Some(n) => {
         match n.kind {
@@ -526,7 +526,7 @@ function inner_text(doc: Document, node_id: I64) -> Text {
   while list_length(stack) > 0 {
     const last = list_length(stack) - 1
     const cid = stack[last]
-    stack = list_slice(stack, 0, last)
+    stack = list_remove(stack, last)
     match get_node(doc, cid) {
       Some(n) => {
         match n.kind {
