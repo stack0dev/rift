@@ -148,6 +148,7 @@ impl Plan {
             if ok.is_some() {
                 self.code.extend(local.code);
                 self.omit_drop.extend(local.omit_drop);
+                self.fixed_rows |= local.fixed_rows;
             }
         }
     }
@@ -236,6 +237,8 @@ impl Plan {
         Some(())
     }
 
+    // Write each flag as a bool. A write through a byte pointer can change the
+    // list's header by the rules of C, and each pass would load it again.
     fn bytes(&mut self, f: &Func, graph: &[Flow], start: Val) -> Option<()> {
         walk(graph, start, Moves::AcrossBlocks, |v, i| {
             let mut next = None;
@@ -246,12 +249,12 @@ impl Plan {
                 }
                 Op::ListSet { list, index, value } if list == v && f.kind(value) == Kind::Bool => {
                     let d = i.dst?;
-                    self.code.insert(d,format!("{{ RiftList *_l = (RiftList *){list}.data.p; if ((uint64_t){index} >= (uint64_t)_l->len) rift_trap(\"list index out of range\"); ((uint8_t *)_l->data)[{index}] = {value}; {d} = {list}; }}"));
+                    self.code.insert(d,format!("{{ RiftList *_l = (RiftList *){list}.data.p; if ((uint64_t){index} >= (uint64_t)_l->len) rift_trap(\"list index out of range\"); ((bool *)_l->data)[{index}] = {value}; {d} = {list}; }}"));
                     next = Some(d);
                 }
                 Op::ListGet { list, index } if f.kind(i.dst?) == Kind::Bool => {
                     let d = i.dst?;
-                    self.code.insert(d,format!("{{ RiftList *_l = (RiftList *){list}.data.p; if ((uint64_t){index} >= (uint64_t)_l->len) rift_trap(\"list index out of range\"); {d} = ((uint8_t *)_l->data)[{index}] != 0; }}"));
+                    self.code.insert(d,format!("{{ RiftList *_l = (RiftList *){list}.data.p; if ((uint64_t){index} >= (uint64_t)_l->len) rift_trap(\"list index out of range\"); {d} = ((bool *)_l->data)[{index}] != 0; }}"));
                 }
                 _ => return None,
             }
@@ -372,6 +375,7 @@ impl Plan {
             return None;
         }
         *room -= rows * cols;
+        self.fixed_rows = true;
         Some(())
     }
 }
