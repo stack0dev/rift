@@ -83,11 +83,9 @@ function rgb_set_pixel(img: RgbImage, x: I64, y: I64, r: I64, g: I64, b: I64) ->
     return img
   }
   const off = (y * img.width + x) * 3
-  var buf = img.rgb
-  buf = bytes_set(buf, off, u8_wrap(r))
-  buf = bytes_set(buf, off + 1, u8_wrap(g))
-  buf = bytes_set(buf, off + 2, u8_wrap(b))
-  return RgbImage { ..img, rgb: buf }
+  // Reads `rgb` inside the record update, so that the pixels are not copied when nothing else holds
+  // the image.
+  return RgbImage { ..img, rgb: bytes_set(bytes_set(bytes_set(img.rgb, off, u8_wrap(r)), off + 1, u8_wrap(g)), off + 2, u8_wrap(b)) }
 }
 
 /// Draws a crisp axis-aligned rectangle outline on `img`.
