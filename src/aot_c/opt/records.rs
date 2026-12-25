@@ -12,7 +12,7 @@ const MAX_FIELDS: usize = 32;
 const MAX_LOCALS: usize = 512;
 
 /// The C local for one field of a value.
-fn field(v: Val, index: usize) -> String {
+pub(super) fn field(v: Val, index: usize) -> String {
     format!("_field_{v}_{index}")
 }
 

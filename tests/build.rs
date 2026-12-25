@@ -4343,6 +4343,102 @@ effects {{ io }}
 }
 
 #[test]
+fn aot_c_loops_that_append_through_a_pointer_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "appends",
+        r#"module appends
+
+type State = record { n: I64, seen: List<I64>, name: Text }
+
+function sum(xs: List<I64>) -> I64 {
+  return list_fold<I64, I64>(xs, 0, fn(a: I64, b: I64) -> I64 { return a * 7 % 1000003 + b })
+}
+
+/// The caller still holds the list, so the first append copies it.
+function given(xs: List<I64>, n: I64) -> List<I64> {
+  var out = xs
+  var i = 0
+  while list_length(out) < n {
+    if i % 3 != 1 { out = list_push(out, i) }
+    i = i + 1
+  }
+  return out
+}
+
+/// The inner loop leaves by `break`, and the outer one by `return`.
+function nested(n: I64) -> List<I64> {
+  var out: List<I64> = []
+  for i in list_range(0, n) {
+    for j in list_range(0, 9) {
+      if j > i { break }
+      out = list_push(out, i * j)
+    }
+    if list_length(out) > 30 { return out }
+    out = list_push(out, -i)
+  }
+  return out
+}
+
+function in_record(n: I64) -> Text {
+  var s = State { n: 0, seen: [], name: "s" }
+  for i in list_range(0, n) {
+    const before = list_length(s.seen)
+    s = State { ..s, n: s.n + before, seen: list_push(s.seen, i * i) }
+    if i == 11 { s = State { ..s, name: s.name + "!" } }
+  }
+  return f"{s.n} {sum(s.seen)} {s.name}"
+}
+
+/// The list is given up in the loop, so each append uses the header.
+function reset(n: I64) -> Text {
+  var s = State { n: 0, seen: [], name: "r" }
+  for i in list_range(0, n) {
+    s = State { ..s, seen: list_push(s.seen, i) }
+    if i % 5 == 4 { s = State { ..s, n: s.n + sum(s.seen), seen: [] } }
+  }
+  return f"{s.n} {list_length(s.seen)}"
+}
+
+function kinds(n: I64) -> Text {
+  var flags: List<Bool> = []
+  var bytes: List<U8> = []
+  var halves: List<F64> = []
+  var texts: List<Text> = []
+  var rows: List<List<I64>> = []
+  for i in list_range(0, n) {
+    if i % 2 == 0 {
+      flags = list_push(flags, i % 3 == 0)
+      halves = list_push(halves, f64_of_int(i) * 0.5)
+    }
+    bytes = list_push(bytes, u8_wrap(i * 100))
+    texts = list_push(texts, "t" + text_of_int(i))
+    rows = list_push(rows, [i, i + 1])
+  }
+  var out = text_join(texts, "")
+  for x in flags { out = out + if x { "t" } else { "f" } }
+  for x in bytes { out = out + " " + text_of_int(int_of_u8(x)) }
+  for x in halves { out = out + " " + text_of_f64(x) }
+  for x in rows { out = out + " " + text_of_int(sum(x)) }
+  return out
+}
+
+function main() -> Unit
+effects { io }
+{
+  const start = [5, 6, 7]
+  for n in [0, 1, 2, 4, 5, 17, 40] {
+    const more = given(start, n)
+    print(f"{sum(more)} {list_length(more)} {sum(start)} {sum(nested(n))} {in_record(n)} {reset(n)}")
+    print(kinds(n))
+  }
+}
+"#,
+    );
+    // One in each of `given`, `nested`, and `in_record`, and five in `kinds`.
+    assert_eq!(code.matches("RiftList *_list_").count(), 8, "{code}");
+}
+
+#[test]
 fn aot_c_repeated_parse_and_code_views_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "temporary_inputs",

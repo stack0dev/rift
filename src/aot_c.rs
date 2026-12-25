@@ -6189,9 +6189,14 @@ fn emit_jump(
     out: &mut String,
     func: &Func,
     plan: Option<&opt::Plan>,
+    from: usize,
     target: &Target,
     indent: &str,
 ) {
+    let edge = plan.and_then(|p| p.edges.get(&(from, target.block.0 as usize)));
+    if let Some(edge) = edge.filter(|e| !e.before.is_empty()) {
+        let _ = writeln!(out, "{indent}{}", edge.before.trim_end());
+    }
     let params = &func.blocks[target.block.0 as usize].params;
     if !params.is_empty() {
         let mut reads = String::new();
@@ -6208,7 +6213,29 @@ fn emit_jump(
         }
         let _ = writeln!(out, "{indent}{{\n{reads}{writes}{indent}}}");
     }
+    if let Some(edge) = edge.filter(|e| !e.after.is_empty()) {
+        let _ = writeln!(out, "{indent}{}", edge.after.trim_end());
+    }
     let _ = writeln!(out, "{indent}goto bb_{};", target.block.0);
+}
+
+/// The call of the runtime that appends to a list of the value's kind.
+fn push_call(f: &Func, d: Val, list: Val, value: Val) -> String {
+    let kind = f.kind(value);
+    if kind == Kind::Value {
+        format!("{d} = rift_list_push_val({list}, {value});")
+    } else if is_byte_kind(kind) {
+        format!(
+            "{d} = rift_list_push_byte({list}, (uint8_t){value}, {});",
+            list_kind_of(kind)
+        )
+    } else {
+        format!(
+            "{d} = rift_list_push_word({list}, {}, {});",
+            list_word_in(kind, value),
+            list_kind_of(kind)
+        )
+    }
 }
 
 fn emit_list(out: &mut String, f: &Func, d: Val, items: &[Val]) {
@@ -8164,17 +8191,17 @@ fn emit_func_def(
         match &block.end {
             End::Entry { checked, proved } => {
                 let _ = writeln!(out, "  if (_proved) {{");
-                emit_jump(out, f, plan, proved, "    ");
+                emit_jump(out, f, plan, bi, proved, "    ");
                 let _ = writeln!(out, "  }} else {{");
-                emit_jump(out, f, plan, checked, "    ");
+                emit_jump(out, f, plan, bi, checked, "    ");
                 let _ = writeln!(out, "  }}");
             }
-            End::Jump(t) => emit_jump(out, f, plan, t, "  "),
+            End::Jump(t) => emit_jump(out, f, plan, bi, t, "  "),
             End::Branch { cond, then, els } => {
                 let _ = writeln!(out, "  if ({}) {{", vname(*cond));
-                emit_jump(out, f, plan, then, "    ");
+                emit_jump(out, f, plan, bi, then, "    ");
                 let _ = writeln!(out, "  }} else {{");
-                emit_jump(out, f, plan, els, "    ");
+                emit_jump(out, f, plan, bi, els, "    ");
                 let _ = writeln!(out, "  }}");
             }
             End::Return(v) => {
@@ -9105,34 +9132,7 @@ fn emit_inst(
             }
         }
         Op::ListPush { list, value } => {
-            let vk = f.kind(*value);
-            if vk == Kind::Value {
-                let _ = writeln!(
-                    out,
-                    "  {} = rift_list_push_val({}, {});",
-                    vname(dst.unwrap()),
-                    vname(*list),
-                    vname(*value)
-                );
-            } else if is_byte_kind(vk) {
-                let _ = writeln!(
-                    out,
-                    "  {} = rift_list_push_byte({}, (uint8_t){}, {});",
-                    vname(dst.unwrap()),
-                    vname(*list),
-                    vname(*value),
-                    list_kind_of(vk)
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    "  {} = rift_list_push_word({}, {}, {});",
-                    vname(dst.unwrap()),
-                    vname(*list),
-                    list_word_in(vk, *value),
-                    list_kind_of(vk)
-                );
-            }
+            let _ = writeln!(out, "  {}", push_call(f, dst.unwrap(), *list, *value));
         }
         Op::ListTakeAt { list, index } => {
             let _ = writeln!(

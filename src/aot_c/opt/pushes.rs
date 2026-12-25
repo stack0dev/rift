@@ -1,0 +1,324 @@
+//! Append to a list in a loop through a pointer to the next element.
+//! In such a loop the list is only appended to and asked for its length, so
+//! the header of the list is written once, on each edge out of the loop.
+//! The list can also be a field of a record in locals (`records.rs`).
+use super::records::field;
+use super::*;
+
+/// A place that can hold the list: a value, or a field of a record in locals.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Value(Val),
+    Field(Val, u16),
+}
+
+impl Place {
+    fn holder(self) -> Val {
+        match self {
+            Place::Value(v) | Place::Field(v, _) => v,
+        }
+    }
+
+    /// The same place in the block parameter that a jump moves the holder to.
+    fn moved_to(self, param: Val) -> Self {
+        match self {
+            Place::Value(_) => Place::Value(param),
+            Place::Field(_, i) => Place::Field(param, i),
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Place::Value(v) => vname(v),
+            Place::Field(v, i) => field(v, usize::from(i)),
+        }
+    }
+}
+
+/// The blocks of the loop at `header`: those that reach a jump back to it
+/// without passing it. None when the entry reaches such a jump another way.
+fn blocks_of_loop(facts: &Facts, header: usize) -> Option<BTreeSet<usize>> {
+    let mut blocks = BTreeSet::from([header]);
+    for &(from, _) in &facts.incoming[header] {
+        let mut reached = BTreeSet::from([header]);
+        let mut back = vec![from];
+        while let Some(b) = back.pop() {
+            if reached.insert(b) {
+                back.extend(facts.incoming[b].iter().map(|&(p, _)| p));
+            }
+        }
+        // The entry of the function reaches an edge into the loop.
+        if !reached.contains(&0) {
+            blocks.extend(reached);
+        }
+    }
+    (blocks.len() > 1 && !blocks.contains(&0)).then_some(blocks)
+}
+
+/// The appends and the reads of the length of one list in a loop.
+#[derive(Default)]
+struct Appends<'a> {
+    pushes: Vec<&'a Inst>,
+    lengths: Vec<&'a Inst>,
+    /// Values put in the field that holds the list. Each must be the list
+    /// itself: any other gives up the list while the pointers are in use.
+    put_back: Vec<Val>,
+}
+
+impl Plan {
+    pub(super) fn pushes(&mut self, f: &Func, facts: &Facts) {
+        let has_push = |b: &tir::Block| b.insts.iter().any(|i| matches!(i.op, Op::ListPush { .. }));
+        if !f.blocks.iter().any(has_push) {
+            return;
+        }
+        let mut loops = (0..f.blocks.len())
+            .filter_map(|h| Some((h, blocks_of_loop(facts, h)?)))
+            .filter(|(_, blocks)| blocks.iter().any(|&b| has_push(&f.blocks[b])))
+            .collect::<Vec<_>>();
+        // The widest loop first: it writes the header least often.
+        loops.sort_by_key(|(_, blocks)| std::cmp::Reverse(blocks.len()));
+        for (header, blocks) in &loops {
+            for &param in &f.blocks[*header].params {
+                let places = match self.records.get(&param) {
+                    Some(&len) => (0..len as u16).map(|i| Place::Field(param, i)).collect(),
+                    None if f.kind(param) == Kind::Value => vec![Place::Value(param)],
+                    None => continue,
+                };
+                for place in places {
+                    if let Some(appends) = self.appends(f, facts, *header, blocks, place) {
+                        self.append_by_pointer(f, facts, *header, blocks, place, &appends);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Follows the list from `start`, a place in the header's parameters,
+    /// through the loop. A use that reads an element, shares the list, or
+    /// gives it up refuses it, and so does a place that another list reaches.
+    fn appends<'a>(
+        &self,
+        f: &'a Func,
+        facts: &Facts,
+        header: usize,
+        blocks: &BTreeSet<usize>,
+        start: Place,
+    ) -> Option<Appends<'a>> {
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![start];
+        let mut found = Appends::default();
+        while let Some(place) = todo.pop() {
+            if !seen.insert(place) {
+                continue;
+            }
+            for &b in blocks {
+                let block = &f.blocks[b];
+                for inst in &block.insts {
+                    todo.extend(self.next_place(inst, place, &mut found)?);
+                }
+                for t in block.end.each_target() {
+                    let to = t.block.0 as usize;
+                    let params = &f.blocks[to].params;
+                    for (&a, &p) in t.args.iter().zip(params) {
+                        if a == place.holder() && blocks.contains(&to) {
+                            todo.push(place.moved_to(p));
+                        }
+                    }
+                }
+            }
+        }
+        let is_list = |v: &Val| seen.contains(&Place::Value(*v));
+        if found.pushes.is_empty() || !found.put_back.iter().all(is_list) {
+            return None;
+        }
+        let kind = f.kind(pushed(found.pushes[0]));
+        if found.pushes.iter().any(|i| f.kind(pushed(i)) != kind) {
+            return None;
+        }
+        // One parameter of a block holds the list, and every jump inside the
+        // loop passes the list to it.
+        for &b in blocks {
+            let mut held = seen
+                .iter()
+                .filter(|p| f.blocks[b].params.contains(&p.holder()));
+            let Some(place) = held.next() else { continue };
+            if held.next().is_some() || (b == header && *place != start) {
+                return None;
+            }
+            let at = f.blocks[b]
+                .params
+                .iter()
+                .position(|&p| p == place.holder())?;
+            let inside = facts.incoming[b].iter().filter(|(p, _)| blocks.contains(p));
+            for (_, t) in inside {
+                if !seen.contains(&place.moved_to(t.args[at])) {
+                    return None;
+                }
+            }
+        }
+        Some(found)
+    }
+
+    /// Another place that holds the list after an instruction that uses it
+    /// at `place`, or `Some(None)` when there is none. None refuses the list.
+    fn next_place<'a>(
+        &self,
+        inst: &'a Inst,
+        place: Place,
+        found: &mut Appends<'a>,
+    ) -> Option<Option<Place>> {
+        let holder = place.holder();
+        let mut used = false;
+        inst.op.each_operand(|v, _| used |= v == holder);
+        if !used {
+            return Some(None);
+        }
+        let replaced = inst.dst.is_some_and(|d| self.code.contains_key(&d));
+        match (place, &inst.op) {
+            (Place::Value(v), Op::ListPush { list, value })
+                if *list == v && *value != v && !replaced =>
+            {
+                found.pushes.push(inst);
+                Some(Some(Place::Value(inst.dst?)))
+            }
+            (Place::Value(_), Op::ListLen { .. }) if !replaced => {
+                found.lengths.push(inst);
+                Some(None)
+            }
+            // `records.rs` moves the list between these places by name.
+            (
+                Place::Value(v),
+                Op::UpdateRecord {
+                    base,
+                    values,
+                    positions,
+                },
+            ) if *base != v => {
+                let d = inst.dst.filter(|d| self.records.contains_key(d))?;
+                let at = values.iter().position(|&x| x == v)?;
+                Some(Some(Place::Field(d, positions[at])))
+            }
+            (
+                Place::Field(_, i),
+                Op::UpdateRecord {
+                    values, positions, ..
+                },
+            ) => {
+                let mut put = values.iter().zip(positions.iter());
+                match put.find(|&(_, &at)| at == i) {
+                    Some((&value, _)) => {
+                        found.put_back.push(value);
+                        Some(None)
+                    }
+                    None => Some(Some(Place::Field(inst.dst?, i))),
+                }
+            }
+            (
+                Place::Field(_, i),
+                Op::TakeField { index, .. }
+                | Op::Borrow {
+                    part: Part::Field(index),
+                    ..
+                },
+            ) if *index == i => Some(Some(Place::Value(inst.dst?))),
+            (
+                Place::Field(_, i),
+                Op::TakeField { index, .. }
+                | Op::Field { index, .. }
+                | Op::FieldNumber { index, .. }
+                | Op::Borrow {
+                    part: Part::Field(index),
+                    ..
+                },
+            ) if *index != i => Some(None),
+            _ => None,
+        }
+    }
+
+    fn append_by_pointer(
+        &mut self,
+        f: &Func,
+        facts: &Facts,
+        header: usize,
+        blocks: &BTreeSet<usize>,
+        start: Place,
+        appends: &Appends,
+    ) {
+        let kind = f.kind(pushed(appends.pushes[0]));
+        let (element, list_kind) = match kind {
+            Kind::Value => ("RiftVal", "LK_VAL"),
+            Kind::Bool => ("bool", "LK_BOOL"),
+            _ if is_byte_kind(kind) => ("uint8_t", "LK_U8"),
+            _ => ("uint64_t", list_kind_of(kind)),
+        };
+        let n = self.appended;
+        self.appended += 1;
+        let _ = writeln!(
+            self.declarations,
+            "  RiftList *_list_{n} = NULL; {element} *_next_{n} = NULL, *_end_{n} = NULL;"
+        );
+        // Another list (shared, or of another kind) leaves both pointers
+        // null, so each append and each length goes through the runtime.
+        let load = |list: &str| {
+            format!(
+                "_list_{n} = (RiftList *){list}.data.p; _next_{n} = _end_{n} = NULL; \
+                 if ({list}.tag == RK_LIST && _list_{n} && _list_{n}->kind == {list_kind} && rift_count(_list_{n}) == 1) {{ \
+                 _next_{n} = ({element} *)_list_{n}->data + _list_{n}->len; _end_{n} = ({element} *)_list_{n}->data + _list_{n}->cap; }}"
+            )
+        };
+        let store =
+            format!("if (_next_{n}) _list_{n}->len = _next_{n} - ({element} *)_list_{n}->data;");
+        for inst in &appends.pushes {
+            let (Some(d), Op::ListPush { list, value }) = (inst.dst, &inst.op) else {
+                unreachable!("only appends are kept");
+            };
+            let word = if element == "uint64_t" {
+                list_word_in(kind, *value)
+            } else {
+                vname(*value)
+            };
+            self.code.insert(
+                d,
+                format!(
+                    "if (__builtin_expect(_next_{n} != _end_{n}, 1)) {{ *_next_{n}++ = {word}; {d} = {list}; }} \
+                     else {{ {store} {} {} }}",
+                    push_call(f, d, *list, *value),
+                    load(&vname(d))
+                ),
+            );
+        }
+        for inst in &appends.lengths {
+            let (Some(d), Op::ListLen { list }) = (inst.dst, &inst.op) else {
+                unreachable!("only lengths are kept");
+            };
+            self.code.insert(
+                d,
+                format!(
+                    "{d} = _next_{n} ? _next_{n} - ({element} *)_list_{n}->data : rift_list_len({list});"
+                ),
+            );
+        }
+        let entry = load(&start.name());
+        for &(from, _) in &facts.incoming[header] {
+            if !blocks.contains(&from) {
+                let edge = self.edges.entry((from, header)).or_default();
+                let _ = write!(edge.after, "{entry} ");
+            }
+        }
+        for &from in blocks {
+            let outside = f.blocks[from].end.each_target();
+            let outside: BTreeSet<_> = outside.map(|t| t.block.0 as usize).collect();
+            for to in outside.difference(blocks) {
+                let edge = self.edges.entry((from, *to)).or_default();
+                let _ = write!(edge.before, "{store} ");
+            }
+        }
+    }
+}
+
+fn pushed(inst: &Inst) -> Val {
+    match inst.op {
+        Op::ListPush { value, .. } => value,
+        _ => unreachable!("only appends are kept"),
+    }
+}
