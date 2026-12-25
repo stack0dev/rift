@@ -3596,15 +3596,30 @@ fn run_embedded_bundle(
 
 mod challenge;
 
+/// The arguments after the name of the program.
+fn command_args() -> Result<Vec<String>, String> {
+    std::env::args_os()
+        .enumerate()
+        .skip(1)
+        .map(|(i, arg)| {
+            arg.into_string().map_err(|arg| {
+                let shown = arg.to_string_lossy();
+                format!("argument {i} is not UTF-8 text: `{shown}`")
+            })
+        })
+        .collect()
+}
+
 fn main() -> ExitCode {
     if let Ok(exe) = std::env::current_exe() {
         match rift::bundle::read_embedded(&exe) {
             Ok(Some(bundle)) => {
-                let cli_args: Vec<String> = std::env::args().skip(1).collect();
-                return run_embedded_bundle(bundle, cli_args).unwrap_or_else(|e| {
-                    report!("rift: {e}");
-                    ExitCode::from(2)
-                });
+                return command_args()
+                    .and_then(|args| run_embedded_bundle(bundle, args))
+                    .unwrap_or_else(|e| {
+                        report!("rift: {e}");
+                        ExitCode::from(2)
+                    });
             }
             Ok(None) => {}
             Err(e) => {
@@ -3618,7 +3633,13 @@ fn main() -> ExitCode {
     report!(
         "rift: this build leaves out the index checks of proved sites (--cfg rift_stage2). It is for measurement only: memory safety depends on the checker here. Do not ship it."
     );
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let raw = match command_args() {
+        Ok(args) => args,
+        Err(e) => {
+            report!("rift: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let rest = raw.get(1..).unwrap_or(&[]);
     let result = match raw.first().map(String::as_str) {
         Some("new") => cmd_new(rest),

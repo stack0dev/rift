@@ -141,3 +141,4 @@ A plain imperative sentence, no prefix, no trailers. Examples from `git log`:
 
 - `Add match expressions`
 - `Update a record in place when nothing else refers to it`
+- Text from outside a compiled program is checked in `src/aot_c.rs` with `rift_text_outside`: a line of standard input, a program argument, and a text that a C function returns stop the program when they are not UTF-8, `env_get` gives `None`, and `dir_list` gives an `Err`, as in the interpreter. The other runtime code takes a text to be UTF-8 and does not check it again. A C function can return a part of its argument, so its result is copied before the arguments are dropped.
