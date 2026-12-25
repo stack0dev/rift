@@ -303,14 +303,25 @@ typedef struct {
   uint8_t used;
 } RiftMapEntry;
 
+/* Eight slots of a map's index: a byte for each, so that a lookup compares
+   them at once, and the numbers of their entries. */
+typedef struct {
+  uint64_t tags;
+  uint32_t at[8];
+} RiftMapGroup;
+
+/* The entries are in insertion order. A removed entry stays, unused, until the
+   map needs its place. The index has a slot for each entry, and there is no
+   index while there are at most RIFT_MAP_SMALL entries: a lookup scans them. */
+#define RIFT_MAP_SMALL 8
 typedef struct {
   int64_t rc;
   int64_t len;
   int64_t entries_len;
   int64_t entries_cap;
-  int64_t buckets_cap;
+  int64_t groups_cap; /* 0, or a power of two. */
   RiftMapEntry *entries;
-  int64_t *buckets;
+  RiftMapGroup *groups;
 } RiftMap;
 
 typedef RiftVal (*RiftBoxedFn)(RiftVal *caps, int64_t n_caps, RiftVal *args, int64_t n_args);
@@ -664,7 +675,7 @@ static __attribute__((noinline)) void rift_drop_slow(RiftVal v) {
           }
         }
         free(m->entries);
-        free(m->buckets);
+        free(m->groups);
         free(m);
       }
       break;
@@ -1505,6 +1516,27 @@ static RiftVal rift_take_field(RiftVal *rec_slot, uint16_t idx) {
   return rift_dup(r->fields[idx]);
 }
 
+/* Map keys and fields are often short, and a call of memcmp costs more than
+   their comparison. The two loads of a length can overlap. */
+static inline bool rift_same_bytes(const void *a, const void *b, size_t n) {
+  const char *x = (const char *)a, *y = (const char *)b;
+  if (n > 16) return memcmp(x, y, n) == 0;
+  if (n >= 8) {
+    uint64_t p, q, r, s;
+    memcpy(&p, x, 8); memcpy(&q, y, 8);
+    memcpy(&r, x + n - 8, 8); memcpy(&s, y + n - 8, 8);
+    return ((p ^ q) | (r ^ s)) == 0;
+  }
+  if (n >= 4) {
+    uint32_t p, q, r, s;
+    memcpy(&p, x, 4); memcpy(&q, y, 4);
+    memcpy(&r, x + n - 4, 4); memcpy(&s, y + n - 4, 4);
+    return ((p ^ q) | (r ^ s)) == 0;
+  }
+  for (size_t i = 0; i < n; i++) if (x[i] != y[i]) return false;
+  return true;
+}
+
 static bool rift_val_eq(RiftVal a, RiftVal b) {
   if (a.tag != b.tag) return false;
   switch (a.tag) {
@@ -1516,7 +1548,7 @@ static bool rift_val_eq(RiftVal a, RiftVal b) {
       if (a.vtag && b.vtag && a.data.p == b.data.p) return true;
       size_t la = rift_text_byte_len(a), lb = rift_text_byte_len(b);
       if (la != lb) return false;
-      return la == 0 || memcmp(rift_text_str(a), rift_text_str(b), la) == 0;
+      return rift_same_bytes(rift_text_str(a), rift_text_str(b), la);
     }
     case RK_RECORD: {
       RiftRecord *ra = (RiftRecord *)a.data.p, *rb = (RiftRecord *)b.data.p;
@@ -1678,58 +1710,105 @@ static uint64_t rift_hash_val(RiftVal k) {
   }
 }
 
-static RiftMap *rift_map_alloc_in(RiftRegion **pool, int64_t ecap, int64_t bcap) {
+/* A tag is the top 7 bits of the hash, or one of these two. */
+#define RIFT_TAG_EMPTY UINT64_C(0xff)
+#define RIFT_TAG_GAP UINT64_C(0x80)
+#define RIFT_TAGS(tag) ((tag) * UINT64_C(0x0101010101010101))
+
+static inline uint64_t rift_tag(uint64_t hash) { return hash >> 57; }
+
+/* These give the high bit of each byte that matches. rift_tags_equal can also
+   mark a byte above one that matches, so the caller compares the hash. */
+static inline uint64_t rift_tags_equal(uint64_t tags, uint64_t tag) {
+  uint64_t x = tags ^ RIFT_TAGS(tag);
+  return (x - RIFT_TAGS(1)) & ~x & RIFT_TAGS(0x80);
+}
+static inline uint64_t rift_tags_empty(uint64_t tags) { return tags & (tags << 1) & RIFT_TAGS(0x80); }
+static inline uint64_t rift_tags_free(uint64_t tags) { return tags & RIFT_TAGS(0x80); }
+
+static inline void rift_group_set(RiftMapGroup *g, int slot, uint64_t tag) {
+  g->tags = (g->tags & ~(UINT64_C(0xff) << (8 * slot))) | tag << (8 * slot);
+}
+
+/* The groups that a hash can be in, in order. At most half the slots hold an
+   entry or a gap, so a walk comes to an empty slot. */
+typedef struct { uint64_t group, step; } RiftWalk;
+static inline RiftWalk rift_walk(const RiftMap *m, uint64_t hash) {
+  return (RiftWalk){ hash & (uint64_t)(m->groups_cap - 1), 0 };
+}
+static inline RiftWalk rift_walk_next(const RiftMap *m, RiftWalk w) {
+  w.step++;
+  w.group = (w.group + w.step) & (uint64_t)(m->groups_cap - 1);
+  return w;
+}
+
+static RiftMap *rift_map_alloc_in(RiftRegion **pool, int64_t entries) {
   RiftMap *m = (RiftMap *)rift_region_alloc(pool, sizeof(RiftMap));
   if (!m) rift_trap("out of memory");
-  m->rc = 1;
-  m->len = 0;
-  m->entries_len = 0;
-  m->entries_cap = ecap;
-  m->buckets_cap = bcap;
-  m->entries = ecap > 0 ? (RiftMapEntry *)rift_region_alloc(pool, (size_t)ecap * sizeof(RiftMapEntry)) : NULL;
-  m->buckets = bcap > 0 ? (int64_t *)rift_region_alloc(pool, (size_t)bcap * sizeof(int64_t)) : NULL;
-  if ((ecap > 0 && !m->entries) || (bcap > 0 && !m->buckets)) rift_trap("out of memory");
-  for (int64_t i = 0; i < bcap; i++) m->buckets[i] = -1;
+  *m = (RiftMap){ .rc = 1, .entries_cap = entries };
+  if (entries > 0) {
+    m->entries = rift_region_alloc(pool, (size_t)entries * sizeof(RiftMapEntry));
+    if (!m->entries) rift_trap("out of memory");
+  }
   return m;
 }
 
-static RiftMap *rift_map_alloc(int64_t ecap, int64_t bcap) {
-  return rift_map_alloc_in(NULL, ecap, bcap);
-}
-
 static RiftVal rift_map_empty(void) {
-  return rift_val_map(rift_map_alloc(0, 0));
+  return rift_val_map(rift_map_alloc_in(NULL, 0));
 }
 
-static void rift_map_rehash(RiftRegion **pool, RiftMap *m, int64_t new_bcap) {
-  if (new_bcap < 8) new_bcap = 8;
-  int64_t new_ecap = m->len > 4 ? m->len * 2 : 8;
-  RiftMapEntry *ne = (RiftMapEntry *)rift_region_alloc(pool, (size_t)new_ecap * sizeof(RiftMapEntry));
-  int64_t *nb = (int64_t *)rift_region_alloc(pool, (size_t)new_bcap * sizeof(int64_t));
-  if (!ne || !nb) rift_trap("out of memory");
-  for (int64_t i = 0; i < new_bcap; i++) nb[i] = -1;
-  int64_t mask = new_bcap - 1;
-  int64_t out = 0;
-  for (int64_t i = 0; i < m->entries_len; i++) {
-    if (!m->entries[i].used) continue;
-    ne[out] = m->entries[i];
-    int64_t slot = (int64_t)(ne[out].hash & (uint64_t)mask);
-    while (nb[slot] != -1) slot = (slot + 1) & mask;
-    nb[slot] = out;
-    out++;
+/* Gives entry `at`, which is not in the index, a slot. */
+static inline void rift_map_index(RiftMap *m, uint64_t hash, uint32_t at) {
+  RiftWalk w = rift_walk(m, hash);
+  uint64_t open;
+  while (!(open = rift_tags_free(m->groups[w.group].tags))) w = rift_walk_next(m, w);
+  int slot = __builtin_ctzll(open) / 8;
+  rift_group_set(&m->groups[w.group], slot, rift_tag(hash));
+  m->groups[w.group].at[slot] = at;
+}
+
+/* Drops the unused entries and makes an index of `groups` groups. */
+static void rift_map_rebuild(RiftRegion **pool, RiftMap *m, int64_t groups) {
+  if (m->len < m->entries_len) {
+    int64_t kept = 0;
+    for (int64_t i = 0; i < m->entries_len; i++) {
+      if (m->entries[i].used) m->entries[kept++] = m->entries[i];
+    }
+    m->entries_len = kept;
   }
-  if (!pool) { free(m->entries); free(m->buckets); }
-  m->entries = ne;
-  m->entries_len = out;
-  m->entries_cap = new_ecap;
-  m->buckets = nb;
-  m->buckets_cap = new_bcap;
+  if (groups == 0) return;
+  if (groups != m->groups_cap) {
+    if (!pool) free(m->groups);
+    m->groups = rift_region_alloc(pool, (size_t)groups * sizeof(RiftMapGroup));
+    if (!m->groups) rift_trap("out of memory");
+    m->groups_cap = groups;
+  }
+  for (int64_t i = 0; i < groups; i++) m->groups[i].tags = RIFT_TAGS(RIFT_TAG_EMPTY);
+  for (int64_t i = 0; i < m->entries_len; i++) rift_map_index(m, m->entries[i].hash, (uint32_t)i);
+}
+
+/* Makes room for one more entry. */
+static void rift_map_reserve(RiftRegion **pool, RiftMap *m) {
+  if (m->groups_cap == 0) {
+    if (m->entries_len == RIFT_MAP_SMALL) rift_map_rebuild(pool, m, m->len > RIFT_MAP_SMALL / 2 ? 4 : 0);
+  } else if (m->entries_len == m->groups_cap * 4) {
+    /* Half the slots are taken. Keep the size when half of those are gaps. */
+    rift_map_rebuild(pool, m, m->len > m->groups_cap * 2 ? m->groups_cap * 2 : m->groups_cap);
+  }
+  if (m->entries_len == m->entries_cap) {
+    int64_t cap = m->entries_cap < 4 ? 4 : m->entries_cap * 2;
+    if (m->entries_len >= INT64_C(0xffffffff)) rift_trap("out of memory");
+    m->entries = rift_region_resize(pool, m->entries, (size_t)m->entries_len * sizeof(RiftMapEntry),
+                                    (size_t)cap * sizeof(RiftMapEntry));
+    if (!m->entries) rift_trap("out of memory");
+    m->entries_cap = cap;
+  }
 }
 
 static RiftMap *rift_map_unique(RiftMap *m) {
-  if (!m) return rift_map_alloc(0, 0);
+  if (!m) return rift_map_alloc_in(NULL, 0);
   if (rift_count(m) == 1) return m;
-  RiftMap *n = rift_map_alloc(m->entries_cap, m->buckets_cap);
+  RiftMap *n = rift_map_alloc_in(NULL, m->entries_cap);
   n->len = m->len;
   n->entries_len = m->entries_len;
   for (int64_t i = 0; i < m->entries_len; i++) {
@@ -1739,28 +1818,40 @@ static RiftMap *rift_map_unique(RiftMap *m) {
       n->entries[i].val = rift_dup(n->entries[i].val);
     }
   }
-  if (m->buckets_cap > 0) {
-    memcpy(n->buckets, m->buckets, (size_t)m->buckets_cap * sizeof(int64_t));
+  if (m->groups_cap > 0) {
+    size_t size = (size_t)m->groups_cap * sizeof(RiftMapGroup);
+    n->groups_cap = m->groups_cap;
+    n->groups = malloc(size);
+    if (!n->groups) rift_trap("out of memory");
+    memcpy(n->groups, m->groups, size);
   }
   rift_drop(rift_val_map(m));
   return n;
 }
 
+static inline bool rift_entry_is(const RiftMapEntry *e, RiftVal key, uint64_t h, const RiftSpan *text) {
+  if (e->hash != h || !e->used) return false;
+  if (!text) return rift_val_eq(e->key, key);
+  return rift_text_byte_len(e->key) == text->len && rift_same_bytes(rift_text_str(e->key), text->data, text->len);
+}
+
+/* The number of the entry with `key`, or with the bytes of `text` when it is
+   given, or -1. */
 static inline int64_t rift_map_probe(RiftMap *m, RiftVal key, uint64_t h, const RiftSpan *text) {
-  if (!m || m->len == 0 || m->buckets_cap == 0) return -1;
-  int64_t mask = m->buckets_cap - 1;
-  int64_t slot = (int64_t)(h & (uint64_t)mask);
-  for (;;) {
-    int64_t idx = m->buckets[slot];
-    if (idx == -1) return -1;
-    if (idx >= 0 && m->entries[idx].hash == h) {
-      RiftVal old = m->entries[idx].key;
-      if (text) {
-        if (rift_text_byte_len(old) == text->len &&
-            !memcmp(rift_text_str(old), text->data, text->len)) return idx;
-      } else if (rift_val_eq(old, key)) return idx;
+  if (!m || m->len == 0) return -1;
+  if (m->groups_cap == 0) {
+    for (int64_t i = 0; i < m->entries_len; i++) {
+      if (rift_entry_is(&m->entries[i], key, h, text)) return i;
     }
-    slot = (slot + 1) & mask;
+    return -1;
+  }
+  for (RiftWalk w = rift_walk(m, h);; w = rift_walk_next(m, w)) {
+    const RiftMapGroup *g = &m->groups[w.group];
+    for (uint64_t hits = rift_tags_equal(g->tags, rift_tag(h)); hits; hits &= hits - 1) {
+      int64_t at = g->at[__builtin_ctzll(hits) / 8];
+      if (rift_entry_is(&m->entries[at], key, h, text)) return at;
+    }
+    if (rift_tags_empty(g->tags)) return -1;
   }
 }
 
@@ -1768,7 +1859,7 @@ static int64_t rift_map_find(RiftMap *m, RiftVal key, uint64_t h) {
   return rift_map_probe(m, key, h, NULL);
 }
 
-/* The key slot holds the source text until the lookup. On a hit the
+/* The key slot can hold the source text until the lookup. On a hit the
    subsequent write keeps the existing key. Only a miss needs a copy. */
 static inline int64_t rift_map_span_key(RiftVal mv, RiftSpan text, RiftVal *key) {
   int64_t idx = rift_map_probe(mv.data.p, rift_val_unit(), rift_hash_text(text), &text);
@@ -1812,43 +1903,18 @@ static RiftVal rift_map_get_or(RiftVal mv, RiftVal key, RiftVal def) {
 static RiftVal rift_map_set_in(RiftRegion **pool, RiftVal mv, RiftVal key, RiftVal val) {
   RiftMap *m = rift_map_unique((mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL);
   uint64_t h = rift_hash_val(key);
-  if (m->buckets_cap == 0 || (m->entries_len + 1) * 4 >= m->buckets_cap * 3) {
-    int64_t nb = m->buckets_cap < 8 ? 8 : m->buckets_cap * 2;
-    if (m->len * 4 < m->buckets_cap) nb = m->buckets_cap;
-    rift_map_rehash(pool, m, nb);
+  int64_t at = rift_map_find(m, key, h);
+  if (at >= 0) {
+    if (!pool) { rift_drop(key); rift_drop(m->entries[at].val); }
+    m->entries[at].val = val;
+    return rift_val_map(m);
   }
-  int64_t mask = m->buckets_cap - 1;
-  int64_t slot = (int64_t)(h & (uint64_t)mask);
-  int64_t tomb = -1;
-  for (;;) {
-    int64_t idx = m->buckets[slot];
-    if (idx == -1) {
-      int64_t ins_slot = tomb >= 0 ? tomb : slot;
-      if (m->entries_len == m->entries_cap) {
-        int64_t ncap = m->entries_cap < 4 ? 4 : m->entries_cap * 2;
-        RiftMapEntry *ne = (RiftMapEntry *)rift_region_resize(pool, m->entries, (size_t)m->entries_len * sizeof(RiftMapEntry), (size_t)ncap * sizeof(RiftMapEntry));
-        if (!ne) rift_trap("out of memory");
-        m->entries = ne;
-        m->entries_cap = ncap;
-      }
-      int64_t eidx = m->entries_len++;
-      m->entries[eidx].key = key;
-      m->entries[eidx].val = val;
-      m->entries[eidx].hash = h;
-      m->entries[eidx].used = 1;
-      m->buckets[ins_slot] = eidx;
-      m->len += 1;
-      return rift_val_map(m);
-    }
-    if (idx == -2) {
-      if (tomb < 0) tomb = slot;
-    } else if (m->entries[idx].hash == h && rift_val_eq(m->entries[idx].key, key)) {
-      if (!pool) { rift_drop(key); rift_drop(m->entries[idx].val); }
-      m->entries[idx].val = val;
-      return rift_val_map(m);
-    }
-    slot = (slot + 1) & mask;
-  }
+  rift_map_reserve(pool, m);
+  at = m->entries_len++;
+  m->entries[at] = (RiftMapEntry){ .key = key, .val = val, .hash = h, .used = 1 };
+  m->len++;
+  if (m->groups_cap > 0) rift_map_index(m, h, (uint32_t)at);
+  return rift_val_map(m);
 }
 
 static RiftVal rift_map_set(RiftVal mv, RiftVal key, RiftVal val) {
@@ -1898,26 +1964,24 @@ static RiftVal rift_map_remove(RiftVal mv, RiftVal key) {
     return mv;
   }
   uint64_t h = rift_hash_val(key);
-  if (rift_map_find(m, key, h) < 0) {
-    return mv;
-  }
+  int64_t at = rift_map_find(m, key, h);
+  if (at < 0) return mv;
   m = rift_map_unique(m);
-  int64_t mask = m->buckets_cap - 1;
-  int64_t slot = (int64_t)(h & (uint64_t)mask);
-  for (;;) {
-    int64_t idx = m->buckets[slot];
-    if (idx == -1) break;
-    if (idx >= 0 && m->entries[idx].hash == h && rift_val_eq(m->entries[idx].key, key)) {
-      m->entries[idx].used = 0;
-      rift_drop(m->entries[idx].key);
-      rift_drop(m->entries[idx].val);
-      m->buckets[slot] = -2;
-      m->len -= 1;
-      break;
+  m->entries[at].used = 0;
+  m->len--;
+  rift_drop(m->entries[at].key);
+  rift_drop(m->entries[at].val);
+  if (m->groups_cap == 0) return rift_val_map(m);
+  for (RiftWalk w = rift_walk(m, h);; w = rift_walk_next(m, w)) {
+    RiftMapGroup *g = &m->groups[w.group];
+    for (uint64_t hits = rift_tags_equal(g->tags, rift_tag(h)); hits; hits &= hits - 1) {
+      int slot = __builtin_ctzll(hits) / 8;
+      if (g->at[slot] != (uint32_t)at || (g->tags >> (8 * slot) & 0xff) != rift_tag(h)) continue;
+      /* A walk goes past this group only when it has no empty slot. */
+      rift_group_set(g, slot, rift_tags_empty(g->tags) ? RIFT_TAG_EMPTY : RIFT_TAG_GAP);
+      return rift_val_map(m);
     }
-    slot = (slot + 1) & mask;
   }
-  return rift_val_map(m);
 }
 
 static RiftVal rift_map_keys(RiftVal mv) {
@@ -2652,53 +2716,123 @@ static RiftVal rift_text_join(RiftVal parts_v, RiftVal sep_v) {
   return v;
 }
 
-/* A private split holds one end offset per field, including empty
-   fields. The generated code keeps the source text alive separately.
-   Short rows fit in the frame. Longer inputs need one allocation. */
+/* The places in 64 bytes that hold `sep`, one bit each. */
+static inline uint64_t rift_byte_mask(const char *p, unsigned char sep) {
+#if defined(__aarch64__)
+  static const uint8_t place[16] = { 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128 };
+  const uint8_t *b = (const uint8_t *)p;
+  uint8x16_t v = vdupq_n_u8(sep), bit = vld1q_u8(place);
+  uint8x16_t lo = vpaddq_u8(vandq_u8(vceqq_u8(vld1q_u8(b), v), bit), vandq_u8(vceqq_u8(vld1q_u8(b + 16), v), bit));
+  uint8x16_t hi = vpaddq_u8(vandq_u8(vceqq_u8(vld1q_u8(b + 32), v), bit), vandq_u8(vceqq_u8(vld1q_u8(b + 48), v), bit));
+  lo = vpaddq_u8(lo, hi);
+  return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(lo, lo)), 0);
+#elif defined(RIFT_HAS_SSE2)
+  uint64_t mask = 0;
+  __m128i v = _mm_set1_epi8((char)sep);
+  for (int i = 0; i < 4; i++) {
+    __m128i same = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(p + 16 * i)), v);
+    mask |= (uint64_t)(uint32_t)_mm_movemask_epi8(same) << (16 * i);
+  }
+  return mask;
+#else
+  uint64_t mask = 0;
+  for (int i = 0; i < 64; i++) mask |= (uint64_t)((unsigned char)p[i] == sep) << i;
+  return mask;
+#endif
+}
+
+/* A private split finds its fields as the program reads them. The generated
+   code keeps the source text alive separately. Field `base + k`, for k below
+   `n`, starts at starts[k] and ends before the byte starts[k + 1] - 1.
+   The places of a short row fit in the frame, and those of up to
+   RIFT_SPLIT_WINDOW fields in one allocation. A longer split holds that many
+   at a time, because a program that reads the fields in order does not need
+   the places of all of them. The first read of a field before the window finds
+   all the places, once, so the work stays linear for reads in any order. */
+#define RIFT_SPLIT_WINDOW 512
 typedef struct {
   const char *data;
-  size_t count;
-  size_t *ends;
-  size_t local[4];
+  size_t len, count, base, n;
+  size_t next; /* The bytes before this offset are searched. */
+  size_t *starts;
+  size_t local[5];
+  unsigned char sep;
 } RiftSplit;
 
-static inline void rift_split_init(RiftSplit *out, RiftSpan input, unsigned char sep) {
-  out->data = input.data;
-  out->ends = out->local;
-  const char *cur = input.data;
-  const char *end = cur + input.len;
-  size_t n = 0;
-  while (n < sizeof(out->local) / sizeof(size_t)) {
-    const char *hit = memchr(cur, sep, (size_t)(end - cur));
-    if (!hit) {
-      out->local[n++] = input.len;
-      out->count = n;
-      return;
+/* Finds where the next fields start: `cap` of them at most, and all that are
+   left when `all`. starts[0] is set. */
+static inline void rift_split_fill(RiftSplit *v, size_t cap, bool all) {
+  size_t *starts = v->starts, n = 0, at = v->next, len = v->len;
+  while (len - at >= 64 && n + 64 <= cap) {
+    for (uint64_t hits = rift_byte_mask(v->data + at, v->sep); hits; hits &= hits - 1)
+      starts[++n] = at + (size_t)__builtin_ctzll(hits) + 1;
+    at += 64;
+  }
+  if (all || len - at < 64) {
+    while (n < cap) {
+      const char *hit = memchr(v->data + at, v->sep, len - at);
+      at = hit ? (size_t)(hit - v->data) + 1 : len;
+      /* The text ends where a separator after the last field would be. */
+      starts[++n] = hit ? at : len + 1;
+      if (!hit) break;
     }
-    out->local[n++] = (size_t)(hit - input.data);
-    cur = hit + 1;
   }
-  size_t count = n + 1;
-  for (const char *p = cur; p < end; p++) count += (unsigned char)*p == sep;
-  if (count > SIZE_MAX / sizeof(size_t)) rift_trap("out of memory");
-  out->ends = malloc(count * sizeof(size_t));
-  if (!out->ends) rift_trap("out of memory");
-  memcpy(out->ends, out->local, sizeof(out->local));
-  for (const char *p = cur; p < end; p++) {
-    if ((unsigned char)*p == sep) out->ends[n++] = (size_t)(p - input.data);
-  }
-  out->ends[n] = input.len;
-  out->count = count;
+  v->next = at;
+  v->n = n;
 }
 
-static inline void rift_split_free(RiftSplit *out) {
-  if (out->ends != out->local) free(out->ends);
+static size_t *rift_split_places(size_t fields) {
+  if (fields >= SIZE_MAX / sizeof(size_t)) rift_trap("out of memory");
+  size_t *starts = malloc((fields + 1) * sizeof(size_t));
+  if (!starts) rift_trap("out of memory");
+  starts[0] = 0;
+  return starts;
 }
 
-static inline RiftSpan rift_split_at(const RiftSplit *v, int64_t i) {
-  if ((uint64_t)i >= v->count) rift_trap("list index out of range");
-  size_t start = i ? v->ends[i - 1] + 1 : 0;
-  return (RiftSpan){ v->data + start, v->ends[i] - start };
+static inline void rift_split_init(RiftSplit *v, RiftSpan input, unsigned char sep) {
+  *v = (RiftSplit){ .data = input.data, .len = input.len, .sep = sep };
+  v->starts = v->local;
+  rift_split_fill(v, 4, true);
+  if (v->starts[v->n] > v->len) {
+    v->count = v->n;
+    return;
+  }
+  size_t count = v->n + 1;
+  for (const char *p = v->data + v->next, *end = v->data + v->len; p < end; p++)
+    count += (unsigned char)*p == sep;
+  bool all = count <= RIFT_SPLIT_WINDOW;
+  size_t places = all ? count : RIFT_SPLIT_WINDOW;
+  v->starts = rift_split_places(places);
+  v->count = count;
+  v->next = 0;
+  rift_split_fill(v, places, all);
+}
+
+static inline void rift_split_free(RiftSplit *v) {
+  if (v->starts != v->local) free(v->starts);
+}
+
+/* Moves the window to field `i`. */
+static __attribute__((noinline)) void rift_split_move(RiftSplit *v, size_t i) {
+  if (i >= v->count) rift_trap("list index out of range");
+  if (i < v->base) {
+    free(v->starts);
+    v->starts = rift_split_places(v->count);
+    v->base = v->next = 0;
+    rift_split_fill(v, v->count, true);
+    return;
+  }
+  while (i - v->base >= v->n) {
+    v->starts[0] = v->starts[v->n];
+    v->base += v->n;
+    rift_split_fill(v, RIFT_SPLIT_WINDOW, false);
+  }
+}
+
+static inline RiftSpan rift_split_at(RiftSplit *v, int64_t i) {
+  if (__builtin_expect((uint64_t)i - v->base >= v->n, 0)) rift_split_move(v, (size_t)i);
+  const size_t *at = v->starts + ((size_t)i - v->base);
+  return (RiftSpan){ v->data + at[0], at[1] - 1 - at[0] };
 }
 
 typedef struct {
@@ -2725,14 +2859,14 @@ static inline RiftVal rift_split_piece(RiftSplitCache *cache, const char *s, siz
   size_t slot = (hash * UINT64_C(11400714819323198485)) >> 52;
   if (bytes) {
     RiftBytes *b = cache->slots[slot];
-    if (b && (size_t)b->len == n && !memcmp(b->data, s, n)) {
+    if (b && (size_t)b->len == n && rift_same_bytes(b->data, s, n)) {
       cache->misses = 0;
       rift_retain(b);
       return rift_val_bytes(b);
     }
   } else {
     RiftText *t = cache->slots[slot];
-    if (t && t->len == n && !memcmp(t->data, s, n)) {
+    if (t && t->len == n && rift_same_bytes(t->data, s, n)) {
       cache->misses = 0;
       rift_retain(t);
       return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = t };
@@ -3332,10 +3466,10 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
     rift_jp_ws(p);
     if (p->pos < p->len && p->s[p->pos] == '}') {
       p->pos++;
-      return rift_json_variant1(p->pool, 6, rift_val_map(rift_map_alloc_in(p->pool, 0, 0)));
+      return rift_json_variant1(p->pool, 6, rift_val_map(rift_map_alloc_in(p->pool, 0)));
     }
     /* Small objects need fewer entries than the usual first rehash. */
-    RiftVal m = rift_val_map(rift_map_alloc_in(p->pool, 4, 8));
+    RiftVal m = rift_val_map(rift_map_alloc_in(p->pool, 4));
     for (;;) {
       rift_jp_ws(p);
       if (p->pos >= p->len || p->s[p->pos] != '"') {

@@ -5801,3 +5801,96 @@ if (!stopped) throw new Error('ran without a key');
     let error = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{error}");
 }
+
+#[test]
+fn aot_c_maps_and_splits_match_bytecode_over_many_sizes_and_removals() {
+    compare_aot_with_bytecode(
+        "mapwalk",
+        r#"module mapwalk
+
+function text_times(t: Text, n: I64) -> Text
+{
+  var out = ""
+  for i in list_range(0, n) { out = out + t }
+  return out
+}
+
+function keys_line(m: Map<Text, I64>) -> I64
+{
+  var sum = 7
+  for k in map_keys<Text, I64>(m) {
+    sum = (sum * 31 + text_length(k) * 1000 + map_get_or<Text, I64>(m, k, -1)) % 1000000007
+  }
+  return sum
+}
+
+/// Sets, reads, and removes random keys, with a second name for the map at times.
+function walk(seed: I64, keys: I64, steps: I64) -> Text
+{
+  var texts = map_empty<Text, I64>()
+  var ints = map_empty<I64, I64>()
+  var kept = texts
+  var x = seed
+  var found = 0
+  for i in list_range(0, steps) {
+    x = x * 48271 % 2147483647
+    const k = x % keys
+    const op = x / 1000 % 10
+    const name = text_times("k", k % 19) + text_of_int(k)
+    if op < 5 {
+      texts = map_set<Text, I64>(texts, name, i)
+      ints = map_set<I64, I64>(ints, k * 4294967296, map_get_or<I64, I64>(ints, k * 4294967296, 0) + 1)
+    } else {
+      if op < 9 {
+        texts = map_remove<Text, I64>(texts, name)
+        ints = map_remove<I64, I64>(ints, k * 4294967296)
+      } else {
+        match map_get<Text, I64>(kept, name) { Some(v) => { found = found + v } None => { found = found + 1 } }
+        if x % 7 == 0 { kept = texts }
+      }
+    }
+    if map_has<Text, I64>(texts, name) { found = found + 3 }
+  }
+  var counts = 0
+  for v in map_values<I64, I64>(ints) { counts = (counts * 31 + v) % 1000000007 }
+  return text_join([
+    text_of_int(map_size<Text, I64>(texts)), text_of_int(map_size<I64, I64>(ints)),
+    text_of_int(keys_line(texts)), text_of_int(keys_line(kept)), text_of_int(counts), text_of_int(found),
+  ], " ")
+}
+
+/// Reads the fields of a split in order, backwards, and at random places.
+function fields(count: I64, wide: I64) -> Text
+{
+  var parts: List<Text> = []
+  for i in list_range(0, count) {
+    parts = list_push<Text>(parts, if i % 5 == 3 { "" } else { text_times("x", i * 7 % wide) + text_of_int(i) })
+  }
+  const text = text_join(parts, ",")
+  const row = text_split(text, ",")
+  var seen = map_empty<Text, I64>()
+  for part in row { seen = map_set<Text, I64>(seen, part, map_get_or<Text, I64>(seen, part, 0) + 1) }
+  const again = text_split(text, ",")
+  var empty = 0
+  var x = 1
+  for i in list_range(0, count) {
+    x = x * 48271 % 2147483647
+    if again[x % count] == "" { empty = empty + 1 }
+    if again[count - 1 - i] == "" { empty = empty + 1 }
+  }
+  return text_join([text_of_int(list_length(row)), text_of_int(keys_line(seen)), text_of_int(empty)], " ")
+}
+
+function main() -> Unit
+effects { io }
+{
+  for keys in [1, 5, 8, 9, 12, 16, 17, 33, 100, 700] {
+    for seed in list_range(1, 7) { print(walk(seed * 7919 + keys, keys, 600)) }
+  }
+  for count in [1, 2, 4, 5, 6, 63, 64, 511, 512, 513, 1100, 3000] {
+    for wide in [1, 3, 70, 200] { print(fields(count, wide)) }
+  }
+}
+"#,
+    );
+}
