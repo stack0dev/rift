@@ -2637,14 +2637,18 @@ impl<'a> BodyCk<'a> {
     fn is_linear_ty(&mut self, ty: &Ty) -> bool {
         match ty {
             Ty::Named(..) | Ty::Option(_) | Ty::List(_) | Ty::Result(..) | Ty::Map(..) => {
-                let mut seen = Vec::new();
+                let mut seen = HashSet::new();
                 self.is_linear_ty_inner(ty, &mut seen)
             }
             _ => false,
         }
     }
 
-    fn is_linear_ty_inner(&mut self, ty: &Ty, seen: &mut Vec<SymbolId>) -> bool {
+    /// Whether `ty`, or a type inside it, is linear. `seen` has the types walked so far for
+    /// this question. A type is walked once, not once for each way to it, of which types
+    /// that name each other have exponentially many: when its first walk found nothing
+    /// linear, the types it named are in `seen` or still being walked.
+    fn is_linear_ty_inner(&mut self, ty: &Ty, seen: &mut HashSet<SymbolId>) -> bool {
         match ty {
             Ty::Option(t) | Ty::List(t) => self.is_linear_ty_inner(t, seen),
             Ty::Result(ok, err) | Ty::Map(ok, err) => {
@@ -2657,11 +2661,10 @@ impl<'a> BodyCk<'a> {
                 if args.iter().any(|a| self.is_linear_ty_inner(a, seen)) {
                     return true;
                 }
-                if seen.contains(id) {
+                if !seen.insert(*id) {
                     return false;
                 }
-                seen.push(*id);
-                let found = match self.r.iface(*id) {
+                match self.r.iface(*id) {
                     Some(Iface::Nominal { inner, .. }) => self.is_linear_ty_inner(inner, seen),
                     Some(Iface::Record { fields, .. }) => fields
                         .iter()
@@ -2670,9 +2673,7 @@ impl<'a> BodyCk<'a> {
                         .iter()
                         .any(|(_, ps)| ps.iter().any(|pt| self.is_linear_ty_inner(pt, seen))),
                     _ => false,
-                };
-                seen.pop();
-                found
+                }
             }
             _ => false,
         }

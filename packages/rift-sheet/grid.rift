@@ -25,8 +25,8 @@ type Sheet = record {
   id: I64
   name: Text
   cells: Map<I64, Cell>
-  /// For each cell, the formulas that name it alone.
-  users: Map<I64, List<I64>>
+  /// For each cell, the formulas that name it alone, as the keys of a map.
+  users: Map<I64, Map<I64, Bool>>
   /// For each formula with ranges, those ranges.
   spans: Map<I64, List<formula.Span>>
   /// The columns with a width of their own.
@@ -184,22 +184,21 @@ example shown(Cell { ..blank(), value: formula.Value.Number(0.125), style: Style
 // --- Changing cells ---
 
 /// Forgets which cells the formula `e` at `at` names.
-function unlink(inout users: Map<I64, List<I64>>, inout spans: Map<I64, List<formula.Span>>, at: I64, e: formula.Expr) -> Unit {
+function unlink(inout users: Map<I64, Map<I64, Bool>>, inout spans: Map<I64, List<formula.Span>>, at: I64, e: formula.Expr) -> Unit {
   const refs = formula.refs_of(e)
   for r in refs.cells {
     const from = key(r.row, r.col)
-    const rest = list_filter(map_get_or(users, from, []), fn(user: I64) -> Bool { return user != at })
-    users = if list_length(rest) == 0 { map_remove(users, from) } else { map_set(users, from, rest) }
+    users = map_update(users, from, map_empty(), fn(known: Map<I64, Bool>) -> Map<I64, Bool> { return map_remove(known, at) })
+    if map_size(map_get_or(users, from, map_empty())) == 0 { users = map_remove(users, from) }
   }
   if list_length(refs.ranges) > 0 { spans = map_remove(spans, at) }
 }
 
-function link(inout users: Map<I64, List<I64>>, inout spans: Map<I64, List<formula.Span>>, at: I64, e: formula.Expr) -> Unit {
+function link(inout users: Map<I64, Map<I64, Bool>>, inout spans: Map<I64, List<formula.Span>>, at: I64, e: formula.Expr) -> Unit {
   const refs = formula.refs_of(e)
   for r in refs.cells {
     const from = key(r.row, r.col)
-    const known = map_get_or(users, from, [])
-    if !list_contains(known, at) { users = map_set(users, from, list_push(known, at)) }
+    users = map_update(users, from, map_empty(), fn(known: Map<I64, Bool>) -> Map<I64, Bool> { return map_set(known, at, true) })
   }
   if list_length(refs.ranges) > 0 { spans = map_set(spans, at, refs.ranges) }
 }
@@ -214,11 +213,13 @@ function cell_of(change: Change) -> Option<Cell> {
 
 /// Stores changes without calculating.
 function store(s: Sheet, changes: List<Change>) -> Sheet {
+  // Only these names hold the maps, so that they change in place.
   var cells = s.cells
   var users = s.users
   var spans = s.spans
-  var rows = s.rows
-  var cols = s.cols
+  const rest = Sheet { ..s, cells: map_empty(), users: map_empty(), spans: map_empty() }
+  var rows = rest.rows
+  var cols = rest.cols
   for change in changes {
     const at = change.at
     match map_get_or(cells, at, blank()).expr {
@@ -238,7 +239,7 @@ function store(s: Sheet, changes: List<Change>) -> Sheet {
       None => cells = map_remove(cells, at)
     }
   }
-  return Sheet { ..s, cells: cells, users: users, spans: spans, rows: rows, cols: cols }
+  return Sheet { ..rest, cells: cells, users: users, spans: spans, rows: rows, cols: cols }
 }
 
 /// Changes cells and calculates every formula that depends on them.
@@ -275,7 +276,7 @@ function dirty_after(s: Sheet, changed: List<I64>) -> Map<I64, Bool> {
   while next < list_length(queue) {
     const at = queue[next]
     next += 1
-    for user in map_get_or(s.users, at, []) {
+    for user in map_keys(map_get_or(s.users, at, map_empty())) {
       if !map_has(dirty, user) {
         dirty = map_set(dirty, user, true)
         queue = list_push(queue, user)

@@ -44,6 +44,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{
     Block, BlockId, Borrows, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Proved,
@@ -74,7 +75,7 @@ pub fn lower_body(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     let last_reads = crate::liveness::last_reads(f, ann);
     let field_takes = crate::liveness::field_takes(f, ann, &last_reads);
     let order = Rc::new(lambda_indexes(f, law));
-    let mut l = Lowerer::new(ws, id, f, ann, def.text, order, field_takes);
+    let mut l = Lowerer::new(ws, id, f, ann, def.source, order, field_takes);
     l.lambdas = (0..l.order.len()).map(|_| None).collect();
     let ret = l.kind_of_type(&sig.ret);
     let params = l.params(sig);
@@ -210,8 +211,39 @@ struct Checked<'w> {
     f: &'w FnDef,
     ann: &'w Annotations,
     sig: &'w FnSig,
-    text: &'w str,
+    source: Source<'w>,
     law: bool,
+}
+
+/// A definition's text and what lowering finds in all of it once, which the forms of the
+/// definition, its function values, and each line of its tests share.
+#[derive(Clone)]
+struct Source<'w> {
+    text: &'w str,
+    /// The copy of `text` that the forms hold (`Func::text`).
+    form_text: Arc<str>,
+    erased_lemmas: Rc<[Span]>,
+    /// The value blocks (`ExprKind::Block`) outside the erased lemmas, with their spans,
+    /// which `assigned_in` scans too.
+    value_blocks: Rc<[(Span, &'w ast::Block)]>,
+}
+
+impl<'w> Source<'w> {
+    fn of(text: &'w str, f: &'w FnDef) -> Source<'w> {
+        let erased = lemma_spans(f);
+        let value_blocks = (f.exprs.iter())
+            .filter_map(|e| match &e.kind {
+                ExprKind::Block(b, _) if !within_any(e.span, &erased) => Some((e.span, &**b)),
+                _ => None,
+            })
+            .collect();
+        Source {
+            text,
+            form_text: text.into(),
+            erased_lemmas: erased.into(),
+            value_blocks,
+        }
+    }
 }
 
 impl<'w> Checked<'w> {
@@ -233,7 +265,7 @@ impl<'w> Checked<'w> {
             f,
             ann,
             sig,
-            text: &entry.text,
+            source: Source::of(&entry.text, f),
             law,
         })
     }
@@ -288,7 +320,15 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
     };
     let mut forms = Vec::with_capacity(parts.len());
     for ((e, part_name), (order, _)) in parts.into_iter().zip(orders) {
-        let mut l = Lowerer::new(ws, id, f, ann, def.text, Rc::new(order), HashSet::new());
+        let mut l = Lowerer::new(
+            ws,
+            id,
+            f,
+            ann,
+            def.source.clone(),
+            Rc::new(order),
+            HashSet::new(),
+        );
         shared.lend(&mut l);
         let params = if def.law {
             l.params(def.sig)
@@ -312,7 +352,7 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
         });
         lines.push(Line { test, sides });
     }
-    let mut l = Lowerer::new(ws, id, f, ann, def.text, Rc::default(), HashSet::new());
+    let mut l = Lowerer::new(ws, id, f, ann, def.source, Rc::default(), HashSet::new());
     shared.lend(&mut l);
     let made = l.made_lambdas(first_line_lambda);
     let (callees, externs) = (l.callees, l.externs);
@@ -567,17 +607,17 @@ fn line_lambda_indexes(
     let within = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
     let selects = Selects::of(f);
     let erased = lemma_spans(f);
+    let lambdas: Vec<(Span, ExprId)> = (f.exprs.iter().enumerate())
+        .filter(|(_, e)| matches!(e.kind, ExprKind::Lambda(_)) && !within_any(e.span, &erased))
+        .map(|(i, e)| (e.span, ExprId(i as u32)))
+        .collect();
     let mut next = first as u32;
     parts
         .map(|part| {
             let outer = f.exprs[part.0 as usize].span;
-            let mut found: Vec<(Place, ExprId)> = (f.exprs.iter().enumerate())
-                .filter(|(_, e)| {
-                    matches!(e.kind, ExprKind::Lambda(_))
-                        && within(e.span, outer)
-                        && !within_any(e.span, &erased)
-                })
-                .map(|(i, e)| (selects.place(e.span.start), ExprId(i as u32)))
+            let mut found: Vec<(Place, ExprId)> = (lambdas.iter())
+                .filter(|(span, _)| within(*span, outer))
+                .map(|&(span, id)| (selects.place(span.start), id))
                 .collect();
             found.sort_by(|a, b| a.0.cmp(&b.0));
             let order = (found.into_iter())
@@ -753,15 +793,11 @@ enum Over {
 
 struct Lowerer<'a> {
     ws: &'a Workspace,
-    /// The value blocks (`ExprKind::Block`) of `f`, with their spans, which
-    /// `assigned_in` scans too.
-    value_blocks: Vec<(Span, &'a ast::Block)>,
-    erased_lemmas: Vec<Span>,
     /// The definition being lowered, or that the function value being lowered is in.
     symbol: SymbolId,
     f: &'a FnDef,
     ann: &'a Annotations,
-    text: &'a str,
+    source: Source<'a>,
     kinds: Vec<Kind>,
     blocks: Vec<Building>,
     /// The block being built, or `None` after a `return`, `break`, or `continue`.
@@ -833,25 +869,16 @@ impl<'a> Lowerer<'a> {
         symbol: SymbolId,
         f: &'a FnDef,
         ann: &'a Annotations,
-        text: &'a str,
+        source: Source<'a>,
         order: Rc<HashMap<ExprId, u32>>,
         field_takes: HashSet<ExprId>,
     ) -> Self {
-        let erased = lemma_spans(f);
-        let value_blocks = (f.exprs.iter())
-            .filter_map(|e| match &e.kind {
-                ExprKind::Block(b, _) if !within_any(e.span, &erased) => Some((e.span, &**b)),
-                _ => None,
-            })
-            .collect();
         Lowerer {
             ws,
-            value_blocks,
-            erased_lemmas: erased,
             symbol,
             f,
             ann,
-            text,
+            source,
             kinds: Vec::new(),
             blocks: vec![Building {
                 params: Vec::new(),
@@ -910,7 +937,7 @@ impl<'a> Lowerer<'a> {
             callees: self.callees,
             externs: self.externs,
             values: self.values,
-            text: self.text.into(),
+            text: self.source.form_text.clone(),
             lambdas: Vec::new(),
             inlined: self.inlined,
         }
@@ -1084,7 +1111,7 @@ impl<'a> Lowerer<'a> {
             callees: Vec::new(),
             externs: Vec::new(),
             values: Vec::new(),
-            text: self.text.into(),
+            text: self.source.form_text.clone(),
             lambdas: Vec::new(),
             inlined: Vec::new(),
         });
@@ -1173,7 +1200,7 @@ impl<'a> Lowerer<'a> {
             self.symbol,
             self.f,
             self.ann,
-            self.text,
+            self.source.clone(),
             self.order.clone(),
             field_takes,
         );
@@ -1306,7 +1333,8 @@ impl<'a> Lowerer<'a> {
     }
 
     fn source(&self, span: Span) -> &'a str {
-        self.text
+        self.source
+            .text
             .get(span.start as usize..span.end as usize)
             .unwrap_or("?")
     }
@@ -2278,7 +2306,7 @@ impl<'a> Lowerer<'a> {
             (body.span.start <= s.start && s.end <= body.span.end)
                 || extra_span.is_some_and(|r| r.start <= s.start && s.end <= r.end)
         };
-        for &(span, b) in &self.value_blocks {
+        for &(span, b) in self.source.value_blocks.iter() {
             if within(span) {
                 scan_block(self, b, &mut Vec::new(), &mut out);
             }
@@ -2286,7 +2314,7 @@ impl<'a> Lowerer<'a> {
         // Any `inout` argument of a call inside the loop body mutates that outer local.
         for e in &self.f.exprs {
             if within(e.span)
-                && !within_any(e.span, &self.erased_lemmas)
+                && !within_any(e.span, &self.source.erased_lemmas)
                 && let ExprKind::Call {
                     args, inout_args, ..
                 } = &e.kind

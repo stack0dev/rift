@@ -107,6 +107,7 @@ use crate::compile::{Arith, BitOp, ChannelOp, Rel};
 use crate::span::Span;
 use crate::value::Value;
 use crate::vm;
+use std::sync::Arc;
 
 /// The machine-level type of a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -160,8 +161,10 @@ pub struct Func {
     /// patterns compare with.
     pub values: Vec<Value>,
     /// The definition's text. Spans index it, and the printer shows the line and column
-    /// of each instruction within it.
-    pub text: Box<str>,
+    /// of each instruction within it. The forms made from one definition share it: a
+    /// definition has a form for each `example` line and each function value, and its text
+    /// has all of them.
+    pub text: Arc<str>,
     /// The function values written in this definition, at any depth, by the index
     /// `Op::MakeClosure` names, as `Chunk::lambdas` holds their bytecode. Each has the
     /// definition's `symbol` and `text`, so a call stack names the definition, as in

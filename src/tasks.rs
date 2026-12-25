@@ -817,6 +817,9 @@ impl Holders {
 /// not (see `Run`).
 struct Pool {
     jobs: VecDeque<Task>,
+    /// The length of `jobs` at which `Run::push` takes the started tasks out
+    /// (`take_started`).
+    jobs_limit: usize,
     /// The tasks a stop took off a queue, whose jobs will not run, until the run ends
     /// (`Run::drop_jobs_left`).
     left: Vec<Task>,
@@ -830,6 +833,38 @@ struct Pool {
     /// On one thread: the stack runs of the tasks that gave the others a turn
     /// (`Wait::Turn`), until the thread finds no stack run ready (`Run::end_turn`).
     aside: Aside,
+}
+
+/// The least length at which a queue of jobs is searched for started tasks
+/// (`take_started`).
+const LEAST_JOBS_LIMIT: usize = 32;
+
+/// Takes the tasks whose job was taken out of `queue`, a queue of jobs that reached
+/// `limit`, and sets `limit` to twice the length left. The others keep their order.
+///
+/// A `wait` that runs a job itself leaves the task on the queue, since finding it there
+/// would take a search. Without this function the queue held every such task, with its
+/// result, until a thread had no other work, which on one thread is after the entry
+/// returned. Each call looks at no more than twice the tasks pushed since the call before,
+/// or `LEAST_JOBS_LIMIT`, so a push costs the same however long the queue is.
+///
+/// The caller drops the tasks after it let the pool's lock go: a result can hold values
+/// whose drop takes other locks.
+#[cold]
+#[inline(never)]
+#[must_use = "dropped with no lock held"]
+fn take_started(queue: &mut VecDeque<Task>, limit: &mut usize) -> Vec<Task> {
+    let mut started = Vec::new();
+    for _ in 0..queue.len() {
+        let Some(task) = queue.pop_front() else { break };
+        if task.has_job() {
+            queue.push_back(task);
+        } else {
+            started.push(task);
+        }
+    }
+    *limit = (queue.len() * 2).max(LEAST_JOBS_LIMIT);
+    started
 }
 
 /// The stack runs kept aside while the others have a turn (`Wait::Turn`), oldest first.
@@ -2712,6 +2747,7 @@ impl<'h> Run<'h> {
             tasks,
             pool: Mutex::new(Pool {
                 jobs: VecDeque::new(),
+                jobs_limit: LEAST_JOBS_LIMIT,
                 left: Vec::new(),
                 live: Vec::new(),
                 spares: Vec::new(),
@@ -2914,6 +2950,7 @@ impl<'h> Run<'h> {
             next: None,
             leave: None,
             queue: VecDeque::new(),
+            queue_limit: LEAST_JOBS_LIMIT,
             serve: None,
             waited: None,
             ready_next: None,
@@ -2944,6 +2981,7 @@ impl<'h> Run<'h> {
             next: None,
             leave: None,
             queue: VecDeque::new(),
+            queue_limit: LEAST_JOBS_LIMIT,
             serve: None,
             waited: None,
             ready_next: None,
@@ -3312,10 +3350,20 @@ impl<'h> Run<'h> {
     fn push(&self, task: Task) {
         let mut p = lock(&self.pool);
         p.jobs.push_back(task);
+        let started = if p.jobs.len() >= p.jobs_limit {
+            let Pool {
+                jobs, jobs_limit, ..
+            } = &mut *p;
+            take_started(jobs, jobs_limit)
+        } else {
+            Vec::new()
+        };
         self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
         if self.idle.load(Ordering::Relaxed) > 0 {
             self.work.notify_one();
         }
+        drop(p);
+        drop(started);
     }
 
     /// The next work for thread `me` of the pool, which counts as running (`running`)
@@ -3442,22 +3490,33 @@ impl<'h> Run<'h> {
     /// is ready on thread `me`. Puts every one of them on its queue, oldest first, where
     /// the count each holds in `running` is the queue's, and takes a job when one is
     /// queued and the run is not stopping: the job is the thread's next work, so it
-    /// starts before the tasks that gave the turn go on. Out of line, for `next_work`.
+    /// starts before the tasks that gave the turn go on. A task whose job was taken is no
+    /// job: when `take_started` runs must not change the order. Out of line, for
+    /// `next_work`.
     #[cold]
     #[inline(never)]
     fn end_turn(&self, me: usize, until_done: bool) -> Option<Work> {
+        // Dropped after the lock is let go, as in `push`.
+        let mut started = Vec::new();
         let mut p = lock(&self.pool);
-        let job = match (self.stopping(), until_done) {
-            (true, _) => None,
-            (false, true) => p.jobs.pop_front(),
-            (false, false) => p.jobs.pop_back(),
-        };
+        let mut job = None;
+        while job.is_none() && !self.stopping() {
+            let next = match until_done {
+                true => p.jobs.pop_front(),
+                false => p.jobs.pop_back(),
+            };
+            match next {
+                Some(task) if task.has_job() => job = Some(task),
+                Some(task) => started.push(task),
+                None => break,
+            }
+        }
+        self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
         for run in p.aside.take() {
             self.queues[me].push(run);
         }
         self.aside.store(0, Ordering::Release);
         let task = job?;
-        self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
         self.running.fetch_add(1, Ordering::AcqRel);
         Some(Work::Job(task))
     }
@@ -5155,6 +5214,9 @@ pub struct Here<'r, 'h> {
     /// Only this thread reads it, so it takes no lock (`next_queued`), until a task waits
     /// (`Run::switched`).
     queue: VecDeque<Task>,
+    /// The length of `queue` at which `enqueue` takes the started tasks out
+    /// (`take_started`).
+    queue_limit: usize,
     /// On one thread, for the `Here` of the thread that called the run: runs the queue on
     /// a stack run when a task first waits (`Run::start_scheduler`).
     serve: Option<&'r (dyn Fn() + Sync)>,
@@ -5227,6 +5289,9 @@ impl Here<'_, '_> {
     fn enqueue(&mut self, task: Task) {
         if self.run.alone() {
             self.queue.push_back(task);
+            if self.queue.len() >= self.queue_limit {
+                drop(take_started(&mut self.queue, &mut self.queue_limit));
+            }
         } else {
             self.run.push(task);
         }
