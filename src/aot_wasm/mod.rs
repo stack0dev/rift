@@ -37,7 +37,7 @@ use crate::ffi::{self, CRet, CType};
 use crate::store::Workspace;
 use crate::tir::{self, Builtin, Const, End, Func, Kind, Op, Part, Target, Val};
 use crate::value::Value;
-use crate::vm::Width;
+use crate::vm::{self, Width};
 
 use encode::*;
 use runtime::{Features, Helpers, WasiImports, emit_helpers};
@@ -2364,6 +2364,18 @@ fn emit_inst(
                 }
             }
             c.local_set(d);
+        }
+        Op::CallExtern {
+            builtin: Some(vm::Builtin::ListPart),
+            args,
+            ..
+        } => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.dup);
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.call(helpers.list_slice.expect("list_slice"));
+            c.local_set(lay.loc(dst.unwrap()));
         }
         Op::CallExtern {
             func, args, types, ..

@@ -88,6 +88,7 @@ pub fn lower_body(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
         Kind::Value
     };
     let mut func = l.finish_func(params, func_ret, ws.qualified_name(id).into());
+    super::slices::read_kept(&mut func, &[]);
     for mut lambda in lambdas {
         lambda.callees = func.callees.clone();
         lambda.externs = func.externs.clone();
@@ -1215,7 +1216,10 @@ impl<'a> Lowerer<'a> {
         self.lambdas = std::mem::take(&mut child.lambdas);
         let (params, ret) = lowered;
         let name = format!("{}/fn{index}", self.ws.qualified_name(self.symbol));
-        child.finish_func(params, ret, name.into())
+        let mut func = child.finish_func(params, ret, name.into());
+        let captures = func.params[l.params.len()..].to_vec();
+        super::slices::read_kept(&mut func, &captures);
+        func
     }
 
     /// The parameters of a function value, then its captures, and its body, which

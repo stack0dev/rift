@@ -417,7 +417,7 @@ pub fn emit_helpers(
             Some(e.add(
                 vec![TY_I32, TY_I64, TY_I64],
                 vec![TY_I32],
-                build_list_slice_body(list_alloc, list_elem_size, memcpy, dup),
+                build_list_slice_body(list_alloc, list_elem_size, memcpy, dup, drop),
             )),
             Some(e.add(
                 vec![TY_I32, TY_I32],
@@ -4050,8 +4050,11 @@ fn build_list_slice_body(
     elem_size_idx: u32,
     memcpy_idx: u32,
     dup_idx: u32,
+    drop_idx: u32,
 ) -> Vec<u8> {
-    // params: 0: list, 1: start (i64), 2: end (i64) -> i32 (List)
+    // Consumes the list. The only reference to a list keeps its allocation, unless less
+    // than a quarter of it would stay in use.
+    // params: 0: list (Take), 1: start (i64), 2: end (i64) -> i32 (List)
     // locals: 3: len, 4: s, 5: e, 6: nlen, 7: ek, 8: es, 9: out, 10: i, 11: odata
     let mut c = Code::new();
     c.local_get(0);
@@ -4085,6 +4088,84 @@ fn build_list_slice_body(
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 16);
     c.local_set(7);
+    // The only reference, and `nlen` is above 0 and at least a quarter of the capacity.
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_EQ);
+    c.local_get(6);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.op(OP_I32_AND);
+    c.local_get(6);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.i32_const(2);
+    c.op(OP_I32_SHR_U);
+    c.op(OP_I32_GE_S);
+    c.op(OP_I32_AND);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_set(11);
+        c.local_get(7);
+        c.i32_const(LK_VAL);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
+        for (from, to) in [(None, 4), (Some(5), 3)] {
+            // Drops the elements before `s`, then those from `e` on.
+            match from {
+                Some(local) => c.local_get(local),
+                None => c.i32_const(0),
+            }
+            c.local_set(10);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(10);
+            c.local_get(to);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(11);
+            c.local_get(10);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.call(drop_idx);
+            c.local_get(10);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(10);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+        }
+        c.op(OP_END);
+        // The runtime copy reads forward, so a left shift can overlap.
+        c.local_get(4);
+        c.if_(TY_VOID);
+        c.local_get(7);
+        c.call(elem_size_idx);
+        c.local_set(8);
+        c.local_get(11);
+        c.local_get(11);
+        c.local_get(4);
+        c.local_get(8);
+        c.op(OP_I32_MUL);
+        c.op(OP_I32_ADD);
+        c.local_get(6);
+        c.local_get(8);
+        c.op(OP_I32_MUL);
+        c.call(memcpy_idx);
+        c.op(OP_END);
+        c.local_get(0);
+        c.local_get(6);
+        c.store(OP_I32_STORE, 2, 8);
+        c.local_get(0);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
     c.local_get(7);
     c.local_get(6);
     c.call(list_alloc_idx);
@@ -4144,6 +4225,8 @@ fn build_list_slice_body(
         c.op(OP_END);
     }
     c.op(OP_END);
+    c.local_get(0);
+    c.call(drop_idx);
     c.local_get(9);
     c.finish_body(&[(9, TY_I32)])
 }

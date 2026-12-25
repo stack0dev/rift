@@ -462,17 +462,23 @@ impl Items {
 
     /// Grows a unique allocation to room for at least `need` elements, doubling at least.
     fn grow(&mut self, need: usize) {
-        debug_assert!(self.is_unique());
-        let kind = self.kind();
         let cap = self.cap();
-        let new_cap = need.max(cap.saturating_mul(2)).max(MIN_CAP);
-        let (Some(old), Some(new)) = (layout(kind, cap), layout(kind, new_cap)) else {
+        self.reallocate(need.max(cap.saturating_mul(2)).max(MIN_CAP));
+    }
+
+    /// Gives a unique allocation room for `new_cap` elements, which is not zero and at
+    /// least the length.
+    fn reallocate(&mut self, new_cap: usize) {
+        debug_assert!(self.is_unique());
+        debug_assert!(new_cap > 0 && new_cap >= self.len());
+        let kind = self.kind();
+        let (Some(old), Some(new)) = (layout(kind, self.cap()), layout(kind, new_cap)) else {
             capacity_overflow();
         };
-        // SAFETY: the allocation was made with `old` (its capacity is `cap`), the new size
-        // is not zero and is at most `isize::MAX` rounded to the alignment, as
-        // `Layout::from_size_align` checked. The header and elements move with the bytes;
-        // no reference to them lives.
+        // SAFETY: the allocation was made with `old` (the layout of its capacity), the new
+        // size is not zero and is at most `isize::MAX` rounded to the alignment, as
+        // `Layout::from_size_align` checked. The header and the elements, which are at most
+        // `new_cap`, move with the bytes; no reference to them lives.
         let raw = unsafe { alloc::realloc(self.ptr.as_ptr().cast(), old, new.size()) };
         let Some(ptr) = NonNull::new(raw.cast::<Head>()) else {
             alloc::handle_alloc_error(new);
@@ -758,6 +764,56 @@ impl Items {
             }
         }
         fresh
+    }
+
+    /// The elements from `start` up to `end`, which are in order and at most the length.
+    /// The only handle of a list keeps its allocation: the elements outside the range are
+    /// dropped and the others move down. A shared list is copied (`slice`), unless the
+    /// range is all of it.
+    ///
+    /// An allocation left less than a quarter full is made as small as its elements, so a
+    /// short part of a long list does not hold the memory of the whole list. After that, a
+    /// list has to lose three quarters of its elements, or grow and lose half, before its
+    /// allocation is made smaller again, so a loop that takes elements off the end one at a
+    /// time costs the same for each at every length.
+    pub fn into_slice(mut self, start: usize, end: usize) -> Items {
+        let len = self.len();
+        assert!(
+            start <= end && end <= len,
+            "slice from {start} to {end} of a list of length {len}"
+        );
+        if start == 0 && end == len {
+            return self;
+        }
+        if start == end {
+            return Items::new();
+        }
+        if !self.is_unique() {
+            return self.slice(start, end);
+        }
+        let n = end - start;
+        let size = self.kind().size();
+        // SAFETY: the handle is unique and the first `len` slots are initialized. The
+        // length is zero first, so a panicking destructor leaks elements and cannot leave a
+        // dropped one counted. The elements outside the range are dropped once, those of
+        // the range move to the front (the ranges may overlap, so `copy`), and the length
+        // then counts exactly them.
+        unsafe {
+            self.set_len(0);
+            if self.kind() == Kind::Values {
+                let values = self.data().cast::<Value>();
+                ptr::drop_in_place(ptr::slice_from_raw_parts_mut(values.add(end), len - end));
+                ptr::drop_in_place(ptr::slice_from_raw_parts_mut(values, start));
+            }
+            if start > 0 {
+                ptr::copy(self.data().add(start * size), self.data(), n * size);
+            }
+            self.set_len(n);
+        }
+        if n < self.cap() / 4 {
+            self.reallocate(n);
+        }
+        self
     }
 
     /// Build a flat list from one scalar. No list exists until the
@@ -1860,7 +1916,7 @@ pub(crate) mod tests {
                 _ => kind,
             };
             let len = model.len();
-            match rng.below(13) {
+            match rng.below(14) {
                 0..=2 => {
                     let v = value(&mut rng, k);
                     items.push(v.clone());
@@ -1918,6 +1974,13 @@ pub(crate) mod tests {
                     model.extend(other_model);
                 }
                 11 => kept.push((items.clone(), model.clone())),
+                12 => {
+                    // Mostly long parts, so that the list does not stay short.
+                    let a = rng.below(len / 4 + 1);
+                    let b = len - rng.below((len - a) / 4 + 1);
+                    items = items.into_slice(a, b);
+                    model = model[a..b].to_vec();
+                }
                 _ => {
                     let rebuilt = Items::from(model.clone());
                     same(&rebuilt, &model);
@@ -2098,6 +2161,47 @@ pub(crate) mod tests {
         assert_eq!(Kind::of_byte(Kind::Bools as u8), Some(Kind::Bools));
         assert_eq!(Kind::of_byte(Kind::Empty as u8), None);
         assert_eq!(Kind::of_byte(Kind::Bytes as u8), None);
+    }
+
+    #[test]
+    fn into_slice_keeps_the_allocation_of_the_only_handle_and_copies_a_shared_list() {
+        let numbers = |n: i64| (0..n).map(Value::Int).collect::<Items>();
+        let ints = |n: std::ops::Range<i64>| n.map(Value::Int).collect::<Vec<_>>();
+        let (list, cap) = (numbers(100), numbers(100).cap());
+        let at = list.as_ptr();
+        let list = list.into_slice(10, 90);
+        assert_eq!((list.as_ptr(), list.cap()), (at, cap));
+        same(&list, &ints(10..90));
+
+        // Two handles: the other one keeps every element.
+        let other = list.clone();
+        let part = list.into_slice(0, 40);
+        assert!(!Items::same_allocation(&part, &other));
+        same(&part, &ints(10..50));
+        same(&other, &ints(10..90));
+
+        // The whole of a list is the list, shared or not.
+        let whole = other.clone().into_slice(0, 80);
+        assert!(Items::same_allocation(&whole, &other));
+
+        // Less than a quarter of the allocation gives the rest of it back.
+        let short = numbers(100).into_slice(98, 100);
+        assert_eq!(short.cap(), 2);
+        same(&short, &ints(98..100));
+        assert_eq!(numbers(100).into_slice(5, 5).kind(), Kind::Empty);
+        assert!(Items::new().into_slice(0, 0).is_empty());
+    }
+
+    #[test]
+    fn into_slice_drops_each_element_outside_the_range_once() {
+        let text = Value::text("kept once by each element");
+        for (start, end) in [(0, 6), (2, 8), (3, 5), (7, 8), (4, 4), (0, 8)] {
+            let list: Items = (0..8).map(|_| text.clone()).collect();
+            let part = list.into_slice(start, end);
+            assert_eq!(text.count(), Some(1 + end - start), "{start}..{end}");
+            drop(part);
+            assert_eq!(text.count(), Some(1), "{start}..{end}");
+        }
     }
 
     #[test]
