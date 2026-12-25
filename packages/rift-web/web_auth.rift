@@ -83,13 +83,8 @@ requires amount >= 0 && amount <= balance
   return left >= 0 && left <= balance
 }
 
-function rotate_right(word: U32, count: I64) -> U32
-requires count > 0 && count < 32
-{
-  return (word >> count) | (word << (32 - count))
-}
-
-/// FIPS 180-4, sections 5.1.1 and 6.2.2.
+/// FIPS 180-4, sections 5.1.1 and 6.2.2. The rotations are written in place: each is one
+/// machine instruction, and a call costs several times as much.
 function sha256(data: Bytes) -> Bytes {
   const rounds: List<U32> = [
     1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
@@ -112,21 +107,23 @@ function sha256(data: Bytes) -> Bytes {
   var padded = bytes_push(data, 128)
   while bytes_length(padded) % 64 != 56 { padded = bytes_push(padded, 0) }
   padded = bytes_push_u64_be(padded, u64_bits(bytes_length(data)) << 3)
+  // One list holds the message schedule of each block in turn.
+  var words: List<U32> = []
+  while list_length<U32>(words) < 64 { words = list_push<U32>(words, 0) }
   var offset = 0
   while offset <= bytes_length(padded) - 64 {
-    var words: List<U32> = []
-    var pos = offset
-    while pos < offset + 64 && pos <= bytes_length(padded) - 4 {
-      words = list_push<U32>(words, bytes_u32_be(padded, pos))
-      pos = pos + 4
+    var word = 0
+    while word < 16 && word < list_length<U32>(words) {
+      words = list_set<U32>(words, word, bytes_u32_be(padded, offset + 4 * word))
+      word = word + 1
     }
     var i = 16
-    while i < 64 && i <= list_length<U32>(words) {
+    while i < list_length<U32>(words) {
       const x = words[i - 15]
       const y = words[i - 2]
-      const small0 = rotate_right(x, 7) ^ rotate_right(x, 18) ^ (x >> 3)
-      const small1 = rotate_right(y, 17) ^ rotate_right(y, 19) ^ (y >> 10)
-      words = list_push<U32>(words, u32_add_wrapping(u32_add_wrapping(words[i - 16], small0), u32_add_wrapping(words[i - 7], small1)))
+      const small0 = ((x >> 7) | (x << 25)) ^ ((x >> 18) | (x << 14)) ^ (x >> 3)
+      const small1 = ((y >> 17) | (y << 15)) ^ ((y >> 19) | (y << 13)) ^ (y >> 10)
+      words = list_set<U32>(words, i, u32_add_wrapping(u32_add_wrapping(words[i - 16], small0), u32_add_wrapping(words[i - 7], small1)))
       i = i + 1
     }
     var a = state_a
@@ -139,10 +136,10 @@ function sha256(data: Bytes) -> Bytes {
     var h = state_h
     var r = 0
     while r < list_length<U32>(rounds) && r < list_length<U32>(words) {
-      const big1 = rotate_right(e, 6) ^ rotate_right(e, 11) ^ rotate_right(e, 25)
+      const big1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))
       const choose = (e & f) ^ ((~e) & g)
       const t1 = u32_add_wrapping(u32_add_wrapping(h, big1), u32_add_wrapping(choose, u32_add_wrapping(rounds[r], words[r])))
-      const big0 = rotate_right(a, 2) ^ rotate_right(a, 13) ^ rotate_right(a, 22)
+      const big0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10))
       const majority = (a & b) ^ (a & c) ^ (b & c)
       const t2 = u32_add_wrapping(big0, majority)
       h = g
