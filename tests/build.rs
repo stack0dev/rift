@@ -5156,6 +5156,56 @@ function main() -> Unit effects { io } {
 }
 
 #[test]
+fn a_built_in_function_is_a_function_value_on_all_targets() {
+    let source = r#"module refs
+
+function apply<A, B>(f: fn(A) -> B, x: A) -> B { return f(x) }
+
+/// The call goes through a function value that the compiler cannot see.
+function choose(short: Bool) -> fn(Text) -> Text {
+  return if short { text_trim } else { text_upper_ascii }
+}
+
+function each(xs: List<Text>, f: fn(Text) -> Unit effects { io }) -> Unit
+effects { io }
+{
+  for x in xs { f(x) }
+}
+
+function show(xs: List<I64>) -> Text {
+  return text_join(list_map<I64, Text>(xs, text_of_int), ",")
+}
+
+function main() -> Unit
+effects { io }
+{
+  const xs = [3, 1, 2]
+  print(show(xs))
+  for i in list_range(0, 2) { print("[" + apply(choose(i == 0), "  Ab ") + "]") }
+  each(["one", "two"], print)
+  print(show(list_map([bytes_of_text("ab"), bytes_empty()], bytes_length)))
+  print(show(list_map([u8_wrap(7), u8_wrap(300)], int_of_u8)))
+  print(text_of_f64(apply(f64_sqrt, 2.25)) + " " + text_of_int(apply(text_length, "héllo")))
+  const data = bytes_of_text("x")
+  const push: fn(Bytes, U8) -> Bytes = bytes_push
+  print(text_of_int(bytes_length(push(push(data, 65), 66))) + " " + text_of_int(bytes_length(data)))
+  const both = [int_max, int_min]
+  for f in both { print(text_of_int(f(4, 9))) }
+  const read: fn(Bytes, I64) -> I64 = bytes_u16_le
+  print(text_of_int(read(bytes_of_text("abc"), 1)))
+  match apply(int_of_text, "42") { Some(n) => print(text_of_int(n)) None => print("none") }
+  match apply(int_of_text, "x") { Some(n) => print(text_of_int(n)) None => print("none") }
+}
+"#;
+    let expected = "3,1,2\n[Ab]\n[  AB ]\none\ntwo\n2,0\n7,44\n1.5 5\n3 1\n9\n4\n25442\n42\nnone\n";
+    assert!(!compare_aot_with_bytecode("refs", source).is_empty());
+    let dir = common::TestDir::new("built-in-values");
+    let src = dir.join("refs.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(&src, expected);
+}
+
+#[test]
 fn static_handlers_pass_replacements_to_other_functions_on_all_targets() {
     let source = r#"module handlers
 function live() -> I64 effects { clock } { return now_ms() }

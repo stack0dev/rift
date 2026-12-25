@@ -66,6 +66,15 @@ pub fn specialize(ws: &Workspace, roots: &[SymbolId]) -> Result<SpecializedProgr
                 queue.push_back(c.symbol);
             }
         }
+        for body in std::iter::once(f).chain(&f.lambdas) {
+            for inst in body.blocks.iter().flat_map(|b| &b.insts) {
+                if let Op::FuncRef(named) = inst.op
+                    && let Some(wrapper) = super::lower::extern_wrapper(ws, named)
+                {
+                    funcs.insert(named, wrapper);
+                }
+            }
+        }
         funcs.insert(id, f.clone());
     }
 
