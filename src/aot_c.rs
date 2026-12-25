@@ -561,9 +561,18 @@ static inline void rift_drop(RiftVal v) {
   rift_drop_slow(v);
 }
 
-static RiftVal rift_val_opt_text(const char *s) {
+static bool rift_utf8_valid(const uint8_t *s, size_t len);
+
+/* A text from outside the program. Stops with `message` when it is not UTF-8,
+   which every text is. */
+static RiftVal rift_text_outside(const char *s, size_t len, const char *message) {
+  if (!rift_utf8_valid((const uint8_t *)s, len)) rift_trap(message);
+  return rift_text_new(s, len);
+}
+
+static RiftVal rift_val_opt_text(const char *s, const char *message) {
   if (!s) return rift_val_variant_unit(1);
-  return rift_val_some(rift_text_new(s, strlen(s)));
+  return rift_val_some(rift_text_outside(s, strlen(s), message));
 }
 
 static __attribute__((noinline)) void rift_dup_slow(RiftVal v) {
@@ -2792,7 +2801,14 @@ static RiftVal rift_program_args(void) {
   l->len = n;
   RiftVal *arr = (RiftVal *)l->data;
   for (int i = 0; i < n; i++) {
+#ifdef _WIN32
+    /* The code page of the system, not UTF-8. */
     arr[i] = rift_val_text_lit(rift_argv[i + 1]);
+#else
+    char message[64];
+    snprintf(message, sizeof(message), "program argument %d is not UTF-8 text", i + 1);
+    arr[i] = rift_text_outside(rift_argv[i + 1], strlen(rift_argv[i + 1]), message);
+#endif
   }
   return rift_val_list(l);
 }
@@ -2868,7 +2884,7 @@ static void rift_c_write_bytes(uint64_t ptr, int64_t offset, RiftVal data_v) {
 
 static RiftVal rift_c_read_text(uint64_t ptr) {
   if (ptr == 0) return rift_val_variant_unit(1);
-  return rift_val_opt_text((const char *)(uintptr_t)ptr);
+  return rift_val_opt_text((const char *)(uintptr_t)ptr, "c_read_text encountered non-UTF-8 bytes");
 }
 
 typedef struct {
@@ -5878,6 +5894,9 @@ static int rift_get_exit_status(void) {
 
 static RiftVal rift_env_get(RiftVal name_v) {
   const char *val = getenv(rift_text_str(name_v));
+#ifndef _WIN32
+  if (val && !rift_utf8_valid((const uint8_t *)val, strlen(val))) val = NULL;
+#endif
   RiftVal out = val ? rift_val_some(rift_text_new(val, strlen(val))) : rift_val_variant_unit(1);
   rift_drop(name_v);
   return out;
@@ -6194,6 +6213,15 @@ static RiftVal rift_dir_list(RiftVal path_v) {
   struct dirent *ent = NULL;
   while ((ent = readdir(d)) != NULL) {
     if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+    if (!rift_utf8_valid((const uint8_t *)ent->d_name, strlen(ent->d_name))) {
+      RiftVal name = rift_decode_lossy((const uint8_t *)ent->d_name, strlen(ent->d_name));
+      RiftVal message = rift_concat3(rift_val_text_lit("the name `"), name, rift_val_text_lit("` is not UTF-8 text"));
+      rift_drop(name);
+      closedir(d);
+      rift_drop(rift_val_list(out));
+      rift_drop(path_v);
+      return rift_val_result_err(message);
+    }
     rift_list_grow(out);
     ((RiftVal *)out->data)[out->len++] = rift_text_new(ent->d_name, strlen(ent->d_name));
   }
@@ -7941,7 +7969,8 @@ static RiftVal rift_read_line(void) {
     return rift_val_variant_unit(1);
   }
   if (sb.len > 0 && sb.buf[sb.len - 1] == '\r') sb.len--;
-  RiftVal out = rift_text_new(sb.buf ? sb.buf : "", sb.len);
+  RiftVal out = rift_text_outside(sb.buf ? sb.buf : "", sb.len,
+                                  "cannot read standard input: stream did not contain valid UTF-8");
   free(sb.buf);
   return rift_val_some(out);
 }
@@ -9538,24 +9567,32 @@ fn emit_extern(
                     let _ = writeln!(out, "  {} = 0;", vname(d));
                 }
             }
-            CRet::Text => {
+            CRet::Text | CRet::OptionText => {
                 let d = vname(dst.unwrap());
                 let _ = writeln!(out, "  {{ const char *_s = {call};");
+                let ty = if ret == CRet::Text {
+                    "Text"
+                } else {
+                    "Option<Text>"
+                };
+                let symbol = &ext.symbol;
+                let message = c_escape(&format!(
+                    "C function `{symbol}` returned non-UTF-8 bytes for `{ty}`"
+                ));
+                if ret == CRet::Text {
+                    out.push_str("    if (!_s) rift_trap(\"C function returned NULL\");\n");
+                    let _ = writeln!(
+                        out,
+                        "    {d} = rift_text_outside(_s, strlen(_s), {message});"
+                    );
+                } else {
+                    let _ = writeln!(out, "    {d} = rift_val_opt_text(_s, {message});");
+                }
+                // The result can point into an argument, so the arguments go after the copy.
                 for v in owned_drop {
                     let _ = writeln!(out, "    rift_drop({});", vname(v));
                 }
-                let _ = writeln!(
-                    out,
-                    "    if (!_s) rift_trap(\"C function returned NULL\"); {d} = rift_text_new(_s, strlen(_s)); }}"
-                );
-            }
-            CRet::OptionText => {
-                let d = vname(dst.unwrap());
-                let _ = writeln!(out, "  {{ const char *_s = {call};");
-                for v in owned_drop {
-                    let _ = writeln!(out, "    rift_drop({});", vname(v));
-                }
-                let _ = writeln!(out, "    {d} = rift_val_opt_text(_s); }}");
+                out.push_str("  }\n");
             }
             _ => {
                 let d = vname(dst.unwrap());

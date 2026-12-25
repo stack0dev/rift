@@ -5479,3 +5479,141 @@ fn static_linking_is_explicit_and_never_retries_a_failed_link() {
         assert_eq!(args.lines().any(|a| a == "-static"), static_link);
     }
 }
+
+/// Every text is UTF-8. A compiled program refuses other bytes where the interpreter does.
+#[cfg(unix)]
+#[test]
+fn a_compiled_program_refuses_text_from_outside_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let bad = std::ffi::OsStr::from_bytes(b"w\xe9z");
+    let dir = common::TestDir::new("outside-text");
+    let src = dir.join("outside.rift");
+    let exe = dir.join("outside");
+    std::fs::write(
+        &src,
+        r#"module outside
+
+function main() -> Unit
+effects { env, fs, io }
+{
+  match env_get("RIFT_TEST_TEXT") { Some(t) => print("some " + t) None => print("none") }
+  match dir_list("names") {
+    Ok(names) => print(text_join(names, ","))
+    Err(e) => print(if text_ends_with(e, "is not UTF-8 text") { "refused" } else { e })
+  }
+  match read_line() { Some(t) => print("line " + t) None => print("end") }
+  print(text_join(program_args(), ","))
+}
+"#,
+    )
+    .unwrap();
+    let names = dir.join("names");
+    std::fs::create_dir(&names).unwrap();
+    // The file system of macOS refuses such a name.
+    let _ = std::fs::write(names.join(bad), "");
+    let build = Command::new(rift_bin())
+        .args(["build", "--aot-c"])
+        .args([&src, std::path::Path::new("-o"), &exe])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = |mut command: Command, line: &[u8], env: &std::ffi::OsStr| {
+        let mut child = command
+            .current_dir(&*dir)
+            .env("RIFT_TEST_TEXT", env)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A program that stopped before it read leaves a closed pipe.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), line);
+        let out = common::bounded("the program", || child.wait_with_output().unwrap());
+        (
+            out.status.success(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let interpreted = || {
+        let mut c = Command::new(rift_bin());
+        c.arg("run").arg(&src);
+        c
+    };
+    let good = std::ffi::OsStr::new("wéz");
+    for (line, env) in [
+        ("wéz\n".as_bytes(), good),
+        (b"ok\r\n", bad),
+        (b"w\xe9z\n", good),
+        (b"w\xc3", good),
+    ] {
+        let a = run(interpreted(), line, env);
+        let b = run(Command::new(&exe), line, env);
+        assert_eq!((a.0, &a.1), (b.0, &b.1), "{line:?}: {} {}", a.2, b.2);
+        assert_eq!(a.0, std::str::from_utf8(line).is_ok());
+        if !a.0 {
+            let message = "cannot read standard input: stream did not contain valid UTF-8";
+            assert!(
+                a.2.contains(message) && b.2.contains(message),
+                "{} {}",
+                a.2,
+                b.2
+            );
+        }
+    }
+    // The interpreter reads its arguments before the program starts, a compiled program when
+    // it asks for them.
+    let mut with_args = interpreted();
+    with_args.args(["--", "ok"]).arg(bad);
+    let (ok, _, error) = run(with_args, b"ok\n", good);
+    assert!(
+        !ok && error.contains("argument 5 is not UTF-8 text"),
+        "{error}"
+    );
+    let mut with_args = Command::new(&exe);
+    with_args.arg("ok").arg(bad);
+    let (ok, _, error) = run(with_args, b"ok\n", good);
+    assert!(
+        !ok && error.contains("program argument 2 is not UTF-8 text"),
+        "{error}"
+    );
+}
+
+/// The result of a C function can be a part of its argument.
+#[cfg(unix)]
+#[test]
+fn a_text_that_a_c_function_returns_is_copied_before_its_argument_is_dropped() {
+    let source = r#"module returned
+
+extern "C" "libc" function strstr(text: Text, part: Text) -> Option<Text>
+effects { ffi }
+
+extern "C" "libc" function strpbrk(text: Text, any: Text) -> Text
+effects { ffi }
+
+function main() -> Unit
+effects { ffi, io }
+{
+  for i in list_range(0, 50) {
+    const long = "a text that needs memory of its own, number " + text_of_int(i)
+    match strstr(long + " and more", "number") { Some(t) => print(t) None => print("none") }
+    print(strpbrk(long + "!", "0123456789"))
+  }
+}
+"#;
+    let code = compare_aot_with_bytecode("returned", source);
+    let calls: Vec<_> = code.match_indices("const char *_s = ").collect();
+    assert_eq!(calls.len(), 2);
+    for (at, _) in calls {
+        let block = code[at..].split_once("\n  }").unwrap().0;
+        let copied = block.find("strlen(_s)").or(block.find("rift_val_opt_text"));
+        assert!(
+            copied.unwrap() < block.find("rift_drop").unwrap(),
+            "{block}"
+        );
+    }
+}
