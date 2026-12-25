@@ -1726,6 +1726,129 @@ effects { io }
 }
 
 #[test]
+fn aot_c_array_expressions_run_in_one_loop_and_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "array_expressions",
+        r#"module array_expressions
+
+function show(a: Array) -> Unit
+effects { io }
+{
+  print(text_join(list_map<F64, Text>(array_to_list(a), text_of_f64), " "))
+}
+
+/// The caller keeps `x` and `y`, so the result needs an array of its own.
+function mix(x: Array, y: Array, k: F64) -> Array {
+  return array_sub(array_scale(x, k), array_mul(y, array_add_number(x, 1.0)))
+}
+
+/// The last read of `b` is inside the expression, and `x` is read twice.
+function given_up(x: Array) -> Array {
+  const b = array_neg(array_abs(x))
+  const product = array_mul(array_scale(x, 0.5), b)
+  return array_max_of(array_add(product, x), array_min_of(array_sqrt(array_abs(x)), x))
+}
+
+function length(x: Array, y: Array) -> F64 {
+  const d = array_sub(x, y)
+  return f64_sqrt(array_sum(array_mul(array_scale(d, 1.0), d)))
+}
+
+/// The print stays before the operations that follow it.
+function told(x: Array) -> Array
+effects { io }
+{
+  const twice = array_scale(x, 2.0)
+  print("told")
+  return array_add_number(array_power(twice, 2.0), 0.5)
+}
+
+function main() -> Unit
+effects { io }
+{
+  const x = array_linspace(-1.5, 3.0, 7)
+  var y = array_linspace(0.1, 0.9, 7)
+  const kept = y
+  for i in list_range(0, 5) {
+    y = array_add(y, array_scale(x, 0.25))
+    if i == 2 { show(y) }
+  }
+  show(y)
+  show(kept)
+  show(mix(x, y, 0.3))
+  show(given_up(x))
+  show(told(x))
+  print(text_of_f64(length(x, y)) + " " + text_of_f64(array_product(array_div_number(array_exp(x), 2.0))))
+  show(array_add(array_neg(array_zeros([0])), array_zeros([0])))
+  show(x)
+}
+"#,
+    );
+    let expressions = code.matches("RiftArrayLeaf _leaf[]").count();
+    assert_eq!(expressions, 6, "every expression of two or more parts");
+}
+
+#[test]
+fn aot_c_powers_match_bytecode_for_the_exponents_that_a_c_compiler_rewrites() {
+    compare_aot_with_bytecode(
+        "powers",
+        r#"module powers
+
+function main() -> Unit
+effects { io }
+{
+  for i in list_range(0, 4000) {
+    const x = 0.1 + f64_of_int(i) * 0.00685
+    const powers = [f64_pow(x, 2.0), f64_pow(x, 0.5), f64_pow(x, -1.0), f64_pow(2.0, x), f64_pow(10.0, x)]
+    print(text_join(list_map<F64, Text>(powers, text_of_f64), " "))
+  }
+  print(text_of_array(array_power(array_linspace(0.1, 27.5, 400), 2.0)))
+}
+"#,
+    );
+}
+
+#[test]
+fn aot_c_an_array_expression_stops_at_shapes_that_do_not_match_after_the_prints_before_it() {
+    let dir = common::TestDir::new("build-aot-c-expression-trap");
+    let src = dir.join("trap.rift");
+    std::fs::write(
+        &src,
+        r#"module trap
+
+function main() -> Unit
+effects { io }
+{
+  const a = array_linspace(0.0, 1.0, 4)
+  const b = array_linspace(0.0, 1.0, 5)
+  print("before")
+  print(text_of_f64(array_sum(array_mul(array_scale(a, 2.0), b))))
+  print("after")
+}
+"#,
+    )
+    .unwrap();
+    let exe = dir.join("trap");
+    let build = Command::new(rift_bin())
+        .args(["build", "--aot-c"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = common::bounded("run the program", || Command::new(&exe).output().unwrap());
+    assert!(!run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "before\n");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("shapes do not match"), "stderr: {stderr}");
+}
+
+#[test]
 fn aot_c_matches_vm_on_cli_stdlib_text_bytes_lists_and_fs() {
     let dir = common::TestDir::new("build-aot-c-cli-stdlib");
     let src = dir.join("cli_stdlib.rift");

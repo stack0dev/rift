@@ -3867,6 +3867,71 @@ static RiftVal rift_array_slice(RiftVal a, int64_t axis, int64_t start, int64_t 
   return res;
 }
 
+/* No pass of the loop reads what another pass writes. The output can be one
+   of the inputs, which a compiler that compares addresses takes for a
+   dependence. */
+#if defined(__clang__)
+#define RIFT_INDEPENDENT _Pragma("clang loop vectorize(assume_safety)")
+#elif defined(__GNUC__)
+#define RIFT_INDEPENDENT _Pragma("GCC ivdep")
+#elif defined(_MSC_VER)
+#define RIFT_INDEPENDENT __pragma(loop(ivdep))
+#else
+#define RIFT_INDEPENDENT
+#endif
+
+/* A compiler writes `pow(x, 2.0)` as `x * x`, whose last bit can differ from
+   that of the library. `rift run` calls the library, so this does too. */
+static double (*volatile rift_pow)(double, double) = pow;
+
+/* An array that an expression reads. The expression gives up an owned one. */
+typedef struct {
+  RiftVal array;
+  bool owned;
+  const double *data;
+  double *copy;
+} RiftArrayLeaf;
+
+/* Finds the elements of each array and returns how many there are. */
+static int64_t rift_arrays_open(RiftArrayLeaf *leaves, int n) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(leaves[0].array, &shape, &data);
+  int64_t len = data ? data->len : 0;
+  for (int k = 0; k < n; k++) {
+    const RiftList *s = NULL, *d = NULL;
+    rift_arr_parts(leaves[k].array, &s, &d);
+    if (k > 0 && !rift_arr_shapes_equal(shape, s)) rift_trap("array binary op: shapes do not match");
+    leaves[k].data = rift_arr_f64_slice(d, &leaves[k].copy);
+  }
+  return len;
+}
+
+/* The array for the result: an owned array that nothing else holds, or a new
+   one. */
+static RiftVal rift_arrays_out(RiftArrayLeaf *leaves, int n, int64_t len, double **out) {
+  for (int k = 0; k < n; k++) {
+    if (!leaves[k].owned) continue;
+    RiftRecord *rec = rift_record_pairord(leaves[k].array);
+    if (rift_count(rec) != 1 || rec->fields[1].tag != RK_LIST || !rec->fields[1].data.p) continue;
+    RiftList *data = (RiftList *)rec->fields[1].data.p;
+    if (rift_count(data) != 1 || data->kind != LK_F64) continue;
+    leaves[k].owned = false;
+    *out = (double *)data->data;
+    return leaves[k].array;
+  }
+  RiftList *fresh = rift_list_alloc(LK_F64, len);
+  fresh->len = len;
+  *out = (double *)fresh->data;
+  return rift_record_pair(rift_dup(rift_record_pairord(leaves[0].array)->fields[0]), rift_val_list(fresh));
+}
+
+static void rift_arrays_close(RiftArrayLeaf *leaves, int n) {
+  for (int k = 0; k < n; k++) {
+    free(leaves[k].copy);
+    if (leaves[k].owned) rift_drop(leaves[k].array);
+  }
+}
+
 enum {
   RAB_ADD = 0, RAB_SUB = 1, RAB_MUL = 2, RAB_DIV = 3, RAB_MIN = 4, RAB_MAX = 5
 };
@@ -3896,10 +3961,10 @@ static RiftVal rift_array_binop(RiftVal a, RiftVal b, int op) {
     dst = len > 0 ? (double *)fresh->data : NULL;
   }
   switch (op) {
-    case RAB_ADD: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] + bp[i]; break;
-    case RAB_SUB: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] - bp[i]; break;
-    case RAB_MUL: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] * bp[i]; break;
-    case RAB_DIV: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] / bp[i]; break;
+    case RAB_ADD: RIFT_INDEPENDENT for (int64_t i = 0; i < len; i++) dst[i] = ap[i] + bp[i]; break;
+    case RAB_SUB: RIFT_INDEPENDENT for (int64_t i = 0; i < len; i++) dst[i] = ap[i] - bp[i]; break;
+    case RAB_MUL: RIFT_INDEPENDENT for (int64_t i = 0; i < len; i++) dst[i] = ap[i] * bp[i]; break;
+    case RAB_DIV: RIFT_INDEPENDENT for (int64_t i = 0; i < len; i++) dst[i] = ap[i] / bp[i]; break;
     case RAB_MIN: for (int64_t i = 0; i < len; i++) dst[i] = rift_arr_min_f64(ap[i], bp[i]); break;
     case RAB_MAX: for (int64_t i = 0; i < len; i++) dst[i] = rift_arr_max_f64(ap[i], bp[i]); break;
     default: break;
@@ -3937,10 +4002,10 @@ static RiftVal rift_array_scalar_op(RiftVal a, double s, int op) {
     dst = len > 0 ? (double *)fresh->data : NULL;
   }
   switch (op) {
-    case RAS_ADD: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] + s; break;
-    case RAS_MUL: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] * s; break;
-    case RAS_DIV: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] / s; break;
-    case RAS_POW: for (int64_t i = 0; i < len; i++) dst[i] = pow(ap[i], s); break;
+    case RAS_ADD: RIFT_INDEPENDENT for (int64_t i = 0; i < len; i++) dst[i] = ap[i] + s; break;
+    case RAS_MUL: RIFT_INDEPENDENT for (int64_t i = 0; i < len; i++) dst[i] = ap[i] * s; break;
+    case RAS_DIV: RIFT_INDEPENDENT for (int64_t i = 0; i < len; i++) dst[i] = ap[i] / s; break;
+    case RAS_POW: for (int64_t i = 0; i < len; i++) dst[i] = rift_pow(ap[i], s); break;
     default: break;
   }
   free(tmp_a);
@@ -9912,7 +9977,7 @@ fn emit_extern(
         "f64_pow" => {
             let _ = writeln!(
                 out,
-                "  {} = pow({}, {});",
+                "  {} = rift_pow({}, {});",
                 vname(dst.unwrap()),
                 vname(args[0]),
                 vname(args[1])

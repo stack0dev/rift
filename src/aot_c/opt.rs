@@ -2,6 +2,7 @@
 //! A replacement must consume the same owned operands as the original instructions.
 use super::*;
 use tir::Inst;
+mod arrays;
 mod fusion;
 mod lists;
 mod maps;
@@ -250,6 +251,7 @@ impl Plan {
             plan.skip_flags(f, &facts, bi);
         }
         plan.pushes(f, &facts);
+        plan.arrays(f, &facts);
         plan
     }
 
