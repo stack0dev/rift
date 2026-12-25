@@ -794,3 +794,43 @@ function main() -> Unit {{
         }
     }
 }
+
+#[test]
+fn a_task_a_wait_ran_is_freed_with_its_result_while_the_run_goes_on() {
+    let _turn = serial();
+    let body = format!(
+        "  var total = 0
+  for i in list_range(1, {ROUNDS} + 1) {{
+    const a = spawn numbers(i)
+    const b = spawn numbers(i)
+    total = total + list_length<I64>(wait<List<I64>>(a)) + list_length<I64>(wait<List<I64>>(b))
+    if i % {EVERY} == 0 {{ print(\"mark\") }}
+  }}
+"
+    );
+    let numbers = "function numbers(from: I64) -> List<I64> {
+  return list_map<I64, I64>(list_range(0, 100), fn(i: I64) -> I64 { return from + i })
+}
+function sends(c: Channel<I64>) -> Unit { send<I64>(c, 1) }
+";
+    let own_queue = format!("{numbers}function main() -> Unit effects {{ io }} {{\n{body}}}\n");
+    // The entry waits in a channel operation first, so the jobs go on the pool's queue on
+    // one thread too.
+    let pool_queue = format!(
+        "{numbers}function main() -> Unit effects {{ io }} {{
+  const c = channel<I64>(1)
+  const s = spawn sends(c)
+  const _ = receive<I64>(c)
+  wait<Unit>(s)\n{body}}}\n"
+    );
+    for src in [own_queue, pool_queue] {
+        for mode in MODES {
+            for tasks in [1, 2, 8] {
+                let m = measure(&src, mode, tasks);
+                // A queue that kept one task of each round grew by over 7 MB.
+                let most = m.marks.iter().map(|k| k.bytes).max().unwrap();
+                assert!(most < 500_000, "{mode:?} on {tasks}: {most} bytes");
+            }
+        }
+    }
+}
