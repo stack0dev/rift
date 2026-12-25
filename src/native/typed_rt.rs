@@ -34,7 +34,6 @@ mod pairs;
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
 
 use super::args::{Place, Places};
 use super::mem::{Stack, TypedEnter};
@@ -2599,7 +2598,7 @@ fn allocation(v: &Value) -> Option<*const u8> {
         Value::List(items) => Some(items.as_ptr()),
         Value::Bytes(b) => Some(b.as_ptr()),
         Value::Map(m) => Some(std::ptr::from_ref(&**m).cast()),
-        Value::Func(f) => Some(Arc::as_ptr(&f.0).cast()),
+        Value::Func(f) => Some(f.as_ptr()),
         Value::Handle(h) => Some(h.as_ptr()),
         Value::Unit | Value::Bool(_) | Value::Int(_) | Value::F64(_) | Value::Variant(_, None) => {
             None

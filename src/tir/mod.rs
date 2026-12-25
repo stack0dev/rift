@@ -1440,6 +1440,11 @@ impl End {
 }
 
 impl Func {
+    /// Whether the function has a `spawn`.
+    pub fn spawns(&self) -> bool {
+        (self.blocks.iter().flat_map(|b| &b.insts)).any(|i| matches!(i.op, Op::Spawn { .. }))
+    }
+
     pub fn kind(&self, v: Val) -> Kind {
         self.kinds[v.0 as usize]
     }

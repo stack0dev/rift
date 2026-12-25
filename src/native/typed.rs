@@ -489,6 +489,8 @@ struct Linker {
     steps: Label,
     /// The batch's `kept_call`.
     kept: Label,
+    /// Whether code tests a count for a loan before it changes it (`lent`).
+    lends: bool,
     outside: HashMap<SymbolId, u64>,
     /// The veneers: the function, whether the veneer is for proved calls, its label.
     veneers: Vec<(SymbolId, bool, Label)>,
@@ -630,6 +632,11 @@ pub(super) fn write_dump(g: &Generated, base: u64) {
 /// batch it calls. `None` when a branch is too far for its instruction. With `audit`
 /// the code keeps the check of every instruction whose site is proved and marks its
 /// site (`Site::flagged`); without, it leaves the check out (plan 097).
+/// Whether `unit` has a `spawn`, so that its values can be shared by threads.
+pub(super) fn spawns(unit: &Prepared) -> bool {
+    unit.items.iter().any(|p| p.item.func.spawns())
+}
+
 pub(super) fn generate(
     batch: BatchId,
     units: &[Prepared],
@@ -637,6 +644,7 @@ pub(super) fn generate(
     outside: &HashMap<SymbolId, u64>,
     named: &[(SymbolId, &Func)],
     audit: bool,
+    lends: bool,
 ) -> Option<Generated> {
     // Room for the code at once, so that the buffer is not copied as it grows: about 13
     // words per instruction in the benchmarks, and twice that as a margin. Pages of the
@@ -663,6 +671,7 @@ pub(super) fn generate(
         proved: HashMap::new(),
         steps,
         kept,
+        lends,
         outside: outside.clone(),
         veneers: Vec::new(),
         far: Vec::new(),
@@ -850,7 +859,15 @@ pub(super) fn generate_graph(
     let by_symbol: HashMap<SymbolId, &Func> = graph.iter().map(|f| (f.symbol, *f)).collect();
     let named_funcs: Vec<(SymbolId, &Func)> = named.iter().map(|&s| (s, by_symbol[&s])).collect();
     let units = std::slice::from_ref(&unit);
-    let generated = generate(0, units, &numbers, &HashMap::new(), &named_funcs, false)?;
+    let generated = generate(
+        0,
+        units,
+        &numbers,
+        &HashMap::new(),
+        &named_funcs,
+        false,
+        spawns(&unit),
+    )?;
     let words = &generated.units[0];
     let starts = words.starts.clone();
     let lambdas = (graph.iter())
@@ -1314,9 +1331,9 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     for i in (0..target.params.len()).filter(|&i| target.borrows.has(i)) {
         if i < declared {
             a.ldr_x(SCRATCH, SP, area_word);
-            give_up(a, SCRATCH, i as u32 * slot);
+            give_up(a, SCRATCH, i as u32 * slot, link.lends);
         } else if !in_place {
-            give_up(a, SP, passed + (i - declared) as u32 * slot);
+            give_up(a, SP, passed + (i - declared) as u32 * slot, link.lends);
         }
     }
     a.b(epilogue);
@@ -1335,12 +1352,22 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     a.ret();
 }
 
+/// Branches to `slow` when some thread has a loan of the value whose allocation is at `T2`
+/// (`crate::loan`): the runtime then changes this thread's loan and not the count, which
+/// other threads change too. Uses `T0`.
+fn lent(a: &mut Asm, slow: Label) {
+    a.ldr_x(T0, T2, 0);
+    a.lsr(T0, T0, crate::loan::BATCH_SHIFT);
+    a.cbnz(T0, slow);
+}
+
 /// Gives up the value in the 16-byte slot at `base + at` and leaves `Unit` there, as
 /// `FnGen::count_down` does: inline for a value without a pointer, a case without values,
 /// the empty list, and a count above 1, and through `rt_drop_slots` for the last
 /// reference, a map, and a function value. Uses `T0` to `T3`, and the slow path changes
 /// the registers a call may change, so a `base` other than `SP` is loaded again after.
-fn give_up(a: &mut Asm, base: X, at: u32) {
+/// `lends` is `Linker::lends`.
+fn give_up(a: &mut Asm, base: X, at: u32, lends: bool) {
     let (unit, sub, other, retry, slow, done) = (
         a.label(),
         a.label(),
@@ -1365,13 +1392,16 @@ fn give_up(a: &mut Asm, base: X, at: u32) {
     a.cmp_imm(T0, layout::KIND_EMPTY as u32);
     a.b_cond(Cond::Eq, unit);
     a.bind(sub);
+    if lends {
+        lent(a, slow);
+    }
     a.bind(retry);
     a.ldxr(T0, T2);
     a.cmp_imm(T0, 1);
     a.b_cond(Cond::Eq, slow);
     a.sub_imm(T0, T0, 1);
     a.stlxr(T1, T0, T2);
-    a.cbnz(T1, retry);
+    a.cbnz(T1, if lends { slow } else { retry });
     a.bind(unit);
     a.str_x(XZR, base, at / 8 + TAG_WORD);
     a.b(done);
@@ -4327,8 +4357,7 @@ impl<'g> FnGen<'g> {
     //    `Items` allocation, whose count is at `LIST_COUNT`, or the static empty list,
     //    whose kind is `KIND_EMPTY` and whose count is never changed. Both counts are an
     //    `AtomicUsize` at offset 0 of the allocation, the only form `ldadd` and `ldxr`
-    //    take. A `Map` or a `Func` is an `Arc`, whose count this repository does not lay
-    //    out: those go to the runtime.
+    //    take. A `Map` and a `Func` (`thin::One`) go to the runtime.
     // 2. What the operand holds. `FieldNumber`, `Field`, `TakeField`, and `UpdateRecord`
     //    read a slot that holds a `Record`: the checker types the operand as a record (a
     //    nominal type over a record is the record itself), and `tir::verify` checks that
@@ -4359,6 +4388,10 @@ impl<'g> FnGen<'g> {
     //    and every free runs the Rust code with its ordering. `ldxr` and `stlxr` work
     //    beside the `ldadd` and `ldaddl` of Rust code on the same word: any write to the
     //    word between them makes the `stlxr` fail, and the loop loads again.
+    //    In a batch made after the program has a `spawn` (`Linker::lends`), both first
+    //    test whether a thread has a loan of the value (`lent`), and an `stlxr` that fails
+    //    goes to `rt_drop` too, which takes a loan when another thread changed the count.
+    //    Code without the test is right beside loans (`crate::loan`).
     // 5. `TakeField` and `UpdateRecord` write the fields in place only when the count is
     //    1, and then only the one handle of the fields writes them (`Fields::get_mut`,
     //    which `vm::take_field` and `vm::update_record` use). The count is read with a
@@ -4802,13 +4835,16 @@ impl<'g> FnGen<'g> {
         self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
         self.a.b_cond(Cond::Eq, unit);
         self.a.bind(sub);
+        if self.link.lends {
+            lent(self.a, slow);
+        }
         self.a.bind(retry);
         self.a.ldxr(T0, T2);
         self.a.cmp_imm(T0, 1);
         self.a.b_cond(Cond::Eq, slow);
         self.a.sub_imm(T0, T0, 1);
         self.a.stlxr(T1, T0, T2);
-        self.a.cbnz(T1, retry);
+        self.a.cbnz(T1, if self.link.lends { slow } else { retry });
         self.a.bind(unit);
         self.unit(SP, at);
     }
@@ -4834,6 +4870,9 @@ impl<'g> FnGen<'g> {
         self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
         self.a.b_cond(Cond::Eq, done);
         self.a.bind(add);
+        if self.link.lends {
+            lent(self.a, slow);
+        }
         self.a.movz(T0, 1, 0);
         self.a.ldadd(T0, T3, T2);
         self.a.cmp_imm(T3, 0);

@@ -201,7 +201,17 @@ fn run_call(call: Call) {
     if catch_unwind(AssertUnwindSafe(call)).is_err() {
         PANICS.fetch_add(1, Ordering::Relaxed);
     }
+    // The drop of the call's arguments can have left loans on this thread, which is no
+    // run's and can wait long for its next call.
+    crate::loan::settle();
     RUNNING.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// Runs `call` on this thread as a thread for blocking calls runs one.
+#[cfg(test)]
+pub(crate) fn run_here(call: Call) {
+    RUNNING.fetch_add(1, Ordering::SeqCst);
+    run_call(call);
 }
 
 /// How many calls are submitted and have not ended: those on the queue and those that run,

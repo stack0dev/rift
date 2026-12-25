@@ -1200,6 +1200,17 @@ impl FromIterator<Value> for Items {
     }
 }
 
+#[cfg(test)]
+impl Items {
+    /// A clone that takes a loan, as one that finds another thread changing the count.
+    pub(crate) fn clone_lent(&self) -> Items {
+        assert!(self.kind() != Kind::Empty);
+        // SAFETY: as in `clone`.
+        unsafe { crate::loan::add_borrowed(self.count_ptr(), Items::give_back) };
+        Items { ptr: self.ptr }
+    }
+}
+
 impl Clone for Items {
     /// Not inlined, nor is `drop`: inlined into every clone and drop of a `Value`, they
     /// made the bytecode interpreter's loop up to 14% slower (`bench/lang` `loop` in the
@@ -1209,13 +1220,61 @@ impl Clone for Items {
         if self.kind() == Kind::Empty {
             return Items::new();
         }
-        // Relaxed is enough to add a reference, as in `Arc::clone`.
-        let old = self.head().count.fetch_add(1, Ordering::Relaxed);
-        if old > isize::MAX as usize {
-            // Wrapping the count would free memory still in use.
-            std::process::abort();
-        }
+        // SAFETY: as in `sub_one`.
+        unsafe { crate::loan::add(self.count_ptr(), Items::give_back) };
         Items { ptr: self.ptr }
+    }
+}
+
+impl Items {
+    /// The count at the start of the allocation (`Head`), as `crate::loan` takes it.
+    fn count_ptr(&self) -> *const AtomicUsize {
+        self.ptr.as_ptr().cast_const().cast()
+    }
+
+    /// Gives up a reference that this handle, not of `EMPTY`, holds. Whether it was the
+    /// last (`loan::sub`). The caller does not use or drop the handle after this but to
+    /// free the allocation.
+    #[inline(always)]
+    fn sub_one(&self) -> bool {
+        debug_assert!(self.kind() != Kind::Empty);
+        // SAFETY: the handle holds a reference to the live allocation at `ptr`, which is a
+        // list's, so `give_back` is its function.
+        unsafe { crate::loan::sub(self.count_ptr(), Items::give_back) }
+    }
+
+    /// Gives back `n` references that a loan held (`crate::loan`).
+    ///
+    /// # Safety
+    ///
+    /// `count` is the first word of a live allocation of a list, and the caller holds the
+    /// `n` references and gives them up.
+    unsafe fn give_back(count: *const AtomicUsize, n: usize) {
+        let mut this = std::mem::ManuallyDrop::new(Items {
+            // SAFETY: the count is at the start of the allocation (`Head`), so its address
+            // is not null.
+            ptr: unsafe { NonNull::new_unchecked(count.cast_mut().cast()) },
+        });
+        if crate::loan::back(&this.head().count, n) {
+            // SAFETY: those were the last references, and `this` is not used again.
+            unsafe { this.free_all() };
+        }
+    }
+
+    /// Frees the allocation and drops its values, after the last count was given up.
+    ///
+    /// # Safety
+    ///
+    /// As for `free_each`.
+    #[inline]
+    unsafe fn free_all(&mut self) {
+        if self.kind() == Kind::Values {
+            // SAFETY: the caller's contract.
+            crate::value::drop_contents(|below| unsafe { self.free_each(|v| below.drop(v)) });
+        } else {
+            // SAFETY: as above; a flat list holds no values for `free_each` to move out.
+            unsafe { self.free_each(drop) };
+        }
     }
 }
 
@@ -1225,16 +1284,11 @@ impl Drop for Items {
         if self.kind() == Kind::Empty {
             return;
         }
-        if self.head().count.fetch_sub(1, Ordering::Release) != 1 {
+        if !self.sub_one() {
             return;
         }
-        if self.kind() == Kind::Values {
-            // SAFETY: this was the last handle, and it is not used after `drop`.
-            crate::value::drop_contents(|below| unsafe { self.free_each(|v| below.drop(v)) });
-        } else {
-            // SAFETY: as above; a flat list holds no values for `free_each` to move out.
-            unsafe { self.free_each(drop) };
-        }
+        // SAFETY: this was the last handle, and it is not used after `drop`.
+        unsafe { self.free_all() };
     }
 }
 
@@ -1249,7 +1303,7 @@ impl Items {
         if this.kind() == Kind::Empty {
             return;
         }
-        if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
+        if !this.sub_one() {
             return;
         }
         // SAFETY: this was the last handle, and `this` is never used or dropped again.

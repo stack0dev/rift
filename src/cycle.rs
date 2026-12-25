@@ -36,6 +36,8 @@
 //!    counts with `Acquire` ordering in topological order (parents before children)
 //!    synchronizes with every `Release` decrement (`Thin`, `Items`, `Arc`, JIT `stlxr`/
 //!    `lock`), guaranteeing any external reference token is observed on at least one node.
+//!    References that a thread borrowed (`crate::loan`) are in the count and are never
+//!    internal, so a container with a loan is live until the loan is given back.
 //! 5. Liveness propagates along all directed edges; only nodes with zero external
 //!    references and unreachable from any live node are broken (channel queues drained
 //!    under lock, dead task outcomes taken under `TaskCycleGuard` after an `Acquire`
@@ -605,8 +607,8 @@ fn collect_locked(state: &CyclesState, quiescent: bool) -> CollectedWork {
                 }
                 NodeKind::Fields(f) => (f.count_acquire(), 0, true),
                 NodeKind::List(l) => (l.count_acquire(), 0, true),
-                NodeKind::Map(m) => (m.count(), 0, true),
-                NodeKind::Func(f) => (f.count(), 0, true),
+                NodeKind::Map(m) => (m.count_acquire(), 0, true),
+                NodeKind::Func(f) => (f.count_acquire(), 0, true),
             };
             let expected_rc = nodes[u].internal_refs + collector_rc;
             debug_assert!(
