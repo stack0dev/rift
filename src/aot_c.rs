@@ -8516,7 +8516,7 @@ fn emit_inst(
 ) -> Result<(), String> {
     let dst = inst.dst;
     match &inst.op {
-        Op::Step | Op::Enter | Op::Leave | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}
+        Op::Step | Op::Enter(_) | Op::Leave(_) | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}
         Op::Const(c) => {
             let d = vname(dst.expect("const has dst"));
             match *c {

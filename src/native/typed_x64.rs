@@ -28,8 +28,8 @@ use std::sync::Arc;
 use super::args::{self, Place};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
-    self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, MEMORY_ARGS, MEMORY_END, OPERANDS, RESULT_ADDRESS,
-    RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
+    self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, Frames, MEMORY_ARGS, MEMORY_END, OPERANDS,
+    RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use super::x64::{
     Asm, Cond, Label, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP,
@@ -1668,7 +1668,7 @@ pub(super) fn generate(
                 stop_epilogue: Label(0),
                 overflow: None,
                 colds: Vec::new(),
-                around: Vec::new(),
+                frames: Frames::of(p.item.func, 0),
                 consts: Vec::new(),
                 use_counts: Vec::new(),
                 block_facts: Vec::new(),
@@ -1761,7 +1761,7 @@ struct FnGen<'a, 'f> {
     stop_epilogue: Label,
     overflow: Option<Label>,
     colds: Vec<Cold>,
-    around: Vec<crate::span::Span>,
+    frames: Frames,
     consts: Vec<Option<Const>>,
     use_counts: Vec<u32>,
     block_facts: Vec<HashMap<SlotKey, SlotFact>>,
@@ -2038,8 +2038,8 @@ fn step_slot_facts(
     }
     match op {
         Op::Step
-        | Op::Enter
-        | Op::Leave
+        | Op::Enter(_)
+        | Op::Leave(_)
         | Op::Check { .. }
         | Op::IntArith { .. }
         | Op::IntBit { .. }
@@ -2404,10 +2404,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
     fn site(&mut self, span: crate::span::Span, kind: SiteKind, flagged: u16) -> u64 {
         let idx = self.sites.len();
         self.sites.push(Site {
-            func: self.func.symbol,
+            func: self.frames.func,
             span,
             kind,
-            around: self.around.clone().into_boxed_slice(),
+            around: self.frames.around.clone(),
             flagged: if self.audit { flagged } else { 0 },
         });
         table_index(self.batch, idx)
@@ -3101,7 +3101,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
         } else {
             b.insts.len()
         };
-        self.around = self.func.calls_around(b.inlined);
+        self.frames = Frames::of(self.func, b.inlined);
         for (ii, inst) in b.insts[..body_len].iter().enumerate() {
             self.at = (bi, ii);
             self.emit_inst(inst.dst, &inst.op, inst.span);
@@ -3111,8 +3111,6 @@ impl<'a, 'f> FnGen<'a, 'f> {
             self.emit_jump(&t);
             return;
         }
-        let b = &self.func.blocks[bi];
-        self.around = self.func.calls_around(b.inlined);
         match &b.end {
             End::Entry { checked, .. } => self.emit_jump(checked),
             End::Jump(t) => self.emit_jump(t),
@@ -3284,7 +3282,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
     fn emit_block_body(&mut self, bi: usize) {
         self.cur_facts = self.block_facts[bi].clone();
         let b = &self.func.blocks[bi];
-        self.around = self.func.calls_around(b.inlined);
+        self.frames = Frames::of(self.func, b.inlined);
         for inst in &b.insts {
             self.emit_inst(inst.dst, &inst.op, inst.span);
             step_slot_facts(&mut self.cur_facts, self.frame, inst.dst, &inst.op);
@@ -3820,13 +3818,15 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     link.call_key(a, key)
                 });
             }
-            Op::Enter => {
+            Op::Enter(body) => {
                 self.a.test_rr(CALLS, CALLS);
                 self.emit_stop_branch(Cond::E, span, SiteKind::Nesting, 0);
                 self.a.sub_ri(CALLS, 1);
+                self.frames = Frames::of(self.func, *body);
             }
-            Op::Leave => {
+            Op::Leave(_) => {
                 self.a.add_ri(CALLS, 1);
+                self.frames = Frames::of(self.func, self.func.context_after(0, op));
             }
             Op::CallBuiltin { builtin, args } => {
                 self.emit_builtin(dst.unwrap(), *builtin, args, span);

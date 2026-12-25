@@ -100,7 +100,7 @@ fn recognize<'a>(f: &Func, facts: &Facts, info: &Loop<'a>) -> Option<Fill<'a>> {
         || !els.args.is_empty()
         || facts.incoming[exit].len() != 1
         || !matches!(entry.end, End::Jump(_))
-        || entry.inlined != info.body.inlined
+        || f.context_at_end(entry) != info.body.inlined
         || !entry.insts.iter().any(|i| {
             i.dst == Some(empty) && matches!(&i.op, Op::MakeList { items } if items.is_empty())
         })

@@ -350,6 +350,27 @@ fn it_reaches_everything_that_the_names_in_a_large_program_reach() {
             assert_eq!((path.len(), path[1]), (r.depth + 1, r.via));
             assert_eq!(path.last(), Some(&id));
         }
+        for level in impact.reached.chunk_by(|a, b| a.depth == b.depth) {
+            let mut sorted: Vec<u32> = level.iter().map(|r| r.id).collect();
+            ws.sort_in_program_order(&mut sorted, |id| *id);
+            assert!(level.iter().map(|r| r.id).eq(sorted), "program order");
+        }
+        // The result of an edit has the same counts, and the first names.
+        let names = |ids: &mut dyn Iterator<Item = u32>| -> Vec<String> {
+            ids.take(3).map(|id| ws.qualified_name(id)).collect()
+        };
+        let summary = rift::impact::summary(&ws, &[id], 3);
+        assert_eq!(
+            summary,
+            rift::impact::Summary {
+                affected: impact.reached.len(),
+                first_affected: names(&mut impact.reached.iter().map(|r| r.id)),
+                laws: impact.laws.len(),
+                functions_with_examples: impact.examples.len(),
+                entries: impact.entries.len(),
+                first_entries: names(&mut impact.entries.iter().copied()),
+            }
+        );
         most = most.max(found.len());
     }
     assert!(most > 20, "the program has chains: {most}");
