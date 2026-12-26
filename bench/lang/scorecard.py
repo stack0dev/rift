@@ -593,6 +593,7 @@ The benchmark ran on {meta['date']} on {meta['machine']} with {meta['os']}.
 Rift used compiler revision `{meta['revision']}` and {meta['cc']}.
 The other tools were Rust {meta['rust']}, Go {meta['go']}, Node {meta['node']},
 Python {meta['python']}, and Java {meta['java']}. Each build produced the expected output.
+{meta.get('note', '')}
 
 Each cell shows the median of {runs} fresh processes after one warmup. The runner changes
 the order each round. CPU time includes user and system time across all threads.
