@@ -50,7 +50,7 @@ function still() -> Stance {
   const foot = Foot { at: film.point(0.0, 0.0, 0.0), up: 0.0, flat: 1.0 }
   // The hips are a little lower than in the file, so that the knees are not stiff.
   return Stance {
-    hips: film.point(0.0, -0.012, 0.0), hips_turn: bones.no_turn(), chest: bones.no_turn(), head: bones.no_turn(),
+    hips: film.point(0.0, -0.004, 0.0), hips_turn: bones.no_turn(), chest: bones.no_turn(), head: bones.no_turn(),
     left_arm: arm, right_arm: arm, left_foot: foot, right_foot: foot,
   }
 }

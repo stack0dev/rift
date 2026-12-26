@@ -378,6 +378,33 @@ cut.scene(6.0, fn(t: F64) -> film.Frame {
 - A model with other names needs `human.of(m, map_set(map_empty(), "left arm", "Bone_17"))`, with one entry for each
   part that is missing. The error names them.
 
+### Somebody who speaks
+
+`figure.person` makes a person of 1.8 with a face, eyes, hands, and clothes. It takes some seconds, so call it once
+in `main`. Everything above works for it.
+
+```rift
+const man = figure.person(figure.Look { ..figure.look(), top: film.hex("b8432f"), eyes: film.hex("3d6a8a") })
+const body = human.of(man, map_empty())?
+const line = script.spoken(told, "hello")?                          // see A film from a script
+
+script.scene(line, 0.3, 0.3, fn(t: F64) -> film.Frame {
+  const now = t - 0.3                                              // counts from the start of the line
+  const hands = act.talk(body, act.standing(body, t, 1.0), line.words, now)
+  const looks = mouth.feel(man, act.gaze(body, hands, film.point(0.0, 1.6, 3.0), 1.0), mouth.Mood.Smile, 0.4)
+  const pose = mouth.blink(man, mouth.speak(man, looks, line.words, now, 1.0), t, 1.0)
+  return photo.frame(shot, model.solids(man, pose, film.move(0.0, 0.0, 0.0)))
+})
+```
+
+- `mouth.speak` works from the letters of English words. The voice can be any of those of `script.rift`, also a
+  recording.
+- It works for a model from a file when its forms have the names of ARKit (`jawOpen`), Oculus (`viseme_aa`), or VRM
+  (`A`), or one that is called `mouthOpen`. A model without forms keeps its mouth closed.
+- `mouth.feel` takes `Smile`, `Sad`, `Surprise`, `Angry`, or `Doubt`. Below 0.5 looks natural.
+- Point the eyes at the camera with `act.gaze` when the person speaks to the viewer.
+- There is one form of the person and of the hair. The colours can change.
+
 ## Sound
 
 ```rift

@@ -633,7 +633,9 @@ static bool walks(instance_acceleration_structure world, const device Solid *sol
     float3 stops = 1 / max(solid.deep.rgb, 1e-4), bounces = stops * keeps, weight = 1;
     Finder find;
     find.assume_geometry_type(geometry_type::triangle);
-    float3 from = p - flat_normal * 1e-3;
+    // It starts under the surface by a small part of the way to a bounce, or a small solid would lose its blue.
+    float under = clamp(0.1 / max3(stops.x, stops.y, stops.z), 1e-5, 1e-3);
+    float3 from = p - flat_normal * under;
     float2 r = disk(random.two());
     float3 d = frame_of(-n) * float3(r, sqrt(max(0.0, 1 - dot(r, r))));
     if (dot(d, flat_normal) >= 0) d = reflect(d, flat_normal);
@@ -647,7 +649,7 @@ static bool walks(instance_acceleration_structure world, const device Solid *sol
         else if (pick < part.x + part.y) channel = 1;
         float far = -log(1 - random.one()) / stops[channel], gone = 0;
         for (int crossed = 0; crossed < 16; crossed++) {
-            auto hit = find.intersect(ray(from + d * gone, d, 1e-4, far - gone), world, DEEP);
+            auto hit = find.intersect(ray(from + d * gone, d, under * 0.1, far - gone), world, DEEP);
             if (hit.type == intersection_type::none) break;
             gone += hit.distance;
             float3 side, smooth_side = normal_of(shapes[hit.instance_id], solids[hit.instance_id], hit.primitive_id, hit.triangle_barycentric_coord, side);

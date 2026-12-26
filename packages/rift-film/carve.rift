@@ -28,6 +28,8 @@ type Form = union {
   /// The outline on both sides of the axis.
   Turned(Outline)
   Mix(film.Way, List<Placed>, F64)
+  /// Any distance: less than 0 inside, and never more than 1.5 times too long.
+  Field(fn(F64, F64, F64) -> F64)
 }
 
 /// A form in another one.
@@ -254,6 +256,7 @@ function far_from(f: Form, x: F64, y: F64, z: F64) -> F64 {
     Form.Raised(o, half, round) => return corner(flat_distance(o, x, y), f64_abs(z) - half, round)
     Form.Turned(o) => return flat_distance(o, f64_sqrt(x * x + z * z), y)
     Form.Mix(way, parts, round) => return mix_distance(way, parts, list_length(parts), round, x, y, z)
+    Form.Field(far) => return far(x, y, z)
   }
 }
 
@@ -527,9 +530,23 @@ function on_surface(f: Form, p: film.Point, cell: F64) -> form.Front {
   return form.point(at.x, at.y, at.z, n.x, n.y, n.z)
 }
 
-/// The triangles of a form in a box: a corner in each cell that the surface goes through, and two
-/// triangles around each line of the grid that it crosses (Gibson 1998).
+/// The corners of a mesh, and the three corners of each triangle.
+type Surface = record {
+  corners: List<form.Front>
+  triangles: List<I64>
+}
+
+/// The triangles of a form in a box.
 function mesh_of(f: Form, box: Box, cell: F64) -> List<F64> {
+  const s = surface(f, box, cell)
+  var mesh: List<F64> = []
+  for i in s.triangles { form.place_front(inout mesh, s.corners[i], 1.0) }
+  return mesh
+}
+
+/// The surface of a form in a box: a corner in each cell that it goes through, and two triangles around each
+/// line of the grid that it crosses (Gibson 1998).
+function surface(f: Form, box: Box, cell: F64) -> Surface {
   const size = film.minus(box.high, box.low)
   // The cells around the box are outside of the form.
   const count = fn(long: F64) -> I64 { return int_of_f64(f64_ceil(long / cell)) + 4 }
@@ -589,7 +606,7 @@ function mesh_of(f: Form, box: Box, cell: F64) -> List<F64> {
       }
     }
   }
-  var mesh: List<F64> = []
+  var triangles: List<I64> = []
   for b in blocks {
     for k in list_range(b / wide / high, int_min(deep, b / wide / high + 4)) {
       for j in list_range(b / wide % high, int_min(high, b / wide % high + 4)) {
@@ -602,20 +619,20 @@ function mesh_of(f: Form, box: Box, cell: F64) -> List<F64> {
             if inside != (values[at + along] < 0.0) {
               const u = if axis == 0 { row } else if axis == 1 { layer } else { 1 }
               const v = if axis == 0 { layer } else if axis == 1 { 1 } else { row }
-              const p = corners[corner_of[at - u - v]]
-              const q = corners[corner_of[if inside { at - v } else { at - u }]]
-              const r = corners[corner_of[at]]
-              const s = corners[corner_of[if inside { at - u } else { at - v }]]
+              const p = corner_of[at - u - v]
+              const q = corner_of[if inside { at - v } else { at - u }]
+              const r = corner_of[at]
+              const s = corner_of[if inside { at - u } else { at - v }]
               // The shorter line across makes the flatter pair.
-              const all = if apart(p, r) <= apart(q, s) { [p, q, r, p, r, s] } else { [q, r, s, q, s, p] }
-              for c in all { form.place_front(inout mesh, c, 1.0) }
+              const all = if apart(corners[p], corners[r]) <= apart(corners[q], corners[s]) { [p, q, r, p, r, s] } else { [q, r, s, q, s, p] }
+              for c in all { triangles = list_push(triangles, c) }
             }
           }
         }
       }
     }
   }
-  return mesh
+  return Surface { corners: corners, triangles: triangles }
 }
 
 function apart(a: form.Front, b: form.Front) -> F64 {
