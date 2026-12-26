@@ -64,6 +64,8 @@ scene of three. The folder can be removed at any time.
 - `clips.rift` reads facts from video files before the film. Its shots run without a frame that
   repeats, and `clips.steady` holds a shot against a camera that shakes. `review.rift` is the `check`
   command.
+- `settings.rift` lets the command line change a film: `--set price=$9`. `flashes.rift` finds flashes
+  that can cause a seizure, for the `check` command.
 - `cut.rift` puts scenes one after the other. A scene comes in with `Cut`, `Fade`, `Push`, `Lift`,
   or `Dive`.
 - `script.rift` makes a film from a script. A voice reads the lines, and each scene gets the length of

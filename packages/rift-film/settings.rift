@@ -1,0 +1,174 @@
+module settings
+
+import film
+
+// What a film lets the command line change, so that one program makes many videos: another price,
+// another colour, another language. `read` takes `--set name=value` and `--settings FILE.json` out of
+// the arguments and gives each setting its value.
+
+type Kind = union {
+  Words
+  Number
+  Color
+  Switch
+  Choice(List<Text>)
+}
+
+/// A setting, with the value that it has when the command line does not change it.
+type Setting = record {
+  name: Text
+  kind: Kind
+  value: Text
+}
+
+type Given = record {
+  /// The arguments without the settings, for `desk.run`.
+  args: List<Text>
+  all: List<Setting>
+}
+
+function words(name: Text, value: Text) -> Setting {
+  return Setting { name: name, kind: Kind.Words, value: value }
+}
+
+function number(name: Text, value: F64) -> Setting {
+  return Setting { name: name, kind: Kind.Number, value: text_of_f64(value) }
+}
+
+/// A colour as `ff3b30` or `#ff3b30`.
+function color(name: Text, value: Text) -> Setting {
+  return Setting { name: name, kind: Kind.Color, value: value }
+}
+
+function switch(name: Text, value: Bool) -> Setting {
+  return Setting { name: name, kind: Kind.Switch, value: if value { "yes" } else { "no" } }
+}
+
+/// One of some words. The first one is the value when nothing changes it.
+function choice(name: Text, values: List<Text>) -> Setting
+requires list_length(values) > 0
+{
+  return Setting { name: name, kind: Kind.Choice(values), value: values[0] }
+}
+
+/// What is wrong with a value, if anything.
+function wrong(s: Setting, value: Text) -> Option<Text>
+example wrong(number("pace", 1.0), "fast") == Some("pace is a number, not \"fast\"")
+example wrong(choice("size", ["small", "large"]), "huge") == Some("size is small or large, not \"huge\"")
+example wrong(color("back", "000000"), "#ff3b30") == None
+{
+  const needs = match s.kind {
+    Kind.Words => ""
+    Kind.Number => if f64_of_text(value) == None { "a number" } else { "" }
+    Kind.Color => if is_color(value) { "" } else { "a colour such as ff3b30" }
+    Kind.Switch => if list_contains(["yes", "no"], value) { "" } else { "yes or no" }
+    Kind.Choice(all) => if list_contains(all, value) { "" } else { text_join(all, " or ") }
+  }
+  return if needs == "" { None } else { Some(f"{s.name} is {needs}, not \"{value}\"") }
+}
+
+function is_color(value: Text) -> Bool {
+  return match bytes_of_hex(digits(value)) {
+    Some(b) => bytes_length(b) == 3
+    None => false
+  }
+}
+
+function digits(value: Text) -> Text {
+  return text_replace(value, "#", "")
+}
+
+/// The settings with a new value for one of them.
+function changed(all: List<Setting>, name: Text, value: Text) -> Result<List<Setting>, Text> {
+  match list_index_by(all, fn(s: Setting) -> Bool { return s.name == name }) {
+    Some(i) => {
+      match wrong(all[i], value) {
+        Some(why) => return Err(why)
+        None => return Ok(list_set(all, i, Setting { ..all[i], value: value }))
+      }
+    }
+    None => return Err(f"the film has no setting \"{name}\". It has {listed(all)}")
+  }
+}
+
+function listed(all: List<Setting>) -> Text {
+  if all == [] { return "none" }
+  return text_join(list_map(all, fn(s: Setting) -> Text { return f"{s.name}={s.value}" }), ", ")
+}
+
+/// The names and the values of a JSON object.
+function pairs(path: Text, value: Json) -> Result<List<Setting>, Text> {
+  match value {
+    Json.Object(object) => {
+      var out: List<Setting> = []
+      for name in map_keys(object) {
+        const text = match map_get(object, name) {
+          Some(Json.Text(t)) => t
+          Some(Json.Int(n)) => text_of_int(n)
+          Some(Json.Float(x)) => text_of_f64(x)
+          Some(Json.Bool(b)) => if b { "yes" } else { "no" }
+          _ => ""
+        }
+        if text == "" { return Err(f"{path}: {name} is not a text, a number, or true or false") }
+        out = list_push(out, words(name, text))
+      }
+      return Ok(out)
+    }
+    _ => return Err(f"{path} is not an object with settings")
+  }
+}
+
+/// The settings of a film with the values of the command line. `args` is `program_args()`. A later
+/// value takes the place of an earlier one.
+function read(args: List<Text>, settings: List<Setting>) -> Result<Given, Text>
+effects { fs }
+{
+  var all = settings
+  var rest: List<Text> = []
+  var i = 0
+  while i < list_length(args) {
+    const arg = args[i]
+    if arg == "--set" || arg == "--settings" {
+      if i + 1 >= list_length(args) { return Err(f"{arg} needs a value. The film has {listed(all)}") }
+      const value = args[i + 1]
+      if arg == "--set" {
+        match text_find(value, "=") {
+          Some(at) => { all = changed(all, text_slice(value, 0, at), text_slice(value, at + 1, text_length(value)))? }
+          None => return Err(f"--set needs name=value, not \"{value}\". The film has {listed(all)}")
+        }
+      } else {
+        for pair in pairs(value, json_parse(file_read(value)?)?)? {
+          all = changed(all, pair.name, pair.value)?
+        }
+      }
+      i += 2
+    } else {
+      rest = list_push(rest, arg)
+      i += 1
+    }
+  }
+  return Ok(Given { args: rest, all: all })
+}
+
+function value_of(g: Given, name: Text) -> Result<Text, Text> {
+  match list_find(g.all, fn(s: Setting) -> Bool { return s.name == name }) {
+    Some(s) => return Ok(s.value)
+    None => return Err(f"the film reads a setting \"{name}\" that it does not have")
+  }
+}
+
+function number_of(g: Given, name: Text) -> Result<F64, Text> {
+  match f64_of_text(value_of(g, name)?) {
+    Some(x) => return Ok(x)
+    None => return Err(f"the setting {name} is not a number")
+  }
+}
+
+function color_of(g: Given, name: Text) -> Result<film.Color, Text> {
+  const value = value_of(g, name)?
+  return if is_color(value) { Ok(film.hex(digits(value))) } else { Err(f"the setting {name} is not a colour") }
+}
+
+function is_on(g: Given, name: Text) -> Result<Bool, Text> {
+  return Ok(value_of(g, name)? == "yes")
+}

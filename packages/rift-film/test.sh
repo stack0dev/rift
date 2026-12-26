@@ -28,6 +28,9 @@ echo "ok: the film of the 1980s draws"
 sh packages/rift-film/film.sh packages/rift-film/spot.rift sheet "$folder/launch.png" 12
 sh packages/rift-film/film.sh packages/rift-film/spot.rift check
 echo "ok: the ad of the guide draws"
+sh packages/rift-film/film.sh packages/rift-film/spot.rift still 4.8 "$folder/launch.png" --set accent=2f7cff --set "button=Get it.png"
+! sh packages/rift-film/film.sh packages/rift-film/spot.rift check --set color=2f7cff 2>&1 | grep -v "It has button=Try it today, accent=ff5a36" | grep -q .
+echo "ok: the command line changes the ad"
 export RIFT_FILM_VOICES="$folder/voices"
 mkdir -p "$RIFT_FILM_VOICES"
 sh packages/rift-film/film.sh packages/rift-film/told.rift sheet "$folder/launch.png" 6 | grep -q "^reading 3 lines"

@@ -14,11 +14,17 @@ library=target/rift-native/librift_native.dylib
 test -f "$library" && test -z "$(find packages/rift-native/shim -newer "$library")" || sh packages/rift-native/build.sh
 found=$("$rift" check $packages ${own:+"$own"} 2>&1) || { echo "$found" | grep -v '^stops' | head -60; exit 1; }
 module=$(sed -n 's/^module //p' "$file" | head -1)
-# The command, a file name of it, and the rest: a path starts in the folder of the caller.
+# The command, a file name of it, and the rest: a path starts in the folder of the caller. The value of
+# a setting stays as it is.
 count=$#
+before=
 while [ "$count" -gt 0 ]; do
-  case $1 in *.png | *.mp4) case $1 in /*) set -- "$@" "$1" ;; *) set -- "$@" "$here/$1" ;; esac ;; *) set -- "$@" "$1" ;; esac
+  next=$1
+  case $1 in /* | --*) relative=no ;; *.png | *.mp4 | *.json) relative=yes ;; *) relative=no ;; esac
+  test "$before" != --set || relative=no
+  if test $relative = yes; then set -- "$@" "$here/$1"; else set -- "$@" "$1"; fi
   shift
+  before=$next
   count=$((count - 1))
 done
 export DYLD_LIBRARY_PATH="$PWD/target/rift-native"

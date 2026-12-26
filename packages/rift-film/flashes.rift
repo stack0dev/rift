@@ -1,0 +1,161 @@
+module flashes
+
+import contrast
+import film
+import review
+import studio
+
+// Finds flashes that can cause a seizure, by success criterion 2.3.1 of WCAG 2.2. A flash is a change
+// of the light by a tenth and back, where the darker side is under 0.8, or a change to a saturated
+// red and back. More than three in a second over a quarter of a view of 341 by 256 pixels are too
+// many, when the film fills a screen of 1024 by 768.
+
+/// A square of 16 by 16 pixels of that screen, and the cells of the view and of a quarter of it.
+function cell() -> F64 { return 16.0 }
+
+function view_wide() -> I64 { return 21 }
+
+function view_high() -> I64 { return 16 }
+
+function too_large() -> I64 { return 86 }
+
+/// The changes in a second that three flashes have.
+function most() -> I64 { return 6 }
+
+/// How a value of each cell went up and down.
+type Swings = record {
+  /// How far a value has to go for a change.
+  by: F64
+  /// The lowest and the highest value since the last change, and whether they count: a change needs
+  /// one side that does.
+  low: List<F64>
+  low_counts: List<Bool>
+  high: List<F64>
+  high_counts: List<Bool>
+  /// The last change: 1 up, -1 down, 0 none yet.
+  way: List<I64>
+  /// The cells that changed in each frame of the last second, and how often each one did.
+  recent: List<List<I64>>
+  counts: List<I64>
+}
+
+function swings(by: F64, cells: I64) -> Swings {
+  const numbers = list_map(list_range(0, cells), fn(_: I64) -> F64 { return 0.0 })
+  const no = list_map(numbers, fn(_: F64) -> Bool { return false })
+  const zero = list_map(numbers, fn(_: F64) -> I64 { return 0 })
+  return Swings { by: by, low: numbers, low_counts: no, high: numbers, high_counts: no, way: zero, recent: [], counts: zero }
+}
+
+/// The next frame: a value for each cell, and whether it counts.
+function next(s: Swings, values: List<F64>, counts: List<Bool>, rate: I64) -> Swings {
+  if s.recent == [] { return Swings { ..s, low: values, low_counts: counts, high: values, high_counts: counts, recent: [[]] } }
+  var low = s.low
+  var low_counts = s.low_counts
+  var high = s.high
+  var high_counts = s.high_counts
+  var way = s.way
+  var times = s.counts
+  var changed: List<I64> = []
+  for i in list_range(0, list_length(values)) {
+    const v = values[i]
+    const c = counts[i]
+    const up = way[i] != 1 && v - low[i] >= s.by && (c || low_counts[i])
+    const down = way[i] != -1 && high[i] - v >= s.by && (c || high_counts[i])
+    if up || down {
+      changed = list_push(changed, i)
+      way = list_set(way, i, if up { 1 } else { -1 })
+      times = list_set(times, i, times[i] + 1)
+    }
+    if up || down || v < low[i] {
+      low = list_set(low, i, v)
+      low_counts = list_set(low_counts, i, c)
+    }
+    if up || down || v > high[i] {
+      high = list_set(high, i, v)
+      high_counts = list_set(high_counts, i, c)
+    }
+  }
+  var recent = list_push(s.recent, changed)
+  if list_length(recent) > rate {
+    for i in recent[0] { times = list_set(times, i, times[i] - 1) }
+    recent = list_slice(recent, 1, list_length(recent))
+  }
+  return Swings { ..s, low: low, low_counts: low_counts, high: high, high_counts: high_counts, way: way, recent: recent, counts: times }
+}
+
+/// Whether some view has too many cells that flash too often.
+function dangerous(counts: List<I64>, wide: I64, high: I64) -> Bool {
+  if !list_any(counts, fn(n: I64) -> Bool { return n > most() }) { return false }
+  // How many such cells are above and to the left of each corner.
+  var sums = list_map(list_range(0, (wide + 1) * (high + 1)), fn(_: I64) -> I64 { return 0 })
+  for y in list_range(0, high) {
+    for x in list_range(0, wide) {
+      const one = if counts[y * wide + x] > most() { 1 } else { 0 }
+      const at = (y + 1) * (wide + 1) + x + 1
+      sums = list_set(sums, at, one + sums[at - 1] + sums[at - wide - 1] - sums[at - wide - 2])
+    }
+  }
+  const across = int_min(view_wide(), wide)
+  const down = int_min(view_high(), high)
+  for y in list_range(0, high - down + 1) {
+    for x in list_range(0, wide - across + 1) {
+      const top = y * (wide + 1) + x
+      const low = (y + down) * (wide + 1) + x
+      if sums[low + across] - sums[low] - sums[top + across] + sums[top] >= too_large() { return true }
+    }
+  }
+  return false
+}
+
+/// The light of each cell of a picture, red, green, and blue one after the other.
+function cells(pixels: Bytes, across: I64, down: I64, wide: I64, high: I64, light: List<F64>) -> List<F64> {
+  var sums = list_map(list_range(0, wide * high * 3), fn(_: I64) -> F64 { return 0.0 })
+  var counts = list_map(list_range(0, wide * high), fn(_: I64) -> F64 { return 0.0 })
+  var at = 0
+  for y in list_range(0, down) {
+    const row = y * high / down * wide
+    for x in list_range(0, across) {
+      const c = row + x * wide / across
+      counts = list_set(counts, c, counts[c] + 1.0)
+      for i in list_range(0, 3) { sums = list_set(sums, c * 3 + i, sums[c * 3 + i] + light[int_of_u8(pixels[at + i])]) }
+      at += 4
+    }
+  }
+  const all = counts
+  const whole = sums
+  return list_map(list_range(0, wide * high * 3), fn(i: I64) -> F64 { return whole[i] / f64_max(1.0, all[i / 3]) })
+}
+
+/// The flashes of a film that are too many, for each part of it that has them.
+function found(inout s: studio.Stock, f: film.Film) -> Result<List<Text>, Text>
+effects { ffi }
+{
+  const by = f64_min(1024.0 / f64_of_int(f.width), 768.0 / f64_of_int(f.height))
+  const wide = int_max(1, int_of_f64(f64_round(f64_of_int(f.width) * by / cell())))
+  const high = int_max(1, int_of_f64(f64_round(f64_of_int(f.height) * by / cell())))
+  // Four pixels for each side of a cell.
+  const scale = by * 4.0 / cell()
+  const across = studio.scaled(f.width, scale)
+  const down = studio.scaled(f.height, scale)
+  const light = list_map(list_range(0, 256), fn(i: I64) -> F64 { return film.light(f64_of_int(i) / 255.0) })
+  var general = swings(0.1, wide * high)
+  var red = swings(20.0, wide * high)
+  var bright: List<I64> = []
+  var reddish: List<I64> = []
+  for i in list_range(0, studio.frames(f)) {
+    const c = cells(contrast.pixels(inout s, f, f64_of_int(i) / f64_of_int(f.rate), scale)?, across, down, wide, high, light)
+    const each = list_range(0, wide * high)
+    const luminance = list_map(each, fn(k: I64) -> F64 { return 0.2126 * c[k * 3] + 0.7152 * c[k * 3 + 1] + 0.0722 * c[k * 3 + 2] })
+    general = next(general, luminance, list_map(luminance, fn(v: F64) -> Bool { return v < 0.8 }), f.rate)
+    const redness = list_map(each, fn(k: I64) -> F64 { return f64_max(0.0, c[k * 3] - c[k * 3 + 1] - c[k * 3 + 2]) * 320.0 })
+    const saturated = list_map(each, fn(k: I64) -> Bool { return c[k * 3] > 0.0 && c[k * 3] >= 0.8 * (c[k * 3] + c[k * 3 + 1] + c[k * 3 + 2]) })
+    red = next(red, redness, saturated, f.rate)
+    if dangerous(general.counts, wide, high) { bright = list_push(bright, i) }
+    if dangerous(red.counts, wide, high) { reddish = list_push(reddish, i) }
+  }
+  const told = fn(frames: List<I64>, what: Text) -> List<Text> {
+    if frames == [] { return [] }
+    return [f"{review.spans(frames, f.rate)}: {what} more than 3 times in a second over a large part of the picture. This can cause a seizure"]
+  }
+  return Ok(list_concat(told(bright, "the picture flashes"), told(reddish, "red flashes")))
+}

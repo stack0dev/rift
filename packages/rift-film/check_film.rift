@@ -7,6 +7,7 @@ import contrast
 import cut
 import fall
 import film
+import flashes
 import form
 import letters
 import measure
@@ -17,6 +18,7 @@ import review
 import scene
 import score
 import script
+import settings
 import solids
 import studio
 import window
@@ -374,6 +376,49 @@ effects { ffi, fs, io }
   return Ok(())
 }
 
+/// What the command line changes in a film.
+function setting_checks(folder: Text) -> Result<Unit, Text>
+effects { fs, io }
+{
+  const all = [settings.words("price", "$5"), settings.number("pace", 1.0), settings.color("back", "000000"), settings.switch("music", true), settings.choice("form", ["wide", "tall"])]
+  const plain = settings.read(["render", "a.mp4"], all)?
+  ok(plain.args == ["render", "a.mp4"] && settings.value_of(plain, "price")? == "$5" && settings.value_of(plain, "form")? == "wide" && settings.is_on(plain, "music")?, "a setting has its own value when nothing changes it")?
+  const given = settings.read(["--set", "price=a=b", "render", "--set", "pace=1.5", "a.mp4", "--set", "back=#ff0000", "--set", "music=no"], all)?
+  ok(given.args == ["render", "a.mp4"] && settings.value_of(given, "price")? == "a=b" && settings.number_of(given, "pace")? == 1.5 && settings.color_of(given, "back")? == film.rgb(255, 0, 0) && !settings.is_on(given, "music")?, "the command line changes settings")?
+  const file = f"{folder}/settings.json"
+  file_write(file, "{\"price\":\"$7\",\"pace\":2,\"music\":false}")?
+  const from_file = settings.read(["--settings", file, "--set", "price=$8"], all)?
+  file_remove(file)?
+  ok(settings.value_of(from_file, "price")? == "$8" && settings.number_of(from_file, "pace")? == 2.0 && !settings.is_on(from_file, "music")?, "a file changes settings, and a later value counts")?
+  for wrong in ["pace=fast", "back=red", "form=round", "music=maybe", "prize=1", "price"] { ok(refused(settings.read(["--set", wrong], all)), f"--set {wrong} is an error")? }
+  ok(refused(settings.value_of(plain, "prize")) && refused(settings.read(["--set"], all)), "a setting that is not there is an error")?
+  return Ok(())
+}
+
+/// Flashes of a part of the stage that is `side` units wide and high, which changes after `each` frames.
+function flash_checks(inout s: studio.Stock) -> Result<Unit, Text>
+effects { ffi, io }
+{
+  const black = film.gray(0.0)
+  const white = film.gray(1.0)
+  const flashing = fn(a: film.Color, b: film.Color, side: F64, each: I64) -> film.Film {
+    return film.Film { ..film_of(960, 540, fn(t: F64) -> film.Frame {
+      const other = int_of_f64(f64_round(t * 30.0)) / each % 2 == 1
+      return plain_frame([film.box(0.0, 0.0, 1920.0, 1080.0, 0.0, a), film.box(300.0, 100.0, side, side, 0.0, if other { b } else { a })])
+    }), seconds: 2.0 }
+  }
+  const many = flashes.found(inout s, flashing(black, white, 1920.0, 4))?
+  ok(list_length(many) == 1 && text_contains(many[0], "the picture flashes more than 3 times"), "four flashes in a second are found")?
+  ok(flashes.found(inout s, flashing(black, white, 1920.0, 6))? == [], "fewer flashes are not")?
+  ok(flashes.found(inout s, flashing(black, white, 200.0, 3))? == [], "flashes of a small part are not found")?
+  ok(flashes.found(inout s, flashing(black, white, 420.0, 3))? != [], "flashes of a larger part are found")?
+  ok(flashes.found(inout s, flashing(film.gray(0.85), white, 1920.0, 3))? == [], "a change between two bright colours is no flash")?
+  // Red and grey with the same light.
+  const red = flashes.found(inout s, flashing(film.gray(0.2126), film.rgb(255, 0, 0), 1920.0, 3))?
+  ok(list_length(red) == 1 && text_contains(red[0], "red flashes"), "red flashes are found")?
+  return Ok(())
+}
+
 /// Two lines cut out of a reading, their words, and their captions.
 function script_checks(folder: Text, face: letters.Face) -> Result<Unit, Text>
 effects { ffi, fs, io, process }
@@ -514,6 +559,8 @@ effects { ffi, fs, io, env, process }
   body_checks(s)?
   model_checks(s)?
   finish_checks(s)?
+  setting_checks(folder)?
+  flash_checks(inout s)?
   script_checks(folder, faces[0])?
   photo_checks(s, faces)?
 

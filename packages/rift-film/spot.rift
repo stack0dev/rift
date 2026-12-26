@@ -7,6 +7,7 @@ import letters
 import motion
 import reel
 import score
+import settings
 import words
 
 // A small ad for phones, to copy and change. GUIDE.md explains its parts.
@@ -41,14 +42,14 @@ function shown(look: Look, s: reel.Shot, lines: List<reel.Line>) -> cut.Scene {
 }
 
 /// The last card: a name, a line, and a button.
-function card(look: Look, seconds: F64) -> cut.Scene {
+function card(look: Look, button: Text, seconds: F64) -> cut.Scene {
   const small = words.style(look.medium, 52.0, look.white)
   return cut.entering(cut.scene(seconds, fn(t: F64) -> film.Frame {
     const name = reel.block(look.heavy, [reel.line("RIFT", 260.0, look.white, 0.1)], 840.0, 260.0, t)
     return film.frame(look.dark, reel.over([
       name.layers,
       film.faded(words.line(small, "A language for agents", 0.0, name.low - 60.0, 0.5), motion.part(t, 0.5, 0.4)),
-      reel.button(look.heavy, "Try it today", 56.0, name.low - 160.0, look.accent, look.dark, 1.0, t - 0.8).layers,
+      reel.button(look.heavy, button, 56.0, name.low - 160.0, look.accent, look.dark, 1.0, t - 0.8).layers,
     ]))
   }), cut.Enter.Fade(0.3))
 }
@@ -56,19 +57,21 @@ function card(look: Look, seconds: F64) -> cut.Scene {
 function main() -> Result<Unit, Text>
 effects { ffi, fs, io, clock, env }
 {
+  // What the command line can change: --set button="Get it now" --set accent=2f7cff
+  const given = settings.read(program_args(), [settings.words("button", "Try it today"), settings.color("accent", "ff5a36")])?
   const font = folder() + "fonts/Inter.ttf"
   const look = Look {
     heavy: letters.open(font, 800.0, 1)?, medium: letters.open(font, 500.0, 2)?,
-    white: film.hex("ffffff"), dark: film.hex("0b0c10"), accent: film.hex("ff5a36"),
+    white: film.hex("ffffff"), dark: film.hex("0b0c10"), accent: settings.color_of(given, "accent")?,
   }
   const first = reel.Shot { ..reel.shot(folder() + "pictures/phone.png", 2.0), focus_y: 0.4 }
   const second = reel.Shot { ..reel.shot(folder() + "pictures/chat.png", 2.0), from: 1.1, to: 1.0, pan_x: 0.1 }
   const scenes = [
     shown(look, first, [reel.rising("APPS IN", 120.0, look.white, 0.1), reel.rising("ONE LANGUAGE.", 120.0, look.accent, 0.25)]),
     shown(look, second, [reel.rising("NATIVE", 120.0, look.white, 0.1), reel.rising("ON THE GPU.", 120.0, look.accent, 0.25)]),
-    card(look, 2.5),
+    card(look, settings.value_of(given, "button")?, 2.5),
   ]
   const music = fn() -> List<F64> { return score.theme(cut.seconds(scenes), 120.0, cut.cuts(scenes)) }
   const sound = film.Sound { ..film.silence(), music: music }
-  return desk.run(program_args(), cut.film_of(1080, 1920, 30, scenes, sound), [look.heavy, look.medium])
+  return desk.run(given.args, cut.film_of(1080, 1920, 30, scenes, sound), [look.heavy, look.medium])
 }

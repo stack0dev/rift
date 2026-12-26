@@ -8,7 +8,7 @@ files of the package are only needed for more than this page has, such as drawin
 ## Commands
 
 ```sh
-sh packages/rift-film/film.sh ad.rift check                  # finds stutter, shakes, text that is covered or hard to read, and the levels of the sound
+sh packages/rift-film/film.sh ad.rift check                  # finds stutter, shakes, text that is covered or hard to read, dangerous flashes, and the levels of the sound
 sh packages/rift-film/film.sh ad.rift solids 2.5             # lists the solids of a frame: sizes, places, holes, and which ones touch
 sh packages/rift-film/film.sh ad.rift sheet sheet.png 24     # 24 moments in one picture
 sh packages/rift-film/film.sh ad.rift still 4.8 still.png    # one frame, full size
@@ -20,6 +20,31 @@ Each one checks the program first and prints its errors. An ad of 20 seconds ren
 seconds. Solid letters add up to a minute, and solids inside glass add more (see Solids). So look at
 a `sheet`, run `check`, and render. Give the program the whole paths of its media, such as
 `/Users/me/ad/media/clip.mp4`.
+
+## Settings
+
+One program can make many videos. Name what may change, and use `given.args` in `desk.run`.
+
+```rift
+const given = settings.read(program_args(), [
+  settings.words("button", "Try it today"),              // also number, color, switch (yes or no), and choice
+  settings.color("accent", "ff5a36"),
+])?
+const accent = settings.color_of(given, "accent")?         // also value_of (the text), number_of, and is_on
+```
+
+```sh
+sh packages/rift-film/film.sh ad.rift render blue.mp4 --set accent=2f7cff --set "button=Get it now"
+sh packages/rift-film/film.sh ad.rift render fr.mp4 --settings french.json      # {"button": "Essayer"}
+```
+
+A name or a value that the film does not take is an error, and the message lists the settings.
+
+## Flashes
+
+`check` finds more than 3 flashes in a second over a large part of the picture, by WCAG 2.3.1. They
+can cause a seizure. Make them fewer, smaller, or weaker: a flash is a change of the light by a tenth
+or more.
 
 ## The form of a film
 
