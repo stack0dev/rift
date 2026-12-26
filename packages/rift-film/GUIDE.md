@@ -344,6 +344,40 @@ cut.scene(4.0, fn(t: F64) -> film.Frame {
   pictures in PNG, JPEG, or WebP. Compressed meshes (Draco, meshopt) and KTX2 pictures are an error that says so.
 - `check` does not look for gaps in models, because their parts go into each other.
 
+## People
+
+A model of a person with bones, such as one from Mixamo, Meshy, or VRoid. Its joints can have the names that
+these programs give them. The model stands with its arms out in the pose of its file.
+
+```rift
+const man = model.open("man.glb")?
+const body = human.of(man, map_empty())?                           // finds the parts of the body
+const walk = act.going(body, act.walk())                           // or act.run(), or a Gait of your own
+const dance = capture.open("dance.bvh")?                           // motion capture
+const danced = human.onto(human.of(dance, map_empty())?, dance.clips[0], body)
+
+cut.scene(6.0, fn(t: F64) -> film.Frame {
+  // Two people: one walks along z, and the other one stands, looks at the first, and waves.
+  const there = film.point(0.0, 1.6, act.speed(body, act.walk()) * t)
+  const one = model.solids(man, model.posed(man, walk, t), film.move(0.0, 0.0, there.z))
+  const stands = act.gaze(body, act.standing(body, t, 1.0), film.minus(there, film.point(2.0, 0.0, 0.0)), 1.0)
+  const two = model.solids(man, act.wave(body, stands, "right", t - 1.0, 3.0), film.move(2.0, 0.0, 0.0))
+  return photo.frame(shot, list_concat(one, two))
+})
+```
+
+- Move a body that walks by `act.speed` a second, and its feet stay where they stand. A `Gait` with more
+  `steps` or `long` goes faster.
+- `human.onto` works for a clip of another model too, such as a Mixamo dance on your own model. The feet stay
+  on the floor when the legs have another length. Make it in `main`, because it takes a moment.
+- `act.standing(body, time, seed)` breathes. Give each person another `seed`.
+- `act.gaze` and `human.reach` take a point in the lengths of the model, before its place in the world.
+- `act.talk(body, pose, line.words, time)` moves the hands and the head on the strong words of a line.
+- `human.over(body, under, over, "spine", 1.0)` takes the body above the hips from another pose, such as a wave
+  on a walk.
+- A model with other names needs `human.of(m, map_set(map_empty(), "left arm", "Bone_17"))`, with one entry for each
+  part that is missing. The error names them.
+
 ## Sound
 
 ```rift

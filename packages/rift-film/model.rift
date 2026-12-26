@@ -751,6 +751,22 @@ function clip(m: Model, name: Text) -> Result<Clip, Text> {
   }
 }
 
+/// A part of a movement, such as one step of a long walk.
+function cut(c: Clip, from: F64, to: F64) -> Clip {
+  const start = f64_max(0.0, from)
+  const end = f64_max(start, f64_min(c.seconds, to))
+  return Clip {
+    name: c.name, seconds: end - start,
+    tracks: list_map(c.tracks, fn(k: Track) -> Track {
+      // The other ways need the times of the file, so theirs can be before the start.
+      if k.way != Way.Straight { return Track { ..k, times: list_map(k.times, fn(t: F64) -> F64 { return t - start }) } }
+      const inside = list_filter(k.times, fn(t: F64) -> Bool { return t > start && t < end })
+      const times = list_push(list_concat([start], inside), end)
+      return Track { ..k, times: list_map(times, fn(t: F64) -> F64 { return t - start }), values: list_flat_map(times, fn(t: F64) -> List<F64> { return at_time(k, t) }) }
+    }),
+  }
+}
+
 /// The pose of a movement at a time. It starts again when it is over.
 function posed(m: Model, c: Clip, time: F64) -> Pose {
   const t = if c.seconds <= 0.0 { 0.0 } else { time - c.seconds * f64_floor(time / c.seconds) }

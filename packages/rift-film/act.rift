@@ -1,0 +1,380 @@
+module act
+
+import bones
+import film
+import human
+import model
+import motion
+import script
+
+// Movements without motion capture, for any model with the body of a person: standing, walking, running,
+// waving, looking at things, and hands that move with speech.
+
+/// Where an arm is, in degrees. At 0 it hangs.
+type Arm = record {
+  /// Forward, or back when it is less than 0.
+  ahead: F64
+  /// Away from the body.
+  out: F64
+  /// How much the elbow bends.
+  bend: F64
+  /// How far the forearm turns in, across the body, when the elbow bends.
+  across: F64
+}
+
+/// Where a foot is. All of it is flat on the floor at 0.
+type Foot = record {
+  /// How far it is from its place in the pose of the file, in lengths of a leg.
+  at: film.Point
+  /// How far the toes are up from the floor, in degrees. Below 0, the heel is up and the toes stand.
+  up: F64
+  /// How flat the toes stay while the heel is up: 1 on the floor, and 0 in the air.
+  flat: F64
+}
+
+/// A pose of a whole body that looks along z.
+type Stance = record {
+  /// How far the hips are from their place in the pose of the file, in lengths of a leg.
+  hips: film.Point
+  hips_turn: bones.Turn
+  chest: bones.Turn
+  head: bones.Turn
+  left_arm: Arm
+  right_arm: Arm
+  left_foot: Foot
+  right_foot: Foot
+}
+
+function still() -> Stance {
+  const arm = Arm { ahead: 2.0, out: 9.0, bend: 14.0, across: 8.0 }
+  const foot = Foot { at: film.point(0.0, 0.0, 0.0), up: 0.0, flat: 1.0 }
+  // The hips are a little lower than in the file, so that the knees are not stiff.
+  return Stance {
+    hips: film.point(0.0, -0.012, 0.0), hips_turn: bones.no_turn(), chest: bones.no_turn(), head: bones.no_turn(),
+    left_arm: arm, right_arm: arm, left_foot: foot, right_foot: foot,
+  }
+}
+
+function axis_x() -> film.Point {
+  return film.point(1.0, 0.0, 0.0)
+}
+
+function axis_y() -> film.Point {
+  return film.point(0.0, 1.0, 0.0)
+}
+
+function axis_z() -> film.Point {
+  return film.point(0.0, 0.0, 1.0)
+}
+
+/// The pose of a body for a stance.
+function pose(b: human.Body, s: Stance) -> model.Pose {
+  // From a body that looks along z to this one, and back.
+  const out = bones.back(b.facing)
+  const point = fn(part: Text) -> film.Point { return bones.apply(b.facing, bones.point_of(b.places[human.joint(b, part)])) }
+  var wanted: Map<I64, bones.Turn> = map_empty()
+  const whole = fn(part: Text, by: bones.Turn) -> bones.Turn { return bones.then(out, bones.then(by, bones.then(b.facing, b.turns[human.joint(b, part)]))) }
+  wanted = map_set(wanted, human.joint(b, "hips"), whole("hips", s.hips_turn))
+  const many = list_length(b.spine)
+  for i in list_range(0, many) {
+    const by = bones.between(s.hips_turn, s.chest, f64_of_int(i + 1) / f64_of_int(many))
+    wanted = map_set(wanted, b.spine[i], bones.then(out, bones.then(by, bones.then(b.facing, b.turns[b.spine[i]]))))
+  }
+  if map_has(b.parts, "neck") { wanted = map_set(wanted, human.joint(b, "neck"), whole("neck", bones.between(s.chest, s.head, 0.5))) }
+  wanted = map_set(wanted, human.joint(b, "head"), whole("head", s.head))
+  for side in ["left", "right"] {
+    const arm = if side == "left" { s.left_arm } else { s.right_arm }
+    const sign = if side == "left" { 1.0 } else { -1.0 }
+    const rest = film.minus(point(side + " elbow"), point(side + " arm"))
+    const hang = bones.towards(rest, film.point(0.0, -1.0, 0.0))
+    const swung = bones.then(s.chest, bones.then(bones.around(axis_z(), sign * arm.out), bones.around(axis_x(), 0.0 - arm.ahead)))
+    const upper = bones.then(swung, hang)
+    const bent = bones.then(bones.around(axis_y(), 0.0 - sign * arm.across), bones.around(axis_x(), 0.0 - arm.bend))
+    const lower = bones.then(swung, bones.then(bent, hang))
+    wanted = map_set(wanted, human.joint(b, side + " arm"), whole(side + " arm", upper))
+    wanted = map_set(wanted, human.joint(b, side + " elbow"), whole(side + " elbow", lower))
+    wanted = map_set(wanted, human.joint(b, side + " hand"), whole(side + " hand", lower))
+    const foot = if side == "left" { s.left_foot } else { s.right_foot }
+    wanted = map_set(wanted, human.joint(b, side + " foot"), whole(side + " foot", bones.around(axis_x(), 0.0 - foot.up)))
+    if map_has(b.parts, side + " toes") {
+      const toes = if foot.up < 0.0 { foot.up * (1.0 - foot.flat) } else { foot.up }
+      wanted = map_set(wanted, human.joint(b, side + " toes"), whole(side + " toes", bones.around(axis_x(), 0.0 - toes)))
+    }
+  }
+  const hips = film.plus(point("hips"), film.times(s.hips, b.leg))
+  var p = human.posed(b, wanted, bones.apply(out, hips))
+  for side in ["left", "right"] {
+    const foot = if side == "left" { s.left_foot } else { s.right_foot }
+    p = human.reach(b, p, side + " foot", bones.apply(out, ankle(b, side, foot)), bones.apply(out, bones.apply(s.hips_turn, axis_z())))
+  }
+  return relaxed(b, p, 1.0)
+}
+
+/// The height of the floor under a body in the pose of its file: that of its lowest corner, or of its toes when
+/// it has no mesh.
+function floor(b: human.Body) -> F64 {
+  return if b.model.parts == [] { f64_min(b.places[human.joint(b, human.sole(b, "left"))].y, b.places[human.joint(b, human.sole(b, "right"))].y) } else { b.model.low.y }
+}
+
+/// Where the ankle is, for a body that looks along z. The foot turns over its heel or over its toes.
+function ankle(b: human.Body, side: Text, foot: Foot) -> film.Point {
+  const own = bones.apply(b.facing, bones.point_of(b.places[human.joint(b, side + " foot")]))
+  const ground = floor(b)
+  const toes = bones.apply(b.facing, bones.point_of(b.places[human.joint(b, human.sole(b, side))]))
+  const ball = if human.sole(b, side) == side + " foot" { own.z + b.leg * 0.13 } else { toes.z }
+  const over = film.point(own.x, ground, if foot.up > 0.0 { own.z - b.leg * 0.06 } else { ball })
+  const from = film.plus(over, bones.apply(bones.around(axis_x(), 0.0 - foot.up), film.minus(own, over)))
+  return film.plus(from, film.times(foot.at, b.leg))
+}
+
+/// The pose with fingers that are a little bent, as those of a hand that does nothing. 0 keeps them straight, and
+/// 4 makes a fist.
+function relaxed(b: human.Body, p: model.Pose, much: F64) -> model.Pose {
+  var joints = p.joints
+  for side in ["left", "right"] {
+    const at = fn(part: Text) -> film.Point { return bones.point_of(b.places[human.joint(b, side + " " + part)]) }
+    if !map_has(b.parts, side + " index 1") || !map_has(b.parts, side + " pinky 1") { continue }
+    const along = film.minus(at("index 1"), at("hand"))
+    const flat = film.unit(film.cross(along, film.minus(at("pinky 1"), at("index 1"))))
+    // The palm looks down in the pose of the file.
+    const palm = if flat.y > 0.0 { film.times(flat, -1.0) } else { flat }
+    for finger in ["index", "middle", "ring", "pinky"] {
+      for k in ["1", "2", "3"] {
+        const part = f"{side} {finger} {k}"
+        if !map_has(b.parts, part) { continue }
+        const way = option_unwrap_or(human.way(b, part), along)
+        const i = human.joint(b, part)
+        const own = b.turns[i]
+        const more = match finger {
+          "index" => 0.7
+          "middle" => 0.9
+          "ring" => 1.1
+          _ => 1.2
+        }
+        const angle = f64_min(95.0, (if k == "1" { 17.0 } else { 24.0 }) * more * much)
+        // The turn in the joint itself.
+        const turn = bones.then(bones.back(own), bones.then(bones.around(film.cross(way, palm), angle), own))
+        joints = list_set(joints, i, bones.Joint { ..joints[i], turn: bones.then(b.model.rest.joints[i].turn, turn) })
+      }
+    }
+  }
+  return model.Pose { ..p, joints: joints }
+}
+
+// --- Walking and running ---
+
+/// How a body walks. `walk` and `run` make one, and its parts can change.
+type Gait = record {
+  /// Steps in a second.
+  steps: F64
+  /// How long a step is, in lengths of a leg.
+  long: F64
+  /// The part of the time that a foot is on the floor. Below 0.5 both feet are in the air for a moment.
+  stands: F64
+  /// How far the hips go up and down, in lengths of a leg.
+  bob: F64
+  /// How far the body leans forward, in degrees.
+  lean: F64
+  /// How far the arms swing, and how much the elbows bend, in degrees.
+  swing: F64
+  bend: F64
+  /// How far the hips and the shoulders turn, in degrees.
+  twist: F64
+  /// How high a foot goes in the air, in lengths of a leg.
+  lift: F64
+}
+
+function walk() -> Gait {
+  return Gait { steps: 1.8, long: 0.74, stands: 0.6, bob: 0.024, lean: 3.0, swing: 22.0, bend: 18.0, twist: 7.0, lift: 0.05 }
+}
+
+function run() -> Gait {
+  return Gait { steps: 2.8, long: 1.25, stands: 0.3, bob: 0.03, lean: 11.0, swing: 38.0, bend: 82.0, twist: 10.0, lift: 0.27 }
+}
+
+/// How fast the body goes forward, in the lengths of the model a second. Move the model so far along z, and its
+/// feet stay where they stand.
+function speed(b: human.Body, g: Gait) -> F64 {
+  return g.steps * g.long * b.leg
+}
+
+/// A foot at a part of the time of two steps. It comes down at 0.
+function foot_of(g: Gait, time: F64) -> Foot {
+  const p = time - f64_floor(time)
+  const half = g.long * g.stands
+  // The foot leaves farther behind the hips than it comes down before them.
+  const behind = if g.stands < 0.5 { -0.12 } else { -0.05 }
+  // Runners come down flat.
+  const heel = if g.stands < 0.5 { 4.0 } else { 20.0 }
+  const toe = if g.stands < 0.5 { 62.0 } else { 46.0 }
+  if p < g.stands {
+    const q = p / g.stands
+    const up = heel * (1.0 - motion.soft(q / 0.16)) - toe * motion.soft((q - 0.5) / 0.5) * motion.part(q, 0.5, 0.5)
+    return Foot { at: film.point(0.0, 0.0, behind + half * (1.0 - 2.0 * q)), up: up, flat: 1.0 }
+  }
+  const q = (p - g.stands) / (1.0 - g.stands)
+  // It leaves the floor and comes to it with the speed of the floor.
+  const leaves = 0.0 - 2.0 * g.long * (1.0 - g.stands)
+  const q2 = q * q
+  const q3 = q2 * q
+  const z = (2.0 * q3 - 3.0 * q2 + 1.0) * (0.0 - half) + (q3 - 2.0 * q2 + q) * leaves + (3.0 * q2 - 2.0 * q3) * half + (q3 - q2) * leaves
+  const up = 0.0 - toe + (toe + heel) * motion.soft(q / 0.85)
+  const round = f64_sin(bones.pi() * q)
+  // While both feet are in the air, they go up and down with the body.
+  const off = f64_max(0.0, 0.5 - g.stands)
+  const u = (p - (if p < 0.5 { 0.0 } else { 0.5 }) - g.stands) / f64_max(off, 0.001)
+  const jump = if off > 0.0 && u > 0.0 && u < 1.0 { g.bob * 6.0 * u * (1.0 - u) } else { 0.0 }
+  return Foot { at: film.point(0.0, jump + g.lift * round * round * (1.35 - 0.7 * q), behind + z), up: up, flat: 1.0 - motion.soft(q * 2.5) }
+}
+
+/// The movement of two steps, at one place. It goes round.
+function going(b: human.Body, g: Gait) -> model.Clip {
+  const seconds = 2.0 / g.steps
+  const count = int_max(8, int_of_f64(f64_round(seconds * 60.0)))
+  const wave = fn(p: F64) -> F64 { return f64_cos(2.0 * bones.pi() * p) }
+  const middle = g.stands * 0.5
+  const bob = fn(p: F64) -> F64 { return 0.0 - g.bob * wave(2.0 * (p - (if g.stands < 0.5 { middle } else { 0.04 }))) }
+  // The hips are as high as the legs let them be at every moment.
+  const hip = bones.apply(b.facing, bones.point_of(b.places[human.joint(b, "left leg")]))
+  var high = -0.01
+  for i in list_range(0, count) {
+    const p = f64_of_int(i) / f64_of_int(count)
+    const at = ankle(b, "left", foot_of(g, p))
+    const far = (at.z - hip.z) / b.leg
+    const top = (at.y - hip.y) / b.leg + f64_sqrt(f64_max(0.05, 0.995 * 0.995 - far * far))
+    if p < g.stands * 0.92 { high = f64_min(high, top - bob(p)) }
+  }
+  const drop = high
+  const poses = list_map(list_range(0, count), fn(i: I64) -> model.Pose {
+    const p = f64_of_int(i) / f64_of_int(count)
+    // 1 when the left foot comes down, and -1 when the right one does.
+    const stride = wave(p)
+    // 1 when the body is on the left foot.
+    const side = wave(p - middle)
+    const arm = fn(sign: F64) -> Arm {
+      const ahead = 0.0 - sign * wave(p - 0.02)
+      return Arm { ahead: ahead * g.swing + (if g.stands < 0.5 { -8.0 } else { 2.0 }), out: 8.0, bend: g.bend + g.swing * 0.5 * f64_max(0.0, ahead), across: if g.stands < 0.5 { 24.0 } else { 12.0 } }
+    }
+    const lean = bones.around(axis_x(), g.lean)
+    return pose(b, Stance {
+      hips: film.point(side * 0.022, drop + bob(p), 0.0),
+      hips_turn: bones.then(bones.around(axis_y(), 0.0 - g.twist * stride), bones.then(bones.around(axis_z(), 3.0 * side), bones.around(axis_x(), g.lean * 0.4))),
+      chest: bones.then(bones.around(axis_y(), g.twist * stride), bones.then(bones.around(axis_z(), -1.5 * side), lean)),
+      head: bones.around(axis_x(), g.lean * 0.25),
+      left_arm: arm(1.0), right_arm: arm(-1.0),
+      left_foot: foot_of(g, p), right_foot: foot_of(g, p + 0.5),
+    })
+  })
+  return human.clip(if g.stands < 0.5 { "run" } else { "walk" }, poses, f64_of_int(count) / seconds, true)
+}
+
+// --- Standing ---
+
+/// Standing: the body breathes, and its weight goes slowly from one foot to the other. `seed` makes people
+/// differ. It goes on for any time.
+function standing(b: human.Body, time: F64, seed: F64) -> model.Pose {
+  return pose(b, stands(time, seed))
+}
+
+function stands(time: F64, seed: F64) -> Stance {
+  const s = still()
+  const breath = f64_sin(2.0 * bones.pi() * (time * 0.24 + seed * 0.37))
+  const drift = fn(by: F64, speed: F64) -> F64 { return motion.drift(time * speed, seed + by) }
+  const side = drift(0.0, 0.22)
+  const arm = fn(a: Arm, by: F64) -> Arm {
+    return Arm { ..a, ahead: a.ahead + 2.5 * drift(by, 0.3), out: a.out + 0.8 * breath + 1.0 * drift(by + 1.0, 0.3), bend: a.bend + 3.0 * drift(by + 2.0, 0.3) }
+  }
+  return Stance {
+    ..s,
+    hips: film.point(0.02 * side, s.hips.y - 0.002 + 0.002 * breath, 0.004 * drift(5.0, 0.2)),
+    hips_turn: bones.turned(0.0, 2.0 * drift(6.0, 0.2), 1.6 * side),
+    chest: bones.turned(-0.9 * breath, 2.5 * drift(7.0, 0.23), -1.2 * side),
+    head: bones.turned(1.2 * drift(8.0, 0.4), 4.0 * drift(9.0, 0.3), 1.4 * drift(10.0, 0.3)),
+    left_arm: arm(s.left_arm, 11.0), right_arm: arm(s.right_arm, 15.0),
+  }
+}
+
+// --- Over another pose ---
+
+/// The pose with an arm of this kind, at the side `left` or `right`: 0 is the arm of the pose, and 1 the new one.
+function with_arm(b: human.Body, p: model.Pose, side: Text, arm: Arm, much: F64) -> model.Pose {
+  if much <= 0.0 { return p }
+  const other = pose(b, if side == "left" { Stance { ..still(), left_arm: arm } } else { Stance { ..still(), right_arm: arm } })
+  return human.over(b, p, other, side + " arm", motion.soft(much))
+}
+
+/// A hand that waves from the time 0 for some seconds. The arm goes up and comes down again.
+function wave(b: human.Body, p: model.Pose, side: Text, time: F64, seconds: F64) -> model.Pose {
+  const much = f64_min(motion.part(time, 0.0, 0.55), 1.0 - motion.part(time, seconds - 0.6, 0.6))
+  const beat = f64_sin(2.0 * bones.pi() * 1.9 * (time - 0.3))
+  return with_arm(b, p, side, Arm { ahead: 28.0, out: 62.0, bend: 112.0 + 2.0 * beat, across: -52.0 + 20.0 * beat }, much)
+}
+
+/// Turns the head to a point of the whole, and the eyes when the model has some. `much` is 0 for the pose as
+/// it is, and 1 for all the way. The head goes to 65 degrees, and the eyes 25 more.
+function gaze(b: human.Body, p: model.Pose, to: film.Point, much: F64) -> model.Pose {
+  const from = human.where(b, p, "head")
+  const turns = bones.turns(b.model.skeleton, p.joints)
+  const front = bones.apply(bones.back(b.facing), axis_z())
+  const looks = fn(part: Text, all: List<bones.Turn>) -> film.Point {
+    const i = human.joint(b, part)
+    return bones.apply(bones.then(all[i], bones.back(b.turns[i])), front)
+  }
+  const high = if map_has(b.parts, "left eye") { film.times(film.plus(human.where(b, p, "left eye"), human.where(b, p, "right eye")), 0.5) } else { from }
+  const by = within(bones.towards(looks("head", turns), film.minus(to, high)), 65.0, much * 0.85)
+  var out = p
+  if map_has(b.parts, "neck") {
+    out = human.turned(b, out, "neck", bones.between(bones.no_turn(), by, 0.4))
+    out = human.turned(b, out, "head", bones.between(bones.no_turn(), by, 0.6))
+  } else {
+    out = human.turned(b, out, "head", by)
+  }
+  if !map_has(b.parts, "left eye") || !map_has(b.parts, "right eye") { return out }
+  for eye in ["left eye", "right eye"] {
+    const now = bones.turns(b.model.skeleton, out.joints)
+    out = human.turned(b, out, eye, within(bones.towards(looks(eye, now), film.minus(to, human.where(b, out, eye))), 25.0, much))
+  }
+  return out
+}
+
+/// A part of a turn, which is at most some degrees.
+function within(t: bones.Turn, most: F64, part: F64) -> bones.Turn {
+  const angle = 2.0 * f64_atan2(f64_sqrt(t.x * t.x + t.y * t.y + t.z * t.z), f64_abs(t.w)) * 180.0 / bones.pi()
+  return bones.between(bones.no_turn(), t, part * (if angle > most { most / angle } else { 1.0 }))
+}
+
+/// The hands and the head of somebody who speaks. `words` are those of a line, and `time` counts from its start.
+/// The hands come up with the first word, and go down on each strong one.
+function talk(b: human.Body, p: model.Pose, words: List<script.Word>, time: F64) -> model.Pose {
+  if words == [] { return p }
+  const end = words[list_length(words) - 1].to
+  const much = f64_min(motion.part(time, words[0].from - 0.25, 0.6), 1.0 - motion.part(time, end + 0.1, 0.7))
+  if much <= 0.0 { return p }
+  // Each strong word, or each fourth one when no word is strong.
+  const some = list_any(words, fn(w: script.Word) -> Bool { return w.strong })
+  var beat = 0.0
+  var nod = 0.0
+  var which = 0
+  for i in list_range(0, list_length(words)) {
+    if (some && !words[i].strong) || (!some && i % 4 != 1) { continue }
+    const at = words[i].from + 0.06
+    // Up before the word, down on it, and slowly back.
+    const lifts = motion.soft((time - at + 0.32) / 0.22) * (1.0 - motion.soft((time - at + 0.1) / 0.1))
+    const falls = motion.soft((time - at + 0.1) / 0.1) * (1.0 - motion.soft((time - at) / 0.5))
+    beat += lifts - falls
+    nod += falls
+    which += if time > at { 1 } else { 0 }
+  }
+  const drift = fn(seed: F64) -> F64 { return motion.drift(time * 0.7, seed) }
+  // One hand does more, and it changes from word to word.
+  const turn = which % 3
+  const now = beat
+  const strong = fn(side: I64) -> F64 { return if turn == side { 0.45 } else { 1.0 } }
+  const arm = fn(side: I64) -> Arm {
+    const seed = f64_of_int(side) * 7.0
+    const up = now * strong(side)
+    return Arm { ahead: 18.0 + 7.0 * up + 4.0 * drift(seed), out: 14.0 + 4.0 * drift(seed + 1.0), bend: 78.0 + 17.0 * up + 7.0 * drift(seed + 2.0), across: 6.0 + 10.0 * drift(seed + 3.0) - 6.0 * up }
+  }
+  const down = human.turned(b, p, "head", bones.around(bones.apply(bones.back(b.facing), axis_x()), 5.0 * nod * much))
+  return with_arm(b, with_arm(b, down, "left", arm(0), much), "right", arm(1), much)
+}

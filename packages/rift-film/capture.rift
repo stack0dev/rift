@@ -1,0 +1,160 @@
+module capture
+
+import bones
+import film
+import model
+
+// Motion capture from BVH files. `human.onto` puts it on a model.
+
+/// The words of a file, one after the other.
+type Reader = record {
+  words: List<Text>
+  at: I64
+  path: Text
+}
+
+function next(inout r: Reader) -> Result<Text, Text> {
+  if r.at >= list_length(r.words) { return Err(f"{r.path}: the file ends too early") }
+  const word = r.words[r.at]
+  r = Reader { ..r, at: r.at + 1 }
+  return Ok(word)
+}
+
+function expect(inout r: Reader, word: Text) -> Result<Unit, Text> {
+  const found = next(inout r)?
+  return if found == word { Ok(()) } else { Err(f"{r.path}: \"{word}\" must be where \"{found}\" is") }
+}
+
+function number(inout r: Reader) -> Result<F64, Text> {
+  const word = next(inout r)?
+  match f64_of_text(word) {
+    Some(x) => return Ok(x)
+    None => return Err(f"{r.path}: \"{word}\" is not a number")
+  }
+}
+
+function count(inout r: Reader) -> Result<I64, Text> {
+  const x = number(inout r)?
+  return if x >= 0.0 && x < 100000000.0 { Ok(int_of_f64(x)) } else { Err(f"{r.path}: {x} is not a count") }
+}
+
+/// The words of a text. Spaces, tabs, and the ends of lines are between them.
+function split(text: Text) -> List<Text>
+example split("a\tb\r\n  c") == ["a", "b", "c"]
+{
+  const plain = text_replace(text_replace(text_replace(text, "\t", " "), "\r", " "), "\n", " ")
+  return list_filter(text_split(plain, " "), fn(w: Text) -> Bool { return w != "" })
+}
+
+/// Reads a BVH file: a model without a mesh, whose one movement is the capture.
+function open(path: Text) -> Result<model.Model, Text>
+effects { fs }
+{
+  return match text_of_bytes(file_read_bytes(path)?) {
+    Some(text) => parse(path, text)
+    None => Err(f"{path} is not a BVH file")
+  }
+}
+
+/// What a number of a frame changes: the joint, and one of the six channels.
+type Channel = record {
+  joint: I64
+  name: Text
+}
+
+function parse(path: Text, text: Text) -> Result<model.Model, Text> {
+  var r = Reader { words: split(text), at: 0, path: path }
+  expect(inout r, "HIERARCHY")?
+  var names: List<Text> = []
+  var above: List<I64> = []
+  var joints: List<bones.Joint> = []
+  var channels: List<Channel> = []
+  // The joints that are open.
+  var open: List<I64> = []
+  var word = next(inout r)?
+  while word != "MOTION" {
+    match word {
+      "ROOT" | "JOINT" | "End" => {
+        const up = if open == [] { -1 } else { open[list_length(open) - 1] }
+        const name = next(inout r)?
+        names = list_push(names, if word == "End" { names[int_max(0, up)] + "End" } else { name })
+        above = list_push(above, up)
+        joints = list_push(joints, bones.joint(film.point(0.0, 0.0, 0.0)))
+        open = list_push(open, list_length(names) - 1)
+        expect(inout r, "{")?
+      }
+      "OFFSET" => {
+        const at = film.point(number(inout r)?, number(inout r)?, number(inout r)?)
+        if open == [] { return Err(f"{path}: an offset is outside of a joint") }
+        joints = list_set(joints, open[list_length(open) - 1], bones.joint(at))
+      }
+      "CHANNELS" => {
+        if open == [] { return Err(f"{path}: a channel is outside of a joint") }
+        for _ in list_range(0, count(inout r)?) {
+          const name = next(inout r)?
+          if !list_contains(["Xposition", "Yposition", "Zposition", "Xrotation", "Yrotation", "Zrotation"], name) { return Err(f"{path} has a channel \"{name}\"") }
+          channels = list_push(channels, Channel { joint: open[list_length(open) - 1], name: name })
+        }
+      }
+      "}" => {
+        if open == [] { return Err(f"{path}: it closes more joints than it opens") }
+        open = list_slice(open, 0, list_length(open) - 1)
+      }
+      _ => return Err(f"{path} has \"{word}\" where a joint must be")
+    }
+    word = next(inout r)?
+  }
+  if names == [] || channels == [] { return Err(f"{path} has no joints") }
+  expect(inout r, "Frames:")?
+  const frames = count(inout r)?
+  expect(inout r, "Frame")?
+  expect(inout r, "Time:")?
+  const step = number(inout r)?
+  const wide = list_length(channels)
+  if frames == 0 || step <= 0.0 { return Err(f"{path} has no frames") }
+  if r.at + frames * wide > list_length(r.words) { return Err(f"{path}: the file ends too early") }
+  const times = list_map(list_range(0, frames), fn(i: I64) -> F64 { return f64_of_int(i) * step })
+  var tracks: List<model.Track> = []
+  var first = 0
+  while first < wide {
+    // The channels of one joint are next to each other.
+    var end = first
+    while end < wide && channels[end].joint == channels[first].joint { end += 1 }
+    const joint = channels[first].joint
+    var turns: List<F64> = []
+    var places: List<F64> = []
+    for f in list_range(0, frames) {
+      var turn = bones.no_turn()
+      var at = joints[joint].at
+      for c in list_range(first, end) {
+        const word_at = r.words[r.at + f * wide + c]
+        const x = match f64_of_text(word_at) {
+          Some(x) => x
+          None => { return Err(f"{path}: \"{word_at}\" is not a number") }
+        }
+        match channels[c].name {
+          "Xposition" => { at = film.Point { ..at, x: x } }
+          "Yposition" => { at = film.Point { ..at, y: x } }
+          "Zposition" => { at = film.Point { ..at, z: x } }
+          "Xrotation" => { turn = bones.then(turn, bones.around(film.point(1.0, 0.0, 0.0), x)) }
+          "Yrotation" => { turn = bones.then(turn, bones.around(film.point(0.0, 1.0, 0.0), x)) }
+          _ => { turn = bones.then(turn, bones.around(film.point(0.0, 0.0, 1.0), x)) }
+        }
+      }
+      for v in [turn.x, turn.y, turn.z, turn.w] { turns = list_push(turns, v) }
+      for v in [at.x, at.y, at.z] { places = list_push(places, v) }
+    }
+    const names_here = list_map(list_slice(channels, first, end), fn(c: Channel) -> Text { return c.name })
+    const has = fn(what: Text) -> Bool { return list_any(names_here, fn(n: Text) -> Bool { return text_ends_with(n, what) }) }
+    if has("rotation") { tracks = list_push(tracks, model.Track { joint: joint, kind: model.Kind.Turn, way: model.Way.Straight, times: times, values: turns, each: 4 }) }
+    if has("position") { tracks = list_push(tracks, model.Track { joint: joint, kind: model.Kind.At, way: model.Way.Straight, times: times, values: places, each: 3 }) }
+    first = end
+  }
+  const none = list_map(names, fn(_: Text) -> List<F64> { return [] })
+  const zero = film.point(0.0, 0.0, 0.0)
+  return Ok(model.Model {
+    path: path, skeleton: bones.Skeleton { names: names, above: above }, rest: model.Pose { joints: joints, forms: none },
+    forms: list_map(names, fn(_: Text) -> List<Text> { return [] }), parts: [], skins: [], low: zero, high: zero,
+    clips: [model.Clip { name: "capture", seconds: step * f64_of_int(frames - 1), tracks: tracks }],
+  })
+}

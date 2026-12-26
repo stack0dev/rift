@@ -1,6 +1,9 @@
 module check_film
 
+import act
+import bones
 import captions
+import capture
 import carve
 import clips
 import contrast
@@ -9,6 +12,7 @@ import fall
 import film
 import flashes
 import form
+import human
 import letters
 import measure
 import model
@@ -324,6 +328,73 @@ effects { ffi, fs, io }
   file_write_bytes(path, b"a picture")?
   ok(refused(model.open(path)), "a file that is no model is an error")?
   file_remove(path)?
+  return Ok(())
+}
+
+/// A BVH file of a person `high` times as high as the first, in the way that `names` writes its joints. It has two
+/// frames, and in the second the left arm is up and the body is 1 to the front.
+function capture_file(high: F64, left: Text, right: Text) -> Text {
+  const offset = fn(x: F64, y: F64, z: F64) -> Text { return f"{{ OFFSET {x * high} {y * high} {z * high} " }
+  const turns = "CHANNELS 3 Zrotation Xrotation Yrotation "
+  const side = fn(name: Text, sign: F64) -> Text {
+    return f"JOINT {name}Shoulder {offset(sign * 0.05, 0.2, 0.0)}{turns}JOINT {name}Arm {offset(sign * 0.12, 0.0, 0.0)}{turns}JOINT {name}ForeArm {offset(sign * 0.28, 0.0, 0.0)}{turns}JOINT {name}Hand {offset(sign * 0.26, 0.0, 0.0)}{turns}End Site {offset(sign * 0.1, 0.0, 0.0)}}} }} }} }} }}\n"
+  }
+  const leg = fn(name: Text, sign: F64) -> Text {
+    return f"JOINT {name}UpLeg {offset(sign * 0.1, -0.05, 0.0)}{turns}JOINT {name}Leg {offset(0.0, -0.42, 0.01)}{turns}JOINT {name}Foot {offset(0.0, -0.42, -0.01)}{turns}JOINT {name}ToeBase {offset(0.0, -0.07, 0.12)}{turns}End Site {offset(0.0, 0.0, 0.06)}}} }} }} }} }}\n"
+  }
+  const joints = f"HIERARCHY\nROOT Hips {offset(0.0, 0.96, 0.0)}CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation\nJOINT Spine {offset(0.0, 0.12, 0.0)}{turns}JOINT Spine1 {offset(0.0, 0.14, 0.0)}{turns}\nJOINT Neck {offset(0.0, 0.25, 0.0)}{turns}JOINT Head {offset(0.0, 0.1, 0.0)}{turns}End Site {offset(0.0, 0.2, 0.0)}}} }} }}\n{side(left, 1.0)}{side(right, -1.0)}}} }}\n{leg(left, 1.0)}{leg(right, -1.0)}}}\n"
+  // The spine, the neck, and the head have 12 numbers, and then comes the left shoulder.
+  const zeros = fn(n: I64) -> Text { return text_join(list_map(list_range(0, n), fn(_: I64) -> Text { return "0" }), " ") }
+  const frame = fn(z: F64, up: F64) -> Text { return f"0 {0.96 * high} {z * high} 0 0 0 {zeros(12)} {zeros(3)} {up} 0 0 {zeros(6)} {zeros(12)} {zeros(24)}\n" }
+  return f"{joints}MOTION\nFrames: 2\nFrame Time: 0.5\n{frame(0.0, 0.0)}{frame(1.0, 90.0)}"
+}
+
+/// Motion capture, movements that are made, and movements that go from one body to another.
+function people_checks() -> Result<Unit, Text>
+effects { io }
+{
+  const small = capture.parse("a.bvh", capture_file(1.0, "Left", "Right"))?
+  const large = capture.parse("b.bvh", capture_file(1.6, "mixamorig:Left", "mixamorig:Right"))?
+  const one = human.of(small, map_empty())?
+  const two = human.of(large, map_empty())?
+  const is = fn(a: film.Point, b: film.Point, far: F64) -> Bool { return film.long(film.minus(a, b)) < far }
+  const taken = small.clips[0]
+  ok(taken.seconds == 0.5, "a capture has the time of its frames")?
+  const last = model.held(small, taken, 1.0)
+  ok(is(human.where(one, last, "left hand"), film.point(0.17, 1.96, 1.0), 0.0001), "a capture turns and moves the joints")?
+  ok(refused(capture.parse("c.bvh", text_slice(capture_file(1.0, "Left", "Right"), 0, 900))) && refused(capture.parse("c.bvh", "a text")), "a capture that is cut off is an error")?
+  ok(refused(human.of(model.Model { ..small, skeleton: bones.Skeleton { ..small.skeleton, names: list_map(small.skeleton.names, fn(n: Text) -> Text { return "bone" }) } }, map_empty())), "a model without the joints of a body is an error")?
+
+  const other = human.onto(one, taken, two)
+  ok(is(human.where(two, model.held(large, other, 1.0), "left hand"), film.point(0.17 * 1.6, 1.96 * 1.6, 1.6), 0.02), "a capture goes to a body with another size")?
+
+  // Whether each foot that stands goes back as fast as the body goes forward, and none is under the floor.
+  const stands = fn(b: human.Body, c: model.Clip, fast: F64, most: F64) -> Bool {
+    const floor = act.floor(b)
+    const step = 1.0 / 60.0
+    return !list_any(list_range(0, 60), fn(i: I64) -> Bool {
+      const time = f64_of_int(i) * step
+      return list_any(["left", "right"], fn(side: Text) -> Bool {
+        const at = human.where(b, model.posed(b.model, c, time), side + " toes")
+        const next = human.where(b, model.posed(b.model, c, time + step), side + " toes")
+        const on = at.y < floor + 0.0005 && next.y < floor + 0.0005
+        return at.y < floor - 0.02 * b.leg || on && f64_abs((next.z - at.z) / step + fast) > most
+      })
+    })
+  }
+  const walk = act.going(one, act.walk())
+  ok(stands(one, walk, act.speed(one, act.walk()), 0.1) && stands(one, act.going(one, act.run()), act.speed(one, act.run()), 0.1), "the feet of a walk and of a run stay where they stand")?
+  const hand = human.where(one, model.posed(small, walk, 0.0), "left hand")
+  const foot = human.where(one, model.posed(small, walk, 0.0), "left foot")
+  ok(hand.z < 0.0 && foot.z > 0.0, "an arm swings against the leg at its side")?
+
+  const still = act.standing(one, 1.0, 0.0)
+  const to = film.point(0.2, 1.3, 0.3)
+  ok(is(human.where(one, human.reach(one, still, "left hand", to, film.point(0.0, -1.0, 0.0)), "left hand"), to, 0.001), "a hand comes to a point")?
+  const head = fn(p: model.Pose) -> film.Point { return bones.apply(bones.turns(one.model.skeleton, p.joints)[human.joint(one, "head")], film.point(0.0, 0.0, 1.0)) }
+  ok(head(act.gaze(one, still, film.point(3.0, 1.6, 3.0), 1.0)).x > 0.6 && f64_abs(head(still).x) < 0.2, "a head turns to a point")?
+  const waved = act.wave(one, still, "right", 1.5, 3.0)
+  ok(human.where(one, waved, "right hand").y > human.where(one, waved, "right arm").y && is(human.where(one, waved, "left hand"), human.where(one, still, "left hand"), 0.0001), "a wave moves one arm")?
   return Ok(())
 }
 
@@ -646,6 +717,7 @@ effects { ffi, fs, io, env, process }
   setting_checks(folder)?
   flash_checks(inout s)?
   file_checks(inout s, folder)?
+  people_checks()?
   script_checks(folder, faces[0])?
   photo_checks(s, faces)?
 

@@ -80,6 +80,9 @@ scene of three. The folder can be removed at any time.
 - `photo.rift` puts things in a photo studio: paper, lamps, and a camera that has them in its view.
 - `model.rift` reads GLB and glTF files: meshes, pictures, bones, forms, and movements. `bones.rift` has the
   joints of a skeleton, and puts a hand or a foot at a place.
+- `human.rift` finds the parts of a body in the joints of a model, and puts the movement of one body on another.
+  `capture.rift` reads motion capture from BVH files. `act.rift` makes people walk, run, stand, wave, look at a
+  point, and move their hands while they speak.
 - `pen.rift` makes paths: lines, arcs, curves, letters, and the `d` of an SVG path. `svg.rift` reads
   whole SVG files, such as icons.
 - `fall.rift` works out how things fall, bounce, and push each other.

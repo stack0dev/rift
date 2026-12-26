@@ -1,0 +1,439 @@
+module human
+
+import bones
+import carve
+import film
+import model
+import motion
+
+// Models with the body of a person: which joint is the left knee, how long the legs are, and how a movement
+// of one of them goes to another. A model stands with y up and looks along z, so its left is along x.
+
+/// A model, and the numbers of its joints by the part of the body that they turn. The parts are `hips`,
+/// `spine`, `chest`, `neck`, `head`, and with `left ` or `right ` before them `shoulder`, `arm`, `elbow`, `hand`,
+/// `leg`, `knee`, `foot`, `toes`, `eye`, and the
+/// fingers, such as `left index 1`.
+type Body = record {
+  model: model.Model
+  parts: Map<Text, I64>
+  /// The joints from above the hips to the chest.
+  spine: List<I64>
+  /// The places and the turns of the joints in the whole, in the pose of the file.
+  places: List<film.Place>
+  turns: List<bones.Turn>
+  /// How far it is from a hip to its foot along the leg.
+  leg: F64
+  /// The turn around y after which it looks along z.
+  facing: bones.Turn
+}
+
+/// The parts that a body must have.
+function needed() -> List<Text> {
+  const sides = list_flat_map(["left", "right"], fn(s: Text) -> List<Text> { return list_map(["arm", "elbow", "hand", "leg", "knee", "foot"], fn(p: Text) -> Text { return f"{s} {p}" }) })
+  return list_concat(["hips", "chest", "head"], sides)
+}
+
+/// The words of a name such as `mixamorig:LeftUpLeg`, `upper_arm.L`, or `rForeArm`, in small letters.
+function words_of(name: Text) -> List<Text>
+example words_of("mixamorig:LeftUpLeg") == ["left", "up", "leg"]
+example words_of("LHipJoint") == ["l", "hip", "joint"]
+example words_of("J_Bip_L_UpperArm") == ["j", "bip", "l", "upper", "arm"]
+{
+  const parts = text_split(name, ":")
+  const all = text_chars(parts[list_length(parts) - 1])
+  const large = fn(c: Text) -> Bool { return text_lower_ascii(c) != c }
+  var out = ""
+  for i in list_range(0, list_length(all)) {
+    const c = all[i]
+    const next_small = i + 1 < list_length(all) && !large(all[i + 1]) && text_upper_ascii(all[i + 1]) != all[i + 1]
+    if i > 0 && large(c) && (!large(all[i - 1]) || next_small) { out = out + " " }
+    out = out + (if list_contains(["_", ".", "-"], c) { " " } else { text_lower_ascii(c) })
+  }
+  return list_filter(text_split(out, " "), fn(w: Text) -> Bool { return w != "" })
+}
+
+/// The part of the body that a joint with this name turns, or nothing.
+function part_of(name: Text) -> Text
+example part_of("mixamorig:LeftUpLeg") == "left leg"
+example part_of("LeftLeg") == "left knee"
+example part_of("rShldr") == "right arm"
+example part_of("DEF-forearm.R") == "right elbow"
+example part_of("J_Bip_C_Hips") == "hips"
+example part_of("LHipJoint") == ""
+example part_of("RightHandMiddle2") == "right middle 2"
+example part_of("Spine1") == "spine"
+{
+  const all = words_of(name)
+  const left = list_contains(all, "left") || list_contains(all, "l")
+  const right = list_contains(all, "right") || list_contains(all, "r")
+  const rest = text_join(list_filter(all, fn(w: Text) -> Bool { return !list_contains(["left", "right", "l", "r", "c", "j", "bip", "bip01", "def", "org", "bone", "joint"], w) }), "")
+  if !left && !right {
+    return match rest {
+      "hips" | "hip" | "pelvis" => "hips"
+      "neck" | "head" => rest
+      _ => if list_any(["spine", "chest", "upperchest", "torso", "abdomen", "waist"], fn(w: Text) -> Bool { return text_starts_with(rest, w) }) { "spine" } else { "" }
+    }
+  }
+  const side = if left { "left " } else { "right " }
+  for finger in [["thumb", "thumb"], ["index", "index"], ["mid", "middle"], ["ring", "ring"], ["pinky", "pinky"], ["little", "pinky"]] {
+    if text_contains(rest, finger[0]) {
+      const number = text_join(list_filter(text_chars(rest), fn(c: Text) -> Bool { return text_contains("0123456789", c) }), "")
+      return if number == "" { "" } else { f"{side}{finger[1]} {option_unwrap_or(int_of_text(number), 0)}" }
+    }
+  }
+  const part = match rest {
+    "eye" | "eyeball" => "eye"
+    "shoulder" | "clavicle" | "collar" => "shoulder"
+    "arm" | "upperarm" | "uparm" | "shldr" => "arm"
+    "forearm" | "lowerarm" | "elbow" => "elbow"
+    "hand" | "wrist" | "palm" => "hand"
+    "upleg" | "upperleg" | "thigh" => "leg"
+    "leg" | "lowerleg" | "shin" | "calf" | "knee" => "knee"
+    "foot" | "ankle" => "foot"
+    "toebase" | "toe" | "toes" | "ball" | "footend" => "toes"
+    _ => { return "" }
+  }
+  return side + part
+}
+
+/// Finds the parts of the body by the names of the joints. `more` has the parts of joints with other names,
+/// by the part.
+function of(m: model.Model, more: Map<Text, Text>) -> Result<Body, Text> {
+  const s = m.skeleton
+  var parts: Map<Text, I64> = map_empty()
+  var spine: List<I64> = []
+  for i in list_range(0, list_length(s.names)) {
+    const part = part_of(s.names[i])
+    if part == "spine" { spine = list_push(spine, i) } else if part != "" && !map_has(parts, part) { parts = map_set(parts, part, i) }
+  }
+  for part in map_keys(more) { parts = map_set(parts, part, bones.find(s, map_get_or(more, part, ""))?) }
+  if list_length(spine) > 0 {
+    if !map_has(parts, "chest") { parts = map_set(parts, "chest", spine[list_length(spine) - 1]) }
+    if !map_has(parts, "spine") { parts = map_set(parts, "spine", spine[0]) }
+  }
+  const found = parts
+  const lost = list_filter(needed(), fn(p: Text) -> Bool { return !map_has(found, p) })
+  if lost != [] { return Err(f"{m.path} has no joints with the names of these parts of a body: {text_join(lost, ", ")}. Its joints are {text_join(list_filter(s.names, fn(n: Text) -> Bool { return n != "" }), ", ")}") }
+  const places = bones.places(s, m.rest.joints)
+  const at = fn(part: Text) -> film.Point { return bones.point_of(places[map_get_or(found, part, 0)]) }
+  const across = film.minus(at("left leg"), at("right leg"))
+  return Ok(Body {
+    model: m, parts: parts, spine: spine, places: places, turns: bones.turns(s, m.rest.joints),
+    leg: film.long(film.minus(at("left leg"), at("left knee"))) + film.long(film.minus(at("left knee"), at("left foot"))),
+    facing: bones.around(film.point(0.0, 1.0, 0.0), f64_atan2(across.z, across.x) * 180.0 / bones.pi()),
+  })
+}
+
+/// The number of a joint. The part must be one of those that a body needs, or be in `parts`.
+function joint(b: Body, part: Text) -> I64 {
+  return map_get_or(b.parts, part, -1)
+}
+
+/// The joint after a part, which tells its direction: the knee for the leg, and any joint under the head.
+function after(b: Body, part: Text) -> I64 {
+  const cut = text_split(part, " ")
+  const last = cut[list_length(cut) - 1]
+  const side = text_slice(part, 0, text_length(part) - text_length(last))
+  const next = match last {
+    "shoulder" => side + "arm"
+    "arm" => side + "elbow"
+    "elbow" => side + "hand"
+    "leg" => side + "knee"
+    "knee" => side + "foot"
+    "foot" => side + "toes"
+    "neck" => "head"
+    "1" => side + "2"
+    "2" => side + "3"
+    _ => { return -1 }
+  }
+  return joint(b, next)
+}
+
+/// The way from a part to the one after it, in the pose of the file.
+function way(b: Body, part: Text) -> Option<film.Point> {
+  const i = joint(b, part)
+  const j = after(b, part)
+  return if i < 0 || j < 0 { None } else { Some(film.minus(bones.point_of(b.places[j]), bones.point_of(b.places[i]))) }
+}
+
+/// A pose from the turns that some joints have in the whole. The other joints keep their own turn in the
+/// joint above. `hips` is where the hips are in the whole.
+function posed(b: Body, wanted: Map<I64, bones.Turn>, hips: film.Point) -> model.Pose {
+  const s = b.model.skeleton
+  const middle = joint(b, "hips")
+  var joints = b.model.rest.joints
+  var turns: List<bones.Turn> = []
+  for i in list_range(0, list_length(joints)) {
+    const above = if s.above[i] < 0 { bones.no_turn() } else { turns[s.above[i]] }
+    match map_get(wanted, i) {
+      Some(t) => {
+        joints = list_set(joints, i, bones.Joint { ..joints[i], turn: bones.then(bones.back(above), t) })
+        turns = list_push(turns, t)
+      }
+      None => { turns = list_push(turns, bones.then(above, joints[i].turn)) }
+    }
+  }
+  return at_hips(b, model.Pose { ..b.model.rest, joints: joints }, middle, hips)
+}
+
+/// The pose with a joint, such as the hips, at a point of the whole.
+function at_hips(b: Body, p: model.Pose, middle: I64, to: film.Point) -> model.Pose {
+  const above = b.model.skeleton.above[middle]
+  const at = if above < 0 { to } else {
+    match carve.undone(bones.places(b.model.skeleton, p.joints)[above]) {
+      Some(back) => carve.moved(back, to.x, to.y, to.z)
+      None => p.joints[middle].at
+    }
+  }
+  return model.Pose { ..p, joints: list_set(p.joints, middle, bones.Joint { ..p.joints[middle], at: at }) }
+}
+
+/// Puts a hand or a foot at a point of the whole, such as `left hand`. The elbow or the knee goes to the side
+/// of `pole`.
+function reach(b: Body, p: model.Pose, part: Text, to: film.Point, pole: film.Point) -> model.Pose {
+  const cut = text_split(part, " ")
+  const limb = if cut[list_length(cut) - 1] == "hand" { ["arm", "elbow"] } else { ["leg", "knee"] }
+  return model.Pose { ..p, joints: bones.reach(b.model.skeleton, p.joints, joint(b, f"{cut[0]} {limb[0]}"), joint(b, f"{cut[0]} {limb[1]}"), joint(b, part), to, pole) }
+}
+
+/// Turns a part in the whole, with all that hangs on it.
+function turned(b: Body, p: model.Pose, part: Text, by: bones.Turn) -> model.Pose {
+  const i = joint(b, part)
+  return if i < 0 { p } else { model.Pose { ..p, joints: bones.turned_in_whole(b.model.skeleton, p.joints, i, by) } }
+}
+
+/// Where a part is in a pose, in the whole.
+function where(b: Body, p: model.Pose, part: Text) -> film.Point {
+  return bones.point_of(bones.places(b.model.skeleton, p.joints)[joint(b, part)])
+}
+
+/// `under` with the joints of `over` from a part on, such as a walk with the arms of a wave: 0 is all of the
+/// first, and 1 all of the second at that part.
+function over(b: Body, under: model.Pose, over: model.Pose, part: Text, much: F64) -> model.Pose {
+  const above = b.model.skeleton.above
+  const top = joint(b, part)
+  var inside: List<Bool> = []
+  var joints = under.joints
+  for i in list_range(0, list_length(joints)) {
+    inside = list_push(inside, i == top || (above[i] >= 0 && inside[above[i]]))
+    if inside[i] { joints = list_set(joints, i, bones.joint_between(under.joints[i], over.joints[i], much)) }
+  }
+  return model.Pose { ..under, joints: joints }
+}
+
+/// A movement from its poses, `rate` in a second. The first pose comes again at the end when it goes `round`.
+function clip(name: Text, poses: List<model.Pose>, rate: F64, round: Bool) -> model.Clip {
+  const all = if round { list_push(poses, poses[0]) } else { poses }
+  const times = list_map(list_range(0, list_length(all)), fn(i: I64) -> F64 { return f64_of_int(i) / rate })
+  var tracks: List<model.Track> = []
+  for j in list_range(0, list_length(poses[0].joints)) {
+    const first = poses[0].joints[j]
+    if list_any(all, fn(p: model.Pose) -> Bool { return p.joints[j].turn != first.turn }) {
+      const values = list_flat_map(all, fn(p: model.Pose) -> List<F64> {
+        const t = p.joints[j].turn
+        return [t.x, t.y, t.z, t.w]
+      })
+      tracks = list_push(tracks, model.Track { joint: j, kind: model.Kind.Turn, way: model.Way.Straight, times: times, values: values, each: 4 })
+    }
+    if list_any(all, fn(p: model.Pose) -> Bool { return p.joints[j].at != first.at }) {
+      const values = list_flat_map(all, fn(p: model.Pose) -> List<F64> { return [p.joints[j].at.x, p.joints[j].at.y, p.joints[j].at.z] })
+      tracks = list_push(tracks, model.Track { joint: j, kind: model.Kind.At, way: model.Way.Straight, times: times, values: values, each: 3 })
+    }
+  }
+  return model.Clip { name: name, seconds: f64_of_int(list_length(all) - 1) / rate, tracks: tracks }
+}
+
+// --- From one body to another ---
+
+/// How the movement of a foot goes on: where its toes are in each pose, and whether they stand.
+type Steps = record {
+  at: List<film.Point>
+  stands: List<Bool>
+}
+
+/// The part that stands on the ground: the toes, or the foot of a body without them.
+function sole(b: Body, side: Text) -> Text {
+  return if map_has(b.parts, side + " toes") { side + " toes" } else { side + " foot" }
+}
+
+/// Finds the times in which a foot stands: near the ground and almost without a movement.
+function steps(b: Body, poses: List<model.Pose>, rate: F64, side: Text, ground: F64) -> Steps {
+  const at = list_map(poses, fn(p: model.Pose) -> film.Point { return where(b, p, sole(b, side)) })
+  const last = list_length(at) - 1
+  const reach_of = int_max(1, int_of_f64(f64_round(rate * 0.025)))
+  const slow = list_map(list_range(0, last + 1), fn(i: I64) -> Bool {
+    const a = int_max(0, i - reach_of)
+    const c = int_min(last, i + reach_of)
+    const speed = film.long(film.minus(at[c], at[a])) / f64_max(1.0, f64_of_int(c - a)) * rate
+    return speed < b.leg * 0.35 && at[i].y - ground < b.leg * 0.1
+  })
+  // A foot that stands for less than a tenth of a second does not stand.
+  var stands = slow
+  var from = 0
+  for i in list_range(1, last + 2) {
+    if i > last || slow[i] != slow[from] {
+      if slow[from] && f64_of_int(i - from) < rate * 0.1 {
+        for k in list_range(from, i) { stands = list_set(stands, k, false) }
+      }
+      from = i
+    }
+  }
+  return Steps { at: at, stands: stands }
+}
+
+/// How far a foot must move in each pose so that it stays where it stands. Between two times it goes over
+/// softly. `floor` is the height of the floor.
+function holds(s: Steps, own: List<film.Point>, floor: F64, rate: F64) -> List<film.Point> {
+  const count = list_length(own)
+  const zero = film.point(0.0, 0.0, 0.0)
+  var out = list_map(own, fn(_: film.Point) -> film.Point { return zero })
+  var fixed = list_map(own, fn(_: film.Point) -> Bool { return false })
+  var i = 0
+  while i < count {
+    if !s.stands[i] {
+      i += 1
+      continue
+    }
+    var end = i
+    var sum = zero
+    while end < count && s.stands[end] {
+      sum = film.plus(sum, own[end])
+      end += 1
+    }
+    const place = film.Point { ..film.times(sum, 1.0 / f64_of_int(end - i)), y: floor }
+    for k in list_range(i, end) {
+      out = list_set(out, k, film.minus(place, own[k]))
+      fixed = list_set(fixed, k, true)
+    }
+    i = end
+  }
+  // A foot in the air goes from the last hold to the next one, each over at most 0.2 seconds.
+  const most = f64_max(1.0, rate * 0.2)
+  var before = zero
+  var since = 1000000.0
+  for k in list_range(0, count) {
+    if fixed[k] {
+      before = out[k]
+      since = 0.0
+    } else {
+      since += 1.0
+      out = list_set(out, k, film.times(before, 1.0 - motion.soft(since / most)))
+    }
+  }
+  var next = zero
+  var until = 1000000.0
+  for k in list_reverse(list_range(0, count)) {
+    if fixed[k] {
+      next = out[k]
+      until = 0.0
+    } else {
+      until += 1.0
+      out = list_set(out, k, film.plus(out[k], film.times(next, 1.0 - motion.soft(until / most))))
+    }
+  }
+  const out_of = out
+  // No foot goes through the floor.
+  return list_map(list_range(0, count), fn(k: I64) -> film.Point { return film.Point { ..out_of[k], y: f64_max(out_of[k].y, floor - own[k].y) } })
+}
+
+/// The movement of one body on another one, such as motion capture on your own model. The legs can have
+/// another length, and the feet stay where they stand. It starts at the middle of the floor.
+function onto(from: Body, c: model.Clip, to: Body) -> model.Clip {
+  const rate = clip_rate(c)
+  const count = int_max(1, int_of_f64(f64_round(c.seconds * rate)))
+  const source = list_map(list_range(0, count + 1), fn(i: I64) -> model.Pose { return model.held(from.model, c, f64_of_int(i) / rate) })
+  // From the direction in which the first body looks to that of the second one.
+  const over = bones.then(bones.back(to.facing), from.facing)
+  const by = to.leg / from.leg
+  // The turn of each part of the second body when the first one is in the pose of its file.
+  var ready: Map<Text, bones.Turn> = map_empty()
+  for part in map_keys(to.parts) {
+    if part == "spine" || part == "chest" || !map_has(from.parts, part) { continue }
+    const own = to.turns[joint(to, part)]
+    ready = map_set(ready, part, match way(from, part) {
+      Some(there) => match way(to, part) {
+        Some(here) => {
+          // The feet of both bodies are flat on the floor, however high their ankles are.
+          const flat = fn(p: film.Point) -> film.Point { return if text_ends_with(part, "foot") { film.Point { ..p, y: 0.0 } } else { p } }
+          bones.then(bones.towards(flat(here), flat(bones.apply(over, there))), own)
+        }
+        None => own
+      }
+      None => own
+    })
+  }
+  const known = ready
+  const moved = fn(turns: List<bones.Turn>, i: I64) -> bones.Turn {
+    return bones.then(over, bones.then(bones.then(turns[i], bones.back(from.turns[i])), bones.back(over)))
+  }
+  const lowest = fn(b: Body, p: model.Pose) -> F64 { return f64_min(where(b, p, sole(b, "left")).y, where(b, p, sole(b, "right")).y) }
+  // A few poses can have a foot in the floor.
+  const ground = at_part(list_map(source, fn(p: model.Pose) -> F64 { return lowest(from, p) }), 0.05)
+  const floor = lowest(to, to.model.rest)
+  const start = where(from, source[0], "hips")
+  const own = bones.point_of(to.places[joint(to, "hips")])
+  var poses = list_map(source, fn(p: model.Pose) -> model.Pose {
+    const turns = bones.turns(from.model.skeleton, p.joints)
+    var wanted: Map<I64, bones.Turn> = map_empty()
+    for part in map_keys(known) {
+      wanted = map_set(wanted, joint(to, part), bones.then(moved(turns, joint(from, part)), map_get_or(known, part, bones.no_turn())))
+    }
+    // The joints of the spine share its bend, however many each body has.
+    const low = moved(turns, joint(from, "hips"))
+    const many = list_length(to.spine)
+    for i in list_range(0, many) {
+      const at = f64_of_int(i + 1) / f64_of_int(many) * f64_of_int(list_length(from.spine))
+      const whole = int_max(0, int_min(list_length(from.spine) - 1, int_of_f64(f64_ceil(at)) - 1))
+      const a = if whole == 0 { low } else { moved(turns, from.spine[whole - 1]) }
+      const t = if from.spine == [] { moved(turns, joint(from, "chest")) } else { bones.between(a, moved(turns, from.spine[whole]), at - f64_of_int(whole)) }
+      wanted = map_set(wanted, to.spine[i], bones.then(t, to.turns[to.spine[i]]))
+    }
+    const at = bones.apply(over, film.minus(where(from, p, "hips"), film.point(start.x, ground, start.z)))
+    return posed(to, wanted, film.point(own.x + at.x * by, floor + at.y * by, own.z + at.z * by))
+  })
+  const sides = ["left", "right"]
+  const stands = list_map(sides, fn(side: Text) -> Steps { return steps(from, source, rate, side, ground) })
+  const soles = fn(all: List<model.Pose>, side: I64) -> List<film.Point> { return list_map(all, fn(p: model.Pose) -> film.Point { return where(to, p, sole(to, sides[side])) }) }
+  // The feet and the hips of the two bodies differ, so the whole body goes up or down until its feet stand.
+  var gaps: List<F64> = []
+  for side in [0, 1] {
+    const own_soles = soles(poses, side)
+    for i in list_range(0, list_length(own_soles)) {
+      if stands[side].stands[i] { gaps = list_push(gaps, floor - own_soles[i].y) }
+    }
+  }
+  const up = if gaps == [] { 0.0 } else { at_part(gaps, 0.5) }
+  const hips = joint(to, "hips")
+  poses = list_map(poses, fn(p: model.Pose) -> model.Pose { return at_hips(to, p, hips, film.plus(where(to, p, "hips"), film.point(0.0, up, 0.0))) })
+  for side in [0, 1] {
+    const before = poses
+    const fixes = holds(stands[side], soles(before, side), floor, rate)
+    poses = list_map(list_range(0, list_length(before)), fn(i: I64) -> model.Pose { return shifted(to, before[i], sides[side], fixes[i]) })
+  }
+  return clip(c.name, poses, rate, false)
+}
+
+/// The number that has a part of the others under it: 0.5 is the middle one.
+function at_part(all: List<F64>, part: F64) -> F64
+example at_part([3.0, 1.0, 2.0], 0.5) == 2.0
+{
+  const sorted = list_sort(all)
+  return sorted[int_of_f64(f64_of_int(list_length(sorted) - 1) * part)]
+}
+
+/// The pose with a foot moved. The knee stays on its side.
+function shifted(b: Body, p: model.Pose, side: Text, by: film.Point) -> model.Pose {
+  if film.long(by) < b.leg * 0.0001 { return p }
+  const hip = where(b, p, side + " leg")
+  const knee = where(b, p, side + " knee")
+  const foot = where(b, p, side + " foot")
+  const ahead = bones.apply(bones.back(b.facing), film.point(0.0, 0.0, b.leg * 0.05))
+  const pole = film.plus(film.minus(knee, film.times(film.plus(hip, foot), 0.5)), ahead)
+  return reach(b, p, side + " foot", film.plus(foot, by), pole)
+}
+
+/// How many poses in a second a movement has, 24 to 60.
+function clip_rate(c: model.Clip) -> F64 {
+  const most = list_fold(c.tracks, 1, fn(n: I64, k: model.Track) -> I64 { return int_max(n, list_length(k.times)) })
+  return if c.seconds <= 0.0 { 60.0 } else { f64_max(24.0, f64_min(60.0, f64_of_int(most - 1) / c.seconds)) }
+}
