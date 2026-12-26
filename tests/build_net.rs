@@ -772,3 +772,92 @@ fn a_program_shows_its_output_before_it_waits() {
         assert!(running, "{wait}");
     }
 }
+
+/// Tasks that wait go on with other threads, with their values, their errors, and deep
+/// stacks: texts passed along 40 tasks, errors after 50 waits, 500 tasks that wait 2,000
+/// calls deep, and 12 workers that compute.
+#[test]
+fn tasks_go_on_after_their_waits_on_any_thread() {
+    let source = r#"module app
+
+function hop(from: Channel<Text>, to: Channel<Text>, n: I64) -> I64 {
+  var i = 0
+  var sum = 0
+  while i < n {
+    match receive<Text>(from) {
+      Some(t) => { sum = (sum * 31 + text_length(t)) % 1000003 send<Text>(to, t) }
+      None => {}
+    }
+    i = i + 1
+  }
+  return sum
+}
+
+function fail_after(c: Channel<I64>, d: I64) -> I64 {
+  var i = 0
+  while i < 50 { match receive<I64>(c) { Some(_) => {} None => {} } i = i + 1 }
+  return 10 / d
+}
+
+function deep(c: Channel<I64>, n: I64) -> I64 {
+  if n == 0 { match receive<I64>(c) { Some(v) => { return v } None => { return 0 } } }
+  return deep(c, n - 1) + 1
+}
+
+function burn(n: I64) -> I64 {
+  var i = 0
+  var x = 1
+  while i < n { x = (x * 48271 + i) % 2147483647 i = i + 1 }
+  return x
+}
+
+function worker(jobs: Channel<I64>, out: Channel<I64>) -> Unit {
+  var going = true
+  while going { match receive<I64>(jobs) { Some(n) => { send<I64>(out, burn(n)) } None => { going = false } } }
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  var chans: List<Channel<Text>> = []
+  for i in list_range(0, 41) { chans = list_push<Channel<Text>>(chans, channel<Text>(i % 3)) }
+  var tasks: List<Task<I64>> = []
+  for i in list_range(0, 40) { tasks = list_push<Task<I64>>(tasks, spawn hop(chans[i], chans[i + 1], 2000)) }
+  var got = 0
+  var sent = 0
+  while got < 2000 {
+    if sent < 2000 {
+      select {
+        send<Text>(chans[0], "message " + text_of_int(sent)) => { sent = sent + 1 }
+        receive<Text>(chans[40]) as r => { match r { Some(_) => { got = got + 1 } None => {} } }
+      }
+    } else { match receive<Text>(chans[40]) { Some(_) => { got = got + 1 } None => {} } }
+  }
+  var total = 0
+  for t in tasks { total = (total + wait<I64>(t)) % 1000003 }
+  print("hops " + text_of_int(total))
+  const c = channel<I64>(0)
+  for i in list_range(0, 200) { const bad = spawn fail_after(c, 0) }
+  for i in list_range(0, 10000) { send<I64>(c, i) }
+  print("failed tasks are over")
+  var parked: List<Task<I64>> = []
+  for i in list_range(0, 500) { parked = list_push<Task<I64>>(parked, spawn deep(c, 2000)) }
+  sleep_ms(20)
+  for i in list_range(0, 500) { send<I64>(c, i) }
+  var deepest = 0
+  for t in parked { deepest = deepest + wait<I64>(t) }
+  print("deep " + text_of_int(deepest))
+  const jobs = channel<I64>(8)
+  const out = channel<I64>(1000)
+  for i in list_range(0, 12) { const w = spawn worker(jobs, out) }
+  for i in list_range(0, 1000) { send<I64>(jobs, 300000) }
+  close<I64>(jobs)
+  var x = 0
+  for i in list_range(0, 1000) { match receive<I64>(out) { Some(v) => { x = (x + v) % 1000003 } None => {} } }
+  print("burn " + text_of_int(x))
+}
+"#;
+    let [compiled, interpreted] = both("any-thread", source);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(compiled.0, Some(0), "{compiled:?}");
+}
