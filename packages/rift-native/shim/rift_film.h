@@ -171,6 +171,17 @@ double rn_film_media_rate(void); // the frames in a second of the last one, 0 fo
 // of the width and the height.
 int64_t rn_film_movement(const char *path, double from, double to);
 uint64_t rn_film_movement_bytes(void);
+// Opens a video to read its frames in grey, from a time to another and up to a tenth of a second around them, no larger than
+// `long_side`. rn_film_grey_next reads the next frame: 1 when there is one, 0 at the end, and -1 for an error. Then
+// rn_film_grey_bytes has a byte for each pixel, row after row from the top, upright as the video shows. The bytes stay until the
+// next call of rn_film_grey_next or rn_film_grey_close.
+bool rn_film_grey(const char *path, double from, double to, int64_t long_side);
+int64_t rn_film_grey_next(void);
+double rn_film_grey_time(void);
+int64_t rn_film_grey_width(void);
+int64_t rn_film_grey_height(void);
+uint64_t rn_film_grey_bytes(void);
+void rn_film_grey_close(void);
 
 // A frame is rn_film_begin, rn_film_step for each step, and rn_film_end.
 bool rn_film_begin(const uint8_t *look, int64_t length);

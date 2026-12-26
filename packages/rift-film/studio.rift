@@ -47,6 +47,27 @@ effects { ffi }
 extern "C" "librift_native" function rn_film_movement_bytes() -> U64
 effects { ffi }
 
+extern "C" "librift_native" function rn_film_grey(path: Text, from: F64, to: F64, long_side: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_next() -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_time() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_width() -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_height() -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_bytes() -> U64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_close() -> Unit
+effects { ffi }
+
 extern "C" "librift_native" function rn_film_begin(look: Bytes, length: I64) -> Bool
 effects { ffi }
 

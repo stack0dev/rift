@@ -1,0 +1,911 @@
+module track
+
+import clips
+import film
+import score
+import studio
+import window
+
+// Follows a thing in footage, and pins layers and solids to it: a screen, a sign, a table, a face.
+//
+// The frame that shows the area gets seeds, which are small squares with much to see (Shi and Tomasi, "Good Features to
+// Track", 1994). In each other frame they are looked for twice, by the method of Lucas and Kanade: from the frame before,
+// for large movements, and then in the first frame as it would look there (Baker and Matthews, "Lucas-Kanade 20 Years On",
+// 2004), so that small errors do not add up. The movement of the area is the one that most seeds agree on (Fischler and
+// Bolles, 1981), so a hand that goes through a part of it does no harm.
+//
+// A place in a picture is from 0, 0 at the top left to 1, 1 at the bottom right.
+
+/// What an area can do.
+type Way = union {
+  /// It goes to other places.
+  Moves
+  /// It also turns and gets larger, as a face or a thing that is far away does.
+  Turns
+  /// It is flat and seen from any side, as a screen, a page, a wall, or the top of a table is.
+  Tilts
+}
+
+/// What to follow: the four corners of an area, from the top left with the hands of a clock.
+type Area = record {
+  corners: List<film.Point>
+  way: Way
+}
+
+/// Where the corners are in a frame of the clip that starts at `time`, or none when it does not show the area.
+type Moment = record {
+  time: F64
+  corners: List<film.Point>
+}
+
+/// An area through a part of a clip.
+type Track = record {
+  path: Text
+  /// The size of the clip in pixels, upright.
+  wide: F64
+  high: F64
+  /// The corners in the frame in which they were given.
+  first: List<film.Point>
+  moments: List<Moment>
+}
+
+/// A flat thing with four corners: top left, top right, bottom right, and bottom left.
+function flat(corners: List<film.Point>) -> Area {
+  return Area { corners: corners, way: Way.Tilts }
+}
+
+/// A box around a thing that turns and comes closer: its middle, its width, and its height.
+function thing(x: F64, y: F64, wide: F64, high: F64) -> Area {
+  const at = fn(across: F64, down: F64) -> film.Point { return film.point(x + wide * across, y + high * down, 0.0) }
+  return Area { corners: [at(-0.5, -0.5), at(0.5, -0.5), at(0.5, 0.5), at(-0.5, 0.5)], way: Way.Turns }
+}
+
+/// A small spot, such as an eye or a button.
+function spot(x: F64, y: F64) -> Area {
+  return Area { ..thing(x, y, 0.04, 0.04), way: Way.Moves }
+}
+
+// --- The frames ---
+
+/// A picture of brightness, 0 to 255, row after row from the top.
+type Grey = record {
+  wide: I64
+  high: I64
+  light: List<F64>
+}
+
+type Frames = record {
+  wide: I64
+  high: I64
+  times: List<F64>
+  greys: List<Bytes>
+}
+
+function frames_of(path: Text, from: F64, to: F64) -> Result<Frames, Text>
+effects { ffi }
+{
+  window.done(studio.rn_film_grey(path, from, to, 1280))?
+  var times: List<F64> = []
+  var greys: List<Bytes> = []
+  while true {
+    const more = studio.rn_film_grey_next()
+    window.done(more >= 0)?
+    if more == 0 { break }
+    times = list_push(times, studio.rn_film_grey_time())
+    greys = list_push(greys, c_read_bytes(studio.rn_film_grey_bytes(), studio.rn_film_grey_width() * studio.rn_film_grey_height()))
+  }
+  const out = Frames { wide: studio.rn_film_grey_width(), high: studio.rn_film_grey_height(), times: times, greys: greys }
+  studio.rn_film_grey_close()
+  return if times == [] { Err(f"{path} has no frames from {from} to {to} s") } else { Ok(out) }
+}
+
+/// A frame, and smaller ones of half the size each.
+function levels(f: Frames, number: I64) -> List<Grey> {
+  const bytes = f.greys[number]
+  var out = [Grey { wide: f.wide, high: f.high, light: list_map(list_range(0, f.wide * f.high), fn(i: I64) -> F64 { return f64_of_int(int_of_u8(bytes[i])) }) }]
+  for level in list_range(1, 5) {
+    const large = out[level - 1]
+    const wide = large.wide / 2
+    const high = large.high / 2
+    if wide < 24 || high < 24 { break }
+    const from = large.light
+    var light: List<F64> = []
+    for y in list_range(0, high) {
+      const row = y * 2 * large.wide
+      for x in list_range(0, wide) {
+        const at = row + x * 2
+        light = list_push(light, (from[at] + from[at + 1] + from[at + large.wide] + from[at + large.wide + 1]) * 0.25)
+      }
+    }
+    out = list_push(out, Grey { wide: wide, high: high, light: light })
+  }
+  return out
+}
+
+/// The brightness between four pixels.
+function light_at(g: Grey, x: F64, y: F64) -> F64 {
+  const i = int_of_f64(x)
+  const j = int_of_f64(y)
+  const a = x - f64_of_int(i)
+  const b = y - f64_of_int(j)
+  const at = j * g.wide + i
+  const light = g.light
+  return (light[at] * (1.0 - a) + light[at + 1] * a) * (1.0 - b) + (light[at + g.wide] * (1.0 - a) + light[at + g.wide + 1] * a) * b
+}
+
+// --- Maps ---
+
+// A map says where the places of one flat picture are in another: 9 numbers, row after row.
+
+function same() -> List<F64> {
+  return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+function mapped(m: List<F64>, p: film.Point) -> film.Point {
+  const by = 1.0 / (m[6] * p.x + m[7] * p.y + m[8])
+  return film.point((m[0] * p.x + m[1] * p.y + m[2]) * by, (m[3] * p.x + m[4] * p.y + m[5]) * by, 0.0)
+}
+
+/// The map that does `inner` first and then `outer`.
+function after(outer: List<F64>, inner: List<F64>) -> List<F64>
+example after(same(), [2.0, 0.0, 1.0, 0.0, 2.0, 3.0, 0.0, 0.0, 1.0]) == [2.0, 0.0, 1.0, 0.0, 2.0, 3.0, 0.0, 0.0, 1.0]
+{
+  return list_map(list_range(0, 9), fn(n: I64) -> F64 {
+    const row = n / 3 * 3
+    return outer[row] * inner[n % 3] + outer[row + 1] * inner[n % 3 + 3] + outer[row + 2] * inner[n % 3 + 6]
+  })
+}
+
+/// A place in one picture, and the same thing in another.
+type Pair = record {
+  from: film.Point
+  to: film.Point
+}
+
+/// The numbers for which the rows of a square of numbers give those of `right`, or none when there is not one answer.
+function solved(rows: List<F64>, right: List<F64>) -> Option<List<F64>>
+example solved([2.0, 0.0, 0.0, 4.0], [2.0, 2.0]) == Some([1.0, 0.5])
+{
+  const n = list_length(right)
+  var a = rows
+  var b = right
+  for c in list_range(0, n) {
+    var best = c
+    for r in list_range(c + 1, n) { if f64_abs(a[r * n + c]) > f64_abs(a[best * n + c]) { best = r } }
+    if f64_abs(a[best * n + c]) < 0.000000001 { return None }
+    if best != c {
+      for k in list_range(0, n) {
+        const kept = a[c * n + k]
+        a = list_set(a, c * n + k, a[best * n + k])
+        a = list_set(a, best * n + k, kept)
+      }
+      const kept = b[c]
+      b = list_set(b, c, b[best])
+      b = list_set(b, best, kept)
+    }
+    for r in list_range(c + 1, n) {
+      const by = a[r * n + c] / a[c * n + c]
+      if by == 0.0 { continue }
+      for k in list_range(c, n) { a = list_set(a, r * n + k, a[r * n + k] - by * a[c * n + k]) }
+      b = list_set(b, r, b[r] - by * b[c])
+    }
+  }
+  for back in list_range(0, n) {
+    const r = n - 1 - back
+    var sum = b[r]
+    for k in list_range(r + 1, n) { sum -= a[r * n + k] * b[k] }
+    b = list_set(b, r, sum / a[r * n + r])
+  }
+  return Some(b)
+}
+
+/// The middle of places by their weights, and how far they are from it.
+function spread(places: List<film.Point>, weights: List<F64>) -> film.Point {
+  var x = 0.0
+  var y = 0.0
+  var all = 0.0
+  for i in list_range(0, list_length(places)) {
+    x += places[i].x * weights[i]
+    y += places[i].y * weights[i]
+    all += weights[i]
+  }
+  const by = 1.0 / f64_max(all, 0.000001)
+  var far = 0.0
+  for i in list_range(0, list_length(places)) { far += weights[i] * film.long(film.point(places[i].x - x * by, places[i].y - y * by, 0.0)) }
+  return film.point(x * by, y * by, f64_max(far * by, 0.000001))
+}
+
+/// The map that is closest to some pairs, each with its weight.
+function fitted(pairs: List<Pair>, weights: List<F64>, way: Way) -> Option<List<F64>> {
+  // Around their middles and with a size of 1, or the numbers would be too different from each other.
+  const p = spread(list_map(pairs, fn(x: Pair) -> film.Point { return x.from }), weights)
+  const q = spread(list_map(pairs, fn(x: Pair) -> film.Point { return x.to }), weights)
+  const small = match way {
+    Way.Moves => Some([p.z / q.z, 0.0, 0.0, 0.0, p.z / q.z, 0.0, 0.0, 0.0, 1.0])
+    Way.Turns => turned(pairs, weights, p, q)
+    Way.Tilts => tilted(pairs, weights, p, q)
+  }
+  return match small {
+    Some(m) => Some(after([q.z, 0.0, q.x, 0.0, q.z, q.y, 0.0, 0.0, 1.0], after(m, [1.0 / p.z, 0.0, 0.0 - p.x / p.z, 0.0, 1.0 / p.z, 0.0 - p.y / p.z, 0.0, 0.0, 1.0])))
+    None => None
+  }
+}
+
+function turned(pairs: List<Pair>, weights: List<F64>, p: film.Point, q: film.Point) -> Option<List<F64>> {
+  var along = 0.0
+  var across = 0.0
+  var square = 0.0
+  for i in list_range(0, list_length(pairs)) {
+    const x = (pairs[i].from.x - p.x) / p.z
+    const y = (pairs[i].from.y - p.y) / p.z
+    const u = (pairs[i].to.x - q.x) / q.z
+    const v = (pairs[i].to.y - q.y) / q.z
+    along += weights[i] * (x * u + y * v)
+    across += weights[i] * (x * v - y * u)
+    square += weights[i] * (x * x + y * y)
+  }
+  if square < 0.000001 { return None }
+  const c = along / square
+  const s = across / square
+  return Some([c, 0.0 - s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0])
+}
+
+function tilted(pairs: List<Pair>, weights: List<F64>, p: film.Point, q: film.Point) -> Option<List<F64>> {
+  var rows = list_map(list_range(0, 64), fn(_: I64) -> F64 { return 0.0 })
+  var right = list_map(list_range(0, 8), fn(_: I64) -> F64 { return 0.0 })
+  for i in list_range(0, list_length(pairs)) {
+    const w = weights[i]
+    if w == 0.0 { continue }
+    const x = (pairs[i].from.x - p.x) / p.z
+    const y = (pairs[i].from.y - p.y) / p.z
+    const u = (pairs[i].to.x - q.x) / q.z
+    const v = (pairs[i].to.y - q.y) / q.z
+    for line in [[x, y, 1.0, 0.0, 0.0, 0.0, 0.0 - x * u, 0.0 - y * u, u], [0.0, 0.0, 0.0, x, y, 1.0, 0.0 - x * v, 0.0 - y * v, v]] {
+      for r in list_range(0, 8) {
+        if line[r] == 0.0 { continue }
+        for c in list_range(0, 8) { rows = list_set(rows, r * 8 + c, rows[r * 8 + c] + w * line[r] * line[c]) }
+        right = list_set(right, r, right[r] + w * line[r] * line[8])
+      }
+    }
+  }
+  return match solved(rows, right) {
+    Some(m) => Some(list_push(m, 1.0))
+    None => None
+  }
+}
+
+/// How far a map takes a pair from its place, squared.
+function off(m: List<F64>, p: Pair) -> F64 {
+  const under = m[6] * p.from.x + m[7] * p.from.y + m[8]
+  if under <= 0.000001 { return 1000000.0 }
+  const x = (m[0] * p.from.x + m[1] * p.from.y + m[2]) / under - p.to.x
+  const y = (m[3] * p.from.x + m[4] * p.from.y + m[5]) / under - p.to.y
+  return x * x + y * y
+}
+
+/// A map, and which pairs agree with it.
+type Found = record {
+  map: List<F64>
+  agree: List<Bool>
+  count: I64
+}
+
+/// The fewest pairs that give a map.
+function least(way: Way) -> I64 {
+  return match way {
+    Way.Moves => 1
+    Way.Turns => 2
+    Way.Tilts => 4
+  }
+}
+
+/// The map that the most pairs agree on, within `near` pixels. A few of them at a time say what it could be.
+function agreed(pairs: List<Pair>, way: Way, near: F64) -> Option<Found> {
+  const count = list_length(pairs)
+  const few = least(way)
+  if count < few { return None }
+  const square = near * near
+  const weights = fn(m: List<F64>) -> List<F64> {
+    return list_map(pairs, fn(p: Pair) -> F64 {
+      const part = f64_max(0.0, 1.0 - off(m, p) / square)
+      return part * part
+    })
+  }
+  var best = same()
+  var most = 0.0
+  const ones = list_map(list_range(0, few), fn(_: I64) -> F64 { return 1.0 })
+  for turn in list_range(0, if way == Way.Tilts { 200 } else { 100 }) {
+    const some = list_map(list_range(0, few), fn(i: I64) -> Pair { return pairs[int_of_f64((score.noise(score.shaken(score.shaken(turn * 4 + i + 7) ^ 77345)) * 0.5 + 0.5) * f64_of_int(count)) % count] })
+    match fitted(some, ones, way) {
+      Some(m) => {
+        const sum = list_fold(weights(m), 0.0, fn(all: F64, w: F64) -> F64 { return all + w })
+        if sum > most {
+          most = sum
+          best = m
+        }
+      }
+      None => {}
+    }
+  }
+  if most == 0.0 { return None }
+  for _ in list_range(0, 4) {
+    match fitted(pairs, weights(best), way) {
+      Some(m) => { best = m }
+      None => {}
+    }
+  }
+  const map = best
+  const agree = list_map(pairs, fn(p: Pair) -> Bool { return off(map, p) < square })
+  return Some(Found { map: map, agree: agree, count: list_length(list_filter(agree, fn(a: Bool) -> Bool { return a })) })
+}
+
+// --- Seeds ---
+
+/// Whether a place is between the corners.
+function inside(corners: List<film.Point>, x: F64, y: F64) -> Bool
+example inside([film.point(0.0, 0.0, 0.0), film.point(2.0, 0.0, 0.0), film.point(2.0, 2.0, 0.0), film.point(0.0, 2.0, 0.0)], 1.0, 1.0)
+example !inside([film.point(0.0, 0.0, 0.0), film.point(2.0, 0.0, 0.0), film.point(2.0, 2.0, 0.0), film.point(0.0, 2.0, 0.0)], 3.0, 1.0)
+{
+  var out = false
+  for i in list_range(0, list_length(corners)) {
+    const a = corners[i]
+    const b = corners[(i + 1) % list_length(corners)]
+    if (a.y > y) != (b.y > y) && x < a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x) { out = !out }
+  }
+  return out
+}
+
+/// Half of the side of the square that is looked for around a seed.
+function reach() -> I64 {
+  return 7
+}
+
+/// The places with the most to see in all directions: the best one of each of some 250 squares in the area.
+function seeds_of(g: Grey, corners: List<film.Point>) -> List<film.Point> {
+  const xs = list_map(corners, fn(p: film.Point) -> F64 { return p.x })
+  const ys = list_map(corners, fn(p: film.Point) -> F64 { return p.y })
+  const edge = reach() + 2
+  const left = int_max(edge, int_of_f64(list_fold(xs, 1000000.0, f64_min)))
+  const top = int_max(edge, int_of_f64(list_fold(ys, 1000000.0, f64_min)))
+  const right = int_min(g.wide - edge - 1, int_of_f64(list_fold(xs, 0.0, f64_max)))
+  const low = int_min(g.high - edge - 1, int_of_f64(list_fold(ys, 0.0, f64_max)))
+  if right <= left || low <= top { return [] }
+  const side = int_max(4, int_of_f64(f64_sqrt(f64_of_int((right - left) * (low - top)) / 250.0)))
+  const light = g.light
+  const wide = g.wide
+  // How much there is to see in the direction with the least.
+  const much = fn(x: I64, y: I64) -> F64 {
+    var xx = 0.0
+    var xy = 0.0
+    var yy = 0.0
+    for j in list_range(y - 2, y + 3) {
+      for i in list_range(x - 2, x + 3) {
+        const at = j * wide + i
+        const gx = (light[at + 1] - light[at - 1]) * 0.5
+        const gy = (light[at + wide] - light[at - wide]) * 0.5
+        xx += gx * gx
+        xy += gx * gy
+        yy += gy * gy
+      }
+    }
+    return (xx + yy - f64_sqrt((xx - yy) * (xx - yy) + 4.0 * xy * xy)) * 0.02
+  }
+  var places: List<film.Point> = []
+  var most = 0.0
+  const step = if side >= 12 { 2 } else { 1 }
+  for row in list_range(0, (low - top) / side + 1) {
+    for column in list_range(0, (right - left) / side + 1) {
+      var best = film.point(0.0, 0.0, 0.0)
+      for j in list_range(0, side / step) {
+        for i in list_range(0, side / step) {
+          const x = left + column * side + i * step
+          const y = top + row * side + j * step
+          if x >= right || y >= low || !inside(corners, f64_of_int(x), f64_of_int(y)) { continue }
+          const m = much(x, y)
+          if m > best.z { best = film.point(f64_of_int(x), f64_of_int(y), m) }
+        }
+      }
+      if best.z > 0.0 { places = list_push(places, best) }
+      most = f64_max(most, best.z)
+    }
+  }
+  const enough = f64_max(1.5, most * 0.005)
+  return list_filter(places, fn(p: film.Point) -> Bool { return p.z > enough })
+}
+
+// --- Looking for a seed ---
+
+/// How the places around one go to another picture: where it is there, and how far a step to the right and a step down go.
+type Near = record {
+  x: F64
+  y: F64
+  xx: F64
+  yx: F64
+  xy: F64
+  yy: F64
+}
+
+function near_at(m: List<F64>, p: film.Point) -> Near {
+  const under = 1.0 / (m[6] * p.x + m[7] * p.y + m[8])
+  const x = (m[0] * p.x + m[1] * p.y + m[2]) * under
+  const y = (m[3] * p.x + m[4] * p.y + m[5]) * under
+  return Near { x: x, y: y, xx: (m[0] - x * m[6]) * under, xy: (m[1] - x * m[7]) * under, yx: (m[3] - y * m[6]) * under, yy: (m[4] - y * m[7]) * under }
+}
+
+/// Looks for the square around the place x, y of `a` in `b`, close to where `n` has it. It gives the place there, or none
+/// when it is not found. A square can get lighter or darker.
+function met(a: Grey, b: Grey, x: F64, y: F64, n: Near) -> Option<film.Point> {
+  const half = reach()
+  const far = f64_of_int(half) + 1.0
+  if x < far || y < far || x >= f64_of_int(a.wide) - far - 1.0 || y >= f64_of_int(a.high) - far - 1.0 { return None }
+  const side = 2 * half + 1
+  const count = f64_of_int(side * side)
+  var own: List<F64> = []
+  var right: List<F64> = []
+  var down: List<F64> = []
+  var mean = 0.0
+  var xx = 0.0
+  var xy = 0.0
+  var yy = 0.0
+  for j in list_range(0 - half, half + 1) {
+    for i in list_range(0 - half, half + 1) {
+      const px = x + f64_of_int(i)
+      const py = y + f64_of_int(j)
+      const light = light_at(a, px, py)
+      const gx = (light_at(a, px + 1.0, py) - light_at(a, px - 1.0, py)) * 0.5
+      const gy = (light_at(a, px, py + 1.0) - light_at(a, px, py - 1.0)) * 0.5
+      own = list_push(own, light)
+      right = list_push(right, gx)
+      down = list_push(down, gy)
+      mean += light / count
+      xx += gx * gx
+      xy += gx * gy
+      yy += gy * gy
+    }
+  }
+  const all = xx * yy - xy * xy
+  if xx + yy - f64_sqrt((xx - yy) * (xx - yy) + 4.0 * xy * xy) < count * 0.4 { return None }
+  var square = 0.0
+  for l in own { square += (l - mean) * (l - mean) }
+  // How far the square of `b` goes to each side.
+  const wide = far * (f64_abs(n.xx) + f64_abs(n.xy))
+  const high = far * (f64_abs(n.yx) + f64_abs(n.yy))
+  var cx = n.x
+  var cy = n.y
+  for turn in list_range(0, 20) {
+    if !(cx >= wide && cy >= high && cx < f64_of_int(b.wide) - wide - 1.0 && cy < f64_of_int(b.high) - high - 1.0) { return None }
+    var there: List<F64> = []
+    var middle = 0.0
+    for j in list_range(0 - half, half + 1) {
+      for i in list_range(0 - half, half + 1) {
+        const ox = f64_of_int(i)
+        const oy = f64_of_int(j)
+        const light = light_at(b, cx + n.xx * ox + n.xy * oy, cy + n.yx * ox + n.yy * oy)
+        there = list_push(there, light)
+        middle += light / count
+      }
+    }
+    var other = 0.0
+    var both = 0.0
+    for k in list_range(0, side * side) {
+      const l = there[k] - middle
+      other += l * l
+      both += l * (own[k] - mean)
+    }
+    if other < count { return None }
+    const by = f64_sqrt(square / other)
+    var sx = 0.0
+    var sy = 0.0
+    for k in list_range(0, side * side) {
+      const less = own[k] - mean - (there[k] - middle) * by
+      sx += less * right[k]
+      sy += less * down[k]
+    }
+    const ux = (yy * sx - xy * sy) / all
+    const uy = (xx * sy - xy * sx) / all
+    cx += n.xx * ux + n.xy * uy
+    cy += n.yx * ux + n.yy * uy
+    if ux * ux + uy * uy < 0.0001 || turn == 19 {
+      if both < 0.8 * f64_sqrt(square * other) || ux * ux + uy * uy > 0.04 { return None }
+      return Some(film.point(cx, cy, 0.0))
+    }
+  }
+  return None
+}
+
+/// A place in a picture that is smaller by some halves.
+function in_level(x: F64, level: I64) -> F64 {
+  return (x + 0.5) / f64_of_int(1 << level) - 0.5
+}
+
+/// Looks for a seed from the smallest pictures to the largest. `m` says about where it is.
+function sought(a: List<Grey>, b: List<Grey>, p: film.Point, m: List<F64>, from: I64) -> Option<film.Point> {
+  const n = near_at(m, p)
+  // The two pictures that show the seed in about the same size.
+  const larger = f64_sqrt(f64_abs(n.xx * n.yy - n.xy * n.yx))
+  const less = int_max(-2, int_min(2, int_of_f64(f64_round(f64_log(f64_max(larger, 0.01)) / 0.6931471805599453))))
+  const by = f64_pow(2.0, f64_of_int(0 - less))
+  var x = n.x
+  var y = n.y
+  var done = false
+  const lowest = int_max(0, 0 - less)
+  for back in list_range(0, from - lowest + 1) {
+    const level = from - back
+    const other = level + less
+    if level >= list_length(a) || other >= list_length(b) { continue }
+    const near = Near { x: in_level(x, other), y: in_level(y, other), xx: n.xx * by, xy: n.xy * by, yx: n.yx * by, yy: n.yy * by }
+    match met(a[level], b[other], in_level(p.x, level), in_level(p.y, level), near) {
+      Some(q) => {
+        const size = f64_of_int(1 << other)
+        x = (q.x + 0.5) * size - 0.5
+        y = (q.y + 0.5) * size - 0.5
+        done = level == lowest
+      }
+      None => {}
+    }
+  }
+  return if done { Some(film.point(x, y, 0.0)) } else { None }
+}
+
+// --- The whole way ---
+
+/// The maps from the frame `start` to each one after it, or before it with a `step` of -1. An empty map is for a frame that
+/// does not show the area.
+function along(f: Frames, start: I64, step: I64, seeds: List<film.Point>, way: Way) -> List<List<F64>> {
+  const first = levels(f, start)
+  const total = list_length(seeds)
+  const enough = int_max(int_min(total, least(way) + 2), total / 5)
+  const every = list_map(seeds, fn(_: film.Point) -> Bool { return true })
+  var out: List<List<F64>> = []
+  // The last frame that had it, where it was there, and which seeds showed.
+  var last = first
+  var map = same()
+  var shows = every
+  // The last map that the first frame agreed with, and how many frames came after it.
+  var sure = map
+  var since = 0
+  var n = start + step
+  while n >= 0 && n < list_length(f.greys) {
+    const now = levels(f, n)
+    var guess: List<F64> = []
+    var exact: Option<Found> = None
+    const before = map
+    match look(last, now, list_map(seeds, fn(p: film.Point) -> film.Point { return mapped(before, p) }), shows, same(), 4, way, enough, 1.4) {
+      Some(moved) => {
+        guess = after(moved.map, map)
+        shows = moved.agree
+        exact = look(first, now, seeds, every, guess, 2, way, enough, 2.0)
+      }
+      None => {}
+    }
+    // It can come back where it was.
+    if since > 0 || guess == [] { exact = better(exact, look(first, now, seeds, every, sure, 4, way, enough, 2.0)) }
+    since += 1
+    match exact {
+      Some(e) => {
+        const lost = guess == []
+        // The frames since then had it only when the way through them ends at the same place.
+        if lost || apart(guess, e.map, seeds) > 3.0 {
+          for i in list_range(list_length(out) - since + 1, list_length(out)) { out = list_set(out, i, []) }
+        }
+        for i in list_range(0, total) { shows = list_set(shows, i, e.agree[i] || (!lost && shows[i])) }
+        guess = e.map
+        sure = guess
+        since = 0
+      }
+      None => {}
+    }
+    if guess != [] {
+      const size = guess[8]
+      map = list_map(guess, fn(v: F64) -> F64 { return v / size })
+      last = now
+      guess = map
+    }
+    out = list_push(out, guess)
+    n += step
+  }
+  // What came last was perhaps something else.
+  for i in list_range(list_length(out) - since, list_length(out)) { out = list_set(out, i, []) }
+  return out
+}
+
+/// Looks for places of `a` in `b`, about where the map `m` has them. `shows` says which ones to look for, and `agree` in the
+/// answer which ones were found. None when fewer than `enough` agree, or when they are more than `most` times larger or
+/// smaller than with `m`: places that agree by accident can make a thing as small as a point.
+function look(a: List<Grey>, b: List<Grey>, places: List<film.Point>, shows: List<Bool>, m: List<F64>, from: I64, way: Way, enough: I64, most: F64) -> Option<Found> {
+  var numbers: List<I64> = []
+  var pairs: List<Pair> = []
+  for i in list_range(0, list_length(places)) {
+    if !shows[i] { continue }
+    match sought(a, b, places[i], m, from) {
+      Some(q) => {
+        numbers = list_push(numbers, i)
+        pairs = list_push(pairs, Pair { from: places[i], to: q })
+      }
+      None => {}
+    }
+  }
+  return match agreed(pairs, way, 1.5) {
+    Some(found) => {
+      if found.count < enough || !fair(m, found.map, places, most) { return None }
+      var agree = list_map(places, fn(_: film.Point) -> Bool { return false })
+      for i in list_range(0, list_length(numbers)) { agree = list_set(agree, numbers[i], found.agree[i]) }
+      Some(Found { ..found, agree: agree })
+    }
+    None => None
+  }
+}
+
+/// Whether the places have about the same size with both maps, and not another side to the front.
+function fair(a: List<F64>, b: List<F64>, places: List<film.Point>, most: F64) -> Bool {
+  const large = fn(m: List<F64>, p: film.Point) -> F64 {
+    const n = near_at(m, p)
+    return n.xx * n.yy - n.xy * n.yx
+  }
+  return list_all(places, fn(p: film.Point) -> Bool {
+    const by = large(b, p) / large(a, p)
+    return by < most * most && by > 1.0 / (most * most)
+  })
+}
+
+/// The one on which more places agree.
+function better(a: Option<Found>, b: Option<Found>) -> Option<Found> {
+  const count = fn(f: Option<Found>) -> I64 {
+    return match f {
+      Some(found) => found.count
+      None => 0
+    }
+  }
+  return if count(b) > count(a) { b } else { a }
+}
+
+/// How far two maps take the places from each other, in pixels on average.
+function apart(a: List<F64>, b: List<F64>, places: List<film.Point>) -> F64 {
+  return list_fold(places, 0.0, fn(all: F64, p: film.Point) -> F64 { return all + film.long(film.minus(mapped(a, p), mapped(b, p))) }) / f64_of_int(int_max(1, list_length(places)))
+}
+
+/// Follows an area of a clip from a time to another. `at` is the time at which it has these corners.
+function follow(clip: clips.Clip, area: Area, at: F64, from: F64, to: F64) -> Result<Track, Text>
+effects { ffi }
+{
+  if list_length(area.corners) != 4 { return Err("an area has four corners") }
+  if clip.rate <= 0.0 { return Err(f"{clip.path} is not a video") }
+  if at < from || at > to { return Err(f"the time {at} s is not between {from} and {to} s") }
+  const f = frames_of(clip.path, from, to)?
+  var start = 0
+  for i in list_range(0, list_length(f.times)) { if f.times[i] <= at + 0.0001 { start = i } }
+  const wide = f64_of_int(f.wide)
+  const high = f64_of_int(f.high)
+  const pixels = list_map(area.corners, fn(p: film.Point) -> film.Point { return film.point(p.x * wide - 0.5, p.y * high - 0.5, 0.0) })
+  const seeds = seeds_of(levels(f, start)[0], pixels)
+  const few = least(area.way) * 2
+  if list_length(seeds) < few { return Err(f"{clip.path}: the area at {at} s has too little to see. Make it larger, or choose one with corners, letters, or a pattern") }
+  const back = spawn along(f, start, -1, seeds, area.way)
+  const ahead = along(f, start, 1, seeds, area.way)
+  const maps = list_concat(list_push(list_reverse(wait(back)), same()), ahead)
+  const moments = list_map(list_range(0, list_length(maps)), fn(i: I64) -> Moment {
+    if maps[i] == [] { return Moment { time: f.times[i], corners: [] } }
+    return Moment { time: f.times[i], corners: list_map(pixels, fn(p: film.Point) -> film.Point {
+      const q = mapped(maps[i], p)
+      return film.point((q.x + 0.5) / wide, (q.y + 0.5) / high, 0.0)
+    }) }
+  })
+  return Ok(Track { path: clip.path, wide: clip.wide, high: clip.high, first: area.corners, moments: moments })
+}
+
+/// The same track, from a file when it is there. It is worked out again when the clip or what to follow changes.
+function kept(path: Text, clip: clips.Clip, area: Area, at: F64, from: F64, to: F64) -> Result<Track, Text>
+effects { ffi, fs }
+{
+  const flat_list = fn(all: List<film.Point>) -> List<F64> { return list_flat_map(all, fn(p: film.Point) -> List<F64> { return [p.x, p.y] }) }
+  const asked = bytes_pack_f32_le(list_concat([at, from, to, f64_of_int(least(area.way))], flat_list(area.corners)))
+  // The number goes up with each change to how an area is followed.
+  const mark = bytes_concat(bytes_of_text("rift track 1\n"), sha256(bytes_concat(asked, file_read_bytes(clip.path)?)))
+  match file_read_bytes(path) {
+    Ok(file) => {
+      const none: List<F64> = []
+      const numbers = if bytes_starts_with(file, mark) { option_unwrap_or(bytes_unpack_f32_le(bytes_slice(file, bytes_length(mark), bytes_length(file))), none) } else { none }
+      if numbers != [] && list_length(numbers) % 10 == 0 {
+        const moments = list_map(list_range(0, list_length(numbers) / 10), fn(i: I64) -> Moment {
+          const place = fn(n: I64) -> film.Point { return film.point(numbers[i * 10 + 2 + n * 2], numbers[i * 10 + 3 + n * 2], 0.0) }
+          return Moment { time: numbers[i * 10], corners: if numbers[i * 10 + 1] == 0.0 { [] } else { [place(0), place(1), place(2), place(3)] } }
+        })
+        return Ok(Track { path: clip.path, wide: clip.wide, high: clip.high, first: area.corners, moments: moments })
+      }
+    }
+    Err(_) => {}
+  }
+  const t = follow(clip, area, at, from, to)?
+  const rows = list_flat_map(t.moments, fn(m: Moment) -> List<F64> {
+    return if m.corners == [] { list_map(list_range(0, 10), fn(i: I64) -> F64 { return if i == 0 { m.time } else { 0.0 } }) } else { list_concat([m.time, 1.0], flat_list(m.corners)) }
+  })
+  file_write_bytes(path, bytes_concat(mark, bytes_pack_f32_le(rows)))?
+  return Ok(t)
+}
+
+// --- Changes to a track ---
+
+/// Fills the times of at most some seconds in which something was in front of the area. It goes evenly from where it was to
+/// where it comes back.
+function bridged(t: Track, seconds: F64) -> Track {
+  var out = t.moments
+  var last = -1
+  for i in list_range(0, list_length(out)) {
+    if out[i].corners == [] { continue }
+    if last >= 0 && i > last + 1 && out[i].time - out[last].time <= seconds {
+      const a = out[last]
+      const b = out[i]
+      for n in list_range(last + 1, i) {
+        const part = (out[n].time - a.time) / (b.time - a.time)
+        const between = list_map(list_range(0, 4), fn(c: I64) -> film.Point { return film.plus(film.times(a.corners[c], 1.0 - part), film.times(b.corners[c], part)) })
+        out = list_set(out, n, Moment { ..out[n], corners: between })
+      }
+    }
+    last = i
+  }
+  return Track { ..t, moments: out }
+}
+
+/// Takes small shakes out of a track. `frames` is how many others count for each one: 1 for a little, and 4 for much.
+function calm(t: Track, frames: F64) -> Track {
+  var out: List<Moment> = []
+  var from = 0
+  while from < list_length(t.moments) {
+    var until = from
+    while until < list_length(t.moments) && t.moments[until].corners != [] { until += 1 }
+    if until == from {
+      out = list_push(out, t.moments[from])
+      from += 1
+      continue
+    }
+    const part = list_slice(t.moments, from, until)
+    const lines = list_map(list_range(0, 8), fn(n: I64) -> List<F64> {
+      return clips.smooth(list_map(part, fn(m: Moment) -> F64 { return if n % 2 == 0 { m.corners[n / 2].x } else { m.corners[n / 2].y } }), frames)
+    })
+    for i in list_range(0, list_length(part)) {
+      out = list_push(out, Moment { ..part[i], corners: list_map(list_range(0, 4), fn(c: I64) -> film.Point { return film.point(lines[c * 2][i], lines[c * 2 + 1][i], 0.0) }) })
+    }
+    from = until
+  }
+  return Track { ..t, moments: out }
+}
+
+/// The corners in the frame that a clip shows at a time, or none.
+function corners_at(t: Track, time: F64) -> List<film.Point> {
+  var out: List<film.Point> = []
+  for m in t.moments {
+    if m.time > time + 0.0001 { break }
+    out = m.corners
+  }
+  return out
+}
+
+/// The part of the frames that show the area, 0 to 1.
+function shown(t: Track) -> F64 {
+  return f64_of_int(list_length(list_filter(t.moments, fn(m: Moment) -> Bool { return m.corners != [] }))) / f64_of_int(int_max(1, list_length(t.moments)))
+}
+
+// --- Pins ---
+
+/// How far the camera of the stage is from it.
+function far() -> F64 {
+  return studio.stage_distance()
+}
+
+/// Where the places of a picture are for the camera of the stage: a map with the depth as its last row.
+function on_stage(l: film.Layer, wide: F64, high: F64) -> Option<List<F64>> {
+  return match l.shape {
+    film.Shape.Picture(p) => {
+      const part = clips.seen(wide, high, film.point(p.wide, p.high, 0.0), p.zoom)
+      const x = f64_max(part.x * 0.5, f64_min(1.0 - part.x * 0.5, p.focus_x))
+      const y = f64_max(part.y * 0.5, f64_min(1.0 - part.y * 0.5, p.focus_y))
+      // In the lengths of the layer.
+      const own = [p.wide / part.x, 0.0, 0.0 - x * p.wide / part.x, 0.0, 0.0 - p.high / part.y, y * p.high / part.y, 0.0, 0.0, 1.0]
+      const m = l.place
+      Some(after([m.xx * far(), m.xy * far(), m.x * far(), m.yx * far(), m.yy * far(), m.y * far(), 0.0 - m.zx, 0.0 - m.zy, far() - m.z], own))
+    }
+    _ => None
+  }
+}
+
+/// The time in the clip that a layer shows.
+function time_of(l: film.Layer) -> F64 {
+  return match l.shape {
+    film.Shape.Picture(p) => p.time
+    _ => -1.0
+  }
+}
+
+/// The map from a flat thing of a size, with its middle at 0, 0 and y up, to the stage and its depth. None when the footage
+/// does not show it.
+function onto(t: Track, footage: film.Layer, wide: F64, high: F64) -> Option<List<F64>> {
+  const corners = corners_at(t, time_of(footage))
+  if corners == [] { return None }
+  const at = [film.point(wide * -0.5, high * 0.5, 0.0), film.point(wide * 0.5, high * 0.5, 0.0), film.point(wide * 0.5, high * -0.5, 0.0), film.point(wide * -0.5, high * -0.5, 0.0)]
+  const m = match fitted(list_map(list_range(0, 4), fn(i: I64) -> Pair { return Pair { from: at[i], to: corners[i] } }), [1.0, 1.0, 1.0, 1.0], Way.Tilts) {
+    Some(found) => found
+    None => { return None }
+  }
+  const stage = match on_stage(footage, t.wide, t.high) {
+    Some(found) => found
+    None => { return None }
+  }
+  const all = after(stage, m)
+  return if f64_abs(all[8]) < 0.000001 { None } else { Some(list_map(all, fn(x: F64) -> F64 { return x / all[8] })) }
+}
+
+/// Pins layers to the area, as a print on it. `footage` is the layer that shows the clip, such as that of `reel.footage`. The
+/// layers are for a flat thing of `wide` by `high` with its middle at 0, 0. There are none when the footage does not show the area.
+function pinned(t: Track, footage: film.Layer, wide: F64, high: F64, layers: List<film.Layer>) -> List<film.Layer> {
+  return match onto(t, footage, wide, high) {
+    Some(m) => {
+      // The middle is on the stage, and the corners are in front of it and behind it, so that they look as they must.
+      const right = film.point(m[0], m[3], 0.0 - m[6] * far())
+      const up = film.point(m[1], m[4], 0.0 - m[7] * far())
+      const ahead = film.times(film.unit(film.cross(right, up)), f64_sqrt(film.long(right) * film.long(up)))
+      film.moved(layers, film.Place {
+        xx: right.x, xy: up.x, xz: ahead.x, x: m[2],
+        yx: right.y, yy: up.y, yz: ahead.y, y: m[5],
+        zx: right.z, zy: up.z, zz: ahead.z, z: 0.0,
+      })
+    }
+    None => []
+  }
+}
+
+/// Where the middle of the area is on the stage, for an arrow, a label, or a light. None when the footage does not show it.
+function where(t: Track, footage: film.Layer) -> Option<film.Point> {
+  return match onto(t, footage, 1.0, 1.0) {
+    Some(m) => Some(film.point(m[2], m[5], 0.0))
+    None => None
+  }
+}
+
+/// The edge of the area, to see in a still or a draft whether the track is right.
+function marked(t: Track, footage: film.Layer, color: film.Color) -> List<film.Layer> {
+  const line = fn(x: F64, y: F64, wide: F64, high: F64) -> film.Layer { return film.box(x, y, wide, high, 0.0, color) }
+  return pinned(t, footage, 1000.0, 1000.0, [line(0.0, 495.0, 1000.0, 10.0), line(0.0, -495.0, 1000.0, 10.0), line(-495.0, 0.0, 10.0, 1000.0), line(495.0, 0.0, 10.0, 1000.0), line(0.0, 0.0, 60.0, 10.0), line(0.0, 0.0, 10.0, 60.0)])
+}
+
+/// A place for solids that stand on a flat area, and the camera that sees them as the footage does.
+type Standing = record {
+  /// The middle of the area is at 0, 0, 0. `x` goes to its right side, `y` goes up from it, and `z` goes to its lower side.
+  place: film.Place
+  camera: film.Camera
+}
+
+/// Puts solids on a flat area that is `wide` by `high` in the lengths of the solids. `angle` is that of the camera of the clip from
+/// the bottom of its picture to the top: about 40 for a phone held flat, and 65 for one held upright. The middle of the picture
+/// must be in the middle of the stage.
+function standing(t: Track, footage: film.Layer, stage: film.Point, wide: F64, high: F64, angle: F64) -> Option<Standing> {
+  const picture = match on_stage(footage, t.wide, t.high) {
+    Some(m) => m
+    None => { return None }
+  }
+  const m = match onto(t, footage, wide, high) {
+    Some(found) => found
+    None => { return None }
+  }
+  // How high the whole picture is on the stage, and how far a camera with the angle is from it.
+  const tall = film.long(film.minus(mapped(picture, film.point(0.5, 0.0, 0.0)), mapped(picture, film.point(0.5, 1.0, 0.0))))
+  const away = tall * 0.5 / tan(angle * 0.5)
+  const side = fn(n: I64) -> film.Point { return film.point(m[n] / away, m[n + 3] / away, 0.0 - m[n + 6]) }
+  const size = 2.0 / (film.long(side(0)) + film.long(side(1)))
+  const right = film.unit(side(0))
+  const up = film.unit(film.minus(side(1), film.times(right, film.dot(side(1), right))))
+  const out = film.cross(right, up)
+  const at = film.times(side(2), size)
+  return Some(Standing {
+    place: film.Place {
+      xx: right.x, xy: out.x, xz: 0.0 - up.x, x: at.x,
+      yx: right.y, yy: out.y, yz: 0.0 - up.y, y: at.y,
+      zx: right.z, zy: out.z, zz: 0.0 - up.z, z: at.z,
+    },
+    camera: film.Camera { eye: film.point(0.0, 0.0, 0.0), to: film.point(0.0, 0.0, at.z), angle: 2.0 * f64_atan2(stage.y * 0.5 / away, 1.0) / 0.017453292519943295, lens: 0.0 },
+  })
+}
+
+function tan(degrees: F64) -> F64 {
+  const a = degrees * 0.017453292519943295
+  return f64_sin(a) / f64_cos(a)
+}

@@ -86,6 +86,58 @@ has `focus_x: 0.35`. `from` and `to` are the zoom at the start and the end, and 
 To look at a clip, take frames with `ffmpeg -ss 12 -i clip.mp4 -frames:v 1 frame.png`, or many in one
 picture: `ffmpeg -i clip.mp4 -vf "fps=1,scale=240:-1,tile=6x4" -frames:v 1 clip.png`.
 
+## Pin things to footage
+
+`track.` follows a thing through a clip, so that a sign stays on a wall and a label stays at a lamp
+while the camera moves.
+
+```rift
+const floor = track.flat([film.point(0.31, 0.67, 0.0), film.point(0.75, 0.67, 0.0), film.point(0.9, 0.87, 0.0), film.point(0.03, 0.87, 0.0)])
+const f = track.kept("floor.track", c, floor, 3.0, 1.0, 10.1)?       // in `main`: the corners at 3 s, followed from 1 s to 10.1 s of the clip
+const l = track.kept("lamp.track", c, track.thing(0.46, 0.43, 0.05, 0.065), 3.0, 1.0, 10.1)? // its middle, width, and height
+
+const under = reel.footage(stage, s, t)                              // the footage of this moment. Pass it on with each question
+track.pinned(f, under, 1200.0, 1800.0, layers)                       // layers on the floor: 0, 0 is its middle, and it is 1200 by 1800
+track.where(l, under)                                                // Some(p) with the middle of the lamp on the stage, or None
+track.marked(f, under, film.hex("00ff88"))                           // the edge of the area, to look at in a draft
+```
+
+Places are parts of the picture: 0, 0 is the top left, and 1, 1 the bottom right. Read them from a
+still of the clip at the time that you give.
+
+- `track.flat(corners)` is for a screen, a page, a sign, a wall, or a floor. The corners go from the
+  top left with the hands of a clock, and they are those of a rectangle in the real place, so on a
+  floor the far side is shorter. Its layers lie on it as paint does.
+- `track.thing(x, y, wide, high)` is for a thing that turns in the picture and comes closer.
+  `track.spot(x, y)` is for a small spot that only goes to other places.
+- An area needs something to see: corners, letters, a pattern, or marks. White paint alone is an
+  error. A larger area on the same flat thing is steadier, and layers may use a part of it.
+- When something else covers the area, the track has no place there, and `pinned` gives no layers.
+  `track.bridged(f, 0.5)` fills gaps of up to 0.5 s. A thing that passes in front of a part of the area
+  does no harm, but it does not cover the layers: they are on top of it.
+- `track.shown(f)` is the part of the frames that have the area. `track.calm(f, 2.0)` takes out small
+  shakes. Look at `track.marked` in a few stills before you use a track.
+- `track.kept` works a track out once and keeps it in a file. `track.follow` has no file. Ten seconds
+  take about ten seconds.
+
+Solids that stand on a flat area:
+
+```rift
+match track.standing(f, under, stage, 1200.0, 1800.0, 62.0) {
+  Some(on) => {
+    const cone = film.solid(body, film.within(on.place, film.move(-330.0, 0.0, -300.0)), orange)
+    film.Frame { ..frame, world: Some(film.World { camera: on.camera, solids: [cone], lamps: lamps, sky: film.gray(0.9), horizon: film.gray(0.6), ground: film.gray(0.4), backdrop: false }) }
+  }
+  None => frame
+}
+```
+
+In `on.place`, y goes up from the area, x goes to its right side, and z to its lower side. The last
+number is the angle that the camera of the clip sees from the bottom of the picture to the top: about
+40 for a phone held flat, and 65 for one held upright. Keep the middle of the picture in the middle of
+the stage. The solids give no shadow to the footage, so pin one under them, before
+`film.world_layer(1.0)`: `film.soft(-330.0, 300.0, 380.0, 380.0, 50.0, 75.0, film.fade(film.gray(0.0), 0.8))`.
+
 ## Text
 
 ```rift

@@ -15,7 +15,7 @@ clean() {
 }
 trap clean EXIT
 MTL_DEBUG_LAYER=1 "$rift" run --entry check_film.main $packages -- "$folder"
-test "$(ls -A "$folder" | tr '\n' ' ')" = "again.mp4 again.mp4.pieces check.mp4 check.mp4.pieces check.png edited.mp4 edited.mp4.pieces odd.mp4.pieces shaky.mp4 shaky.mp4.pieces sides.mp4 sides.mp4.pieces voices " || { echo "failed: files are left"; ls -A "$folder"; exit 1; }
+test "$(ls -A "$folder" | tr '\n' ' ')" = "again.mp4 again.mp4.pieces check.mp4 check.mp4.pieces check.png edited.mp4 edited.mp4.pieces odd.mp4.pieces page.mp4 page.mp4.pieces shaky.mp4 shaky.mp4.pieces sides.mp4 sides.mp4.pieces voices " || { echo "failed: files are left"; ls -A "$folder"; exit 1; }
 echo "ok: no other file is left"
 # Every scene of the launch film, wide and tall.
 "$rift" run --entry launch.main $packages -- sheet "$folder/launch.png" 22

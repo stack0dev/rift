@@ -32,6 +32,7 @@ import script
 import settings
 import solids
 import studio
+import track
 import window
 import words
 
@@ -571,6 +572,88 @@ effects { ffi, fs, io }
   return Ok(())
 }
 
+/// A page that turns in space, with a bar that goes by and a wall that covers everything for a while.
+function track_checks(inout s: studio.Stock, folder: Text) -> Result<Unit, Text>
+effects { ffi, fs, io }
+{
+  const page = fn(t: F64) -> film.Place {
+    return film.places([film.move(-250.0 + 260.0 * t, 60.0 * f64_sin(t * 3.0), 200.0 * t), film.turn_y(-30.0 + 32.0 * t), film.turn_x(14.0 * f64_sin(t * 2.0)), film.turn_z(5.0 * t)])
+  }
+  // Where a place of a thing is in the picture, for the camera of the stage.
+  const seen = fn(m: film.Place, x: F64, y: F64) -> film.Point {
+    const by = 2400.0 / (2400.0 - (m.zx * x + m.zy * y + m.z))
+    return film.point((m.xx * x + m.xy * y + m.x) * by / 1920.0 + 0.5, 0.5 - (m.yx * x + m.yy * y + m.y) * by / 1080.0, 0.0)
+  }
+  const edges = fn(m: film.Place) -> List<film.Point> { return [seen(m, -400.0, 260.0), seen(m, 400.0, 260.0), seen(m, 400.0, -260.0), seen(m, -400.0, -260.0)] }
+  // How many pixels the worst corner is from its place.
+  const off = fn(a: List<film.Point>, b: List<film.Point>) -> F64 {
+    if list_length(a) != 4 || list_length(b) != 4 { return 1000.0 }
+    return list_fold(list_range(0, 4), 0.0, fn(most: F64, i: I64) -> F64 { return f64_max(most, film.long(film.point((a[i].x - b[i].x) * 1280.0, (a[i].y - b[i].y) * 720.0, 0.0))) })
+  }
+  const path = f"{folder}/page.mp4"
+  const shown = film.Film {
+    ..film_of(1280, 720, fn(t: F64) -> film.Frame {
+      const sheet = film.placed(film.shown(film.picture("packages/rift-film/pictures/sheets.png", 0.0, 900.0, 600.0)), page(t))
+      const bar = film.box(-1200.0 + 1500.0 * t, 0.0, 200.0, 1400.0, 0.0, film.hex("c02020"))
+      const wall = if t > 1.03 && t < 1.23 { [film.box(0.0, 0.0, 2000.0, 1200.0, 0.0, film.hex("304050"))] } else { [] }
+      return film.frame(film.hex("506070"), list_concat([sheet, bar], wall))
+    }),
+    seconds: 1.5,
+  }
+  const _ = write(inout s, shown, none_at_all(), path)?
+  const clip = clips.open(path)?
+  const area = track.flat(edges(page(0.4)))
+  const t = track.kept(f"{folder}/page.track", clip, area, 0.4, 0.0, 1.5)?
+  const gone = fn(m: track.Moment) -> Bool { return m.time > 1.02 && m.time < 1.22 }
+  ok(list_length(t.moments) == 45 && list_all(t.moments, fn(m: track.Moment) -> Bool { return gone(m) || off(m.corners, edges(page(m.time))) < 1.5 }), "a page that turns is followed to a pixel, also behind a bar")?
+  ok(list_all(t.moments, fn(m: track.Moment) -> Bool { return gone(m) == (m.corners == []) }) && f64_abs(track.shown(t) - 39.0 / 45.0) < 0.001, "a page that nobody can see is lost, and found again")?
+  const whole = track.bridged(t, 0.5)
+  ok(track.shown(whole) == 1.0 && track.shown(track.bridged(t, 0.1)) < 1.0 && list_all(whole.moments, fn(m: track.Moment) -> Bool { return off(m.corners, edges(page(m.time))) < 8.0 }), "a short time without it is bridged")?
+  ok(list_all(track.calm(whole, 2.0).moments, fn(m: track.Moment) -> Bool { return off(m.corners, track.corners_at(whole, m.time)) < 8.0 }), "a calm track stays with the page")?
+  const again = track.kept(f"{folder}/page.track", clip, area, 0.4, 0.0, 1.5)?
+  ok(track.shown(again) == track.shown(t) && list_all(again.moments, fn(m: track.Moment) -> Bool { return m.corners == [] || off(m.corners, track.corners_at(t, m.time)) < 0.01 }), "a track comes back from its file")?
+  file_remove(f"{folder}/page.track")?
+
+  // A shot that starts at 0.5 s and is closer.
+  const wide_stage = film.stage(1280, 720)
+  const under = reel.footage(wide_stage, reel.Shot { ..clips.shot(clip, 0.5, 0.5, 1.0, 30), from: 1.3, to: 1.3, focus_x: 0.45, focus_y: 0.5, kick: 0.0 }, 0.2)
+  // The start of the frame of the clip that it shows.
+  const time = match under.shape {
+    film.Shape.Picture(p) => f64_floor(p.time * 30.0 + 0.001) / 30.0
+    _ => 0.0
+  }
+  const layers = track.pinned(t, under, 800.0, 520.0, [film.box(0.0, 0.0, 10.0, 10.0, 0.0, film.gray(1.0))])
+  // The shot shows 1 / 1.3 of the picture around 0.45, 0.5.
+  const closer = list_map(edges(page(time)), fn(p: film.Point) -> film.Point { return film.point((p.x - 0.45) * 1.3 + 0.5, (p.y - 0.5) * 1.3 + 0.5, 0.0) })
+  ok(list_length(layers) == 1 && off(edges(layers[0].place), closer) < 2.5, "a layer is pinned to the page through the zoom of a shot")?
+  const middle = match track.where(t, under) {
+    Some(p) => p
+    None => film.point(9999.0, 0.0, 0.0)
+  }
+  const real = seen(page(time), 0.0, 0.0)
+  ok(film.long(film.minus(middle, film.point((real.x - 0.45) * 1.3 * 1920.0, (0.5 - real.y) * 1.3 * 1080.0, 0.0))) < 4.0, "a label knows where the middle of the page is")?
+  const hidden = reel.footage(wide_stage, clips.shot(clip, 1.1, 0.1, 1.0, 30), 0.0)
+  ok(track.pinned(t, hidden, 800.0, 520.0, layers) == [] && track.where(t, hidden) == None, "nothing is pinned to a page that is lost")?
+
+  // The camera of the stage is 2400 away from a picture that is 1080 high.
+  const angle = 2.0 * f64_atan2(540.0, 2400.0) / 0.017453292519943295
+  const plain = reel.footage(wide_stage, reel.Shot { ..clips.shot(clip, 0.5, 0.5, 1.0, 30), from: 1.0, to: 1.0, kick: 0.0 }, 0.2)
+  const table = match track.standing(t, plain, wide_stage, 800.0, 520.0, angle) {
+    Some(found) => found
+    None => { return Err("failed: a solid stands on the page") }
+  }
+  const stands = page(time)
+  const up = film.unit(film.cross(film.point(stands.xx, stands.yx, stands.zx), film.point(stands.xy, stands.yy, stands.zy)))
+  const at = film.within(table.place, film.move(-400.0, 0.0, -260.0))
+  const by = 2400.0 / (0.0 - at.z)
+  ok(f64_abs(table.camera.angle - angle) < 0.01 && film.dot(up, film.point(table.place.xy, table.place.yy, table.place.zy)) > 0.999, "a solid stands up from the page")?
+  ok(film.long(film.minus(film.point(at.x * by / 1920.0 + 0.5, 0.5 - at.y * by / 1080.0, 0.0), edges(stands)[0])) < 0.003, "a solid is where the page is")?
+
+  ok(refused(track.follow(clip, track.thing(0.03, 0.05, 0.04, 0.06), 0.4, 0.0, 1.5)), "an area with nothing to see is an error")?
+  ok(refused(track.follow(clip, area, 2.0, 0.0, 1.5)), "a time outside the part is an error")?
+  return Ok(())
+}
+
 function cloth_checks(inout s: studio.Stock) -> Result<Unit, Text>
 effects { ffi, io }
 {
@@ -1002,6 +1085,7 @@ effects { ffi, fs, io, env, process }
   music_checks()?
   cloth_checks(inout s)?
   liquid_checks(inout s, folder)?
+  track_checks(inout s, folder)?
   script_checks(folder, faces[0])?
   photo_checks(s, faces)?
 
