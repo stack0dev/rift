@@ -118,10 +118,13 @@ function between(a: film.Frame, b: film.Frame, enter: Enter, x: F64, stage: film
       to = film.moved(film.faded(to, motion.part(x, 0.35, 0.35)), sized(0.82 + into * 0.18))
     }
   }
-  const first = match b.world {
-    Some(_) => x < 0.5 && a.world != None
-    None => true
+  const has_world = fn(f: film.Frame) -> Bool {
+    return match f.world {
+      Some(_) => true
+      None => false
+    }
   }
+  const first = !has_world(b) || x < 0.5 && has_world(a)
   return film.Frame {
     back_top: film.mixed(a.back_top, b.back_top, t),
     back_low: film.mixed(a.back_low, b.back_low, t),

@@ -232,6 +232,14 @@ type Posed = record {
   numbers: List<F64>
 }
 
+/// A mesh that a program makes only when a frame needs it, such as one of the many of a cloth or of water. Two
+/// with the same name must be the same. `numbers` are as in `Posed`.
+type Made = record {
+  name: Text
+  make: fn() -> Mesh
+  numbers: List<F64>
+}
+
 /// The form of a solid.
 type Body = union {
   /// The face, the glyph, the depth, and how round the edges are, for a letter with a size of 1.
@@ -253,6 +261,7 @@ type Body = union {
   Smoke(Smoke)
   Mesh(Mesh)
   Posed(Posed)
+  Made(Made)
 }
 
 /// Paper in a photo studio: a floor at a `y` of 0 that curves up to a wall. `photo.rift` makes it.
@@ -398,7 +407,7 @@ type Pattern = union {
   Maps(Maps)
 }
 
-/// A picture that is a part of a file.
+/// A picture that is a part of a file. A length of 0 is the rest of it.
 type Sheet = record {
   path: Text
   from: I64
@@ -991,6 +1000,7 @@ function body_name(body: film.Body) -> Text {
     Body.Smoke(_) => "smoke"
     Body.Mesh(mesh) => mesh.name
     Body.Posed(p) => f"{p.mesh.name} {hex_of_bytes(sha256(bytes_pack_f32_le(p.numbers)))}"
+    Body.Made(m) => f"{m.name} {text_join(list_map(m.numbers, fn(x: F64) -> Text { return f"{x}" }), " ")}"
   }
 }
 

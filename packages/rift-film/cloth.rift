@@ -1,0 +1,692 @@
+module cloth
+
+import bones
+import film
+import human
+import model
+import score
+
+// Cloth that hangs, blows in the wind, and lies on things. `run` works out the whole movement before the film
+// starts, and `solid` gives the cloth at a time.
+//
+// The cloth is a grid of points with threads between them. Each small step moves the points, and then pulls each
+// thread back to its length once (Macklin and others, "Small Steps in Physics Simulation", 2019). Lengths are
+// metres, as those of the people in `figure.rift`.
+
+type Fabric = record {
+  /// Kilograms for a square metre.
+  weight: F64
+  /// How much it stretches along its threads, and across them. 0 is not at all.
+  give: F64
+  skew: F64
+  /// How hard it is to fold. 0 is silk, and 1 is stiff canvas.
+  stiff: F64
+  /// How much the air holds it, 0 to 1. A net has little.
+  air: F64
+  /// How rough it is on other things, 0 to 1.
+  grip: F64
+}
+
+/// A cloth before it moves. A point has a place across, from 0, and a place down.
+type Cloth = record {
+  fabric: Fabric
+  across: I64
+  down: I64
+  /// The last column is next to the first one, as in a skirt.
+  closed: Bool
+  /// x, y, and z of each point, row by row.
+  places: List<F64>
+  /// The length of a thread between two points.
+  cell: F64
+}
+
+/// A point of the cloth that something holds, for as long as `at` gives a place.
+type Held = record {
+  across: I64
+  down: I64
+  at: fn(F64) -> Option<film.Point>
+}
+
+/// What the cloth cannot go through.
+type Thing = union {
+  /// Ground at a height.
+  Floor(F64)
+  /// A ball: its middle at a time, and its radius.
+  Ball(fn(F64) -> film.Point, F64)
+  /// A rod with round ends: both ends at a time, and the radius at each.
+  Rod(fn(F64) -> film.Section, fn(F64) -> film.Section)
+  /// How far a point is from a form at a time, less than 0 inside.
+  Form(fn(F64, film.Point) -> F64)
+}
+
+/// All that moves a cloth.
+type Stage = record {
+  held: List<Held>
+  things: List<Thing>
+  /// The wind at a time and a place, in metres a second.
+  wind: fn(F64, film.Point) -> film.Point
+  /// The seconds that it hangs before the film starts, with everything as at the time 0.
+  before: F64
+  /// The cloth does not go through itself.
+  apart: Bool
+}
+
+/// The movement of a cloth.
+type Take = record {
+  name: Text
+  cloth: Cloth
+  /// The places of the points, `rate` times a second.
+  moments: List<List<F64>>
+}
+
+/// How many moments a second has.
+function rate() -> F64 {
+  return 60.0
+}
+
+function cotton() -> Fabric {
+  return Fabric { weight: 0.2, give: 0.0, skew: 0.3, stiff: 0.1, air: 0.7, grip: 0.4 }
+}
+
+function silk() -> Fabric {
+  return Fabric { weight: 0.07, give: 0.0, skew: 0.5, stiff: 0.01, air: 0.8, grip: 0.15 }
+}
+
+function wool() -> Fabric {
+  return Fabric { weight: 0.4, give: 0.1, skew: 0.5, stiff: 0.3, air: 0.6, grip: 0.7 }
+}
+
+function canvas() -> Fabric {
+  return Fabric { weight: 0.45, give: 0.0, skew: 0.05, stiff: 1.0, air: 0.9, grip: 0.5 }
+}
+
+/// A flat cloth. Its left top corner is at `corner`, and `wide` and `high` go along its top and down its side.
+/// `cell` is the length of a thread: 0.03 for a flag or a towel.
+function sheet(fabric: Fabric, corner: film.Point, wide: film.Point, high: film.Point, cell: F64) -> Cloth {
+  const across = int_max(1, int_of_f64(f64_round(film.long(wide) / cell))) + 1
+  const down = int_max(1, int_of_f64(f64_round(film.long(high) / cell))) + 1
+  return shaped(fabric, across, down, false, fn(u: F64, v: F64) -> film.Point {
+    return film.plus(corner, film.plus(film.times(wide, u), film.times(high, v)))
+  })
+}
+
+/// A cloth around an axis that goes down, such as a skirt: the middle of its top, how long it is, and the radius
+/// at its top and at its end.
+function round(fabric: Fabric, top: film.Point, long: F64, from: F64, to: F64, cell: F64) -> Cloth {
+  const across = int_max(8, int_of_f64(f64_round(bones.pi() * (from + to) / cell)))
+  const side = f64_sqrt(long * long + (to - from) * (to - from))
+  return shaped(fabric, across, int_max(1, int_of_f64(f64_round(side / cell))) + 1, true, fn(u: F64, v: F64) -> film.Point {
+    const r = from + (to - from) * v
+    return film.point(top.x + r * f64_sin(u * 2.0 * bones.pi()), top.y - long * v, top.z + r * f64_cos(u * 2.0 * bones.pi()))
+  })
+}
+
+/// A cloth of any form. `at` gives a place for the parts across and down, each from 0 to 1. The threads have the
+/// lengths that they have there.
+function shaped(fabric: Fabric, across: I64, down: I64, closed: Bool, at: fn(F64, F64) -> film.Point) -> Cloth {
+  var places: List<F64> = []
+  const last = f64_of_int(int_max(1, if closed { across } else { across - 1 }))
+  for j in list_range(0, down) {
+    for i in list_range(0, across) {
+      const p = at(f64_of_int(i) / last, f64_of_int(j) / f64_of_int(int_max(1, down - 1)))
+      places = list_push(places, p.x)
+      places = list_push(places, p.y)
+      places = list_push(places, p.z)
+    }
+  }
+  const all = places
+  const space = fn(a: I64, b: I64) -> F64 { return distance(all, a, b) }
+  var sum = 0.0
+  for j in list_range(0, down - 1) {
+    for i in list_range(0, across) { sum += space(j * across + i, (j + 1) * across + i) }
+  }
+  return Cloth { fabric: fabric, across: across, down: down, closed: closed, places: places, cell: sum / f64_of_int(int_max(1, (down - 1) * across)) }
+}
+
+function distance(x: List<F64>, a: I64, b: I64) -> F64 {
+  const dx = x[a * 3] - x[b * 3]
+  const dy = x[a * 3 + 1] - x[b * 3 + 1]
+  const dz = x[a * 3 + 2] - x[b * 3 + 2]
+  return f64_sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+/// Where a point of a cloth is before it moves.
+function start(c: Cloth, across: I64, down: I64) -> film.Point {
+  const i = (down * c.across + across) * 3
+  return film.point(c.places[i], c.places[i + 1], c.places[i + 2])
+}
+
+/// Points of the top row that stay where they are, `each` columns apart: 1 holds all of them.
+function top(c: Cloth, each: I64) -> List<Held> {
+  const columns = list_filter(list_range(0, c.across), fn(i: I64) -> Bool { return i % int_max(1, each) == 0 || i == c.across - 1 && !c.closed })
+  return list_map(columns, fn(i: I64) -> Held { return held(c, i, 0, fn(t: F64, p: film.Point) -> film.Point { return p }) })
+}
+
+/// A point that a hand holds. `move` takes the time and the place of the point at the start.
+function held(c: Cloth, across: I64, down: I64, move: fn(F64, film.Point) -> film.Point) -> Held {
+  const p = start(c, across, down)
+  return Held { across: across, down: down, at: fn(t: F64) -> Option<film.Point> { return Some(move(t, p)) } }
+}
+
+/// The same points, let go at a time.
+function until(all: List<Held>, time: F64) -> List<Held> {
+  return list_map(all, fn(h: Held) -> Held { return Held { ..h, at: fn(t: F64) -> Option<film.Point> { return if t < time { h.at(t) } else { None } } } })
+}
+
+function stage(held_points: List<Held>, things: List<Thing>) -> Stage {
+  return Stage { held: held_points, things: things, wind: calm, before: 0.0, apart: true }
+}
+
+function calm(t: F64, p: film.Point) -> film.Point {
+  return film.point(0.0, 0.0, 0.0)
+}
+
+/// Wind that comes and goes in gusts: its mean speed, and how much it changes, 0 to 1.
+function gusts(mean: film.Point, much: F64) -> fn(F64, film.Point) -> film.Point {
+  const along = film.unit(mean)
+  const side = film.unit(film.cross(film.point(0.0, 1.0, 0.0), along))
+  const speed = film.long(mean)
+  return fn(t: F64, p: film.Point) -> film.Point {
+    // The gusts travel with the wind.
+    const s = t - (p.x * along.x + p.y * along.y + p.z * along.z) / f64_max(speed, 0.5)
+    const strong = 1.0 + much * (0.5 * f64_sin(s * 2.3) + 0.3 * f64_sin(s * 5.1 + 1.0) + 0.2 * f64_sin(s * 11.7 + p.y * 3.0))
+    const turned = much * (0.35 * f64_sin(s * 3.7 + 2.0) + 0.25 * f64_sin(s * 8.3 + p.y * 4.0))
+    const lifted = much * 0.2 * f64_sin(s * 6.1 + 0.7)
+    return film.plus(film.plus(film.times(along, speed * strong), film.times(side, speed * turned)), film.point(0.0, speed * lifted, 0.0))
+  }
+}
+
+/// A part of a body from one joint to the next, with the radius at each.
+type Limb = record {
+  from: Text
+  r: F64
+  to: Text
+  s: F64
+}
+
+function body_limbs() -> List<Limb> {
+  const limb = fn(from: Text, r: F64, to: Text, s: F64) -> Limb { return Limb { from: from, r: r, to: to, s: s } }
+  const sides = list_flat_map(["left", "right"], fn(side: Text) -> List<Limb> {
+    return [
+      limb(side + " leg", 0.09, side + " knee", 0.06), limb(side + " knee", 0.06, side + " foot", 0.045), limb(side + " arm", 0.06, side + " elbow", 0.05),
+      limb(side + " elbow", 0.05, side + " hand", 0.035),
+    ]
+  })
+  return list_concat(sides, [
+    limb("left leg", 0.1, "right leg", 0.1), limb("left arm", 0.06, "right arm", 0.06), limb("hips", 0.13, "neck", 0.1), limb("neck", 0.07, "head", 0.1),
+  ])
+}
+
+/// The parts of a person that a cloth lies on, for some seconds. `pose` gives the pose at a time, and `at` the
+/// place of the person. `more` makes the person thicker, for the clothes under the cloth.
+function person(b: human.Body, pose: fn(F64) -> model.Pose, at: fn(F64) -> film.Place, more: F64, seconds: F64) -> List<Thing> {
+  const size = b.leg / 0.85
+  const last = int_of_f64(f64_ceil(seconds * rate())) + 1
+  // Where all joints are at each moment.
+  const joints = list_map(list_range(0, last + 1), fn(i: I64) -> List<film.Point> {
+    const t = f64_of_int(i) / rate()
+    const place = at(t)
+    return list_map(bones.places(b.model.skeleton, pose(t).joints), fn(p: film.Place) -> film.Point { return bones.point_of(film.within(place, p)) })
+  })
+  const end = fn(part: Text, r: F64) -> fn(F64) -> film.Section {
+    const joint = human.joint(b, part)
+    const wide = r * size + more
+    return fn(t: F64) -> film.Section {
+      const x = f64_max(0.0, f64_min(f64_of_int(last), t * rate()))
+      const i = int_min(last - 1, int_of_f64(x))
+      const p = joints[i][joint]
+      const q = film.plus(p, film.times(film.minus(joints[i + 1][joint], p), x - f64_of_int(i)))
+      return film.section(q.x, q.y, q.z, wide, wide)
+    }
+  }
+  const has = list_filter(body_limbs(), fn(l: Limb) -> Bool { return human.joint(b, l.from) >= 0 && human.joint(b, l.to) >= 0 })
+  return list_map(has, fn(l: Limb) -> Thing { return Thing.Rod(end(l.from, l.r), end(l.to, l.s)) })
+}
+
+/// The threads of a cloth: the two points of each, its length, and how much it gives.
+type Threads = record {
+  a: List<I64>
+  b: List<I64>
+  length: List<F64>
+  give: List<F64>
+}
+
+function threads(c: Cloth) -> Threads {
+  var all = Threads { a: [], b: [], length: [], give: [] }
+  const f = c.fabric
+  // How much longer a newton makes a thread with a give of 1, in metres, times the weight of a point.
+  const soft = 0.066 * f.weight * c.cell * c.cell
+  const link = fn(t: Threads, i: I64, j: I64, across: I64, down: I64, give: F64) -> Threads {
+    var k = i + across
+    if c.closed { k = (k + c.across) % c.across }
+    if k < 0 || k >= c.across || j + down >= c.down { return t }
+    const p = j * c.across + i
+    const q = (j + down) * c.across + k
+    return Threads { a: list_push(t.a, p), b: list_push(t.b, q), length: list_push(t.length, distance(c.places, p, q)), give: list_push(t.give, give) }
+  }
+  // A fold takes less strength in a cloth with a large cell.
+  const fold = soft * c.cell * c.cell / 0.0009 / f64_max(0.0005, f.stiff)
+  for j in list_range(0, c.down) {
+    for i in list_range(0, c.across) {
+      all = link(all, i, j, 1, 0, soft * f.give)
+      all = link(all, i, j, 0, 1, soft * f.give)
+      all = link(all, i, j, 1, 1, soft * f.skew)
+      all = link(all, i, j, -1, 1, soft * f.skew)
+      all = link(all, i, j, 2, 0, fold)
+      all = link(all, i, j, 0, 2, fold)
+    }
+  }
+  return all
+}
+
+/// Moves the points out of things. A point that touches one keeps a part of its speed along it.
+function pushed(inout x: List<F64>, before: List<F64>, loose: List<F64>, things: List<Thing>, now: F64, step: F64, thick: F64, grip: F64) -> Unit {
+  const count = list_length(loose)
+  for thing in things {
+    match thing {
+      Thing.Floor(y) => {
+        for i in list_range(0, count) {
+          const deep = y + thick - x[i * 3 + 1]
+          if deep > 0.0 && loose[i] > 0.0 { touched(inout x, before, i, film.point(0.0, 1.0, 0.0), deep, film.point(0.0, 0.0, 0.0), grip) }
+        }
+      }
+      Thing.Ball(at, r) => {
+        const p = at(now)
+        rod_pushes(inout x, before, loose, p, p, r + thick, r + thick, film.minus(p, at(now - step)), film.minus(p, at(now - step)), grip)
+      }
+      Thing.Rod(one, two) => {
+        const p = one(now)
+        const q = two(now)
+        const was_p = one(now - step)
+        const was_q = two(now - step)
+        rod_pushes(inout x, before, loose, p.at, q.at, p.wide + thick, q.wide + thick, film.minus(p.at, was_p.at), film.minus(q.at, was_q.at), grip)
+      }
+      Thing.Form(far) => {
+        for i in list_range(0, count) {
+          if loose[i] <= 0.0 { continue }
+          const p = film.point(x[i * 3], x[i * 3 + 1], x[i * 3 + 2])
+          const d = far(now, p)
+          if d >= thick { continue }
+          const e = 0.0005
+          const away = film.unit(film.point(far(now, film.point(p.x + e, p.y, p.z)) - d, far(now, film.point(p.x, p.y + e, p.z)) - d, far(now, film.point(p.x, p.y, p.z + e)) - d))
+          // How far the surface came to the point since the last step.
+          const came = film.times(away, far(now - step, p) - d)
+          touched(inout x, before, i, away, thick - d, came, grip)
+        }
+      }
+    }
+  }
+}
+
+function rod_pushes(inout x: List<F64>, before: List<F64>, loose: List<F64>, p: film.Point, q: film.Point, r: F64, s: F64, moved_p: film.Point, moved_q: film.Point, grip: F64) -> Unit {
+  const along = film.minus(q, p)
+  const square = along.x * along.x + along.y * along.y + along.z * along.z
+  const most = f64_max(r, s)
+  for i in list_range(0, list_length(loose)) {
+    if loose[i] <= 0.0 { continue }
+    const dx = x[i * 3] - p.x
+    const dy = x[i * 3 + 1] - p.y
+    const dz = x[i * 3 + 2] - p.z
+    const u = if square > 0.0 { f64_max(0.0, f64_min(1.0, (dx * along.x + dy * along.y + dz * along.z) / square)) } else { 0.0 }
+    const ox = dx - along.x * u
+    const oy = dy - along.y * u
+    const oz = dz - along.z * u
+    const far = ox * ox + oy * oy + oz * oz
+    if far >= most * most || far == 0.0 { continue }
+    const d = f64_sqrt(far)
+    const deep = r + (s - r) * u - d
+    if deep > 0.0 {
+      touched(inout x, before, i, film.point(ox / d, oy / d, oz / d), deep, film.plus(film.times(moved_p, 1.0 - u), film.times(moved_q, u)), grip)
+    }
+  }
+}
+
+/// Moves a point out of a thing, and holds it back along the surface as much as the push allows (Coulomb).
+function touched(inout x: List<F64>, before: List<F64>, i: I64, away: film.Point, deep: F64, moved: film.Point, grip: F64) -> Unit {
+  const px = x[i * 3] + away.x * deep
+  const py = x[i * 3 + 1] + away.y * deep
+  const pz = x[i * 3 + 2] + away.z * deep
+  const vx = px - before[i * 3] - moved.x
+  const vy = py - before[i * 3 + 1] - moved.y
+  const vz = pz - before[i * 3 + 2] - moved.z
+  const out = vx * away.x + vy * away.y + vz * away.z
+  const sx = vx - away.x * out
+  const sy = vy - away.y * out
+  const sz = vz - away.z * out
+  const slides = f64_sqrt(sx * sx + sy * sy + sz * sz)
+  const part = if slides > 0.0 { f64_min(1.0, grip * deep / slides) } else { 0.0 }
+  x = list_set(x, i * 3, px - sx * part)
+  x = list_set(x, i * 3 + 1, py - sy * part)
+  x = list_set(x, i * 3 + 2, pz - sz * part)
+}
+
+/// The pairs of points that can come close to each other soon, by the boxes of a grid.
+function pairs(x: List<F64>, c: Cloth, reach: F64) -> List<I64> {
+  const count = list_length(x) / 3
+  const size = int_max(1, count * 2)
+  const box = fn(v: F64) -> I64 { return int_of_f64(f64_floor(v / reach)) }
+  const place = fn(i: I64, j: I64, k: I64) -> I64 {
+    const h = (i * 92837111) ^ (j * 689287499) ^ (k * 283923481)
+    return int_abs(h % size)
+  }
+  // How many points each place has, and then the points in the order of the places.
+  var from = list_map(list_range(0, size + 1), fn(i: I64) -> I64 { return 0 })
+  const of = list_map(list_range(0, count), fn(i: I64) -> I64 { return place(box(x[i * 3]), box(x[i * 3 + 1]), box(x[i * 3 + 2])) })
+  for h in of { from = list_set(from, h, from[h] + 1) }
+  var sum = 0
+  for h in list_range(0, size + 1) {
+    sum += from[h]
+    from = list_set(from, h, sum)
+  }
+  var points = list_range(0, count)
+  for i in list_range(0, count) {
+    from = list_set(from, of[i], from[of[i]] - 1)
+    points = list_set(points, from[of[i]], i)
+  }
+  var out: List<I64> = []
+  for i in list_range(0, count) {
+    const bi = box(x[i * 3])
+    const bj = box(x[i * 3 + 1])
+    const bk = box(x[i * 3 + 2])
+    for dk in list_range(-1, 2) {
+      for dj in list_range(-1, 2) {
+        for di in list_range(-1, 2) {
+          const h = place(bi + di, bj + dj, bk + dk)
+          for n in list_range(from[h], from[h + 1]) {
+            const o = points[n]
+            if o <= i { continue }
+            // Neighbours have their threads.
+            const rows = o / c.across - i / c.across
+            const wide = int_abs(o % c.across - i % c.across)
+            const columns = if c.closed { int_min(wide, c.across - wide) } else { wide }
+            if rows <= 1 && columns <= 1 { continue }
+            const dx = x[i * 3] - x[o * 3]
+            const dy = x[i * 3 + 1] - x[o * 3 + 1]
+            const dz = x[i * 3 + 2] - x[o * 3 + 2]
+            if dx * dx + dy * dy + dz * dz < reach * reach {
+              out = list_push(out, i)
+              out = list_push(out, o)
+            }
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+/// The air pushes each cell along its normal, by how fast it goes through the air.
+function blown(inout speed: List<F64>, x: List<F64>, c: Cloth, wind: fn(F64, film.Point) -> film.Point, time: F64, step: F64) -> Unit {
+  // The push of the air on a square metre at a metre a second, over the weight of a point.
+  const drag = 0.5 * 1.2 * c.fabric.air / (c.fabric.weight * c.cell * c.cell)
+  const columns = if c.closed { c.across } else { c.across - 1 }
+  for j in list_range(0, c.down - 1) {
+    for i in list_range(0, columns) {
+      const p = (j * c.across + i) * 3
+      const q = (j * c.across + (i + 1) % c.across) * 3
+      const r = p + c.across * 3
+      const o = q + c.across * 3
+      const ax = x[o] - x[p]
+      const ay = x[o + 1] - x[p + 1]
+      const az = x[o + 2] - x[p + 2]
+      const bx = x[r] - x[q]
+      const by = x[r + 1] - x[q + 1]
+      const bz = x[r + 2] - x[q + 2]
+      const nx = ay * bz - az * by
+      const ny = az * bx - ax * bz
+      const nz = ax * by - ay * bx
+      const long = f64_sqrt(nx * nx + ny * ny + nz * nz)
+      if long == 0.0 { continue }
+      const blows = wind(time, film.point(x[p], x[p + 1], x[p + 2]))
+      const vx = (speed[p] + speed[q] + speed[r] + speed[o]) * 0.25 - blows.x
+      const vy = (speed[p + 1] + speed[q + 1] + speed[r + 1] + speed[o + 1]) * 0.25 - blows.y
+      const vz = (speed[p + 2] + speed[q + 2] + speed[r + 2] + speed[o + 2]) * 0.25 - blows.z
+      const through = (vx * nx + vy * ny + vz * nz) / long
+      const fast = f64_sqrt(vx * vx + vy * vy + vz * vz)
+      // No more than what stops the cell in the air.
+      const push = f64_min(drag * long * 0.5 * fast * step * 0.25, 0.1) * through / long
+      for corner in [p, q, r, o] {
+        speed = list_set(speed, corner, speed[corner] - push * nx)
+        speed = list_set(speed, corner + 1, speed[corner + 1] - push * ny)
+        speed = list_set(speed, corner + 2, speed[corner + 2] - push * nz)
+      }
+    }
+  }
+}
+
+/// Pulls each thread back to its length once.
+function pulled(inout x: List<F64>, loose: List<F64>, t: Threads, step: F64) -> Unit {
+  for n in list_range(0, list_length(t.a)) {
+    const a = t.a[n]
+    const b = t.b[n]
+    const wa = loose[a]
+    const wb = loose[b]
+    if wa + wb == 0.0 { continue }
+    const dx = x[a * 3] - x[b * 3]
+    const dy = x[a * 3 + 1] - x[b * 3 + 1]
+    const dz = x[a * 3 + 2] - x[b * 3 + 2]
+    const long = f64_sqrt(dx * dx + dy * dy + dz * dz)
+    if long == 0.0 { continue }
+    const pull = (t.length[n] - long) / (wa + wb + t.give[n] / (step * step)) / long
+    x = list_set(x, a * 3, x[a * 3] + dx * pull * wa)
+    x = list_set(x, a * 3 + 1, x[a * 3 + 1] + dy * pull * wa)
+    x = list_set(x, a * 3 + 2, x[a * 3 + 2] + dz * pull * wa)
+    x = list_set(x, b * 3, x[b * 3] - dx * pull * wb)
+    x = list_set(x, b * 3 + 1, x[b * 3 + 1] - dy * pull * wb)
+    x = list_set(x, b * 3 + 2, x[b * 3 + 2] - dz * pull * wb)
+  }
+}
+
+/// Moves points of the cloth that are closer than `space` away from each other.
+function kept_apart(inout x: List<F64>, before: List<F64>, loose: List<F64>, near: List<I64>, space: F64) -> Unit {
+  for n in list_range(0, list_length(near) / 2) {
+    const a = near[n * 2]
+    const b = near[n * 2 + 1]
+    const wa = loose[a]
+    const wb = loose[b]
+    const dx = x[a * 3] - x[b * 3]
+    const dy = x[a * 3 + 1] - x[b * 3 + 1]
+    const dz = x[a * 3 + 2] - x[b * 3 + 2]
+    const square = dx * dx + dy * dy + dz * dz
+    if square >= space * space || square == 0.0 || wa + wb == 0.0 { continue }
+    const long = f64_sqrt(square)
+    const pull = (space - long) / (wa + wb) / long
+    // Two layers hold each other a little.
+    const rub = 0.05
+    const sx = (x[a * 3] - before[a * 3] - x[b * 3] + before[b * 3]) * rub
+    const sy = (x[a * 3 + 1] - before[a * 3 + 1] - x[b * 3 + 1] + before[b * 3 + 1]) * rub
+    const sz = (x[a * 3 + 2] - before[a * 3 + 2] - x[b * 3 + 2] + before[b * 3 + 2]) * rub
+    x = list_set(x, a * 3, x[a * 3] + (dx * pull - sx) * wa)
+    x = list_set(x, a * 3 + 1, x[a * 3 + 1] + (dy * pull - sy) * wa)
+    x = list_set(x, a * 3 + 2, x[a * 3 + 2] + (dz * pull - sz) * wa)
+    x = list_set(x, b * 3, x[b * 3] - (dx * pull - sx) * wb)
+    x = list_set(x, b * 3 + 1, x[b * 3 + 1] - (dy * pull - sy) * wb)
+    x = list_set(x, b * 3 + 2, x[b * 3 + 2] - (dz * pull - sz) * wb)
+  }
+}
+
+/// The movement of a cloth for some seconds.
+function run(c: Cloth, s: Stage, seconds: F64) -> Take {
+  const steps = 24
+  const step = 1.0 / rate() / f64_of_int(steps)
+  const count = c.across * c.down
+  const t = threads(c)
+  const thick = f64_min(0.01, c.cell * 0.3)
+  // 1 over the weight of each point. One that is held has 0.
+  var loose = list_map(list_range(0, count), fn(i: I64) -> F64 { return 1.0 })
+  var x = c.places
+  var before = c.places
+  // A cloth that is all in one plane could not fold, so each point starts with a speed of a few centimetres a second.
+  var speed = list_map(list_range(0, count * 3), fn(i: I64) -> F64 { return score.noise(score.shaken(i * 7919 + 17)) * 0.03 })
+  var near: List<I64> = []
+  var moments: List<List<F64>> = []
+  const first = 0 - int_of_f64(f64_round(s.before * rate()))
+  const last = int_of_f64(f64_ceil(seconds * rate())) + 1
+  const still = f64_exp(0.0 - 0.25 * step)
+  for moment in list_range(first, last + 1) {
+    if moment >= 0 { moments = list_push(moments, x) }
+    if moment == last { break }
+    for k in list_range(0, steps) {
+      const time = f64_max(0.0, (f64_of_int(moment) + f64_of_int(k + 1) / f64_of_int(steps)) / rate())
+      blown(inout speed, x, c, s.wind, time, step)
+      before = x
+      for i in list_range(0, count) {
+        if loose[i] <= 0.0 { continue }
+        x = list_set(x, i * 3, x[i * 3] + speed[i * 3] * step)
+        x = list_set(x, i * 3 + 1, x[i * 3 + 1] + (speed[i * 3 + 1] - 9.81 * step) * step)
+        x = list_set(x, i * 3 + 2, x[i * 3 + 2] + speed[i * 3 + 2] * step)
+      }
+      for h in s.held {
+        const i = h.down * c.across + h.across
+        match h.at(time) {
+          Some(p) => {
+            loose = list_set(loose, i, 0.0)
+            x = list_set(x, i * 3, p.x)
+            x = list_set(x, i * 3 + 1, p.y)
+            x = list_set(x, i * 3 + 2, p.z)
+          }
+          None => { loose = list_set(loose, i, 1.0) }
+        }
+      }
+      pulled(inout x, loose, t, step)
+      if s.apart {
+        // The pairs hold for a few steps: a point moves less than half of a cell in them.
+        if k % 6 == 0 { near = pairs(x, c, c.cell * 1.6) }
+        kept_apart(inout x, before, loose, near, c.cell * 0.8)
+      }
+      pushed(inout x, before, loose, s.things, time, if time > 0.0 { step } else { 0.0 }, thick, c.fabric.grip)
+      for i in list_range(0, count * 3) { speed = list_set(speed, i, (x[i] - before[i]) / step * still) }
+    }
+  }
+  // The end depends on all that came before.
+  const name = f"cloth {c.across} {c.down} {c.closed} {hex_of_bytes(sha256(bytes_pack_f32_le(list_concat(c.places, list_concat(x, moments[list_length(moments) / 2])))))}"
+  return Take { name: name, cloth: c, moments: moments }
+}
+
+// --- The picture ---
+
+/// Points between those of a list of rows, on smooth curves through them (Catmull and Rom). `each` is the points
+/// from one to the next in a row.
+function finer(x: List<F64>, across: I64, down: I64, closed: Bool, fine: I64) -> List<F64> {
+  const wide = if closed { across * fine } else { (across - 1) * fine + 1 }
+  var out: List<F64> = []
+  for j in list_range(0, down) {
+    for i in list_range(0, wide) {
+      const at = i / fine
+      const t = f64_of_int(i % fine) / f64_of_int(fine)
+      const place = fn(k: I64) -> I64 { return (j * across + (if closed { (k + across) % across } else { int_max(0, int_min(across - 1, k)) })) * 3 }
+      const a = place(at - 1)
+      const b = place(at)
+      const c = place(at + 1)
+      const d = place(at + 2)
+      for n in list_range(0, 3) { out = list_push(out, curve(x[a + n], x[b + n], x[c + n], x[d + n], t)) }
+    }
+  }
+  return out
+}
+
+function curve(a: F64, b: F64, c: F64, d: F64, t: F64) -> F64 {
+  return b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
+/// The same places with the rows as columns.
+function crossed(x: List<F64>, across: I64, down: I64) -> List<F64> {
+  var out: List<F64> = []
+  for i in list_range(0, across) {
+    for j in list_range(0, down) {
+      const p = (j * across + i) * 3
+      out = list_push(out, x[p])
+      out = list_push(out, x[p + 1])
+      out = list_push(out, x[p + 2])
+    }
+  }
+  return out
+}
+
+/// How many points the picture has across and down.
+type Grid = record {
+  wide: I64
+  high: I64
+}
+
+function grid(c: Cloth, fine: I64) -> Grid {
+  return Grid { wide: if c.closed { c.across * fine } else { (c.across - 1) * fine + 1 }, high: (c.down - 1) * fine + 1 }
+}
+
+/// The places and the normals of a moment, 6 numbers for each point, column by column.
+function surface(c: Cloth, x: List<F64>, fine: I64) -> List<F64> {
+  const size = grid(c, fine)
+  const wide = size.wide
+  const high = size.high
+  const all = finer(crossed(finer(x, c.across, c.down, c.closed, fine), wide, c.down), c.down, wide, false, fine)
+  const place = fn(i: I64, j: I64) -> I64 {
+    const column = if c.closed { (i + wide) % wide } else { int_max(0, int_min(wide - 1, i)) }
+    return (column * high + int_max(0, int_min(high - 1, j))) * 3
+  }
+  var out: List<F64> = []
+  for i in list_range(0, wide) {
+    for j in list_range(0, high) {
+      const a = place(i - 1, j)
+      const b = place(i + 1, j)
+      const u = place(i, j - 1)
+      const v = place(i, j + 1)
+      const p = place(i, j)
+      const across = film.point(all[b] - all[a], all[b + 1] - all[a + 1], all[b + 2] - all[a + 2])
+      const down = film.point(all[v] - all[u], all[v + 1] - all[u + 1], all[v + 2] - all[u + 2])
+      const n = film.unit(film.cross(down, across))
+      for y in [all[p], all[p + 1], all[p + 2], n.x, n.y, n.z] { out = list_push(out, y) }
+    }
+  }
+  return out
+}
+
+/// The mesh from a moment to the next one.
+function mesh_at(t: Take, moment: I64, fine: I64) -> film.Mesh {
+  const c = t.cloth
+  const now = surface(c, t.moments[moment], fine)
+  const next = surface(c, t.moments[int_min(moment + 1, list_length(t.moments) - 1)], fine)
+  const size = grid(c, fine)
+  const wide = size.wide
+  const high = size.high
+  const columns = if c.closed { wide } else { wide - 1 }
+  var rows: List<F64> = []
+  var maps: List<F64> = []
+  var moves: List<F64> = []
+  for i in list_range(0, columns) {
+    for j in list_range(0, high - 1) {
+      for corner in [0, 1, 3, 0, 3, 2] {
+        const di = corner / 2
+        const dj = corner % 2
+        const p = ((i + di) % wide * high + j + dj) * 6
+        for n in list_range(0, 6) {
+          rows = list_push(rows, now[p + n])
+          moves = list_push(moves, next[p + n] - now[p + n])
+        }
+        maps = list_push(maps, f64_of_int(i + di) / f64_of_int(columns))
+        maps = list_push(maps, f64_of_int(j + dj) / f64_of_int(high - 1))
+        maps = list_push(maps, 1.0)
+        maps = list_push(maps, 1.0)
+        maps = list_push(maps, 1.0)
+      }
+    }
+  }
+  return film.mesh(rows, maps, [], [moves])
+}
+
+/// A material with a picture on it, which follows the threads: its left top corner is that of the cloth. A picture
+/// with clear parts shows them black.
+function printed(m: film.Material, path: Text) -> film.Material {
+  const maps = film.Maps { color: Some(film.Sheet { path: path, from: 0, length: 0 }), rough: None, normal: None, light: None, alpha: 0.0, lean: 1.0 }
+  return film.Material { ..m, color: film.gray(1.0), finish: film.Finish { ..m.finish, pattern: film.Pattern.Maps(maps) } }
+}
+
+/// The cloth at a time.
+function solid(t: Take, time: F64, material: film.Material) -> film.Solid {
+  const last = list_length(t.moments) - 1
+  const at = f64_max(0.0, f64_min(f64_of_int(last), time * rate()))
+  const moment = int_min(int_max(0, last - 1), int_of_f64(at))
+  // About a centimetre for each part of a thread.
+  const fine = int_max(1, int_min(4, int_of_f64(f64_ceil(t.cloth.cell / 0.012))))
+  const made = film.Made { name: f"{t.name} {moment}", make: fn() -> film.Mesh { return mesh_at(t, moment, fine) }, numbers: [at - f64_of_int(moment)] }
+  return film.solid(film.Body.Made(made), film.move(0.0, 0.0, 0.0), material)
+}

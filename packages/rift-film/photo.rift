@@ -70,7 +70,7 @@ function shot(faces: List<letters.Face>, stage: film.Point, how: Setup, solids: 
   const world = film.World { camera: nowhere, solids: solids, lamps: [], sky: film.gray(0.0), horizon: film.gray(0.0), ground: film.gray(0.0), backdrop: false }
   var shapes = measure.no_shapes()
   const all = measure.seen(inout shapes, studio.stock(faces), world)?
-  if all == [] { return Err("a photo needs a solid with a surface") }
+  if list_length(all) == 0 { return Err("a photo needs a solid with a surface") }
   const points = list_flat_map(all, measure.in_world)
   const box = measure.box_around(points, measure.every(points))
   const middle = film.point((box.low.x + box.high.x) * 0.5, (box.low.y + box.high.y) * 0.5, (box.low.z + box.high.z) * 0.5)

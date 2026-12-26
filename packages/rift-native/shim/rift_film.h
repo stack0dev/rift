@@ -158,7 +158,8 @@ void rn_film_forget(void);
 // Opens a picture or a video, turned as its camera noted it. rn_film_media_width and rn_film_media_height give the size of the
 // last one, and rn_film_media_seconds its length, 0 for a picture.
 int64_t rn_film_media(const char *path);
-// Opens a picture that is a part of a file, for RF_MAPS. With `plain` its numbers are no colours.
+// Opens a picture that is a part of a file, for RF_MAPS. With `plain` its numbers are no colours. A length
+// of 0 is the rest of the file.
 int64_t rn_film_media_part(const char *path, int64_t from, int64_t length, bool plain);
 double rn_film_media_width(void);
 double rn_film_media_height(void);

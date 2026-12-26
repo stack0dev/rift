@@ -87,6 +87,7 @@ scene of three. The folder can be removed at any time.
 - `pen.rift` makes paths: lines, arcs, curves, letters, and the `d` of an SVG path. `svg.rift` reads
   whole SVG files, such as icons.
 - `fall.rift` works out how things fall, bounce, and push each other.
+- `cloth.rift` moves flags, sheets, capes, and skirts: they hang, blow in the wind, and lie on things and people.
 - `synth.rift` makes music with the synthesizers and drums of the 1980s. A list says how much plays
   from which time on.
 - `neon.rift` draws chrome letters, a neon grid, a striped sun, and the faults of a video tape.

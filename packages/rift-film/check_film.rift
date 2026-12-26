@@ -8,6 +8,7 @@ import captions
 import capture
 import carve
 import clips
+import cloth
 import contrast
 import cut
 import fall
@@ -503,6 +504,68 @@ effects { io }
   return Ok(())
 }
 
+/// Cloth that hangs, falls on things, and folds.
+function cloth_checks(inout s: studio.Stock) -> Result<Unit, Text>
+effects { ffi, io }
+{
+  const near = fn(x: F64, y: F64, off: F64) -> Bool { return f64_abs(x - y) <= off }
+  const at = fn(t: cloth.Take, moment: I64, i: I64) -> film.Point {
+    const x = t.moments[moment]
+    return film.point(x[i * 3], x[i * 3 + 1], x[i * 3 + 2])
+  }
+  const points = fn(t: cloth.Take, moment: I64) -> List<film.Point> { return list_map(list_range(0, t.cloth.across * t.cloth.down), fn(i: I64) -> film.Point { return at(t, moment, i) }) }
+  const towel = cloth.sheet(cloth.cotton(), film.point(-0.3, 1.0, 0.0), film.point(0.6, 0.0, 0.0), film.point(0.0, -0.6, 0.0), 0.05)
+  ok(towel.across == 13 && towel.down == 13 && near(towel.cell, 0.05, 0.0001), "a cloth has points for its size")?
+
+  const corners = [cloth.top(towel, 100)[0], cloth.top(towel, 100)[1]]
+  const hangs = cloth.run(towel, cloth.stage(corners, []), 3.0)
+  ok(list_length(hangs.moments) == 182 && at(hangs, 181, 0) == film.point(-0.3, 1.0, 0.0) && at(hangs, 181, 6).y < 0.9999, "a cloth hangs from its corners")?
+  const rows = list_map(list_range(0, 12), fn(j: I64) -> F64 { return film.long(film.minus(at(hangs, 181, j * 13), at(hangs, 181, j * 13 + 13))) })
+  ok(list_all(rows, fn(x: F64) -> Bool { return near(x, 0.05, 0.0025) }), "its threads keep their lengths")?
+  ok(film.long(film.minus(at(hangs, 181, 162), at(hangs, 121, 162))) < 0.05, "a cloth comes to rest")?
+  ok(cloth.run(towel, cloth.stage(corners, []), 3.0) == hangs, "the same cloth moves in the same way again")?
+  const blown = cloth.run(towel, cloth.Stage { ..cloth.stage(cloth.top(towel, 1), []), wind: fn(t: F64, p: film.Point) -> film.Point { return film.point(0.0, 0.0, 6.0) } }, 2.0)
+  ok(at(blown, 120, 162).z > 0.2, "wind moves a cloth")?
+  const gone = cloth.run(towel, cloth.stage(cloth.until(cloth.top(towel, 1), 0.5), [cloth.Thing.Floor(0.0)]), 3.0)
+  ok(at(gone, 29, 0).y == 1.0 && at(gone, 181, 0).y < 0.3 && list_all(points(gone, 181), fn(p: film.Point) -> Bool { return p.y > 0.005 }), "a cloth that is let go falls on the floor")?
+
+  const middle = film.point(0.0, 0.4, 0.0)
+  const flat = cloth.sheet(cloth.silk(), film.point(-0.5, 0.75, -0.5), film.point(1.0, 0.0, 0.0), film.point(0.0, 0.0, 1.0), 0.04)
+  const outside = fn(t: cloth.Take) -> Bool { return list_all(t.moments, fn(m: List<F64>) -> Bool { return list_all(list_range(0, 676), fn(i: I64) -> Bool { return film.long(film.minus(film.point(m[i * 3], m[i * 3 + 1], m[i * 3 + 2]), middle)) > 0.3 }) }) }
+  const over = cloth.run(flat, cloth.stage([], [cloth.Thing.Ball(fn(t: F64) -> film.Point { return middle }, 0.3), cloth.Thing.Floor(0.0)]), 2.0)
+  ok(outside(over) && at(over, 121, 0).y < 0.4, "a cloth lies on a ball, and does not go through it")?
+  const formed = cloth.run(flat, cloth.stage([], [cloth.Thing.Form(fn(t: F64, p: film.Point) -> F64 { return film.long(film.minus(p, middle)) - 0.3 }), cloth.Thing.Floor(0.0)]), 2.0)
+  ok(outside(formed) && at(formed, 121, 0).y < 0.4, "a cloth lies on any form")?
+  // Two points of a pile that are not next to each other.
+  const pile = points(over, 121)
+  const close = list_fold(list_range(0, 676), 1.0, fn(least: F64, i: I64) -> F64 {
+    return list_fold(list_range(i + 1, 676), least, fn(l: F64, o: I64) -> F64 {
+      return if o / 26 - i / 26 <= 1 && int_abs(o % 26 - i % 26) <= 1 { l } else { f64_min(l, film.long(film.minus(pile[i], pile[o]))) }
+    })
+  })
+  ok(close > 0.02, "a cloth does not go through itself")?
+
+  const skirt = cloth.round(cloth.wool(), film.point(0.0, 1.0, 0.0), 0.5, 0.15, 0.35, 0.05)
+  ok(skirt.closed && near(cloth.start(skirt, 0, 0).z, 0.15, 0.0001) && near(cloth.start(skirt, 0, skirt.down - 1).z, 0.35, 0.0001), "a skirt goes around its axis")?
+  ok(list_length(cloth.top(skirt, 1)) == skirt.across, "all points of its top can be held")?
+
+  // The mesh of a moment and its form for the next one, by the GPU: a red towel in front of the camera.
+  const world = fn(t: F64) -> film.World {
+    const camera = film.Camera { eye: film.point(0.0, 0.7, 2.0), to: film.point(0.0, 0.7, 0.0), angle: 40.0, lens: 0.0 }
+    return film.World { camera: camera, solids: [cloth.solid(gone, t, film.plastic(film.hex("ff0000"), 0.9))], lamps: [], sky: film.gray(1.0), horizon: film.gray(1.0), ground: film.gray(1.0), backdrop: false }
+  }
+  const seen = film_of(192, 108, fn(t: F64) -> film.Frame { return film.Frame { ..plain_frame([film.world_layer(1.0)]), world: Some(world(t)) } })
+  const red = fn(p: Bytes) -> I64 { return list_length(list_filter(list_range(0, 192 * 108), fn(i: I64) -> Bool { return int_of_u8(p[i * 4]) > 150 && int_of_u8(p[i * 4 + 1]) < 100 })) }
+  const holds = red(pixels(inout s, seen, 0.2, studio.good())?)
+  ok(holds > 1500 && holds < 2600 && red(pixels(inout s, seen, 2.9, studio.good())?) < holds / 2, "a cloth is in the picture")?
+  const print = cloth.solid(hangs, 0.0, cloth.printed(film.plastic(film.gray(1.0), 0.9), "packages/rift-film/pictures/check-cloth.png"))
+  const shows = film_of(192, 108, fn(t: F64) -> film.Frame { return film.Frame { ..plain_frame([film.world_layer(1.0)]), world: Some(film.World { ..world(0.0), solids: [print] }) } })
+  const p = pixels(inout s, shows, 0.0, studio.good())?
+  const at_pixel = fn(x: I64, y: I64) -> List<Bool> { return list_map([0, 1, 2], fn(k: I64) -> Bool { return int_of_u8(p[(y * 192 + x) * 4 + k]) > 128 }) }
+  ok(at_pixel(85, 43) == [true, false, false] && at_pixel(107, 43) == [false, true, false] && at_pixel(85, 65) == [false, false, true], "a picture on a cloth stands upright")?
+  return Ok(())
+}
+
 /// The person of `figure.rift`, and the mouth of somebody who speaks.
 function face_checks(inout s: studio.Stock) -> Result<Unit, Text>
 effects { ffi, io }
@@ -817,7 +880,7 @@ effects { ffi, io }
         const how = photo.Setup { ..photo.setup(photo.Light.Soft, film.gray(0.5)), turn: turn, up: up, area: Some(area) }
         const shot = photo.shot(faces, stage, how, all)?
         var shapes = measure.no_shapes()
-        const points = list_flat_map(measure.seen(inout shapes, s, photo.world(shot, all))?, fn(one: measure.Seen) -> List<F64> { return if one.solid == shot.paper { [] } else { measure.in_world(one) } })
+        const points = list_flat_map(measure.seen(inout shapes, s, photo.world(shot, all))?, fn(one: measure.Seen) -> List<F64> { return if film.body_name(one.solid.body) == film.body_name(shot.paper.body) { [] } else { measure.in_world(one) } })
         match measure.cover(shot.camera, points, stage) {
           Some(c) => {
             const inside = c.left >= area.left - 0.01 && c.right <= area.right + 0.01 && c.low >= area.low - 0.01 && c.high <= area.high + 0.01
@@ -871,6 +934,7 @@ effects { ffi, fs, io, env, process }
   people_checks()?
   face_checks(inout s)?
   music_checks()?
+  cloth_checks(inout s)?
   script_checks(folder, faces[0])?
   photo_checks(s, faces)?
 

@@ -315,6 +315,34 @@ scene and fade the footage in it.
 Glass shows the layers below `film.world_layer`: bent through a ball or a bottle, and straight through
 a thin `film.Body.Block`. Rough glass, such as 0.3, shows them blurred.
 
+### Cloth
+
+`cloth.rift` moves flags, sheets, capes, and skirts. `run` works out the movement before the film starts, and
+`solid` gives the cloth at a time.
+
+```rift
+const flag = cloth.sheet(cloth.cotton(), film.point(-0.7, 1.9, 0.0), film.point(1.5, 0.0, 0.0), film.point(0.0, -0.95, 0.0), 0.03)
+const pole = list_map(list_range(0, flag.down), fn(j: I64) -> cloth.Held { return cloth.held(flag, 0, j, fn(t: F64, p: film.Point) -> film.Point { return p }) })
+const blows = cloth.run(flag, cloth.Stage {
+  ..cloth.stage(pole, []),
+  wind: cloth.gusts(film.point(7.0, 0.0, 1.5), 0.5),     // metres a second, and how much it changes
+  before: 2.0,                                           // it blows for 2 seconds before the film starts
+}, 4.0)
+const solids = [cloth.solid(blows, t, film.plastic(film.hex("e8442e"), 0.8))]
+```
+
+- Lengths are in metres. The cloth of 1.5 by 0.95 metres above has 1,683 points, and takes about a second for each
+  second of film. Half the cell takes four times as long.
+- The fabrics are `silk`, `cotton`, `wool`, and `canvas`. Change one with `cloth.Fabric { ..cloth.silk(), stiff: 0.05 }`.
+- `cloth.sheet` is flat, `cloth.round` is a skirt, and `cloth.shaped` takes any form as a function of two numbers.
+- `cloth.top(c, 4)` holds each fourth point of the top edge, as rings hold a curtain. `cloth.held` moves a point with a
+  hand, and `cloth.until(points, 1.5)` lets go at a time, for a product under a sheet.
+- The things under a cloth are `Floor`, `Ball`, `Rod`, and `Form`, a function that says how far a point is from any
+  surface. `cloth.person(body, pose, place, 0.035, seconds)` has the parts of a person, for a cape or a dress.
+- Only the points of the cloth stop at things. An edge that is thinner than a cell can show through it.
+- `cloth.printed(material, "flag.png")` puts a picture on the cloth, which bends with it. Do not use `film.printed`
+  here: its picture stays where it is while the cloth moves.
+
 ## Models
 
 A model from Blender, Meshy, Mixamo, or a library of models, with its pictures, bones, and movements.

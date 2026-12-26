@@ -475,6 +475,7 @@ function kind(body: film.Body) -> Text {
     film.Body.Smoke(_) => "smoke"
     film.Body.Mesh(_) => "mesh"
     film.Body.Posed(_) => "mesh in a pose"
+    film.Body.Made(_) => "mesh"
   }
 }
 
@@ -672,6 +673,7 @@ function is_mesh(body: film.Body) -> Bool {
   return match body {
     film.Body.Mesh(_) => true
     film.Body.Posed(_) => true
+    film.Body.Made(_) => true
     _ => false
   }
 }

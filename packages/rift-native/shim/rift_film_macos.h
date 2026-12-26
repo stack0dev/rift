@@ -695,6 +695,7 @@ int64_t rn_film_media_part(const char *path, int64_t from, int64_t length, bool 
     @autoreleasepool {
         if (!start_film()) return 0;
         NSData *file = [NSData dataWithContentsOfFile:@(path) options:NSDataReadingMappedIfSafe error:nil];
+        if (file && length == 0 && from >= 0) length = (int64_t)file.length - from;
         if (!file || from < 0 || length < 1 || from > (int64_t)file.length || length > (int64_t)file.length - from) {
             fail([NSString stringWithFormat:@"%s does not have the picture", path]);
             return 0;

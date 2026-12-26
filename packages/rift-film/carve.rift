@@ -426,7 +426,7 @@ function form_of(body: film.Body, least: F64, letter: fn(I64, I64) -> Result<Lis
       return Ok(Made { form: Form.Turned(Outline { lines: lines, left: 0.0 - wide, low: low, right: wide, high: high }), box: Box { low: film.point(0.0 - wide, low, 0.0 - wide), high: film.point(wide, high, wide) } })
     }
     film.Body.Mix(mix) => {
-      if mix.parts == [] { return Err("a body from others has one part or more") }
+      if list_length(mix.parts) == 0 { return Err("a body from others has one part or more") }
       var parts: List<Placed> = []
       var box = box_of(0.0, 0.0, 0.0)
       for i in list_range(0, list_length(mix.parts)) {
@@ -459,6 +459,7 @@ function form_of(body: film.Body, least: F64, letter: fn(I64, I64) -> Result<Lis
     film.Body.Smoke(_) => return Err("smoke cannot be cut or joined")
     film.Body.Mesh(_) => return Err("a mesh cannot be cut or joined")
     film.Body.Posed(_) => return Err("a mesh cannot be cut or joined")
+    film.Body.Made(_) => return Err("a mesh cannot be cut or joined")
   }
 }
 

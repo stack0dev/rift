@@ -274,6 +274,7 @@ function body_mesh(s: Stock, body: film.Body) -> Result<List<F64>, Text> {
     film.Body.Smoke(_) => Err("fur cannot grow on smoke")
     film.Body.Mesh(m) => mesh_rows(m)
     film.Body.Posed(p) => posed_rows(p)
+    film.Body.Made(m) => posed_rows(film.Posed { mesh: m.make(), numbers: m.numbers })
   }
 }
 
@@ -344,6 +345,18 @@ effects { ffi }
     film.Body.Posed(p) => {
       const mesh = body_id(inout s, film.Body.Mesh(p.mesh))?
       const numbers = bytes_pack_f32_le(p.numbers)
+      return kept(inout s, key, rn_film_pose(mesh, numbers, bytes_length(numbers)), bytes_length(numbers))
+    }
+    film.Body.Made(m) => {
+      const mesh = match map_get(s.shapes, m.name) {
+        Some(id) => id
+        None => {
+          const made = m.make()
+          kept(inout s, m.name, body_id(inout s, film.Body.Mesh(made))?, 0)?
+        }
+      }
+      if m.numbers == [] { return kept(inout s, key, mesh, 0) }
+      const numbers = bytes_pack_f32_le(m.numbers)
       return kept(inout s, key, rn_film_pose(mesh, numbers, bytes_length(numbers)), bytes_length(numbers))
     }
     _ => return keep(inout s, key, body_mesh(s, body)?)
