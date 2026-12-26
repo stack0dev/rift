@@ -27,6 +27,8 @@ const PASSES: [u32; 11] = [40, 36, 32, 30, 28, 27, 26, 25, 24, 22, 20];
 const STARTS: [u32; 2] = [61, 31];
 /// The most that a pass moves the counter, and the furthest read from it.
 const MOST_STEP: i128 = 1 << 20;
+/// The most elements set by the passes before that a copy keeps in locals.
+const MOST_KEPT: i128 = 4;
 /// The limit on a number from outside the loop that its arithmetic reads.
 const OUTSIDE: u32 = 31;
 
@@ -36,6 +38,8 @@ pub(in crate::aot_c) struct Bounded {
     /// Computes what the test reads.
     pub(in crate::aot_c) setup: String,
     pub(in crate::aot_c) test: String,
+    /// Runs before the first pass of the copy.
+    pub(in crate::aot_c) enter: String,
     /// The code of each instruction that differs in the copy.
     pub(in crate::aot_c) code: BTreeMap<Val, String>,
 }
@@ -159,6 +163,11 @@ struct Shape<'a> {
     bound_int: Option<i64>,
     /// The list or bytes whose length the bound is.
     bound_of: Option<Val>,
+    /// The bound when each pass computes it again from that length.
+    length: Option<Val>,
+    /// Each name of a list that the loop sets elements of, with the parameter of the
+    /// header that holds the list at the start of a pass.
+    changed: BTreeMap<Val, Val>,
 }
 
 /// One choice of what the test before the loop asks.
@@ -186,6 +195,8 @@ struct Ranges<'a> {
     known: BTreeMap<Val, Known>,
     /// The operands of each arithmetic instruction where it runs, and its exact result.
     sums: BTreeMap<Val, Sum>,
+    /// How much a pass adds to the counter.
+    step: Range,
     /// The numbers from outside the loop whose limit was used.
     outside: BTreeSet<Val>,
 }
@@ -197,9 +208,10 @@ fn int_kind(f: &Func, v: Val) -> Option<IntKind> {
     }
 }
 
-/// The instructions that a copy can hold: none changes a list, gives up a value,
-/// or has an effect.
-fn reads_only(op: &Op) -> bool {
+/// The instructions that a copy can hold. None gives up a value or has an effect,
+/// and the only change is to an element of a list that the loop carries along
+/// (`Shape::changed`).
+fn can_copy(op: &Op) -> bool {
     matches!(
         op,
         Op::Step
@@ -218,6 +230,7 @@ fn reads_only(op: &Op) -> bool {
             | Op::BytesLen { .. }
             | Op::ListLen { .. }
             | Op::ListGet { .. }
+            | Op::ListSet { .. }
             | Op::FieldNumber { .. }
             | Op::PayloadNumber { .. }
             | Op::TagIs { .. }
@@ -226,10 +239,14 @@ fn reads_only(op: &Op) -> bool {
 
 impl<'a> Shape<'a> {
     fn find(plan: &Plan, f: &'a Func, facts: &Facts<'a>, header: usize) -> Option<Self> {
-        let End::Branch { cond, then, .. } = &f.blocks[header].end else {
+        let End::Branch { cond, then, els } = &f.blocks[header].end else {
             return None;
         };
         let order = blocks_of(f, facts, header, then.block.0 as usize)?;
+        // No pass follows a test that fails.
+        if order.contains(&(els.block.0 as usize)) {
+            return None;
+        }
         let mut backs = Vec::new();
         let mut entries = Vec::new();
         for &(from, target) in &facts.incoming[header] {
@@ -243,7 +260,7 @@ impl<'a> Shape<'a> {
             return None;
         };
         let insts = || order.iter().flat_map(|&b| &f.blocks[b].insts);
-        if insts().count() > MOST_INSTS || !insts().all(|i| reads_only(&i.op)) {
+        if insts().count() > MOST_INSTS || !insts().all(|i| can_copy(&i.op)) {
             return None;
         }
 
@@ -274,8 +291,11 @@ impl<'a> Shape<'a> {
             setup: String::new(),
             bound_int: facts.int(bound),
             bound_of: None,
+            length: None,
+            changed: BTreeMap::new(),
             order,
         };
+        shape.changed = shape.changed_lists(plan, f, facts)?;
         if let Some(n) = shape.bound_int {
             if n <= FEW_PASSES {
                 return None;
@@ -284,16 +304,19 @@ impl<'a> Shape<'a> {
         } else if let Some(end) = plan.text_ends.get(&bound) {
             shape.bound = format!("(int64_t){end}");
         } else if shape.defines(f, bound) {
-            // The length of a list from outside the loop is the same in every pass.
+            // A set keeps the length, so the length is the same in every pass.
             let (of, length) = match facts.def(bound)? {
                 Op::ListLen { list } => (*list, format!("{bound} = rift_list_len({list});")),
                 Op::BytesLen { bytes } => (*bytes, format!("{bound} = rift_bytes_len({bytes});")),
                 _ => return None,
             };
-            if shape.defines(f, of) {
+            let carried = shape.changed.get(&of) == Some(&of);
+            if shape.defines(f, of) && !carried {
                 return None;
             }
+            shape.length = Some(bound);
             match plan.code.get(&bound) {
+                Some(_) if carried => return None,
                 Some(code) => shape.setup.clone_from(code),
                 None => {
                     shape.setup = length;
@@ -302,6 +325,67 @@ impl<'a> Shape<'a> {
             }
         }
         Some(shape)
+    }
+
+    /// The names of the lists that the loop sets elements of. None when a set changes
+    /// another list than one that each pass hands to the next, or stores a value that
+    /// has an owner.
+    fn changed_lists(&self, plan: &Plan, f: &Func, facts: &Facts) -> Option<BTreeMap<Val, Val>> {
+        let sets = || {
+            self.insts(f).filter_map(|i| match i.op {
+                Op::ListSet { list, value, .. } => Some((i.dst.unwrap(), list, value)),
+                _ => None,
+            })
+        };
+        let mut names = BTreeMap::new();
+        if sets().next().is_none() {
+            return Some(names);
+        }
+        let header = &f.blocks[self.header];
+        let values = |params: &[Val]| -> Vec<(usize, Val)> {
+            let all = params.iter().copied().enumerate();
+            all.filter(|&(_, p)| f.kind(p) == Kind::Value).collect()
+        };
+        names.extend(values(&header.params).into_iter().map(|(_, p)| (p, p)));
+        for &b in &self.order {
+            if b != self.header {
+                for (at, p) in values(&f.blocks[b].params) {
+                    let mut from = facts.incoming[b]
+                        .iter()
+                        .map(|(_, t)| names.get(&t.args[at]));
+                    let first = from.next()?.copied();
+                    if let Some(first) = first
+                        && from.all(|n| n == Some(&first))
+                    {
+                        names.insert(p, first);
+                    }
+                }
+            }
+            for inst in &f.blocks[b].insts {
+                if let Op::ListSet { list, .. } = inst.op
+                    && let Some(&param) = names.get(&list)
+                {
+                    names.insert(inst.dst?, param);
+                }
+            }
+        }
+        let set: BTreeSet<Val> = sets()
+            .map(|(d, list, value)| {
+                let plain = !plan.code.contains_key(&d) || plan.plain.contains(&d);
+                let param = names.get(&list).copied()?;
+                (plain && f.kind(value) != Kind::Value).then_some(param)
+            })
+            .collect::<Option<_>>()?;
+        names.retain(|_, param| set.contains(param));
+        let handed_on = values(&header.params)
+            .into_iter()
+            .filter(|(_, p)| set.contains(p))
+            .all(|(at, p)| {
+                self.backs
+                    .iter()
+                    .all(|t| names.get(&t.args[at]) == Some(&p))
+            });
+        handed_on.then_some(names)
     }
 
     fn insts<'f>(&self, f: &'f Func) -> impl Iterator<Item = &'f Inst> {
@@ -381,6 +465,7 @@ impl<'a> Ranges<'a> {
             params: BTreeMap::new(),
             known: BTreeMap::new(),
             sums: BTreeMap::new(),
+            step: Range::at(0),
             outside: BTreeSet::new(),
         };
         let header = &f.blocks[shape.header];
@@ -412,6 +497,7 @@ impl<'a> Ranges<'a> {
                     if from != p || step.lo < 1 || step.hi > MOST_STEP {
                         return None;
                     }
+                    r.step = step;
                     Range::new(0, r.last() + step.hi)
                 } else if let Some((from, step)) = next.from
                     && from == p
@@ -681,77 +767,290 @@ impl<'a> Ranges<'a> {
         code
     }
 
-    /// The reads at a fixed distance from the counter that the test can settle.
-    /// Adds what the test asks of each list to `tests`.
-    fn reads(
+    /// The element of a list that an instruction reads or sets, when the copy can reach
+    /// it through a pointer.
+    fn element(&mut self, plan: &Plan, inst: &Inst) -> Option<Element> {
+        let shape = self.shape;
+        let d = inst.dst?;
+        let (list, index, value) = match inst.op {
+            Op::ListGet { list, index } => (list, index, d),
+            Op::ListSet { list, index, value } => (list, index, value),
+            Op::BytesGet { bytes, index } => (bytes, index, d),
+            _ => return None,
+        };
+        let changed = shape.changed.get(&list).copied();
+        if plan.code.contains_key(&d) && !plan.plain.contains(&d)
+            || shape.defines(self.f, list) && changed.is_none()
+        {
+            return None;
+        }
+        let (from, away) = self.value(index).from?;
+        // Leave out an element that the test would find outside the list.
+        let first = self.constant(shape.start(self.f, shape.counter));
+        if from != shape.counter
+            || first.is_some_and(|n| n + away.lo < 0)
+            || away.hi > MOST_STEP
+            || shape.bound_of.is_some() && away.hi + i128::from(shape.closed) > 0
+        {
+            return None;
+        }
+        Some(Element {
+            list: changed.unwrap_or(list),
+            index,
+            away,
+            kind: self.f.kind(value),
+        })
+    }
+
+    /// Whether a read at this distance can find an element that an earlier pass set.
+    fn reads_set(&mut self, list: Val, away: Range) -> bool {
+        let shape = self.shape;
+        shape.insts(self.f).any(|i| match i.op {
+            Op::ListSet { list: l, index, .. } if shape.changed.get(&l) == Some(&list) => {
+                match self.value(index).from {
+                    Some((from, set)) if from == shape.counter => away.lo < set.hi,
+                    _ => true,
+                }
+            }
+            _ => false,
+        })
+    }
+
+    /// The lists whose last elements set can stay in locals, when each pass moves the
+    /// counter by one.
+    fn kept(&mut self, plan: &Plan) -> BTreeMap<Val, Kept> {
+        let shape = self.shape;
+        let mut kept = BTreeMap::new();
+        if self.step != Range::at(1) {
+            return kept;
+        }
+        // Every pass runs the block after the header.
+        let body = &self.f.blocks[shape.order[1]].insts;
+        for &list in shape.changed.values().collect::<BTreeSet<_>>() {
+            let mut sets = shape.insts(self.f).filter(
+                |i| matches!(i.op, Op::ListSet { list: l, .. } if shape.changed[&l] == list),
+            );
+            let (Some(set), None) = (sets.next(), sets.next()) else {
+                continue;
+            };
+            let Some(at) = body.iter().position(|i| i.dst == set.dst) else {
+                continue;
+            };
+            let Some(away) = self.element(plan, set).and_then(|e| e.fixed()) else {
+                continue;
+            };
+            let mut reads = BTreeMap::new();
+            for inst in &body[..at] {
+                if matches!(inst.op, Op::ListGet { .. })
+                    && let Some(read) = self.element(plan, inst)
+                    && read.list == list
+                    && let Some(read) = read.fixed()
+                    && (1..=MOST_KEPT).contains(&(away - read))
+                {
+                    reads.insert(inst.dst.unwrap(), away - read);
+                }
+            }
+            if let Some(&most) = reads.values().max() {
+                let names = format!("_set_{list}_{}", shape.header);
+                kept.insert(
+                    list,
+                    Kept {
+                        names,
+                        away,
+                        most,
+                        reads,
+                    },
+                );
+            }
+        }
+        kept
+    }
+
+    /// The elements at a fixed distance from the counter, which the copy reads and
+    /// sets through a pointer. Adds what the test asks of each list to `tests`, and
+    /// returns what runs before the first pass.
+    fn elements(
         &mut self,
         plan: &mut Plan,
         code: &mut BTreeMap<Val, String>,
         setup: &mut String,
         tests: &mut Vec<String>,
-    ) {
+    ) -> String {
         let shape = self.shape;
+        let kept = self.kept(plan);
         let first = self.constant(shape.start(self.f, shape.counter));
-        // For each list the smallest and largest distance.
-        let mut lists: BTreeMap<Val, (Range, bool)> = BTreeMap::new();
+        let body = &self.f.blocks[shape.order[1]].insts;
+        let mut lists: BTreeMap<Val, Access> = BTreeMap::new();
         for inst in shape.insts(self.f) {
-            let (list, index, bytes) = match inst.op {
-                Op::ListGet { list, index } => (list, index, false),
-                Op::BytesGet { bytes, index } => (bytes, index, true),
-                _ => continue,
+            let Some(element) = self.element(plan, inst) else {
+                continue;
             };
+            let Element {
+                list,
+                index,
+                away,
+                kind,
+            } = element;
             let d = inst.dst.unwrap();
-            let replaced = plan.code.contains_key(&d) && !plan.plain_reads.contains(&d);
-            if replaced || shape.defines(self.f, list) {
-                continue;
-            }
-            let Some((from, away)) = self.value(index).from else {
-                continue;
-            };
-            // Leave out a read that the test would find outside the list.
-            if from != shape.counter
-                || first.is_some_and(|n| n + away.lo < 0)
-                || away.hi > MOST_STEP
-                || shape.bound_of.is_some() && away.hi + i128::from(shape.closed) > 0
+            let set = kept.get(&list);
+            let back = set.and_then(|set| Some((set, *set.reads.get(&d)?)));
+            // A load of a pair of elements that waits for a store of one of them is
+            // slow, and the C compiler makes such a load when nothing is between the
+            // two reads. The element is in a local, or its read keeps its check.
+            if back.is_none() && matches!(inst.op, Op::ListGet { .. }) && self.reads_set(list, away)
             {
                 continue;
             }
+            let now = Access {
+                away,
+                bytes: matches!(inst.op, Op::BytesGet { .. }),
+                kind,
+                always_set: matches!(inst.op, Op::ListSet { .. })
+                    && body.iter().any(|i| i.dst == Some(d)),
+            };
             lists
                 .entry(list)
-                .and_modify(|(r, _)| *r = r.join(away))
-                .or_insert((away, bytes));
-            let kind = self.f.kind(d);
-            let raw = format!("_at_{list}_{}[{index}]", shape.header);
-            let value = if bytes || kind == Kind::Int(IntKind::U8) {
-                raw
-            } else if kind == Kind::Bool {
-                format!("({raw} != 0)")
-            } else {
-                list_word_out(kind, &raw)
+                .and_modify(|a| {
+                    a.away = a.away.join(away);
+                    a.always_set |= now.always_set;
+                })
+                .or_insert(now);
+            let at = match back {
+                Some((set, back)) => set.name(back),
+                None => format!("_at_{list}_{}[{index}]", shape.header),
             };
-            code.insert(d, format!("  {d} = {value};\n"));
+            let line = match inst.op {
+                Op::ListSet { list, value, .. } => {
+                    let word = if is_byte_kind(kind) {
+                        format!("(uint8_t){value}")
+                    } else {
+                        list_word_in(kind, value)
+                    };
+                    let keep = set.map_or(String::new(), |set| set.keep(&word));
+                    format!("{keep}{at} = {word}; {d} = {list};")
+                }
+                _ if kind == Kind::Bool => format!("{d} = ({at} != 0);"),
+                _ if is_byte_kind(kind) => format!("{d} = {at};"),
+                _ => format!("{d} = {};", list_word_out(kind, &at)),
+            };
+            code.insert(d, format!("  {line}\n"));
         }
-        for (list, (away, bytes)) in lists {
+        let more = format!(
+            "{} {} {}",
+            shape.counter,
+            if shape.closed { "<=" } else { "<" },
+            shape.bound
+        );
+        let mut enter = String::new();
+        for (list, access) in lists {
             let at = format!("_at_{list}_{}", shape.header);
-            let narrow = bytes
-                || shape.insts(self.f).any(|i| {
-                    matches!(i.op, Op::ListGet { list: l, .. } if l == list)
-                        && is_byte_kind(self.f.kind(i.dst.unwrap()))
-                });
-            let (ty, find) = match (bytes, narrow) {
-                (true, _) => ("uint8_t", "rift_bytes_span"),
-                (false, true) => ("uint8_t", "rift_list_byte_span"),
-                (false, false) => ("uint64_t", "rift_list_word_span"),
+            let ty = if is_byte_kind(access.kind) {
+                "uint8_t"
+            } else {
+                "uint64_t"
             };
-            let _ = writeln!(plan.declarations, "  const {ty} *{at} = NULL;");
-            let _ = write!(setup, " int64_t _len_{list} = {find}({list}, &{at});");
-            if first.is_none() && away.lo < 0 {
-                tests.push(format!("{} >= {}LL", shape.counter, -away.lo));
+            let changed = shape.changed.contains_key(&list);
+            let constant = if changed { "" } else { "const " };
+            let _ = writeln!(plan.declarations, "  {constant}{ty} *{at} = NULL;");
+            if let Some(set) = kept.get(&list) {
+                let mut loads = String::new();
+                for n in 1..=set.most {
+                    let name = set.name(n);
+                    let _ = writeln!(plan.declarations, "  {ty} {name} = 0;");
+                    let from = set.away - n;
+                    let _ = write!(loads, " {name} = {at}[{} + {from}LL];", shape.counter);
+                }
+                // The elements are inside the list only when there is a first pass.
+                let _ = write!(enter, " if ({more}) {{{loads} }}");
+            }
+            let kind = list_kind_of(access.kind);
+            if access.always_set {
+                // The first pass would copy a list with another owner.
+                let _ = write!(
+                    setup,
+                    " if ({more}) {list} = rift_list_own({list}, {kind});"
+                );
+            }
+            let _ = if changed {
+                write!(
+                    setup,
+                    " int64_t _len_{list}; {at} = ({ty} *)rift_list_own_at({list}, {kind}, &_len_{list});"
+                )
+            } else {
+                let find = if access.bytes {
+                    "rift_bytes_span"
+                } else if is_byte_kind(access.kind) {
+                    "rift_list_byte_span"
+                } else {
+                    "rift_list_word_span"
+                };
+                write!(setup, " int64_t _len_{list} = {find}({list}, &{at});")
+            };
+            if first.is_none() && access.away.lo < 0 {
+                tests.push(format!("{} >= {}LL", shape.counter, -access.away.lo));
             }
             // The largest index is the last value of the counter and the distance.
-            let past = away.hi + i128::from(shape.closed);
+            let past = access.away.hi + i128::from(shape.closed);
             tests.push(format!("{} <= _len_{list} - {past}LL", shape.bound));
         }
+        enter
+    }
+}
+
+/// What a loop does with the elements of one list.
+struct Access {
+    /// The distances of the indexes from the counter.
+    away: Range,
+    bytes: bool,
+    kind: Kind,
+    /// Every pass sets an element.
+    always_set: bool,
+}
+
+/// One element that the copy reaches through a pointer.
+struct Element {
+    /// The list before the loop.
+    list: Val,
+    index: Val,
+    /// The distance of the index from the counter.
+    away: Range,
+    kind: Kind,
+}
+
+impl Element {
+    /// The distance of the index from the counter, when it is the same in every pass.
+    fn fixed(&self) -> Option<i128> {
+        (self.away.lo == self.away.hi).then_some(self.away.lo)
+    }
+}
+
+/// The one set of a list, in every pass, and the reads before it of the elements
+/// that the last few passes set.
+struct Kept {
+    /// How the name of each local starts.
+    names: String,
+    /// The distance of the index of the set from the counter.
+    away: i128,
+    /// How many passes back the oldest element read was set.
+    most: i128,
+    /// How many passes ago each read's element was set.
+    reads: BTreeMap<Val, i128>,
+}
+
+impl Kept {
+    /// The local with the element that was set `back` passes ago.
+    fn name(&self, back: i128) -> String {
+        format!("{}_{back}", self.names)
+    }
+
+    /// Moves each local one pass back and keeps the word that this pass sets.
+    fn keep(&self, word: &str) -> String {
+        let mut line = String::new();
+        for n in (2..=self.most).rev() {
+            let _ = write!(line, "{} = {}; ", self.name(n), self.name(n - 1));
+        }
+        let _ = write!(line, "{} = {word}; ", self.name(1));
+        line
     }
 }
 
@@ -792,9 +1091,13 @@ impl Plan {
 
         let mut setup = shape.setup.clone();
         let mut tests = Vec::new();
-        ranges.reads(self, &mut code, &mut setup, &mut tests);
+        let enter = ranges.elements(self, &mut code, &mut setup, &mut tests);
         if code.is_empty() {
             return None;
+        }
+        if let Some(bound) = shape.length {
+            // The jump into the loop computed it.
+            code.insert(bound, String::new());
         }
         if shape.bound_int.is_none() {
             tests.push(format!(
@@ -830,6 +1133,7 @@ impl Plan {
             blocks: shape.order.iter().copied().collect(),
             setup,
             test: tests.join(" && "),
+            enter,
             code,
         })
     }

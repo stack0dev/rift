@@ -33,8 +33,9 @@ pub(super) struct Plan {
     pub(super) fixed_rows: bool,
     pub(super) searches: BTreeSet<Val>,
     omit_drop: BTreeSet<Val>,
-    /// The reads with code of their own that still read an element of an ordinary flat list.
-    plain_reads: BTreeSet<Val>,
+    /// The reads and sets of an element with code of their own that still work on an
+    /// ordinary flat list.
+    plain: BTreeSet<Val>,
     packed: BTreeSet<Val>,
     splits: BTreeSet<Val>,
     /// Each record kept in C locals, with its number of fields.
