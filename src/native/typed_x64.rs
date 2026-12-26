@@ -2822,6 +2822,34 @@ impl<'a, 'f> FnGen<'a, 'f> {
         self.a.mov_rm(RDI, RSP, d + 24);
     }
 
+    /// Debug-only register-preserving call to `rt_check_entry`. Emits zero instructions in release.
+    fn debug_check_entry(&mut self, map: Val, entry: Val, field: u64, kind: Kind) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let d = self.frame.debug_save_off;
+        self.a.mov_mr(RSP, d, RAX);
+        self.a.mov_mr(RSP, d + 8, RDX);
+        self.a.mov_mr(RSP, d + 16, RSI);
+        self.a.mov_mr(RSP, d + 24, RDI);
+        self.emit_save_caller_regs();
+        // The entry's address first: it may be in a register that an argument takes.
+        self.load_int(RDX, entry);
+        self.a.mov_rr(RDI, CX);
+        self.a.lea(RSI, RSP, self.frame.any_slot_off(map));
+        self.a.mov_imm(RCX, field);
+        self.a.mov_imm(R8, typed_rt::number_tag(kind));
+        self.a.mov_imm(RAX, typed_rt::check_entry_address());
+        self.a.call_r(RAX);
+        self.a.test_rr(RAX, RAX);
+        self.a.jcc(Cond::Ne, self.stop_epilogue);
+        self.emit_restore_caller_regs();
+        self.a.mov_rm(RAX, RSP, d);
+        self.a.mov_rm(RDX, RSP, d + 8);
+        self.a.mov_rm(RSI, RSP, d + 16);
+        self.a.mov_rm(RDI, RSP, d + 24);
+    }
+
     /// Debug-only register-preserving call to `rt_check_count`. Emits zero instructions in release.
     fn debug_check_count(&mut self, slot_off: i32) {
         if !cfg!(debug_assertions) {
@@ -4610,6 +4638,90 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         _ => unreachable!(),
                     }
                 }
+            }
+            Op::EntryNumber { map, entry } => {
+                let d = dst.unwrap();
+                let kind = self.func.kind(d);
+                self.debug_check_entry(*map, *entry, typed_rt::WHOLE_ENTRY, kind);
+                self.load_int(RDI, *entry);
+                match (kind, self.frame.loc(d)) {
+                    (Kind::Bool, _) => {
+                        self.a.movzx8_rm(RAX, RDI, BOOL_OFF);
+                        self.store_int(d, RAX);
+                    }
+                    (Kind::F64, ValLoc::Xmm(xd)) => self.a.movsd_xm(xd, RDI, PAYLOAD_OFF),
+                    (Kind::F64, _) => {
+                        self.a.mov_rm(RAX, RDI, PAYLOAD_OFF);
+                        self.store_word_bits(d, RAX);
+                    }
+                    _ => {
+                        self.a.mov_rm(RAX, RDI, PAYLOAD_OFF);
+                        self.store_int(d, RAX);
+                    }
+                }
+            }
+            // As `FnGen::entry_set` in `typed.rs`.
+            Op::EntrySet {
+                map,
+                entry,
+                values,
+                record,
+            } => {
+                for (i, &v) in values.iter().enumerate() {
+                    let field = if *record {
+                        i as u64
+                    } else {
+                        typed_rt::WHOLE_ENTRY
+                    };
+                    self.debug_check_entry(*map, *entry, field, self.func.kind(v));
+                }
+                let (shared, done) = (self.a.label(), self.a.label());
+                self.load_int(RDI, *entry);
+                self.a.test_rr(RDI, RDI);
+                self.a.jcc(Cond::E, shared);
+                let map = self.frame.slot_off(*map);
+                self.a.mov_rm(RAX, RSP, map + PAYLOAD_OFF);
+                self.a.mov_rm(RAX, RAX, THIN_COUNT_OFF);
+                self.a.cmp_ri(RAX, 1);
+                self.a.jcc(Cond::Ne, shared);
+                if *record {
+                    self.a.mov_rm(RDI, RDI, PAYLOAD_OFF);
+                    self.a.mov_rm(RAX, RDI, THIN_COUNT_OFF);
+                    self.a.cmp_ri(RAX, 1);
+                    self.a.jcc(Cond::Ne, shared);
+                }
+                for (i, &v) in values.iter().enumerate() {
+                    let at = if *record {
+                        THIN_DATA_OFF + i as i32 * VALUE_SIZE as i32
+                    } else {
+                        0
+                    };
+                    match (self.func.kind(v), self.frame.loc(v)) {
+                        (Kind::Bool, _) => {
+                            self.load_int(RAX, v);
+                            self.a.shl_imm(RAX, BOOL_SHIFT);
+                            self.a.add_ri(RAX, layout::TAG_BOOL as i32);
+                            self.a.mov_mr(RDI, at + TAG_OFF, RAX);
+                        }
+                        (Kind::F64, ValLoc::Xmm(xv)) => {
+                            self.a.movsd_mx(RDI, at + PAYLOAD_OFF, xv);
+                        }
+                        (Kind::F64, _) => {
+                            self.load_word_bits(RAX, v);
+                            self.a.mov_mr(RDI, at + PAYLOAD_OFF, RAX);
+                        }
+                        _ => {
+                            let r = self.read_int(v, RAX);
+                            self.a.mov_mr(RDI, at + PAYLOAD_OFF, r);
+                        }
+                    }
+                }
+                self.a.mov_imm(RAX, 1);
+                self.a.jmp(done);
+                self.a.bind(shared);
+                self.a.xor32_rr(RAX, RAX);
+                self.a.bind(done);
+                self.store_int(dst.unwrap(), RAX);
             }
             Op::Borrow { holder, part } => {
                 let d = dst.unwrap();

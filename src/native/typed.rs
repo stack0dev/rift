@@ -4266,6 +4266,13 @@ impl<'g> FnGen<'g> {
             Op::PayloadNumber { a, index } => {
                 self.part_number(out(), *a, *index, typed_rt::PartAccess::Payload);
             }
+            Op::EntryNumber { map, entry } => self.entry_number(out(), *map, *entry),
+            Op::EntrySet {
+                map,
+                entry,
+                values,
+                record,
+            } => self.entry_set(out(), *map, *entry, values, *record),
             Op::Borrow { holder, part } => self.borrow(span, out(), *holder, *part),
             Op::ErrMade { a } => self.err_path(span, *a, typed_rt::err_made_address()),
             Op::ErrPassed { a } => self.err_path(span, *a, typed_rt::err_passed_address()),
@@ -4407,18 +4414,11 @@ impl<'g> FnGen<'g> {
     fn part_number(&mut self, v: Val, a: Val, index: u16, access: typed_rt::PartAccess) {
         let at = self.owned(a);
         let kind = self.f.kind(v);
-        let tag = match kind {
-            Kind::Int(_) => layout::TAG_INT,
-            Kind::F64 => layout::TAG_F64,
-            Kind::Bool => layout::TAG_BOOL,
-            Kind::Unit => layout::TAG_UNIT,
-            Kind::Value => unreachable!("`verify` rejects a number read of an owned value"),
-        };
         let args = [
             Arg::Slot(at),
             Arg::Imm(access as u64),
             Arg::Imm(index as u64),
-            Arg::Imm(tag as u64),
+            Arg::Imm(typed_rt::number_tag(kind)),
         ];
         self.debug_check(typed_rt::check_part_address(), &args);
         if kind == Kind::Unit {
@@ -4547,6 +4547,108 @@ impl<'g> FnGen<'g> {
         }
         self.check_borrowed(v);
     }
+
+    /// `EntryNumber`, which defines `v`: the number at the address `entry`, that of the
+    /// value of an entry of `map` (`Part::Entry`).
+    fn entry_number(&mut self, v: Val, map: Val, entry: Val) {
+        let kind = self.f.kind(v);
+        self.check_entry(map, entry, typed_rt::WHOLE_ENTRY, kind);
+        let base = self.read_x(entry, T0);
+        match kind {
+            Kind::F64 => {
+                let r = self.dst_d(v, F2);
+                self.a.ldr_d(r, base, PAYLOAD_WORD);
+                self.write_d(v, r);
+            }
+            Kind::Bool => {
+                let r = self.dst_x(v, T1);
+                self.a.ldrb(r, base, layout::BOOL as u32);
+                self.write_x(v, r);
+            }
+            _ => {
+                let r = self.dst_x(v, T1);
+                self.a.ldr_x(r, base, PAYLOAD_WORD);
+                self.write_x(v, r);
+            }
+        }
+    }
+
+    /// `EntrySet`, which defines `v`: writes `values` at the address `entry`, or into the
+    /// fields of the record there, unless the address is 0 or the map or the record has
+    /// another reference. The allocation of a map starts with its count, as that of a
+    /// record does (`thin::One`). The tag of an integer or an `F64` stays as it is (rule
+    /// 6: a record that a map holds has every field). No runtime call.
+    fn entry_set(&mut self, v: Val, map: Val, entry: Val, values: &[Val], record: bool) {
+        for (i, &value) in values.iter().enumerate() {
+            let field = if record {
+                i as u64
+            } else {
+                typed_rt::WHOLE_ENTRY
+            };
+            self.check_entry(map, entry, field, self.f.kind(value));
+        }
+        let (shared, done) = (self.a.label(), self.a.label());
+        let at = self.read_x(entry, T3);
+        self.a.cbz(at, shared);
+        let slot = self.owned(map);
+        self.load_payload(T0, slot);
+        self.unless_fields_unique(shared);
+        let mut base = at;
+        if record {
+            self.a.ldr_x(T0, at, PAYLOAD_WORD);
+            self.unless_fields_unique(shared);
+            base = T0;
+        }
+        for (i, &value) in values.iter().enumerate() {
+            let offset = if record {
+                (layout::THIN_DATA + i * layout::SIZE) as u32
+            } else {
+                0
+            };
+            match self.f.kind(value) {
+                Kind::F64 => {
+                    let r = self.read_d(value, F0);
+                    self.a.str_d(r, base, offset / 8 + PAYLOAD_WORD);
+                }
+                Kind::Bool => {
+                    let r = self.read_x(value, T2);
+                    self.a.movz(T1, layout::TAG_BOOL as u16, 0);
+                    self.a.orr_lsl(T1, T1, r, BOOL_SHIFT);
+                    self.a.str_x(T1, base, offset / 8 + TAG_WORD);
+                }
+                _ => {
+                    let r = self.read_x(value, T2);
+                    self.a.str_x(r, base, offset / 8 + PAYLOAD_WORD);
+                }
+            }
+        }
+        let r = self.dst_x(v, T1);
+        self.a.movz(r, 1, 0);
+        self.a.b(done);
+        self.a.bind(shared);
+        self.a.movz(r, 0, 0);
+        self.a.bind(done);
+        self.write_x(v, r);
+    }
+
+    /// In a debug build, calls `rt_check_entry` on the address `entry` in the map `map`,
+    /// where the code reads or writes a number of `kind`: the value itself, or field
+    /// `field` of the record there.
+    fn check_entry(&mut self, map: Val, entry: Val, field: u64, kind: Kind) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let at = self.read_x(entry, T0);
+        self.a.str_x(at, CONTEXT, OPERANDS);
+        let args = [
+            Arg::Slot(self.owned(map)),
+            Arg::Operand,
+            Arg::Imm(field),
+            Arg::Imm(typed_rt::number_tag(kind)),
+        ];
+        self.debug_check(typed_rt::check_entry_address(), &args);
+    }
+
     /// In a debug build, calls `rt_check_borrow` on borrowed value `v` and its holder, and
     /// on each borrowed holder up to the root: the holder still holds the value at the
     /// same address, and its count is at least 1. A root that is a parameter the function

@@ -86,6 +86,11 @@ fn lower_one<'a>(f: &Func, form: &impl Fn(SymbolId) -> Option<&'a Func>) -> Opti
         );
         from = at + 1;
     }
+    // The result of a call, and the values of blocks that the call does not reach, are
+    // defined nowhere now.
+    if let Some(out) = &mut out {
+        super::own::compact(out);
+    }
     out
 }
 
@@ -349,7 +354,9 @@ mod tests {
     /// The form of `t.f` with small bodies in it, of the module body `src`, and how many
     /// calls it had and has.
     fn inlined(src: &str) -> (Option<Func>, usize, usize) {
-        let (ws, _) = Workspace::build(vec![("t.rift".into(), format!("module t\n{src}"))], 1);
+        let (mut ws, _) = Workspace::build(vec![("t.rift".into(), format!("module t\n{src}"))], 1);
+        // An audited workspace proves no call.
+        ws.no_audit_of_proofs();
         let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
         let g = lower(f, |s| ws.typed(s).ok(), false);
         let calls = |f: &Func| {
@@ -403,6 +410,19 @@ function f(x: I64) -> I64 { return h(x) - h(g(x)) }",
 function f(x: I64) -> I64 { return g(x) }",
         );
         assert_eq!((g.unwrap().inlined.len(), after), (1, 1));
+    }
+
+    #[test]
+    fn a_proved_call_of_a_function_with_a_requires_line_gets_its_body() {
+        // The side that checks the line is left out, with the values it defines.
+        let (g, before, after) = inlined(
+            "function g(x: I64) -> I64
+requires x >= 0
+{ return x / 2 }
+function f(x: I64) -> I64 { return g(8) + x }",
+        );
+        assert_eq!((before, after), (1, 0));
+        assert!(g.is_some());
     }
 
     #[test]

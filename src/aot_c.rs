@@ -8743,6 +8743,9 @@ fn emit_inst(
     }
     match &inst.op {
         Op::MapTakeAt { .. } | Op::MapPutAt { .. } => unreachable!("`MapOp` writes them"),
+        Op::EntryNumber { .. } | Op::EntrySet { .. } => {
+            unreachable!("only machine code reads and writes an entry")
+        }
         Op::Step | Op::Enter(_) | Op::Leave(_) | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}
         Op::Const(c) => {
             let d = vname(dst.expect("const has dst"));

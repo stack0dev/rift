@@ -461,7 +461,7 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
     let mut entries = HashMap::new();
     for inst in func.blocks.iter().flat_map(|b| &b.insts) {
         if let Op::CallExtern {
-            builtin: Some(vm::Builtin::MapFind),
+            builtin: Some(vm::Builtin::MapFind | vm::Builtin::SplitFind),
             args,
             ..
         } = &inst.op
@@ -522,10 +522,17 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
                         ));
                     }
                 }
-                if let Op::Borrow {
-                    holder,
-                    part: Part::Entry(entry),
-                } = inst.op
+                let read = match inst.op {
+                    Op::Borrow {
+                        holder,
+                        part: Part::Entry(entry),
+                    } => Some((holder, entry)),
+                    Op::EntryNumber { map, entry } | Op::EntrySet { map, entry, .. } => {
+                        Some((map, entry))
+                    }
+                    _ => None,
+                };
+                if let Some((holder, entry)) = read
                     && check
                     && (entries.get(&entry) != Some(&holder) || !valid.contains(entry))
                 {
@@ -1190,6 +1197,32 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
         }
         Op::TagIs { a, .. } => {
             expect(*a, Kind::Value)?;
+            Some(Kind::Bool)
+        }
+        Op::EntryNumber { map, entry } => {
+            expect(*map, Kind::Value)?;
+            expect(*entry, Kind::Int(IntKind::I64))?;
+            match dst.map(kind) {
+                Some(k) if k.is_flat() => Some(k),
+                _ => return Err("a number read of an entry defines no number".into()),
+            }
+        }
+        Op::EntrySet {
+            map,
+            entry,
+            values,
+            record,
+        } => {
+            expect(*map, Kind::Value)?;
+            expect(*entry, Kind::Int(IntKind::I64))?;
+            if values.is_empty() || (!record && values.len() != 1) {
+                return Err(format!("an entry is written with {} values", values.len()));
+            }
+            for &v in values {
+                if !kind(v).is_flat() {
+                    return Err(format!("a {} is written into an entry", kind(v)));
+                }
+            }
             Some(Kind::Bool)
         }
         Op::ErrMade { a } | Op::ErrPassed { a } => {
