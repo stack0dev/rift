@@ -66,6 +66,9 @@ scene of three. The folder can be removed at any time.
   command.
 - `cut.rift` puts scenes one after the other. A scene comes in with `Cut`, `Fade`, `Push`, `Lift`,
   or `Dive`.
+- `script.rift` makes a film from a script. A voice reads the lines, and each scene gets the length of
+  its line and the time of each word. `captions.rift` shows the words as they are said. The voice is
+  one of the Mac, a program such as `speakers/qwen.py`, or a recording. `told.rift` is an example.
 - `words.rift` sets lines of text and brings them in by letter or by word. `motion.rift` has the
   curves of movement.
 - `film.rift` has the parts of a frame: letters, boxes, pictures, solids, lamps, the camera, and

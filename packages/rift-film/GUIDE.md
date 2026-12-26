@@ -311,8 +311,40 @@ not change the levels of the files first. `film.Track { ..track, from: 8.0, seco
 part of a file, and `level: fn(t: F64) -> F64 { ... }` a level that changes with the time of the film,
 such as a fade at the end.
 
-Cut on the words. Get their times from the brief or from `ffmpeg -i voice.mp3 -af
-silencedetect=n=-35dB:d=0.15 -f null -`.
+For a voice that is already a file, cut on its words: `script.Speaker.Recording` finds their times
+(see A film from a script).
+
+## A film from a script
+
+Write what is said. The voice, the lengths of the scenes, and the captions follow from it. `told.rift`
+is a complete example.
+
+```rift
+const told = script.tell("/Users/me/ad/voices", script.Speaker.Mac("Samantha"), [
+  script.line("price", "It costs {$5|five dollars} *a month.*"),
+  script.line("end", "Try it today."),
+])?
+const price = script.spoken(told, "price")?                  // the line with this name
+const drop = script.at_word(price, "month")?                 // when a word is said, from the start of the line
+const look = captions.style(heavy, 96.0, 900.0)              // the font, the size, the widest line
+const first = script.scene(price, 0.2, 0.3, fn(t: F64) -> film.Frame {
+  return film.frame(color, list_concat(layers, captions.shown(look, price, -300.0, t - 0.2)))
+})
+```
+
+- `script.scene(line, before, after, draw)` is as long as its line and has its voice, so the film needs
+  no `voices`. The line starts at `before`, so take it from `t` for the words.
+- `{shown|said}` is written one way and said another way. Words between `*` get the strong colour.
+- `Speaker.Mac("Samantha")` is quick and good for a draft. `script.qwen("Female, about 30, calm and
+  warm, ...")` is a model that runs on a Mac with an Apple chip. `speakers/qwen.py` says what to
+  install, and `RIFT_SPEAKER_PYTHON` names the Python that has it. It reads the script three times
+  and keeps the reading with the most words right. `Speaker.Model(script.Model { ..m, take: 3 })`
+  makes other readings.
+- `Speaker.Recording(script.Recording { program, path })` listens to a recording of the lines in
+  their order.
+- A reading is kept in its folder until the words, the voice, or the style change. A change of
+  `shown` or of `*` needs no new reading.
+- `told.doubts` lists the lines in which a word was heard as another one. Listen to those.
 
 ## Rift
 

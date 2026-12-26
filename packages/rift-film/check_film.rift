@@ -1,5 +1,6 @@
 module check_film
 
+import captions
 import carve
 import clips
 import contrast
@@ -15,6 +16,7 @@ import reel
 import review
 import scene
 import score
+import script
 import solids
 import studio
 import window
@@ -372,6 +374,72 @@ effects { ffi, fs, io }
   return Ok(())
 }
 
+/// Two lines cut out of a reading, their words, and their captions.
+function script_checks(folder: Text, face: letters.Face) -> Result<Unit, Text>
+effects { ffi, fs, io, process }
+{
+  // Four words of 0.3 seconds at 0.5, 1.0, 2.0, and 2.5 seconds, and silence between them.
+  const starts = [0.5, 1.0, 2.0, 2.5]
+  const tone = list_flat_map(list_range(0, 48000 * 3), fn(i: I64) -> List<F64> {
+    const t = f64_of_int(i) / 48000.0
+    const on = list_any(starts, fn(s: F64) -> Bool { return t >= s && t < s + 0.3 })
+    const v = if on { 0.5 * f64_sin(t * 1382.0) } else { 0.0 }
+    return [v, v]
+  })
+  const path = f"{folder}/reading.wav"
+  file_write_bytes(path, script.wav(tone))?
+  const back = studio.sound(path)?
+  ok(list_length(back) == list_length(tone) && f64_abs(back[60001] - tone[60001]) < 0.001, "a WAV file has the sound that was written")?
+
+  const heard = fn(names: List<Text>) -> List<script.Heard> {
+    return list_map(list_range(0, 4), fn(i: I64) -> script.Heard { return script.Heard { sound: names[i], from: starts[i], to: starts[i] + 0.3 } })
+  }
+  const lines = [script.line("first", "It costs"), script.line("second", "{$5|five} *dollars.*")]
+  const told = script.lines_of(script.Reading { path: path, heard: heard(["it", "costs", "5", "dollars"]) }, lines, folder)?
+  const first = script.spoken(told, "first")?
+  const second = script.spoken(told, "second")?
+  ok(told.doubts == [] && f64_abs(first.seconds - 0.88) < 0.06 && f64_abs(second.seconds - 0.88) < 0.06, "a line is cut where it is said, without the silence around it")?
+  ok(second.words[0].text == "$5" && f64_abs(second.words[0].from - 0.03) < 0.02 && f64_abs(second.words[1].from - 0.53) < 0.02 && second.words[1].strong, "a word has its time in the line and what is shown for it")?
+  const cut_out = studio.sound(second.path)?
+  ok(f64_abs(f64_of_int(list_length(cut_out)) / 96000.0 - second.seconds) < 0.001 && list_any(list_slice(cut_out, 6000, 12000), fn(v: F64) -> Bool { return v > 0.4 }), "the file of a line has its sound")?
+  const wrong = script.lines_of(script.Reading { path: path, heard: heard(["it", "costs", "live", "dollars"]) }, lines, folder)?
+  ok(list_length(wrong.doubts) == 1 && text_starts_with(wrong.doubts[0], "second"), "a word that was heard as another one is a doubt")?
+  ok(refused(script.spoken(told, "third")), "a line that the script does not have is an error")?
+  ok(f64_abs(script.at_word(second, "Dollars")? - second.words[1].from) < 0.001, "a word is found in its line")?
+
+  const again = script.again(json_parse(json_text(script.kept(told)))?, lines, folder)
+  ok(match again { Some(t) => t.lines[1].words[1].from == second.words[1].from && t.lines[0].path == first.path, None => false }, "a reading that is kept has the same times")?
+  ok(script.again(script.kept(told), [lines[0]], folder) == None, "a reading of other lines is not used")?
+
+  // A program that has the words of the recording ready.
+  const words_file = f"{folder}/words.json"
+  file_write(words_file, "[[\"It\",0.5,0.8],[\"costs\",1.0,1.3],[\"5\",2.0,2.3],[\"dollars\",2.5,2.8]]")?
+  const program = ["sh", "-c", f"cp '{path}' \"$2/0.wav\" && cp '{words_file}' \"$2/0.json\"", "sh"]
+  const voices = f"{folder}/voices"
+  const recorded = script.tell(voices, script.Speaker.Recording(script.Recording { program: program, path: path }), lines)?
+  ok(recorded.doubts == [] && f64_abs(recorded.lines[1].words[1].from - second.words[1].from) < 0.001, "a recording is cut into its lines by the words that a program heard")?
+  const failing = script.Speaker.Recording(script.Recording { program: ["sh", "-c", "echo no ears >&2; exit 3"], path: path })
+  ok(match script.tell(voices, failing, lines) { Err(e) => text_contains(e, "no ears"), Ok(_) => false }, "a speaker that fails says why")?
+  ok(refused(script.tell(voices, failing, [lines[0], lines[0]])) && refused(script.tell(voices, failing, [script.line("empty", "...")])), "lines need names of their own, and words")?
+
+  const scenes = [script.scene(first, 0.2, 0.3, fn(t: F64) -> film.Frame { return film.frame(film.gray(0.0), []) }), cut.entering(script.scene(second, 0.1, 0.0, fn(t: F64) -> film.Frame { return film.frame(film.gray(0.0), []) }), cut.Enter.Cut)]
+  const all = cut.film_of(108, 192, 30, scenes, film.silence())
+  ok(list_length(all.sound.voices) == 2 && f64_abs(all.sound.voices[1].at - (first.seconds + 0.6)) < 0.001 && f64_abs(all.seconds - (first.seconds + second.seconds + 0.6)) < 0.001, "a scene is as long as its line, and has its voice")?
+
+  const word = fn(text: Text, from: F64, strong: Bool) -> script.Word { return script.Word { text: text, strong: strong, from: from, to: from + 0.2 } }
+  const said = [word("One", 0.0, false), word("two.", 0.2, false), word("Three", 0.4, false), word("four", 0.6, true), word("five", 1.8, true)]
+  const look = captions.style(face, 90.0, 900.0)
+  const parts = captions.phrases(look, said)
+  ok(list_map(parts, fn(p: captions.Phrase) -> F64 { return p.from }) == [0.0, 0.4, 0.6, 1.8], "captions change after a sentence, at strong words, and at a pause")?
+  ok(parts[0].to == 0.4 && f64_abs(parts[2].to - 1.4) < 0.001, "a caption stays until the next one, but not for long")?
+  const many = list_map(list_range(0, 12), fn(i: I64) -> script.Word { return word("wonderful", f64_of_int(i) * 0.2, false) })
+  ok(list_all(captions.phrases(look, many), fn(p: captions.Phrase) -> Bool { return list_length(p.lines) <= 2 && list_all(p.lines, fn(l: List<script.Word>) -> Bool { return captions.long(look, l) <= 900.0 }) }), "a caption has at most two lines, which fit")?
+  const line_of = script.Spoken { name: "a", path: "", seconds: 2.0, words: said }
+  ok(captions.shown(look, line_of, 0.0, 0.1) != [] && captions.shown(look, line_of, 0.0, 1.6) == [], "captions are there only while something is said")?
+  for name in ["reading.wav", "first.wav", "second.wav", "words.json"] { file_remove(f"{folder}/{name}")? }
+  return Ok(())
+}
+
 /// Photos of things of many sizes, from many sides, for films of three forms.
 function photo_checks(stock: studio.Stock, faces: List<letters.Face>) -> Result<Unit, Text>
 effects { ffi, io }
@@ -438,7 +506,7 @@ effects { ffi, io }
 
 /// The argument is a folder for the files that this check writes.
 function main() -> Result<Unit, Text>
-effects { ffi, fs, io, env }
+effects { ffi, fs, io, env, process }
 {
   const folder = program_args()[0]
   const faces = scene.faces("packages/rift-film/fonts")?
@@ -446,6 +514,7 @@ effects { ffi, fs, io, env }
   body_checks(s)?
   model_checks(s)?
   finish_checks(s)?
+  script_checks(folder, faces[0])?
   photo_checks(s, faces)?
 
   // A stage of 1920 by 1080 on 192 by 108 pixels, so a pixel is 10 units.
