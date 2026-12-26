@@ -58,6 +58,11 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
     {
         optimized = Some(body);
     }
+    if let Some(body) =
+        crate::tir::entries::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
+    {
+        optimized = Some(body);
+    }
     optimized
 }
 
@@ -309,7 +314,9 @@ function g(xs: List<I64>) -> List<I64> {
   return list_map<I64, I64>(xs, near)
 }
 ";
-        let (ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
+        let (mut ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
+        // An audited workspace puts no body in place.
+        ws.no_audit_of_proofs();
         let far = ws.lookup("demo", "far").unwrap();
         for name in ["f", "g"] {
             let unit = Unit::Func(ws.lookup("demo", name).unwrap());
@@ -339,7 +346,9 @@ effects { io }
   print(text_of_int(c + d[0]))
 }
 "#;
-        let (ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
+        let (mut ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
+        // An audited workspace puts no body in place.
+        ws.no_audit_of_proofs();
         let id = ws.lookup("demo", "main").unwrap();
         let mut copies = Copies::default();
         copies.add(&ws, Unit::Func(id), optimized(&ws, Unit::Func(id)));

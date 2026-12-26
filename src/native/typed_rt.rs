@@ -1842,6 +1842,8 @@ entries! {
         vm::stream::get_or(map, s, start, end, default, |v| cx.rust.scratch().records.save(v));
     SplitSet => rt_split_set(|cx, _| map: take, s: read, start: int, end: int, v: take) -> value ok =
         vm::stream::set(map, s, start, end, v, |v| cx.rust.scratch().records.save(v));
+    SplitFind => rt_split_find(|_, _| map: read, s: read, start: int, end: int) -> int ok =
+        vm::stream::find(map, s, start, end);
     SplitSecond => rt_split_second(|cx, _| s: read, end: int, sep: int) -> value fails =
         vm::stream::split_second(s, end, sep).map(|(field, ascii)| cx.rust.scratch().texts.part(field, ascii));
     SplitField => rt_split_field(|cx, _| s: read, start: int, end: int) -> value ok = {
@@ -2562,6 +2564,58 @@ unsafe extern "C" fn rt_check_part(
             if access == PartAccess::Write as u64 {
                 assert_eq!(fields.count(), 1, "the inline code writes shared fields");
             }
+        })
+    };
+    done.is_none() as u64
+}
+
+/// The tag byte of a number, a `Bool`, or `Unit` of `kind`.
+pub fn number_tag(kind: Kind) -> u64 {
+    u64::from(match kind {
+        Kind::Int(_) => layout::TAG_INT,
+        Kind::F64 => layout::TAG_F64,
+        Kind::Bool => layout::TAG_BOOL,
+        Kind::Unit => layout::TAG_UNIT,
+        Kind::Value => unreachable!("an owned value is not a number"),
+    })
+}
+
+/// The field that `rt_check_entry` checks when the value of the entry is the number.
+pub const WHOLE_ENTRY: u64 = u64::MAX;
+
+/// Checks, in a debug build, through `MapData`'s interface, what `EntryNumber` and
+/// `EntrySet` rely on: the address `entry`, unless it is 0, is that of a value of the map
+/// at `map`, and that value, or field `field` of it unless that is `WHOLE_ENTRY`, has the
+/// tag byte `tag`. Returns 0, or 1 after a panic, which a failed check is.
+unsafe extern "C" fn rt_check_entry(
+    raw: *mut RawContext,
+    map: SlotPtr,
+    entry: u64,
+    field: u64,
+    tag: u64,
+) -> u64 {
+    // SAFETY: as in `rt_dup`.
+    let done = unsafe {
+        with_context(raw, |_| {
+            if entry == 0 {
+                return;
+            }
+            let held = (map.borrow().as_map().iter())
+                .map(|(_, v)| v)
+                .find(|v| std::ptr::from_ref(*v) as u64 == entry)
+                .expect("the address is that of an entry of the map");
+            let number = match held {
+                Value::Record(fields) if field != WHOLE_ENTRY => &fields[field as usize],
+                held => {
+                    assert_eq!(field, WHOLE_ENTRY, "the entry holds {held:?}");
+                    held
+                }
+            };
+            assert_eq!(
+                u64::from(tag_byte(number)),
+                tag,
+                "the entry holds {number:?}"
+            );
         })
     };
     done.is_none() as u64
@@ -3445,6 +3499,10 @@ pub fn check_list_address() -> u64 {
 
 pub fn check_part_address() -> u64 {
     rt_check_part as *const () as u64
+}
+
+pub fn check_entry_address() -> u64 {
+    rt_check_entry as *const () as u64
 }
 
 pub fn check_count_address() -> u64 {
