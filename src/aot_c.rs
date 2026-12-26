@@ -920,6 +920,23 @@ static inline RiftVal rift_list_get_val(RiftVal v, int64_t idx) {
   return rift_dup(item);
 }
 
+/* A list of the kind with one owner. A list of another kind stays as it is. */
+static inline RiftVal rift_list_own(RiftVal v, uint8_t kind) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || l->kind != kind || l->len == 0) return v;
+  return rift_val_list(rift_list_unique(l, kind));
+}
+
+/* The elements to write of a list of the kind with one owner. The length is -1
+   for any other list. */
+static inline void *rift_list_own_at(RiftVal v, uint8_t kind, int64_t *len) {
+  RiftList *l = (RiftList *)v.data.p;
+  *len = -1;
+  if (v.tag != RK_LIST || !l || l->kind != kind || rift_count(l) != 1) return NULL;
+  *len = l->len;
+  return l->data;
+}
+
 static __attribute__((noinline)) RiftVal rift_list_set_word_slow(RiftVal v, int64_t idx, uint64_t word, uint8_t kind) {
   RiftList *l = (RiftList *)v.data.p;
   if (v.tag != RK_LIST || !l || (uint64_t)idx >= (uint64_t)l->len) rift_trap("list index out of range");
@@ -6564,8 +6581,8 @@ fn emit_jump(
     {
         let _ = writeln!(
             out,
-            "{indent}{{ {} if ({}) goto bb_{to}_bounded; }}",
-            next.setup, next.test
+            "{indent}{{ {} if ({}) {{{} goto bb_{to}_bounded; }} }}",
+            next.setup, next.test, next.enter
         );
     }
     let _ = writeln!(out, "{indent}goto bb_{to};");

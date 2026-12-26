@@ -308,21 +308,54 @@ fn a_sum_of_any_numbers_keeps_its_check() {
     )
     .expect("a copy that reads through a pointer");
     assert!(
-        code.iter()
-            .all(|c| c.contains("_at_v0_") || c.contains("+ v")),
+        code.iter().all(|c| c.is_empty() || c.contains("_at_v0_")),
         "{code:?}"
     );
     assert!(code.len() <= 2, "{code:?}");
 }
 
 #[test]
-fn a_loop_that_writes_a_list_or_counts_down_gets_no_copy() {
+fn a_loop_that_pushes_or_counts_down_gets_no_copy() {
     for body in [
-        "var ys = xs\n  var i = 0\n  while i < n {\n    ys = list_set(ys, i, i)\n    i = i + 1\n  }\n  return list_length<I64>(ys)",
+        "var ys = xs\n  var i = 0\n  while i < n {\n    ys = list_push(ys, i)\n    i = i + 1\n  }\n  return list_length<I64>(ys)",
         "var a = 0\n  var i = n\n  while i > 0 {\n    a = a + 1\n    i = i - 1\n  }\n  return a",
         "var a = 0\n  var i = 0\n  while i < n {\n    a = a + 1\n    i = i + a\n  }\n  return a",
     ] {
         let source = format!("function f(xs: List<I64>, n: I64) -> I64 {{\n  {body}\n}}\n");
         assert!(copied(&source).is_none(), "{source}");
+    }
+}
+
+#[test]
+fn an_element_that_a_pass_before_set_is_read_from_a_local() {
+    let set = |at: &str, value: &str| {
+        let (_, code) = copied(&format!(
+            "function f(xs: List<I64>) -> List<I64> {{\n  var ys = xs\n  var i = 9\n  \
+             while i < list_length<I64>(ys) {{\n    ys = list_set(ys, {at}, {value})\n    \
+             i = i + 1\n  }}\n  return ys\n}}\n"
+        ))
+        .expect("a copy that sets through a pointer");
+        code.join("\n")
+    };
+    let sums = set("i", "(ys[i - 1] + ys[i - 2]) % 1000");
+    assert!(sums.contains("_2 = _set_"), "{sums}");
+    assert_eq!(sums.matches("_at_").count(), 1, "one set: {sums}");
+    // No pass set the element before, so it is read from the list.
+    let fresh = set("i", "ys[i] % 1000");
+    assert!(!fresh.contains("_set_"), "{fresh}");
+    assert_eq!(fresh.matches("_at_").count(), 2, "{fresh}");
+    // Too far back for a local: the read keeps its check.
+    let far = set("i", "ys[i - 3] % 1000 + ys[i - 5] % 10");
+    assert!(far.contains("_3 = _set_"), "{far}");
+    assert_eq!(far.matches("_at_").count(), 1, "{far}");
+    // The set is outside the list in the last pass, so it keeps its check, and
+    // no local follows it.
+    let past = copied(
+        "function f(xs: List<I64>) -> List<I64> {\n  var ys = xs\n  var i = 0\n  \
+         while i < list_length<I64>(ys) {\n    ys = list_set(ys, i + 1, ys[i] % 1000)\n    \
+         i = i + 1\n  }\n  return ys\n}\n",
+    );
+    if let Some((_, code)) = past {
+        assert!(!code.join("").contains("_set_"), "{code:?}");
     }
 }

@@ -165,7 +165,9 @@ fn expression(r: &mut Random, depth: usize) -> String {
             4 => "i".into(),
             5 => "k".into(),
             6 | 7 => "xs[i]".into(),
-            8 => r.pick(&["xs[i + 1]", "xs[i - 1]", "xs[i + 2]"]).into(),
+            8 => r
+                .pick(&["xs[i + 1]", "xs[i - 1]", "xs[i + 2]", "ys[i - 1]", "ys[i]"])
+                .into(),
             9 => "int_of_u8(b[i])".into(),
             _ => r.pick(&NUMBERS).into(),
         };
@@ -199,20 +201,56 @@ fn change(r: &mut Random) -> String {
     format!("{to} = {value}")
 }
 
-fn function(r: &mut Random, name: usize) -> String {
-    let start = r.pick(&["s", "s", "0", "1"]);
-    let other = r.pick(&["t", "0", "7"]);
-    let first = r.pick(&["0", "0", "0", "1", "2", "j"]);
-    let bound = r.pick(&[
-        "list_length<I64>(xs)",
-        "list_length<I64>(xs)",
-        "bytes_length(b)",
-        "n",
-        "n",
-        "12",
+/// Sets an element of one of the lists that the function owns.
+fn set(r: &mut Random) -> String {
+    let at = r.pick(&[
+        "i", "i", "i", "i", "i", "i", "i", "i - 1", "i - 1", "i + 1", "i % 3", "a",
     ]);
-    let less = r.pick(&["<", "<", "<", "<="]);
-    let step = r.pick(&["1", "1", "1", "2", "3"]);
+    // The element that a pass before set, an element that no pass set yet, and others.
+    let from = r.pick(&[
+        "i", "i - 1", "i - 1", "i - 2", "i - 3", "i - 5", "i + 1", "2",
+    ]);
+    match r.below(8) {
+        0 => format!("ys = list_set(ys, {at}, i * 3 + 1)"),
+        1 => format!("ys = list_set(ys, {at}, (ys[{from}] % 1000 + ys[i]) % 1000003)"),
+        2 => format!("ys = list_set(ys, {at}, ys[{from}] % 100 + ys[i - 1] % 100)"),
+        3 => format!("ys = list_set(ys, {at}, {})", expression(r, 1)),
+        4 => format!("fs = list_set(fs, {at}, fs[{from}] * 0.5 + fs[i])"),
+        5 => format!("fs = list_set(fs, {at}, fs[i] * 1.5 + 1.0)"),
+        6 => format!("us = list_set(us, {at}, u8_wrap(int_of_u8(us[{from}]) + i + 200))"),
+        _ => format!("ts = list_set(ts, {at}, ts[{from}] != (a % 2 == 0))"),
+    }
+}
+
+/// Sets each element from elements that the passes before set, which the copy keeps
+/// in locals.
+fn follow(r: &mut Random) -> String {
+    let at = r.pick(&["i", "i", "i - 1"]);
+    let near = r.pick(&["i - 1", "i - 2"]);
+    let far = r.pick(&["i - 2", "i - 3", "i - 1", "i", "i - 5"]);
+    let set = match r.below(4) {
+        0 => format!("ys = list_set(ys, {at}, (ys[{near}] % 1000 + ys[{far}] % 1000) % 1000003)"),
+        1 => format!("fs = list_set(fs, {at}, fs[{near}] * 0.5 + fs[{far}])"),
+        2 => format!(
+            "us = list_set(us, {at}, u8_wrap(int_of_u8(us[{near}]) + int_of_u8(us[{far}]) + 9))"
+        ),
+        _ => format!("ts = list_set(ts, {at}, ts[{near}] == ts[{far}])"),
+    };
+    let after = r.pick(&[
+        "",
+        "",
+        "    if a > 40 {\n      break\n    }\n",
+        "    if i % 3 == 0 {\n      c = i\n    }\n",
+    ]);
+    // A list that only some passes set is not copied before the loop.
+    let set = match r.below(3) {
+        0 => format!("    if i % 4 != 3 {{\n      {set}\n    }}\n"),
+        _ => format!("    {set}\n"),
+    };
+    format!("{set}    a = i\n{after}")
+}
+
+fn statements(r: &mut Random) -> String {
     let mut body = String::new();
     for _ in 0..1 + r.below(3) {
         let test = format!(
@@ -222,6 +260,11 @@ fn function(r: &mut Random, name: usize) -> String {
             expression(r, 0)
         );
         let (x, y) = (change(r), change(r));
+        let (x, y) = match r.below(6) {
+            0 | 1 => (set(r), y),
+            2 => (x, set(r)),
+            _ => (x, y),
+        };
         let _ = match r.below(6) {
             0 => writeln!(body, "    if {test} {{\n      {x}\n    }}"),
             1 => writeln!(
@@ -232,17 +275,65 @@ fn function(r: &mut Random, name: usize) -> String {
             _ => writeln!(body, "    {x}"),
         };
     }
+    body
+}
+
+fn function(r: &mut Random, name: usize) -> String {
+    let start = r.pick(&["s", "s", "0", "1"]);
+    let other = r.pick(&["t", "0", "7"]);
+    let bound = r.pick(&[
+        "list_length<I64>(xs)",
+        "list_length<I64>(ys)",
+        "list_length<F64>(fs)",
+        "bytes_length(b)",
+        "n",
+        "n",
+        "12",
+    ]);
+    let less = r.pick(&["<", "<", "<", "<="]);
+    let (body, first, step) = if r.below(3) == 0 {
+        (
+            follow(r),
+            r.pick(&["3", "5", "5", "j"]),
+            r.pick(&["1", "1", "2"]),
+        )
+    } else {
+        (
+            statements(r),
+            r.pick(&["0", "0", "1", "2", "3", "3", "3", "j"]),
+            r.pick(&["1", "1", "1", "2", "3"]),
+        )
+    };
+    // A list with one owner is set in place. A list that another name, or the caller,
+    // holds is copied, and the other holder must see no change.
+    let ys = r.pick(&["xs", "list_push(xs, 77)", "list_push(xs, 77)"]);
+    let held = r.pick(&["xs", "xs", "ys"]);
+    let fs = r.pick(&["floats", "list_push(floats, 0.25)"]);
     format!(
-        "function f{name}(xs: List<I64>, b: Bytes, s: I64, t: I64, n: I64, k: I64, j: I64) -> List<I64> {{\n  \
+        "function f{name}(xs: List<I64>, b: Bytes, s: I64, t: I64, n: I64, k: I64, j: I64, floats: List<F64>) -> List<Text> {{\n  \
+         var ys = {ys}\n  var fs = {fs}\n  \
+         var us: List<U8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 250, 251, 252]\n  \
+         var ts = [true, false, false, true, true, true, false, false, true, false, true, true]\n  \
+         const held = {held}\n  \
          var a = {start}\n  var c = {other}\n  var i = {first}\n  while i {less} {bound} {{\n{body}    i = i + {step}\n  }}\n  \
-         return [a, c, i, s, t, n, k, j]\n}}\n\n"
+         var out = numbers([a, c, i, s, t, n, k, j], [])\n  \
+         out = numbers(held, numbers(ys, numbers(xs, out)))\n  \
+         for x in us {{\n    out = list_push(out, text_of_int(int_of_u8(x)))\n  }}\n  \
+         for x in ts {{\n    out = list_push(out, if x {{ \"yes\" }} else {{ \"no\" }})\n  }}\n  \
+         for x in fs {{\n    out = list_push(out, text_of_f64(x))\n  }}\n  \
+         for x in floats {{\n    out = list_push(out, text_of_f64(x))\n  }}\n  \
+         return out\n}}\n\n"
     )
 }
 
 /// A program of `functions` loops, each run on `inputs` inputs, and its number of cases.
 fn program(seed: u64, functions: usize, inputs: usize) -> (String, usize) {
     let mut r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let mut text = String::from("module t\n\n");
+    let mut text = String::from(
+        "module t\n\nfunction numbers(items: List<I64>, before: List<Text>) -> List<Text> {\n  \
+         var out = before\n  for x in items {\n    out = list_push(out, text_of_int(x))\n  }\n  \
+         return out\n}\n\n",
+    );
     for i in 0..functions {
         text.push_str(&function(&mut r, i));
     }
@@ -272,11 +363,11 @@ fn program(seed: u64, functions: usize, inputs: usize) -> (String, usize) {
             let _ = write!(column, "{value}, ");
         }
     }
-    text.push_str("function pick(f: I64, xs: List<I64>, b: Bytes, s: I64, t: I64, n: I64, k: I64, j: I64) -> List<I64> {\n");
+    text.push_str("function pick(f: I64, xs: List<I64>, b: Bytes, s: I64, t: I64, n: I64, k: I64, j: I64, floats: List<F64>) -> List<Text> {\n");
     for i in 0..functions {
         let _ = writeln!(
             text,
-            "  if f == {i} {{\n    return f{i}(xs, b, s, t, n, k, j)\n  }}"
+            "  if f == {i} {{\n    return f{i}(xs, b, s, t, n, k, j, floats)\n  }}"
         );
     }
     text.push_str("  return []\n}\n\nfunction main() -> Unit effects { env, io } {\n");
@@ -294,6 +385,7 @@ fn program(seed: u64, functions: usize, inputs: usize) -> (String, usize) {
     [100, -100, 65536, -1, 0, 255, 7, 7, 1000003, -5, 12, 13],
     [9223372036854775807, 1, -9223372036854775807, 4611686018427387904, 2, 3, 0, -1, 9, 9, 9, 9],
   ]
+  const floats = [0.5, 1.5, -2.25, 100000000000000000000000000000000.0, 3.0, 0.1, 7.0, -0.0, 9.5, 10.0, 11.0, 12.75]
   var b = bytes_empty()
   for i in list_range(0, 13) {{
     b = bytes_push(b, u8_wrap(i * 97 + 200))
@@ -305,9 +397,9 @@ fn program(seed: u64, functions: usize, inputs: usize) -> (String, usize) {
   while i < {cases} {{
     print(\"case \" + text_of_int(i))
     const at = i % {inputs}
-    const out = pick(i / {inputs}, lists[ls[at]], b, ss[at], ts[at], ns[at], ks[at], js[at])
+    const out = pick(i / {inputs}, lists[ls[at]], b, ss[at], ts[at], ns[at], ks[at], js[at], floats)
     for x in out {{
-      print(text_of_int(x))
+      print(x)
     }}
     i = i + 1
   }}
@@ -319,16 +411,18 @@ fn program(seed: u64, functions: usize, inputs: usize) -> (String, usize) {
 }
 
 fn fuzz(seeds: std::ops::Range<u64>) {
-    let (mut copies, mut stops, mut cases) = (0, 0, 0);
+    let (mut copies, mut sets, mut stops, mut cases) = (0, 0, 0, 0);
     for seed in seeds {
         let dir = common::TestDir::new("bounded_loops");
         let (source, n) = program(seed, 24, 12);
         let c = compile(&dir, &source);
-        copies += c.matches("_bounded; }").count();
+        copies += c.matches("_bounded; } }").count();
+        sets += c.lines().filter(|l| l.contains("_1 = 0;")).count();
         stops += agree(&dir, &source, n);
         cases += n;
     }
-    println!("{copies} copies, {cases} cases, {stops} stops");
+    println!("{copies} copies, {sets} with set elements in locals, {cases} cases, {stops} stops");
+    assert!(sets > 0, "no loop kept the elements it set in locals");
     assert!(
         copies * 48 > cases,
         "few loops got a copy: {copies} in {cases} cases"
