@@ -1,0 +1,345 @@
+module mouth
+
+import bones
+import film
+import model
+import motion
+import script
+
+// The face of somebody who speaks: the form of the mouth for each sound, blinks, and moods. It works for each
+// model with the usual names of forms: those of ARKit, Oculus, or VRM, and those of `figure.rift`.
+//
+// The rules that take the letters of an English word to the forms of a mouth come from Bloodshot
+// (src/character/rig/viseme.blood), Copyright (c) 2026 Anomaly, under the MIT license in
+// licenses/bloodshot.txt.
+
+/// What a mouth does for a sound. The comments have the letters.
+type Sound = union {
+  /// M, B, P: the lips are together.
+  Closed
+  /// F, V: the teeth are on the lower lip.
+  Teeth
+  /// Th: the tongue is between the teeth.
+  Tongue
+  /// D, T, N, L, S, K, G.
+  Small
+  /// Ch, Sh, J.
+  Push
+  /// Ee.
+  Wide
+  /// E as in bed.
+  Half
+  /// A.
+  Open
+  /// O.
+  Round
+  /// Oo, W.
+  Kiss
+}
+
+/// A sound, and when a mouth makes it.
+type Said = record {
+  sound: Sound
+  from: F64
+  to: F64
+}
+
+function is_vowel(c: Text) -> Bool {
+  return c != "" && text_contains("aeiou", c)
+}
+
+function letters_of(word: Text) -> List<Text> {
+  return list_filter(text_chars(text_lower_ascii(word)), fn(c: Text) -> Bool { return text_contains("abcdefghijklmnopqrstuvwxyz", c) })
+}
+
+/// The sounds of an English word, by its letters. Two that are the same are one.
+function sounds(word: Text) -> List<Sound>
+example sounds("map") == [Sound.Closed, Sound.Open, Sound.Closed]
+example sounds("five") == [Sound.Teeth, Sound.Open, Sound.Teeth]
+example sounds("Show!") == [Sound.Push, Sound.Round]
+example sounds("you") == [Sound.Wide, Sound.Kiss]
+example sounds("12") == []
+{
+  const all = letters_of(word)
+  const n = list_length(all)
+  const at = fn(i: I64) -> Text { return if i >= 0 && i < n { all[i] } else { "" } }
+  const vowel_before = fn(end: I64) -> Bool { return list_any(list_slice(all, 0, end), is_vowel) }
+  const whole = text_join(all, "")
+  const silent = n > 2 && at(n - 1) == "e" && !is_vowel(at(n - 2)) && !text_contains("ly", at(n - 2)) && vowel_before(n - 1)
+  const end = if silent { n - 1 } else { n }
+  var out: List<Sound> = []
+  var i = 0
+  while i < end {
+    const c = at(i)
+    const two = c + (if i + 1 < end { at(i + 1) } else { "" })
+    var here: List<Sound> = []
+    var used = 1
+    if two == "yo" && i + 2 < end && at(i + 2) == "u" {
+      here = [Sound.Wide, Sound.Kiss]
+      used = 3
+    } else {
+      const pair = sound_of_two(two, whole)
+      match pair {
+        Some(s) => {
+          here = [s]
+          used = 2
+        }
+        None => { here = sound_of(all, i, end, silent, whole) }
+      }
+    }
+    for s in here {
+      if out == [] || out[list_length(out) - 1] != s { out = list_push(out, s) }
+    }
+    i += used
+  }
+  return out
+}
+
+/// The sound of two letters that make one.
+function sound_of_two(two: Text, word: Text) -> Option<Sound> {
+  return match two {
+    "th" => Some(Sound.Tongue)
+    "sh" | "ch" => Some(Sound.Push)
+    "ph" => Some(Sound.Teeth)
+    "wh" | "qu" => Some(Sound.Kiss)
+    "ng" | "ck" => Some(Sound.Small)
+    "ee" | "ea" => Some(Sound.Wide)
+    "oo" => Some(if text_starts_with(word, "blood") || text_starts_with(word, "flood") { Sound.Open } else { Sound.Kiss })
+    "ou" => Some(if text_ends_with(word, "ould") { Sound.Kiss } else { Sound.Round })
+    "oa" | "ow" => Some(Sound.Round)
+    "ai" | "ay" => Some(Sound.Half)
+    _ => None
+  }
+}
+
+/// The sound of a letter in a word. Some letters have none.
+function sound_of(all: List<Text>, i: I64, end: I64, silent: Bool, word: Text) -> List<Sound> {
+  const c = all[i]
+  const long = silent && i + 2 == end
+  match c {
+    "m" | "b" | "p" => return [Sound.Closed]
+    "f" | "v" => return [Sound.Teeth]
+    "w" | "u" => return [Sound.Kiss]
+    "j" => return [Sound.Push]
+    "a" => return [if long { Sound.Half } else { Sound.Open }]
+    "e" => return [if end <= 2 && i + 1 == end { Sound.Wide } else { Sound.Half }]
+    "i" => return [if end == 1 || long { Sound.Open } else { Sound.Wide }]
+    "o" => return [if list_contains(["to", "do", "who", "today"], word) { Sound.Kiss } else { Sound.Round }]
+    "y" => return [if i + 1 == end && !list_any(list_slice(all, 0, i), is_vowel) { Sound.Open } else { Sound.Wide }]
+    // An H before a vowel has the form of that vowel.
+    "h" => {
+      const before_vowel = i + 1 < end && is_vowel(all[i + 1])
+      const quiet: List<Sound> = []
+      return if before_vowel { quiet } else { [Sound.Small] }
+    }
+    "l" => {
+      const quiet: List<Sound> = []
+      return if list_any(["talk", "walk", "calm", "palm", "half", "calf", "chalk", "would", "could", "should"], fn(w: Text) -> Bool { return text_starts_with(word, w) }) { quiet } else { [Sound.Small] }
+    }
+    _ => return [Sound.Small]
+  }
+}
+
+function is_open(s: Sound) -> Bool {
+  return match s {
+    Sound.Wide | Sound.Half | Sound.Open | Sound.Round | Sound.Kiss => true
+    _ => false
+  }
+}
+
+/// When a mouth makes each sound of some words. It comes a little before the sound is heard, as in life, and a
+/// vowel takes twice the time of a consonant. In a short pause between two words the mouth stays as it is.
+function said(words: List<script.Word>) -> List<Said> {
+  const lead = 0.05
+  var out: List<Said> = []
+  for w in words {
+    const all = sounds(w.text)
+    if all == [] { continue }
+    const weight = fn(s: Sound) -> F64 { return if is_open(s) { 2.0 } else { 1.0 } }
+    const sum = list_fold(all, 0.0, fn(n: F64, s: Sound) -> F64 { return n + weight(s) })
+    const start = w.from - lead
+    const long = f64_max(0.05, w.to - w.from)
+    const count = list_length(out)
+    if count > 0 && start > out[count - 1].to && start - out[count - 1].to < 0.18 && out[count - 1].sound != Sound.Closed {
+      out = list_set(out, count - 1, Said { ..out[count - 1], to: start })
+    }
+    var at = start
+    for s in all {
+      const next = at + long * weight(s) / sum
+      out = list_push(out, Said { sound: s, from: at, to: next })
+      at = next
+    }
+  }
+  return out
+}
+
+/// How much of a sound a mouth has at a time, 0 to 1. One goes over into the next.
+function much(s: Said, time: F64) -> F64 {
+  // Lips that must close stay so for a moment, however fast the word is.
+  const least = if s.sound == Sound.Closed { 0.07 } else { 0.0 }
+  const more = f64_max(0.0, least - (s.to - s.from)) * 0.5
+  const over = 0.04
+  const rises = motion.soft((time - s.from + more + over) / (2.0 * over))
+  const falls = 1.0 - motion.soft((time - s.to - more + over) / (2.0 * over))
+  return rises * falls
+}
+
+/// The parts of a mouth, each from 0 to 1.
+type Mouth = record {
+  open: F64
+  wide: F64
+  round: F64
+  press: F64
+  teeth: F64
+  tongue: F64
+}
+
+function mouth_of(s: Sound) -> Mouth {
+  const m = fn(open: F64, wide: F64, round: F64) -> Mouth { return Mouth { open: open, wide: wide, round: round, press: 0.0, teeth: 0.0, tongue: 0.0 } }
+  return match s {
+    Sound.Closed => Mouth { ..m(0.0, 0.0, 0.0), press: 1.0 }
+    Sound.Teeth => Mouth { ..m(0.1, 0.15, 0.0), teeth: 1.0 }
+    Sound.Tongue => Mouth { ..m(0.24, 0.1, 0.0), tongue: 1.0 }
+    Sound.Small => m(0.22, 0.2, 0.0)
+    Sound.Push => m(0.2, 0.0, 0.6)
+    Sound.Wide => m(0.26, 0.85, 0.0)
+    Sound.Half => m(0.46, 0.4, 0.0)
+    Sound.Open => m(0.85, 0.1, 0.0)
+    Sound.Round => m(0.55, 0.0, 0.65)
+    Sound.Kiss => m(0.24, 0.0, 1.0)
+  }
+}
+
+/// The name that Oculus models have for a sound, and the one of VRM.
+function names_of(s: Sound) -> List<Text> {
+  return match s {
+    Sound.Closed => ["viseme_pp"]
+    Sound.Teeth => ["viseme_ff"]
+    Sound.Tongue => ["viseme_th"]
+    Sound.Small => ["viseme_dd"]
+    Sound.Push => ["viseme_ch"]
+    Sound.Wide => ["viseme_i", "ih", "i", "fcl_mth_i"]
+    Sound.Half => ["viseme_e", "ee", "e", "fcl_mth_e"]
+    Sound.Open => ["viseme_aa", "aa", "a", "fcl_mth_a"]
+    Sound.Round => ["viseme_o", "oh", "o", "fcl_mth_o"]
+    Sound.Kiss => ["viseme_u", "ou", "u", "fcl_mth_u"]
+  }
+}
+
+/// More of some forms, by their names in small letters. A form is never above 1.
+function with(m: model.Model, p: model.Pose, more: Map<Text, F64>) -> model.Pose {
+  var forms = p.forms
+  for i in list_range(0, list_length(forms)) {
+    for k in list_range(0, list_length(forms[i])) {
+      const by = map_get_or(more, text_lower_ascii(m.forms[i][k]), 0.0)
+      if by != 0.0 { forms = list_set(forms, i, list_set(forms[i], k, f64_max(0.0, f64_min(1.0, forms[i][k] + by)))) }
+    }
+  }
+  return model.Pose { ..p, forms: forms }
+}
+
+function has(m: model.Model, name: Text) -> Bool {
+  return list_any(m.forms, fn(all: List<Text>) -> Bool { return list_any(all, fn(n: Text) -> Bool { return text_lower_ascii(n) == name }) })
+}
+
+/// The mouth of somebody who says some words, at a time. The words are those of a line of a script, and the time
+/// counts from the start of the line. `loud` is 1 for speech, and more for a shout.
+function speak(m: model.Model, p: model.Pose, words: List<script.Word>, time: F64, loud: F64) -> model.Pose {
+  var more: Map<Text, F64> = map_empty()
+  const add = fn(all: Map<Text, F64>, name: Text, by: F64) -> Map<Text, F64> { return map_set(all, name, map_get_or(all, name, 0.0) + by) }
+  const now = list_filter(said(words), fn(s: Said) -> Bool { return time > s.from - 0.1 && time < s.to + 0.1 })
+  const closed = list_fold(now, 0.0, fn(most: F64, s: Said) -> F64 { return if s.sound == Sound.Closed { f64_max(most, much(s, time)) } else { most } })
+  var all = Mouth { open: 0.0, wide: 0.0, round: 0.0, press: 0.0, teeth: 0.0, tongue: 0.0 }
+  for s in now {
+    // A short vowel does not open all the way, and lips that close win.
+    const short = if is_open(s.sound) { f64_min(1.0, 0.55 + (s.to - s.from) * 4.0) } else { 1.0 }
+    const by = much(s, time) * (if s.sound == Sound.Closed { 1.0 } else { (1.0 - closed) * short })
+    if by <= 0.0 { continue }
+    const one = mouth_of(s.sound)
+    all = Mouth {
+      open: all.open + one.open * by * loud, wide: all.wide + one.wide * by, round: all.round + one.round * by,
+      press: all.press + one.press * by, teeth: all.teeth + one.teeth * by, tongue: all.tongue + one.tongue * by,
+    }
+    for name in names_of(s.sound) { more = add(more, name, by) }
+  }
+  if has(m, "jawopen") {
+    // These models have the parts of a mouth.
+    more = map_empty()
+    for item in [
+      Part { name: "jawopen", much: all.open * 0.75 }, Part { name: "mouthfunnel", much: all.round * all.open * 0.9 },
+      Part { name: "mouthpucker", much: all.round * 0.85 }, Part { name: "mouthstretchleft", much: all.wide * 0.55 },
+      Part { name: "mouthstretchright", much: all.wide * 0.55 }, Part { name: "mouthpressleft", much: all.press * 0.6 },
+      Part { name: "mouthpressright", much: all.press * 0.6 }, Part { name: "mouthrolllower", much: all.teeth * 0.7 },
+      Part { name: "mouthupperupleft", much: all.teeth * 0.3 + all.wide * 0.15 }, Part { name: "mouthupperupright", much: all.teeth * 0.3 + all.wide * 0.15 },
+      Part { name: "mouthlowerdownleft", much: all.wide * 0.3 }, Part { name: "mouthlowerdownright", much: all.wide * 0.3 },
+      Part { name: "tongueout", much: all.tongue * 0.35 },
+    ] { more = add(more, item.name, item.much) }
+  } else if !has(m, "viseme_aa") && !has(m, "aa") && !has(m, "a") && !has(m, "fcl_mth_a") {
+    for name in ["mouthopen", "mouth_open", "open"] { more = add(more, name, all.open) }
+  }
+  return with(m, p, more)
+}
+
+type Part = record {
+  name: Text
+  much: F64
+}
+
+/// How far the eyes are closed at a time, 0 to 1. A blink comes every 2 to 5 seconds. `seed` makes people differ.
+function blinks(time: F64, seed: F64) -> F64 {
+  const every = 3.3
+  const cell = f64_floor(time / every)
+  var most = 0.0
+  for k in [cell - 1.0, cell, cell + 1.0] {
+    const at = (k + 0.5 + 0.3 * motion.chance(k * 3.7 + seed * 11.3)) * every
+    const t = time - at
+    most = f64_max(most, motion.soft((t + 0.07) / 0.07) * (1.0 - motion.soft((t - 0.03) / 0.14)))
+  }
+  return most
+}
+
+/// The pose with its eyes closed by a part: 1 is all the way.
+function closed(m: model.Model, p: model.Pose, much: F64) -> model.Pose {
+  if much <= 0.0 { return p }
+  var more: Map<Text, F64> = map_empty()
+  for name in ["eyeblinkleft", "eyeblinkright", "blink", "blink_l", "blink_r", "fcl_eye_close", "eyesclosed"] { more = map_set(more, name, much) }
+  var joints = p.joints
+  // The lids of `figure.rift` turn around the eyes.
+  for i in list_range(0, list_length(joints)) {
+    const angle = match m.skeleton.names[i] {
+      "LeftUpperLid" | "RightUpperLid" => 38.0
+      "LeftLowerLid" | "RightLowerLid" => -14.0
+      _ => 0.0
+    }
+    if angle != 0.0 { joints = list_set(joints, i, bones.Joint { ..joints[i], turn: bones.between(joints[i].turn, bones.around(film.point(1.0, 0.0, 0.0), angle), much) }) }
+  }
+  return with(m, model.Pose { ..p, joints: joints }, more)
+}
+
+/// The pose with the blinks of a person.
+function blink(m: model.Model, p: model.Pose, time: F64, seed: F64) -> model.Pose {
+  return closed(m, p, blinks(time, seed))
+}
+
+/// What a face shows.
+type Mood = union {
+  Smile
+  Sad
+  Surprise
+  Angry
+  /// One brow is up.
+  Doubt
+}
+
+/// The pose with a mood, 0 to 1.
+function feel(m: model.Model, p: model.Pose, mood: Mood, much: F64) -> model.Pose {
+  const both = fn(name: Text, by: F64) -> List<Part> { return [Part { name: name + "left", much: by }, Part { name: name + "right", much: by }] }
+  const parts = match mood {
+    Mood.Smile => list_flat_map([both("mouthsmile", 0.8), both("cheeksquint", 0.6), both("eyesquint", 0.35), [Part { name: "browinnerup", much: 0.15 }, Part { name: "happy", much: 1.0 }, Part { name: "joy", much: 1.0 }, Part { name: "smile", much: 1.0 }]], fn(l: List<Part>) -> List<Part> { return l })
+    Mood.Sad => list_concat(both("mouthfrown", 0.8), [Part { name: "browinnerup", much: 0.9 }, Part { name: "sad", much: 1.0 }, Part { name: "sorrow", much: 1.0 }])
+    Mood.Surprise => list_flat_map([both("browouterup", 0.9), both("eyewide", 0.9), [Part { name: "browinnerup", much: 0.9 }, Part { name: "jawopen", much: 0.35 }, Part { name: "surprised", much: 1.0 }]], fn(l: List<Part>) -> List<Part> { return l })
+    Mood.Angry => list_flat_map([both("browdown", 0.95), both("eyesquint", 0.4), both("mouthfrown", 0.3), [Part { name: "angry", much: 1.0 }]], fn(l: List<Part>) -> List<Part> { return l })
+    Mood.Doubt => [Part { name: "browouterupright", much: 0.95 }, Part { name: "browdownleft", much: 0.6 }, Part { name: "mouthsmileright", much: 0.25 }]
+  }
+  return with(m, p, list_fold(parts, map_empty(), fn(all: Map<Text, F64>, x: Part) -> Map<Text, F64> { return map_set(all, x.name, x.much * much) }))
+}

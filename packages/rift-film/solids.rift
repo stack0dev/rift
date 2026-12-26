@@ -80,7 +80,9 @@ function word(face: letters.Face, text: Text, size: F64, x: F64, y: F64, align: 
         film.turn_y(turn),
         film.move(0.0 - p.advance * 0.5, 0.0, -0.1),
       ])
-      out = list_push(out, film.solid(film.Body.Letter(face.id, p.glyph, 0.2, 0.035), at, material))
+      // Each letter is cut from another piece of the wood.
+      const finish = film.Finish { ..material.finish, seed: material.finish.seed + f64_of_int(i) }
+      out = list_push(out, film.solid(film.Body.Letter(face.id, p.glyph, 0.2, 0.035), at, film.Material { ..material, finish: finish }))
     }
   }
   return out

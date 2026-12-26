@@ -1,0 +1,172 @@
+module photo
+
+import carve
+import film
+import letters
+import measure
+import studio
+
+// A photo studio: paper that curves up behind the things, lamps, and a camera that has all of them in
+// its view. `shot` measures the things once, and `frame` takes a frame of them.
+
+type Light = union {
+  /// A large lamp at the left, one above, and weak shadows. It suits most things.
+  Soft
+  /// One large warm lamp at the left, as next to a window. The right side is dark.
+  Window
+  /// Thin lamps behind the things, which light their edges. It is for dark paper, metal, and glass.
+  Edges
+  /// Light from all sides, for a shop: white paper gets white.
+  Bright
+}
+
+type Setup = record {
+  light: Light
+  paper: film.Color
+  /// How far the camera goes around the things to the right, and up from the side, 0 to 85, in degrees.
+  /// The paper and the lamps go around with it.
+  turn: F64
+  up: F64
+  /// The part of the stage that the things fill. Without it they are in the middle with room around.
+  area: Option<film.Area>
+  /// How much is out of focus in front of the things and behind them: 0 for nothing, and 1 for much.
+  blur: F64
+}
+
+/// A camera, lamps, and paper for things of one size. `shot` makes it.
+type Shot = record {
+  camera: film.Camera
+  paper: film.Solid
+  lamps: List<film.Lamp>
+  /// The light from where there is no lamp.
+  dim: film.Color
+}
+
+function setup(light: Light, paper: film.Color) -> Setup {
+  return Setup { light: light, paper: paper, turn: 20.0, up: 12.0, area: None, blur: 0.0 }
+}
+
+/// The angle of the camera from the bottom to the top: that of a long lens, which keeps the form of things.
+function angle() -> F64 {
+  return 22.0
+}
+
+/// How far the paper goes back behind the middle of the things, and how round it goes up, for things
+/// with a radius of 1.
+function behind() -> F64 {
+  return 6.0
+}
+
+function bend() -> F64 {
+  return 4.0
+}
+
+/// Puts a camera, lamps, and paper around the solids, which stand on the paper with the lowest of them.
+/// `faces` has the faces of solid letters. Make it once, outside of `draw`. For things that move, give
+/// also the solids of other moments, and all of them are in the view. Fur and smoke are not measured.
+function shot(faces: List<letters.Face>, stage: film.Point, how: Setup, solids: List<film.Solid>) -> Result<Shot, Text> {
+  if how.up < 0.0 || how.up > 85.0 { return Err("the camera of a photo must be 0 to 85 degrees up") }
+  const nowhere = film.Camera { eye: film.point(0.0, 0.0, 1.0), to: film.point(0.0, 0.0, 0.0), angle: angle(), lens: 0.0 }
+  const world = film.World { camera: nowhere, solids: solids, lamps: [], sky: film.gray(0.0), horizon: film.gray(0.0), ground: film.gray(0.0), backdrop: false }
+  var shapes = measure.no_shapes()
+  const all = measure.seen(inout shapes, studio.stock(faces), world)?
+  if list_length(all) == 0 { return Err("a photo needs a solid with a surface") }
+  const points = list_flat_map(all, measure.in_world)
+  const box = measure.box_around(points, measure.every(points))
+  const middle = film.point((box.low.x + box.high.x) * 0.5, (box.low.y + box.high.y) * 0.5, (box.low.z + box.high.z) * 0.5)
+  const size = film.long(film.minus(box.high, box.low)) * 0.5
+  if size <= 0.0 { return Err("a photo needs a solid with a size") }
+  const camera = aimed(points, middle, size, stage, how)
+  const far = film.long(film.minus(camera.eye, middle))
+  // What stands in the studio, for things with a radius of 1.
+  const place = film.places([film.move(middle.x, box.low.y, middle.z), film.turn_y(how.turn), film.scale(size, size, size)])
+  const wide = (far / size + behind()) * tangent() * f64_max(stage.x / stage.y, 1.0) * 1.5 + 2.0
+  return Ok(Shot {
+    camera: camera,
+    paper: film.solid(film.Body.Paper(film.Paper { front: far / size + 2.0, back: behind(), wide: wide, bend: bend(), high: (far / size + behind()) * tangent() * 1.5 + 2.0 + bend() }), place, film.plastic(how.paper, 0.65)),
+    lamps: list_map(lamps(how.light), fn(l: film.Lamp) -> film.Lamp {
+      return film.Lamp { ..l, at: carve.moved(place, l.at.x, l.at.y, l.at.z), to: middle, width: l.width * size, height: l.height * size }
+    }),
+    dim: dim(how.light),
+  })
+}
+
+/// Half of the view at a distance of 1.
+function tangent() -> F64 {
+  const half = angle() * 0.5 * 0.017453292519943295
+  return f64_sin(half) / f64_cos(half)
+}
+
+/// The camera that has the points in the area, as large as they can be.
+function aimed(points: List<F64>, middle: film.Point, size: F64, stage: film.Point, how: Setup) -> film.Camera {
+  const around = film.within(film.turn_y(how.turn), film.turn_x(0.0 - how.up))
+  const right = carve.moved(around, 1.0, 0.0, 0.0)
+  const up = carve.moved(around, 0.0, 1.0, 0.0)
+  const back = carve.moved(around, 0.0, 0.0, 1.0)
+  const area = match how.area {
+    Some(a) => a
+    None => film.Area { left: stage.x * -0.36, low: stage.y * -0.34, right: stage.x * 0.36, high: stage.y * 0.34 }
+  }
+  const by = tangent() / (stage.y * 0.5)
+  const across = fit(points, middle, right, back, area.left * by, area.right * by)
+  const upward = fit(points, middle, up, back, area.low * by, area.high * by)
+  const far = f64_max(across.far, upward.far)
+  const from = film.plus(film.times(right, across.at(far)), film.times(up, upward.at(far)))
+  const eye = film.plus(middle, film.plus(from, film.times(back, far)))
+  return film.Camera { eye: eye, to: film.plus(middle, from), angle: angle(), lens: how.blur * size * 0.1 }
+}
+
+/// How far the camera must be for one direction, and where it is in that direction at a distance.
+type Fit = record {
+  far: F64
+  at: fn(F64) -> F64
+}
+
+/// A point that is `x` along the direction and `z` towards the camera is seen at (x - at) / (far - z),
+/// which must be from `low` to `high`.
+function fit(points: List<F64>, middle: film.Point, along: film.Point, back: film.Point, low: F64, high: F64) -> Fit {
+  var most = -1000000000000000000.0
+  var least = 1000000000000000000.0
+  for i in list_range(0, list_length(points) / 3) {
+    const p = film.minus(film.point(points[i * 3], points[i * 3 + 1], points[i * 3 + 2]), middle)
+    const x = film.dot(p, along)
+    const z = film.dot(p, back)
+    most = f64_max(most, x + high * z)
+    least = f64_min(least, x + low * z)
+  }
+  const top = most
+  const bottom = least
+  return Fit { far: (top - bottom) / (high - low), at: fn(far: F64) -> F64 { return ((top - high * far) + (bottom - low * far)) * 0.5 } }
+}
+
+/// The lamps for things with a radius of 1 that stand on y = 0. The camera is in the direction of z.
+function lamps(light: Light) -> List<film.Lamp> {
+  const lamp = fn(x: F64, y: F64, z: F64, wide: F64, tall: F64, color: film.Color) -> film.Lamp {
+    return film.lamp(film.point(x, y, z), film.point(0.0, 0.0, 0.0), wide, tall, color)
+  }
+  return match light {
+    Light.Soft => [lamp(-3.4, 4.2, 3.0, 2.8, 2.8, film.gray(7.0)), lamp(0.0, 6.0, -0.5, 5.0, 3.0, film.gray(3.0)), lamp(4.4, 2.0, 2.4, 1.4, 3.6, film.gray(2.4))]
+    Light.Window => [lamp(-4.2, 2.6, 0.8, 3.4, 3.2, film.Color { r: 10.0, g: 8.9, b: 7.4, a: 1.0 })]
+    Light.Edges => [lamp(-3.2, 2.2, -2.2, 0.8, 4.0, film.gray(11.0)), lamp(3.2, 2.2, -2.2, 0.8, 4.0, film.gray(11.0)), lamp(0.0, 5.5, 0.6, 3.0, 0.8, film.gray(4.0))]
+    Light.Bright => [lamp(0.0, 6.0, 0.5, 7.0, 6.0, film.gray(2.1)), lamp(-4.5, 2.6, 2.5, 3.0, 4.0, film.gray(2.0)), lamp(4.5, 2.6, 2.5, 3.0, 4.0, film.gray(0.9))]
+  }
+}
+
+function dim(light: Light) -> film.Color {
+  return match light {
+    Light.Soft => film.gray(0.3)
+    Light.Window => film.gray(0.08)
+    Light.Edges => film.gray(0.02)
+    Light.Bright => film.gray(0.65)
+  }
+}
+
+/// The world of a frame: the solids in the studio of the shot.
+function world(s: Shot, solids: List<film.Solid>) -> film.World {
+  return film.World { camera: s.camera, solids: list_push(solids, s.paper), lamps: s.lamps, sky: s.dim, horizon: s.dim, ground: s.dim, backdrop: true }
+}
+
+/// A frame of the solids, with nothing else in it. Add layers to its `layers`.
+function frame(s: Shot, solids: List<film.Solid>) -> film.Frame {
+  return film.Frame { ..film.frame(film.gray(0.0), [film.world_layer(1.0)]), world: Some(world(s, solids)) }
+}

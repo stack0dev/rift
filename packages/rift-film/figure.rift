@@ -1,0 +1,793 @@
+module figure
+
+import bones
+import carve
+import film
+import form
+import model
+import motion
+
+// A person made by the program, for `human.rift`, `act.rift`, and `mouth.rift`. The parts are distances that
+// `carve.rift` makes meshes of. The lengths are in metres: it stands on y = 0 and looks along z, with its arms
+// half down. Its left is at x above 0.
+
+/// The colours of a person.
+type Look = record {
+  skin: film.Color
+  hair: film.Color
+  eyes: film.Color
+  top: film.Color
+  trousers: film.Color
+  shoes: film.Color
+}
+
+function look() -> Look {
+  return Look { skin: film.hex("e2b090"), hair: film.hex("3b2619"), eyes: film.hex("5b3a1e"), top: film.hex("2f5fd0"), trousers: film.hex("23262f"), shoes: film.hex("f2f0ea") }
+}
+
+// --- Distances ---
+
+/// Two distances as one, with a round seam that is about `k` wide.
+function join(a: F64, b: F64, k: F64) -> F64 {
+  const h = f64_max(k - f64_abs(a - b), 0.0) / k
+  return f64_min(a, b) - h * h * k * 0.25
+}
+
+/// The first distance without the second one.
+function cut(a: F64, b: F64, k: F64) -> F64 {
+  return 0.0 - join(0.0 - a, b, k)
+}
+
+function ball(p: film.Point, at: film.Point, r: F64) -> F64 {
+  const x = p.x - at.x
+  const y = p.y - at.y
+  const z = p.z - at.z
+  return f64_sqrt(x * x + y * y + z * z) - r
+}
+
+/// A ball with another radius along each axis.
+function egg(p: film.Point, at: film.Point, r: film.Point) -> F64 {
+  const x = (p.x - at.x) / r.x
+  const y = (p.y - at.y) / r.y
+  const z = (p.z - at.z) / r.z
+  const one = f64_sqrt(x * x + y * y + z * z)
+  const u = x / r.x
+  const v = y / r.y
+  const w = z / r.z
+  const two = f64_sqrt(u * u + v * v + w * w)
+  return if two < 0.000001 { 0.0 - f64_min(r.x, f64_min(r.y, r.z)) } else { one * (one - 1.0) / two }
+}
+
+/// A rod with round ends, whose radius goes from `r` to `s`.
+function rod(p: film.Point, a: film.Point, b: film.Point, r: F64, s: F64) -> F64 {
+  const t = along(p, a, b)
+  const x = p.x - a.x - (b.x - a.x) * t
+  const y = p.y - a.y - (b.y - a.y) * t
+  const z = p.z - a.z - (b.z - a.z) * t
+  return f64_sqrt(x * x + y * y + z * z) - r - (s - r) * t
+}
+
+/// The part of the way from `a` to `b` where a point is next to it, 0 to 1.
+function along(p: film.Point, a: film.Point, b: film.Point) -> F64 {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const dz = b.z - a.z
+  return f64_max(0.0, f64_min(1.0, ((p.x - a.x) * dx + (p.y - a.y) * dy + (p.z - a.z) * dz) / (dx * dx + dy * dy + dz * dz)))
+}
+
+function block(p: film.Point, at: film.Point, half: film.Point, round: F64) -> F64 {
+  const x = f64_abs(p.x - at.x) - half.x + round
+  const y = f64_abs(p.y - at.y) - half.y + round
+  const z = f64_abs(p.z - at.z) - half.z + round
+  const u = f64_max(x, 0.0)
+  const v = f64_max(y, 0.0)
+  const w = f64_max(z, 0.0)
+  return f64_sqrt(u * u + v * v + w * w) + f64_min(f64_max(x, f64_max(y, z)), 0.0) - round
+}
+
+/// 1 in the middle, and less with the distance: 0.37 at a distance of 1.
+function bell(x: F64) -> F64 {
+  return f64_exp(0.0 - x * x)
+}
+
+/// The point at the left side, for things that are the same at both sides.
+function folded(p: film.Point) -> film.Point {
+  return film.Point { ..p, x: f64_abs(p.x) }
+}
+
+// --- The skeleton ---
+
+type Bone = record {
+  name: Text
+  above: Text
+  at: film.Point
+}
+
+/// The middle of the head, for the lengths of the face.
+function head_at() -> film.Point {
+  return film.point(0.0, 1.645, 0.01)
+}
+
+function eye_at() -> film.Point {
+  return film.plus(head_at(), film.point(0.0315, 0.004, 0.0615))
+}
+
+function eye_size() -> F64 {
+  return 0.0175
+}
+
+/// The left wrist, and the ways along the hand, to the thumb, and out of its back.
+function wrist() -> film.Point {
+  return film.point(0.545, 1.03, -0.005)
+}
+
+function in_hand(u: F64, v: F64, w: F64) -> film.Point {
+  const d = 0.70710678
+  return film.plus(wrist(), film.point(d * (u + w), d * (w - u), v))
+}
+
+type Finger = record {
+  name: Text
+  from: film.Point
+  to: film.Point
+  thick: F64
+}
+
+/// The fingers of the left hand, in its lengths.
+function fingers() -> List<Finger> {
+  return [
+    Finger { name: "Index", from: film.point(0.092, 0.029, 0.002), to: film.point(0.166, 0.036, 0.0), thick: 0.0092 },
+    Finger { name: "Middle", from: film.point(0.096, 0.0095, 0.004), to: film.point(0.178, 0.011, 0.001), thick: 0.0094 },
+    Finger { name: "Ring", from: film.point(0.092, -0.0095, 0.003), to: film.point(0.168, -0.0125, 0.0), thick: 0.0089 },
+    Finger { name: "Pinky", from: film.point(0.083, -0.027, 0.0), to: film.point(0.142, -0.034, -0.002), thick: 0.0078 },
+    Finger { name: "Thumb", from: film.point(0.028, 0.026, -0.006), to: film.point(0.098, 0.066, -0.014), thick: 0.0108 },
+  ]
+}
+
+function skeleton() -> List<Bone> {
+  const bone = fn(name: Text, above: Text, x: F64, y: F64, z: F64) -> Bone { return Bone { name: name, above: above, at: film.point(x, y, z) } }
+  const eye = eye_at()
+  const hand = wrist()
+  var side = [
+    bone("Shoulder", "Spine2", 0.045, 1.405, -0.005), bone("Arm", "LeftShoulder", 0.172, 1.4, -0.015),
+    bone("ForeArm", "LeftArm", 0.363, 1.209, -0.02), bone("Hand", "LeftForeArm", hand.x, hand.y, hand.z),
+    bone("UpLeg", "Hips", 0.092, 0.91, 0.0), bone("Leg", "LeftUpLeg", 0.1, 0.5, 0.006),
+    bone("Foot", "LeftLeg", 0.104, 0.088, -0.022), bone("ToeBase", "LeftFoot", 0.112, 0.026, 0.105),
+    bone("Eye", "Head", eye.x, eye.y, eye.z), bone("UpperLid", "Head", eye.x, eye.y, eye.z), bone("LowerLid", "Head", eye.x, eye.y, eye.z),
+  ]
+  for f in fingers() {
+    for k in list_range(0, 3) {
+      const part = [0.0, 0.45, 0.75][k]
+      const p = bones.mixed(f.from, f.to, part)
+      const at = in_hand(p.x, p.y, p.z)
+      side = list_push(side, bone(f"Hand{f.name}{k + 1}", if k == 0 { "LeftHand" } else { f"LeftHand{f.name}{k}" }, at.x, at.y, at.z))
+    }
+  }
+  const middle = [
+    bone("Hips", "", 0.0, 0.95, 0.0), bone("Spine", "Hips", 0.0, 1.05, 0.0), bone("Spine1", "Spine", 0.0, 1.17, -0.004),
+    bone("Spine2", "Spine1", 0.0, 1.29, -0.008), bone("Neck", "Spine2", 0.0, 1.455, -0.018), bone("Head", "Neck", 0.0, 1.55, -0.004),
+  ]
+  const one = side
+  const both = list_flat_map([1.0, -1.0], fn(sign: F64) -> List<Bone> {
+    const own = if sign > 0.0 { "Left" } else { "Right" }
+    return list_map(one, fn(b: Bone) -> Bone { return Bone { name: own + b.name, above: text_replace(b.above, "Left", own), at: film.Point { ..b.at, x: b.at.x * sign } } })
+  })
+  return list_concat(middle, both)
+}
+
+// --- The head ---
+
+/// The lengths of the mouth, from the middle of the head: how high it is, and half its width and half its height
+/// where the mesh is made. The mesh has an open mouth, and `shaped` closes it.
+type Lips = record {
+  y: F64
+  z: F64
+  wide: F64
+  high: F64
+}
+
+function lips() -> Lips {
+  return Lips { y: -0.060, z: 0.094, wide: 0.0255, high: 0.0065 }
+}
+
+/// How far half of the mouth is open at a place across it, in the mesh.
+function gap(x: F64) -> F64 {
+  const m = lips()
+  const at = x / m.wide
+  return m.high * f64_sqrt(f64_max(0.0, 1.0 - at * at))
+}
+
+/// The head without the hair, from the middle of the head.
+function head_far(q: film.Point) -> F64 {
+  const p = folded(q)
+  const m = lips()
+  var d = egg(p, film.point(0.0, 0.036, -0.018), film.point(0.0785, 0.099, 0.097))
+  d = join(d, egg(p, film.point(0.0, -0.022, 0.024), film.point(0.0635, 0.082, 0.064)), 0.03)
+  // The jaw, its corners, and the chin.
+  d = join(d, rod(p, film.point(0.049, -0.048, -0.004), film.point(0.016, -0.092, 0.058), 0.019, 0.02), 0.034)
+  d = join(d, egg(p, film.point(0.0, -0.094, 0.066), film.point(0.024, 0.019, 0.022)), 0.022)
+  // The cheeks, the muzzle, and the brow.
+  d = join(d, ball(p, film.point(0.041, -0.026, 0.056), 0.02), 0.03)
+  d = join(d, egg(p, film.point(0.0, -0.055, 0.066), film.point(0.031, 0.026, 0.0235)), 0.022)
+  d = join(d, rod(p, film.point(0.004, 0.024, 0.0835), film.point(0.043, 0.026, 0.062), 0.009, 0.008), 0.022)
+  // The nose.
+  d = join(d, rod(p, film.point(0.0, 0.014, 0.0845), film.point(0.0, -0.022, 0.1015), 0.0062, 0.0085), 0.014)
+  d = join(d, ball(p, film.point(0.0, -0.0255, 0.1035), 0.0105), 0.007)
+  d = join(d, egg(p, film.point(0.0108, -0.0295, 0.0935), film.point(0.0066, 0.0068, 0.0095)), 0.006)
+  d = cut(d, egg(p, film.point(0.0062, -0.0355, 0.0965), film.point(0.0036, 0.0036, 0.0058)), 0.003)
+  // The hollows of the eyes.
+  d = cut(d, egg(p, film.point(0.0315, 0.0035, 0.071), film.point(0.0205, 0.0148, 0.0225)), 0.007)
+  // The ears.
+  const ear = film.point(0.081 + 0.18 * (p.z * -1.0 - 0.008), -0.004 + 0.12 * p.z, -0.012)
+  var shell = egg(p, ear, film.point(0.0085, 0.031, 0.0195))
+  shell = cut(shell, egg(p, film.plus(ear, film.point(0.0085, 0.003, 0.003)), film.point(0.007, 0.0215, 0.0125)), 0.005)
+  shell = join(shell, egg(p, film.plus(ear, film.point(0.002, -0.004, 0.0145)), film.point(0.0045, 0.0085, 0.005)), 0.005)
+  d = join(d, shell, 0.008)
+  // The neck.
+  d = join(d, rod(p, film.point(0.0, -0.06, -0.026), film.point(0.0, -0.21, -0.032), 0.045, 0.05), 0.03)
+  // The lips go around the opening, fuller below.
+  const x = f64_min(p.x, m.wide)
+  const open = gap(x)
+  const over = q.y > m.y
+  const line = m.y + (if over { open + 0.0032 } else { 0.0 - open - 0.0038 })
+  const thin = 1.0 - 0.75 * f64_pow(x / m.wide, 3.0)
+  const front = m.z - 0.004 - 9.0 * x * x - (if over { 0.0 } else { 0.0008 })
+  const bow = if over { 0.0011 * bell((x - 0.0062) / 0.0045) - 0.0008 * bell(x / 0.003) } else { 0.0 }
+  d = join(d, ball(p, film.point(x, line + bow, front), (if over { 0.0044 } else { 0.0052 }) * thin), 0.0065)
+  // The inside of the mouth.
+  d = cut(d, egg(p, film.point(0.0, m.y, m.z - 0.012), film.point(m.wide, m.high, 0.03)), 0.0015)
+  return cut(d, egg(p, film.point(0.0, m.y - 0.002, 0.052), film.point(0.03, 0.019, 0.03)), 0.003)
+}
+
+/// What the muscles of a face do, by the names of ARKit without the side.
+type Face = record {
+  jaw: F64
+  funnel: F64
+  pucker: F64
+  press: F64
+  roll: F64
+  tongue: F64
+  left: Half
+  right: Half
+  inner: F64
+}
+
+type Half = record {
+  smile: F64
+  frown: F64
+  stretch: F64
+  upper: F64
+  lower: F64
+  brow_up: F64
+  brow_down: F64
+  cheek: F64
+}
+
+function calm() -> Face {
+  const half = Half { smile: 0.0, frown: 0.0, stretch: 0.0, upper: 0.0, lower: 0.0, brow_up: 0.0, brow_down: 0.0, cheek: 0.0 }
+  return Face { jaw: 0.0, funnel: 0.0, pucker: 0.0, press: 0.0, roll: 0.0, tongue: 0.0, left: half, right: half, inner: 0.0 }
+}
+
+/// The forms of the head, in the order of its meshes, each with a face that has all of it.
+type Shape = record {
+  name: Text
+  face: Face
+}
+
+function shapes() -> List<Shape> {
+  const c = calm()
+  const h = c.left
+  const one = fn(name: Text, face: Face) -> Shape { return Shape { name: name, face: face } }
+  const both = fn(name: Text, half: Half) -> List<Shape> { return [one(name + "Left", Face { ..c, left: half }), one(name + "Right", Face { ..c, right: half })] }
+  return list_flat_map([
+    [one("jawOpen", Face { ..c, jaw: 1.0 }), one("mouthFunnel", Face { ..c, funnel: 1.0 }), one("mouthPucker", Face { ..c, pucker: 1.0 })],
+    [one("mouthRollLower", Face { ..c, roll: 1.0 }), one("tongueOut", Face { ..c, tongue: 1.0 }), one("browInnerUp", Face { ..c, inner: 1.0 })],
+    [one("mouthPressLeft", Face { ..c, press: 0.5 }), one("mouthPressRight", Face { ..c, press: 0.5 })],
+    both("mouthSmile", Half { ..h, smile: 1.0 }), both("mouthFrown", Half { ..h, frown: 1.0 }), both("mouthStretch", Half { ..h, stretch: 1.0 }),
+    both("mouthUpperUp", Half { ..h, upper: 1.0 }), both("mouthLowerDown", Half { ..h, lower: 1.0 }),
+    both("browOuterUp", Half { ..h, brow_up: 1.0 }), both("browDown", Half { ..h, brow_down: 1.0 }), both("cheekSquint", Half { ..h, cheek: 1.0 }),
+  ], fn(l: List<Shape>) -> List<Shape> { return l })
+}
+
+/// Turns a point with the jaw, `much` of the way of a mouth that is all open.
+function with_jaw(p: film.Point, much: F64) -> film.Point {
+  const pivot = film.point(0.0, -0.012, 0.004)
+  const angle = 0.36 * much
+  const y = p.y - pivot.y
+  const z = p.z - pivot.z
+  const c = f64_cos(angle)
+  const s = f64_sin(angle)
+  return film.point(p.x, pivot.y + c * y - s * z, pivot.z + s * y + c * z)
+}
+
+/// Where a point of the head goes for a face. The mesh has its mouth open, and a calm face has it closed.
+function shaped(p: film.Point, f: Face) -> film.Point {
+  const m = lips()
+  const ahead = motion.soft((p.z - 0.01) / 0.05)
+  if ahead <= 0.0 { return p }
+  const across = p.x / m.wide
+  const middle = f64_sqrt(f64_max(0.0, 1.0 - across * across))
+  const open = gap(p.x)
+  const over = p.y - m.y
+  const side = if over >= 0.0 { 1.0 } else { -1.0 }
+  const away = f64_max(0.0, f64_abs(over) - open)
+  const near = bell(away / 0.017)
+  // The lips meet in a line that goes up at its ends.
+  const line = 0.0028 * across * across * near * bell(f64_max(0.0, f64_abs(across) - 1.0) / 0.4)
+  const part = f64_max(0.0, 1.0 - f64_abs(p.x) / 0.05)
+  var out = film.Point { ..p, y: p.y - side * f64_min(f64_abs(over), open) * near * (if p.z > m.z - 0.03 { 1.0 } else { 0.6 }) + line }
+  // How much a point is of the lips, and of the skin around them.
+  const lip = bell(away / 0.0075) * bell(f64_max(0.0, f64_abs(p.x) - m.wide) / 0.008)
+  const around = bell(over / 0.028) * bell(p.x / 0.036)
+  const jaw_soft = 1.0 - motion.soft((over + 0.028) / 0.05)
+  const held = middle * bell(away / 0.02)
+  const jaw = (jaw_soft * (1.0 - held) + (if over < 0.0 { held } else { 0.0 })) * motion.soft((p.z - 0.01) / 0.075)
+  if f.jaw > 0.0 { out = with_jaw(out, f.jaw * jaw) }
+  const upper = if over >= 0.0 { 1.0 } else { 0.0 }
+  const lower = 1.0 - upper
+  const own = if p.x >= 0.0 { f.left } else { f.right }
+  const other = if p.x >= 0.0 { f.right } else { f.left }
+  // The two halves go over into each other in the middle.
+  const mine = 0.5 + 0.5 * motion.soft(f64_abs(p.x) / 0.012)
+  const of = fn(get: fn(Half) -> F64) -> F64 { return get(own) * mine + get(other) * (1.0 - mine) }
+  const sign = if p.x >= 0.0 { 1.0 } else { -1.0 }
+  const corner = bell((f64_abs(p.x) - m.wide) / 0.02) * bell(over / 0.022) * motion.soft(f64_abs(p.x) / 0.02)
+  const cheek = bell((f64_abs(p.x) - 0.042) / 0.018) * bell((p.y + 0.024) / 0.016)
+  const smile = of(fn(h: Half) -> F64 { return h.smile })
+  const frown = of(fn(h: Half) -> F64 { return h.frown })
+  const stretch = of(fn(h: Half) -> F64 { return h.stretch })
+  const lifted = of(fn(h: Half) -> F64 { return h.upper })
+  const lowered = of(fn(h: Half) -> F64 { return h.lower })
+  const squint = of(fn(h: Half) -> F64 { return h.cheek })
+  const brow_up = of(fn(h: Half) -> F64 { return h.brow_up })
+  const brow_down = of(fn(h: Half) -> F64 { return h.brow_down })
+  const brow = bell((p.y - 0.032) / 0.018) * bell(f64_max(0.0, f64_abs(p.x) - 0.045) / 0.012)
+  const inner = bell(p.x / 0.02)
+  const x = sign * (corner * (0.0075 * smile + 0.0065 * stretch - 0.001 * frown) + cheek * 0.002 * smile) - p.x * around * (0.42 * f.pucker + 0.26 * f.funnel) - f64_max(-1.0, f64_min(1.0, p.x / 0.012)) * brow * inner * 0.003 * brow_down
+  const pressed = 0.0014 * f.press
+  const lip_up = upper * (0.0045 * f.funnel + 0.001 * f.pucker + 0.0045 * lifted - pressed)
+  const lip_down = lower * (0.0055 * f.funnel + 0.0012 * f.pucker + 0.0045 * lowered - pressed - 0.0035 * f.roll)
+  const brows = brow * (0.0075 * f.inner * inner + 0.0075 * brow_up * (1.0 - inner) - 0.0062 * brow_down * (0.55 + 0.45 * inner))
+  const y = corner * (0.0085 * smile - 0.0075 * frown - 0.0015 * stretch) + cheek * 0.004 * (smile + squint) + lip * middle * (lip_up - lip_down) + brows
+  const z = around * (0.0085 * f.pucker + 0.0055 * f.funnel) - corner * (0.0045 * smile + 0.003 * stretch) + cheek * (0.0028 * smile + 0.002 * squint) - lip * (0.0022 * f.press) - lower * lip * 0.0055 * f.roll - brow * inner * 0.001 * brow_down * part
+  return film.plus(out, film.times(film.point(x, y, z), ahead))
+}
+
+/// The normal of a surface after `shaped`, from what happens to two small steps on it.
+function shaped_normal(p: film.Point, n: film.Point, f: Face) -> film.Point {
+  const step = 0.0004
+  const a = film.unit(film.cross(n, if f64_abs(n.y) < 0.8 { film.point(0.0, 1.0, 0.0) } else { film.point(1.0, 0.0, 0.0) }))
+  const b = film.cross(n, a)
+  const at = fn(way: film.Point) -> film.Point { return film.minus(shaped(film.plus(p, film.times(way, step)), f), shaped(film.minus(p, film.times(way, step)), f)) }
+  const out = film.cross(at(a), at(b))
+  return if film.long(out) < step * step * 0.05 { n } else { film.unit(out) }
+}
+
+// --- Meshes ---
+
+/// How a part of the body gets its colours and its bones.
+type Paint = record {
+  /// The colour at a corner, in the lengths of the body.
+  color: fn(form.Front) -> film.Color
+  /// The bones that can move it, by the names in `skeleton`. One bone moves all of it.
+  bones: List<Text>
+  /// Over which length one bone goes over into the next.
+  soft: F64
+  /// Whether it is a part of the face, with its forms. Then it has the bones of `neck_weights`.
+  face: Bool
+}
+
+type Limb = record {
+  joint: I64
+  from: film.Point
+  to: film.Point
+  /// How far the skin is from the line, so that the side of the chest does not go with an arm.
+  thick: F64
+}
+
+/// The number of the bone with a name, or -1.
+function number_of(all: List<Bone>, name: Text) -> I64 {
+  for i in list_range(0, list_length(all)) { if all[i].name == name { return i } }
+  return -1
+}
+
+/// The lines of some bones, from each joint to the one after it.
+function limbs(all: List<Bone>, names: List<Text>) -> List<Limb> {
+  return list_map(names, fn(name: Text) -> Limb {
+    const i = number_of(all, name)
+    const at = all[i].at
+    const after = match name {
+      "Head" => film.point(0.0, 1.76, 0.0)
+      "Hips" => film.point(0.0, 1.0, 0.0)
+      "LeftToeBase" | "RightToeBase" => film.plus(at, film.point(0.0, 0.0, 0.07))
+      _ => {
+        const below = list_filter(all, fn(b: Bone) -> Bool { return b.above == name })
+        if below == [] { film.plus(at, film.times(film.minus(at, all[number_of(all, all[i].above)].at), 0.8)) } else { below[0].at }
+      }
+    }
+    const thick = match name {
+      "Hips" | "Spine" | "Spine1" | "Spine2" => 0.125
+      "LeftUpLeg" | "RightUpLeg" => 0.075
+      "Neck" | "LeftArm" | "RightArm" | "LeftForeArm" | "RightForeArm" | "LeftShoulder" | "RightShoulder" | "LeftLeg" | "RightLeg" => 0.05
+      _ => 0.0
+    }
+    return Limb { joint: i, from: at, to: after, thick: thick }
+  })
+}
+
+/// The four bones that move a point the most, and how much each does.
+function weights(p: film.Point, all: List<Limb>, soft: F64) -> List<F64> {
+  const far = list_map(all, fn(l: Limb) -> F64 { return rod(p, l.from, l.to, l.thick, l.thick) })
+  const least = list_fold(far, 1000.0, f64_min)
+  var much = list_map(far, fn(d: F64) -> F64 { return f64_exp((least - d) / soft) })
+  var ids: List<F64> = []
+  var parts: List<F64> = []
+  for _ in list_range(0, 4) {
+    var best = 0
+    for i in list_range(1, list_length(much)) { if much[i] > much[best] { best = i } }
+    ids = list_push(ids, f64_of_int(all[best].joint))
+    parts = list_push(parts, f64_max(0.0, much[best]))
+    much = list_set(much, best, 0.0)
+  }
+  const sum = list_fold(parts, 0.0, fn(a: F64, b: F64) -> F64 { return a + b })
+  return list_concat(ids, list_map(parts, fn(x: F64) -> F64 { return x / sum }))
+}
+
+/// The bones of the skin of the head and the neck. All of the face goes with the head, as the eyes and the teeth in it do.
+/// Only the neck bends.
+function neck_weights(p: film.Point, all: List<Bone>) -> List<F64> {
+  // The chin is in front of the neck, and goes with the head although it is low.
+  const high = p.y + 0.6 * f64_max(0.0, p.z - 0.03)
+  const head = motion.soft((high - 1.475) / 0.075)
+  const chest = 1.0 - motion.soft((p.y - 1.425) / 0.05)
+  const ids = list_map(["Head", "Neck", "Spine2", "Spine2"], fn(name: Text) -> F64 { return f64_of_int(number_of(all, name)) })
+  return list_concat(ids, [head * (1.0 - chest), (1.0 - head) * (1.0 - chest), chest, 0.0])
+}
+
+/// The mesh of a surface. The numbers of its bones are those of the joints.
+function mesh(s: carve.Surface, paint: Paint, all: List<Bone>) -> film.Mesh {
+  const own = limbs(all, paint.bones)
+  const middle = head_at()
+  const colors = list_map(s.corners, fn(c: form.Front) -> List<F64> {
+    const color = paint.color(c)
+    return [0.0, 0.0, color.r, color.g, color.b]
+  })
+  const moves = list_map(s.corners, fn(c: form.Front) -> List<F64> {
+    const p = film.point(c.x, c.y, c.z)
+    return if paint.face { neck_weights(p, all) } else { weights(p, own, paint.soft) }
+  })
+  // The corners in a face, from the middle of the head.
+  const faced = fn(f: Face) -> List<form.Front> {
+    return list_map(s.corners, fn(c: form.Front) -> form.Front {
+      const p = film.minus(film.point(c.x, c.y, c.z), middle)
+      const at = film.plus(shaped(p, f), middle)
+      const n = shaped_normal(p, film.point(c.nx, c.ny, c.nz), f)
+      return form.point(at.x, at.y, at.z, n.x, n.y, n.z)
+    })
+  }
+  const rest = if paint.face { faced(calm()) } else { s.corners }
+  const rows = list_map(rest, fn(c: form.Front) -> List<F64> { return [c.x, c.y, c.z, c.nx, c.ny, c.nz] })
+  const spread = fn(l: List<List<F64>>) -> List<F64> { return list_flat_map(s.triangles, fn(i: I64) -> List<F64> { return l[i] }) }
+  const forms = list_map(if paint.face { shapes() } else { [] }, fn(x: Shape) -> List<F64> {
+    const there = faced(x.face)
+    return spread(list_map(list_range(0, list_length(rest)), fn(i: I64) -> List<F64> {
+      const a = rest[i]
+      const b = there[i]
+      return [b.x - a.x, b.y - a.y, b.z - a.z, b.nx - a.nx, b.ny - a.ny, b.nz - a.nz]
+    }))
+  })
+  return film.mesh(spread(rows), spread(colors), spread(moves), forms)
+}
+
+/// The surface of a distance in the box between two corners. What is outside of the box is cut off.
+function made(far: fn(film.Point) -> F64, low: film.Point, high: film.Point, cell: F64) -> carve.Surface {
+  const middle = film.times(film.plus(low, high), 0.5)
+  const half = film.times(film.minus(high, low), 0.5)
+  const inside = fn(x: F64, y: F64, z: F64) -> F64 {
+    const p = film.point(x, y, z)
+    return f64_max(far(p), block(p, middle, half, 0.0))
+  }
+  return carve.surface(carve.Form.Field(inside), carve.Box { low: low, high: high }, cell)
+}
+
+/// The same surface at the right side.
+function mirrored(s: carve.Surface) -> carve.Surface {
+  return carve.Surface {
+    corners: list_map(s.corners, fn(c: form.Front) -> form.Front { return form.point(0.0 - c.x, c.y, c.z, 0.0 - c.nx, c.ny, c.nz) }),
+    triangles: list_map(list_range(0, list_length(s.triangles)), fn(i: I64) -> I64 { return s.triangles[i - i % 3 + 2 - i % 3] }),
+  }
+}
+
+/// A part of a ball around the eye: from `low` to `high` degrees up, `wide` degrees to each side. Two circles of
+/// the ball are its lids, and a round spot is an iris.
+function patch(at: film.Point, r: F64, low: F64, high: F64, wide: F64) -> carve.Surface {
+  const across = 40
+  const up = 20
+  const rad = bones.pi() / 180.0
+  const lean = if high > low { 1.0 } else { -1.0 }
+  const corners = list_flat_map(list_range(0, up + 1), fn(j: I64) -> List<form.Front> {
+    return list_map(list_range(0, across + 1), fn(i: I64) -> form.Front {
+      const a = (f64_of_int(i) / f64_of_int(across) * 2.0 - 1.0) * wide * rad
+      // The first rows are the round edge of the lid.
+      const t = f64_of_int(j) / f64_of_int(up)
+      const e = (low + (high - low) * f64_max(0.0, t - 0.1) / 0.9) * rad
+      const roll = f64_max(0.0, 1.0 - t / 0.1)
+      const thin = r * (1.0 - 0.07 * roll * roll)
+      const y = f64_sin(e)
+      const z = f64_cos(e)
+      // The lid turns around the line through the corners of the eye.
+      const n = film.point(f64_sin(a), f64_cos(a) * y, f64_cos(a) * z)
+      const edge = film.unit(film.minus(n, film.times(film.point(0.0, z, 0.0 - y), lean * 1.6 * roll)))
+      return form.point(at.x + n.x * thin, at.y + n.y * thin, at.z + n.z * thin, edge.x, edge.y, edge.z)
+    })
+  })
+  const row = across + 1
+  const triangles = list_flat_map(list_range(0, up * across), fn(k: I64) -> List<I64> {
+    const i = k / across * row + k % across
+    return if lean > 0.0 { [i, i + 1, i + row + 1, i, i + row + 1, i + row] } else { [i, i + row + 1, i + 1, i, i + row, i + row + 1] }
+  })
+  return carve.Surface { corners: corners, triangles: triangles }
+}
+
+/// A round spot on a ball, from the angle `from` to the angle `to` around the way it looks.
+function spot(at: film.Point, r: F64, from: F64, to: F64) -> carve.Surface {
+  const around = 48
+  const out = 8
+  const rad = bones.pi() / 180.0
+  const corners = list_flat_map(list_range(0, out + 1), fn(j: I64) -> List<form.Front> {
+    const e = (from + (to - from) * f64_of_int(j) / f64_of_int(out)) * rad
+    return list_map(list_range(0, around), fn(i: I64) -> form.Front {
+      const a = f64_of_int(i) / f64_of_int(around) * 2.0 * bones.pi()
+      const n = film.point(f64_sin(e) * f64_cos(a), f64_sin(e) * f64_sin(a), f64_cos(e))
+      return form.point(at.x + n.x * r, at.y + n.y * r, at.z + n.z * r, n.x, n.y, n.z)
+    })
+  })
+  const triangles = list_flat_map(list_range(0, out * around), fn(k: I64) -> List<I64> {
+    const j = k / around * around
+    const i = k % around
+    const next = (i + 1) % around
+    return [j + i, j + around + i, j + around + next, j + i, j + around + next, j + next]
+  })
+  return carve.Surface { corners: corners, triangles: triangles }
+}
+
+// --- Clothes and hands ---
+
+function hand_far(p: film.Point) -> F64 {
+  // From the body to the lengths of the hand.
+  const d = 0.70710678
+  const from = film.minus(p, wrist())
+  const q = film.point(d * (from.x - from.y), from.z, d * (from.x + from.y))
+  var far = block(q, film.point(0.05, 0.001, 0.0), film.point(0.046, 0.0365, 0.0135), 0.013)
+  far = join(far, egg(q, film.point(0.034, 0.022, -0.007), film.point(0.03, 0.018, 0.013)), 0.012)
+  far = join(far, egg(q, film.point(0.036, -0.022, -0.006), film.point(0.034, 0.015, 0.012)), 0.012)
+  far = join(far, rod(q, film.point(-0.05, 0.0, 0.0), film.point(0.012, 0.0, 0.0), 0.0245, 0.023), 0.02)
+  for f in fingers() {
+    const tip = bones.mixed(f.from, f.to, 0.9)
+    var one = rod(q, bones.mixed(f.from, f.to, -0.25), tip, f.thick * 1.06, f.thick * 0.88)
+    for k in [0.45, 0.75] { one = join(one, ball(q, bones.mixed(f.from, f.to, k), f.thick * 1.02), 0.004) }
+    far = join(far, one, if f.name == "Thumb" { 0.014 } else { 0.0055 })
+  }
+  return far
+}
+
+/// Folds of cloth across a limb: waves over the way along it, which are strongest at `at`.
+function folds(t: F64, at: F64, wide: F64, turn: F64) -> F64 {
+  return bell((t - at) / wide) * f64_sin((t - at) * 62.0 / wide * 0.12 + turn * 1.7) * f64_sin(turn * 2.0 + t * 9.0)
+}
+
+function top_far(p: film.Point) -> F64 {
+  const q = folded(p)
+  var d = egg(q, film.point(0.0, 1.3, -0.008), film.point(0.168, 0.2, 0.118))
+  d = join(d, egg(q, film.point(0.0, 1.03, -0.001), film.point(0.16, 0.29, 0.122)), 0.12)
+  d = join(d, rod(q, film.point(0.03, 1.425, -0.022), film.point(0.165, 1.382, -0.018), 0.05, 0.058), 0.06)
+  d = join(d, egg(q, film.point(0.07, 1.31, 0.05), film.point(0.075, 0.075, 0.055)), 0.06)
+  const shoulder = film.point(0.172, 1.395, -0.015)
+  const elbow = film.point(0.363, 1.209, -0.02)
+  const cuff = film.point(0.527, 1.048, -0.006)
+  const round = f64_atan2(p.z + 0.015, (q.x - 0.17) * 0.7 + (q.y - 1.39) * 0.7)
+  const down = along(q, shoulder, elbow)
+  const on = along(q, elbow, cuff)
+  var sleeve = join(rod(q, shoulder, elbow, 0.064, 0.05), rod(q, elbow, cuff, 0.05, 0.041), 0.03)
+  sleeve = sleeve - 0.0035 * folds(down, 1.0, 0.35, round) - 0.0035 * folds(on, 0.0, 0.35, round) - 0.0045 * folds(on, 0.92, 0.22, round)
+  d = join(d, sleeve, 0.05)
+  // The band at the end of the sleeve.
+  d = join(d, rod(q, film.point(0.516, 1.059, -0.007), film.point(0.536, 1.039, -0.006), 0.0335, 0.0325), 0.006)
+  // The folds at the waist, and the end of the top.
+  const about = f64_atan2(p.x, p.z)
+  d = d - 0.007 * bell((p.y - 0.985) / 0.035) - 0.004 * bell((p.y - 0.985) / 0.05) * f64_sin(about * 7.0 + p.y * 30.0) - 0.0025 * bell((p.y - 1.1) / 0.06) * f64_sin(about * 4.0 + p.y * 55.0)
+  const out = f64_sqrt(q.x * q.x / 0.0246 + (p.z + 0.006) * (p.z + 0.006) / 0.0158)
+  const hem = f64_max(f64_abs(p.y - 0.925) - 0.028, (out - 1.0) * 0.13)
+  d = join(cut(d, p.y - 0.945, 0.004), hem - 0.004, 0.012)
+  // The hole for the neck.
+  return cut(d, f64_max(collar_line(p), collar_low(p) - 0.03), 0.006)
+}
+
+/// How far a point is out of the line of the collar, and how far it is under it.
+function collar_line(p: film.Point) -> F64 {
+  return f64_sqrt(p.x * p.x + (p.z + 0.016) * (p.z + 0.016) * 0.86) - 0.0585
+}
+
+function collar_low(p: film.Point) -> F64 {
+  return 1.479 - 0.16 * (p.z + 0.02) - p.y
+}
+
+/// The band around the neck.
+function collar_far(p: film.Point) -> F64 {
+  const out = collar_line(p) - 0.0045
+  const up = f64_max(0.0, f64_abs(collar_low(p)) - 0.009)
+  return (f64_sqrt(out * out + up * up) - 0.0062 - 0.0005 * f64_sin(f64_atan2(p.x, p.z) * 110.0)) * 0.8
+}
+
+function trousers_far(p: film.Point) -> F64 {
+  const q = folded(p)
+  const hip = film.point(0.083, 0.88, 0.0)
+  const knee = film.point(0.099, 0.5, 0.008)
+  const end = film.point(0.103, 0.098, -0.012)
+  const round = f64_atan2(q.x - 0.1, p.z)
+  const down = along(q, hip, knee)
+  const on = along(q, knee, end)
+  var d = egg(q, film.point(0.0, 0.93, -0.004), film.point(0.143, 0.12, 0.108))
+  d = join(d, egg(q, film.point(0.062, 0.885, -0.045), film.point(0.075, 0.085, 0.072)), 0.04)
+  var leg = join(rod(q, hip, knee, 0.07, 0.056), rod(q, knee, end, 0.058, 0.049), 0.03)
+  leg = leg - 0.0035 * folds(down, 1.0, 0.25, round) - 0.0035 * folds(on, 0.0, 0.25, round) - 0.006 * folds(on, 0.95, 0.2, round)
+  d = join(d, leg, 0.03)
+  return cut(cut(d, p.y - 0.066, 0.006), 0.935 - p.y, 0.004)
+}
+
+function shoe_far(p: film.Point) -> F64 {
+  // The sole, whose line goes around the foot.
+  const along_foot = (p.z + 0.075) / 0.255
+  const wide = 0.034 + 0.0135 * motion.soft(along_foot * 1.7) - 0.004 * motion.soft((along_foot - 0.75) * 4.0)
+  const x = p.x - 0.108 - 0.008 * along_foot
+  const line = fn(more: F64) -> F64 {
+    const z = f64_max(0.0, f64_abs(p.z - 0.05) - 0.083)
+    return f64_sqrt(x * x + z * z) - wide - more
+  }
+  const rise = 0.008 * motion.soft((along_foot - 0.7) / 0.35)
+  const sole = f64_max(line(0.005), f64_abs(p.y - 0.0145 - rise) - 0.0135)
+  var body = egg(p, film.point(0.112, 0.03, 0.085), film.point(0.0445, 0.043, 0.088))
+  body = join(body, egg(p, film.point(0.106, 0.04, -0.03), film.point(0.036, 0.055, 0.044)), 0.03)
+  body = join(body, rod(p, film.point(0.104, 0.09, -0.022), film.point(0.11, 0.045, 0.06), 0.037, 0.03), 0.03)
+  body = cut(body, p.y - 0.016, 0.004)
+  body = cut(body, rod(p, film.point(0.104, 0.1, -0.02), film.point(0.104, 0.16, -0.02), 0.033, 0.033), 0.006)
+  return join(body, sole - 0.002, 0.004)
+}
+
+/// The brows, on the skin.
+function brow_far(q: film.Point) -> F64 {
+  const p = folded(q)
+  const t = f64_max(0.0, f64_min(1.0, (p.x - 0.0125) / 0.036))
+  const y = 0.0265 + 0.0065 * f64_sin(t * 2.3) - 0.0035 * t
+  const thick = 0.0036 * (1.0 - 0.6 * t * t) * f64_min(1.0, 0.6 + t * 4.0)
+  const x = 0.0125 + 0.036 * t
+  const line = f64_sqrt((p.x - x) * (p.x - x) + (p.y - y) * (p.y - y)) - thick
+  const skin = head_far(q)
+  const hairs = 0.0005 * f64_sin((p.x * 1.0 + p.y * 1.6) * 2600.0)
+  return f64_max(line, f64_abs(skin - 0.0004) - 0.0019 - hairs) * 0.7
+}
+
+/// Short hair, swept to one side.
+function hair_far(p: film.Point) -> F64 {
+  const q = folded(p)
+  // The way of the locks, and the way across them.
+  const sweep = p.x * 0.55 + p.z * 0.85 + 0.35 * p.y
+  const over = p.x * 0.85 - p.z * 0.5
+  const lock = f64_abs(f64_sin(over * 150.0 + 2.5 * f64_sin(sweep * 38.0)))
+  const small = f64_sin(over * 620.0 + 3.0 * f64_sin(sweep * 60.0))
+  const high = motion.soft((p.y - 0.03) / 0.07)
+  const grooves = high * (0.0045 * (1.0 - lock) * (1.0 - lock) + 0.0007 * small) + (1.0 - high) * 0.0004 * f64_sin(p.z * 900.0 + p.y * 500.0)
+  var d = egg(q, film.point(0.0, 0.0385, -0.02), film.point(0.0835, 0.106, 0.1015))
+  d = join(d, egg(p, film.point(0.006, 0.103, 0.026), film.point(0.064, 0.041, 0.066)), 0.035)
+  d = join(d, egg(p, film.point(-0.004, 0.102, 0.06), film.point(0.056, 0.03, 0.036)), 0.03)
+  d = d + grooves
+  // The face, the ears, and the neck stay free.
+  const temple = f64_max(0.074 - p.y, 0.0)
+  const face = f64_max(p.y - 0.075 + 6.0 * q.x * q.x, 0.022 - p.z - 0.28 * temple)
+  d = cut(d, face, 0.008)
+  d = cut(d, egg(q, film.point(0.086, -0.006, -0.008), film.point(0.02, 0.036, 0.022)), 0.006)
+  return cut(d, p.y + 0.062 + 0.3 * p.z, 0.012)
+}
+
+function tooth_far(q: film.Point, y: F64, high: F64) -> F64 {
+  const p = folded(q)
+  // The arch of the teeth.
+  const bend = f64_sqrt(p.x * p.x / 0.00052 + f64_pow(f64_max(0.0, p.z - 0.045), 2.0) / 0.00164) - 1.0
+  const each = f64_abs(f64_sin(f64_atan2(p.x * 1.55, f64_max(0.001, p.z - 0.045)) * 5.5))
+  return f64_max(f64_abs(bend * 0.027) - 0.0022 - 0.0004 * each, f64_max(f64_abs(p.y - y) - high, 0.045 - p.z)) - 0.0008
+}
+
+// --- The person ---
+
+/// Makes a person. It takes a few seconds, so make it in `main`.
+function person(l: Look) -> model.Model {
+  const all = skeleton()
+  const names = list_map(all, fn(b: Bone) -> Text { return b.name })
+  const above = list_map(all, fn(b: Bone) -> I64 { return number_of(all, b.above) })
+  const joints = list_map(list_range(0, list_length(all)), fn(i: I64) -> bones.Joint {
+    return bones.joint(if above[i] < 0 { all[i].at } else { film.minus(all[i].at, all[above[i]].at) })
+  })
+  const head = number_of(all, "Head")
+  const middle = head_at()
+  const m = lips()
+  const mix = fn(a: film.Color, b: film.Color, t: F64) -> film.Color { return film.Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 1.0 } }
+  const flat = fn(c: film.Color) -> fn(form.Front) -> film.Color { return fn(_: form.Front) -> film.Color { return c } }
+  const blood = film.hex("b03a32")
+  const face_color = fn(c: form.Front) -> film.Color {
+    const p = film.point(f64_abs(c.x), c.y - middle.y, c.z - middle.z)
+    var out = l.skin
+    // Warmer cheeks, nose, and ears.
+    const warm = 0.2 * bell((p.x - 0.044) / 0.02) * bell((p.y + 0.028) / 0.02) + 0.2 * bell(p.x / 0.014) * bell((p.y + 0.028) / 0.012) * motion.soft((p.z - 0.085) / 0.01) + 0.22 * motion.soft((p.x - 0.074) / 0.01) * bell((p.y + 0.005) / 0.03)
+    out = mix(out, blood, warm)
+    const over = p.y - m.y
+    const open = gap(p.x)
+    const away = f64_abs(over) - open
+    const wide = (if over > 0.0 { 0.0068 } else { 0.0084 }) * f64_sqrt(f64_max(0.0, 1.0 - f64_pow(p.x / (m.wide * 1.04), 2.0)))
+    const red = (1.0 - motion.soft((away - wide + 0.0012) / 0.0022)) * motion.soft((p.z - 0.07) / 0.01)
+    out = mix(out, mix(l.skin, blood, 0.5), red)
+    // The inside of the mouth.
+    const deep = motion.soft((0.0 - away + 0.0006) / 0.0015) * motion.soft((m.z - 0.004 - 9.0 * p.x * p.x - p.z) / 0.004) * (if p.x < 0.031 && f64_abs(over) < 0.024 && p.z > 0.02 { 1.0 } else { 0.0 })
+    const inside = if head_far(film.point(p.x, p.y, p.z)) < 0.002 && p.x < 0.031 && f64_abs(over + 0.002) < 0.0215 && p.z < m.z - 0.008 - 9.0 * p.x * p.x && p.z > 0.02 { 1.0 } else { deep }
+    return mix(out, film.hex("8f2f28"), inside)
+  }
+  const matt = fn(rough: F64) -> film.Material { return film.Material { ..film.plastic(film.gray(1.0), rough), finish: colored() } }
+  const skin = film.Material { ..film.skin(film.gray(1.0), 0.5, 0.001), finish: colored() }
+  var parts: List<model.Drawn> = []
+  const add = fn(s: carve.Surface, paint: Paint, material: film.Material) -> model.Drawn {
+    return model.Drawn { joint: if paint.face { head } else { 0 }, mesh: mesh(s, paint, all), material: material, skin: 0 }
+  }
+  const in_head = fn(far: fn(film.Point) -> F64) -> fn(film.Point) -> F64 { return fn(p: film.Point) -> F64 { return far(film.minus(p, middle)) } }
+  const face = Paint { color: face_color, bones: [], soft: 1.0, face: true }
+  parts = list_push(parts, add(made(in_head(head_far), film.point(-0.1, 1.44, -0.12), film.point(0.1, 1.79, 0.13), 0.0032), face, skin))
+  const of_head = Paint { ..face, color: flat(l.hair), bones: ["Head"] }
+  parts = list_push(parts, add(made(in_head(brow_far), film.point(-0.06, 1.655, 0.06), film.point(0.06, 1.695, 0.115), 0.0009), of_head, matt(0.6)))
+  parts = list_push(parts, add(made(in_head(hair_far), film.point(-0.1, 1.55, -0.14), film.point(0.1, 1.81, 0.13), 0.0026), Paint { ..of_head, face: false }, matt(0.42)))
+  const white = Paint { ..of_head, color: flat(film.hex("f4efe6")) }
+  parts = list_push(parts, add(made(in_head(fn(p: film.Point) -> F64 { return tooth_far(p, m.y + 0.0034, 0.0046) }), film.point(-0.03, 1.57, 0.05), film.point(0.03, 1.605, 0.1), 0.0011), Paint { ..white, face: false }, matt(0.2)))
+  const tongue = fn(p: film.Point) -> F64 { return egg(p, film.point(0.0, m.y - 0.0115, 0.058), film.point(0.019, 0.007, 0.025)) }
+  parts = list_push(parts, add(made(in_head(tongue), film.point(-0.022, 1.56, 0.04), film.point(0.022, 1.585, 0.1), 0.002), Paint { ..white, color: flat(film.hex("c4625c")) }, matt(0.35)))
+  for side in ["Left", "Right"] {
+    const sign = if side == "Left" { 1.0 } else { -1.0 }
+    const at = film.Point { ..eye_at(), x: eye_at().x * sign }
+    const r = eye_size()
+    const eye = Paint { color: flat(film.hex("f3efea")), bones: [side + "Eye"], soft: 1.0, face: false }
+    const iris = fn(c: form.Front) -> film.Color {
+      const out = f64_sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y)) / r
+      const lines = 0.12 * f64_sin(f64_atan2(c.y - at.y, c.x - at.x) * 23.0)
+      return mix(mix(l.eyes, film.hex("c98a4a"), f64_max(0.0, 0.45 - out + lines)), film.gray(0.004), motion.soft((out - 0.4) / 0.08))
+    }
+    parts = list_push(parts, add(spot(at, r, 0.0, 179.0), eye, matt(0.08)))
+    parts = list_push(parts, add(spot(at, r * 1.004, 0.0, 28.5), Paint { ..eye, color: iris }, matt(0.05)))
+    parts = list_push(parts, add(spot(at, r * 1.008, 0.0, 12.5), Paint { ..eye, color: flat(film.gray(0.002)) }, matt(0.04)))
+    const lid = Paint { ..eye, bones: [side + "UpperLid"], color: flat(mix(l.skin, blood, 0.1)) }
+    parts = list_push(parts, add(patch(at, r * 1.085, 25.0, 120.0, 92.0), lid, skin))
+    parts = list_push(parts, add(patch(at, r * 1.105, 23.0, 27.5, 78.0), Paint { ..lid, color: flat(film.gray(0.006)) }, matt(0.5)))
+    parts = list_push(parts, add(patch(at, r * 1.075, -27.0, -120.0, 92.0), Paint { ..lid, bones: [side + "LowerLid"] }, skin))
+  }
+  // The left side, and the same at the right side.
+  const twice = fn(s: carve.Surface, color: film.Color, named: List<Text>, soft: F64, material: film.Material) -> List<model.Drawn> {
+    const right = list_map(named, fn(n: Text) -> Text { return text_replace(n, "Left", "Right") })
+    return [add(s, Paint { color: flat(color), bones: named, soft: soft, face: false }, material), add(mirrored(s), Paint { color: flat(color), bones: right, soft: soft, face: false }, material)]
+  }
+  const low = in_hand(0.0, 0.0, 0.0)
+  const hand = made(hand_far, film.point(low.x - 0.045, low.y - 0.155, -0.055), film.point(low.x + 0.155, low.y + 0.045, 0.085), 0.0026)
+  const knuckles = list_concat(["LeftForeArm", "LeftHand"], list_flat_map(fingers(), fn(f: Finger) -> List<Text> { return list_map([1, 2, 3], fn(k: I64) -> Text { return f"LeftHand{f.name}{k}" }) }))
+  parts = list_concat(parts, twice(hand, l.skin, knuckles, 0.0035, skin))
+  parts = list_concat(parts, twice(made(shoe_far, film.point(0.05, -0.005, -0.09), film.point(0.18, 0.14, 0.2), 0.0035), l.shoes, ["LeftFoot", "LeftToeBase"], 0.012, matt(0.45)))
+  const trunk = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "LeftShoulder", "RightShoulder", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm"]
+  parts = list_push(parts, add(made(top_far, film.point(-0.6, 0.88, -0.16), film.point(0.6, 1.5, 0.16), 0.005), Paint { color: flat(l.top), bones: trunk, soft: 0.022, face: false }, matt(0.85)))
+  parts = list_push(parts, add(made(collar_far, film.point(-0.085, 1.38, -0.1), film.point(0.085, 1.53, 0.08), 0.0018), Paint { color: flat(l.top), bones: trunk, soft: 0.022, face: false }, matt(0.85)))
+  parts = list_push(parts, add(made(trousers_far, film.point(-0.2, 0.05, -0.15), film.point(0.2, 1.06, 0.13), 0.006), Paint { color: flat(l.trousers), bones: ["Hips", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"], soft: 0.022, face: false }, matt(0.8)))
+  const none = list_map(names, fn(n: Text) -> List<Text> { return if n == "Head" { list_map(shapes(), fn(s: Shape) -> Text { return s.name }) } else { [] } })
+  return model.Model {
+    path: "a person from figure.rift", skeleton: bones.Skeleton { names: names, above: above },
+    rest: model.Pose { joints: joints, forms: list_map(none, fn(f: List<Text>) -> List<F64> { return list_map(f, fn(_: Text) -> F64 { return 0.0 }) }) },
+    forms: none, parts: parts, clips: [], low: film.point(-0.7, 0.0, -0.16), high: film.point(0.7, 1.8, 0.2),
+    skins: [model.Skin { joints: list_range(0, list_length(all)), back: list_map(all, fn(b: Bone) -> film.Place { return film.move(0.0 - b.at.x, 0.0 - b.at.y, 0.0 - b.at.z) }) }],
+  }
+}
+
+/// The colours come from the corners of the mesh.
+function colored() -> film.Finish {
+  return film.Finish { ..film.plain_finish(), pattern: film.Pattern.Maps(film.Maps { color: None, rough: None, normal: None, light: None, alpha: 0.0, lean: 1.0 }) }
+}

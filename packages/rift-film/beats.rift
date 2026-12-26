@@ -1,0 +1,209 @@
+module beats
+
+import cut
+import score
+
+// The beats of finished music, and cuts that land on them. The beats are those that fit both the starts of
+// notes and an even tempo best (Ellis, "Beat Tracking by Dynamic Programming", 2007).
+
+type Heard = record {
+  /// Beats in a minute.
+  tempo: F64
+  /// The time of each beat, in seconds.
+  beats: List<F64>
+  /// The beats that start a bar of four, by the low sounds. It is a guess.
+  bars: List<F64>
+  /// How loud the low, the middle, and the high sounds are in each hundredth of a second: 1 at the loudest.
+  low: List<F64>
+  middle: List<F64>
+  high: List<F64>
+}
+
+/// How many steps a second has.
+function steps() -> F64 {
+  return 100.0
+}
+
+/// How loud a sound with one channel is in each step between two frequencies, by a filter with two poles on
+/// each side.
+function band(sound: List<F64>, from: F64, to: F64) -> List<F64> {
+  const each = int_of_f64(score.rate() / steps())
+  const low = 1.0 - f64_exp(0.0 - score.tau() * from / score.rate())
+  const high = 1.0 - f64_exp(0.0 - score.tau() * to / score.rate())
+  var a = 0.0
+  var b = 0.0
+  var c = 0.0
+  var d = 0.0
+  var out: List<F64> = []
+  var sum = 0.0
+  for i in list_range(0, list_length(sound)) {
+    a += high * (sound[i] - a)
+    b += high * (a - b)
+    c += low * (b - c)
+    const x = b - c
+    d += low * (x - d)
+    sum += (x - d) * (x - d)
+    if (i + 1) % each == 0 {
+      out = list_push(out, f64_sqrt(sum / f64_of_int(each)))
+      sum = 0.0
+    }
+  }
+  return out
+}
+
+/// How much louder each step is than the one before, in the way of the ear.
+function starts(loud: List<F64>, most: F64) -> List<F64> {
+  const heard = list_map(loud, fn(x: F64) -> F64 { return f64_log(1.0 + 100.0 * x / most) })
+  return list_map(list_range(0, list_length(heard)), fn(i: I64) -> F64 { return if i == 0 { 0.0 } else { f64_max(0.0, heard[i] - heard[i - 1]) } })
+}
+
+function top(list: List<F64>) -> F64 {
+  return list_fold(list, 0.000001, f64_max)
+}
+
+/// The steps between two beats: the time after which the starts of notes come again. Of those that fit as well,
+/// the one next to 120 beats a minute. `about` has a tempo that is known, and then it is close to that one.
+function period(notes: List<F64>, about: Option<F64>) -> F64 {
+  const count = list_length(notes)
+  const again = fn(lag: I64) -> F64 {
+    var sum = 0.0
+    for i in list_range(lag, count) { sum += notes[i] * notes[i - lag] }
+    const off = f64_log(f64_of_int(lag) / (steps() * 0.5)) / f64_log(2.0)
+    return sum / f64_of_int(count - lag) * f64_exp(0.0 - 0.5 * off * off / 0.81)
+  }
+  const long = 60.0 * steps() / option_unwrap_or(about, 120.0)
+  const known = about != None
+  const low = if known { int_max(3, int_of_f64(f64_floor(long * 0.94))) } else { 24 }
+  const high = if known { int_of_f64(f64_ceil(long * 1.06)) + 1 } else { 102 }
+  const all = list_map(list_range(low, high), again)
+  var best = 1
+  for i in list_range(1, list_length(all) - 1) {
+    if all[i] > all[best] { best = i }
+  }
+  // The top of the curve through three steps.
+  const bend = all[best - 1] - 2.0 * all[best] + all[best + 1]
+  const off = if bend < 0.0 { 0.5 * (all[best - 1] - all[best + 1]) / bend } else { 0.0 }
+  return f64_of_int(best + low) + f64_max(-0.5, f64_min(0.5, off))
+}
+
+/// Listens to a sound with two channels, such as one of `studio.sound(path)`.
+function hear(sound: List<F64>) -> Result<Heard, Text> {
+  return listen(sound, None)
+}
+
+/// Listens to a sound whose tempo is known, in beats a minute. `hear` can find half or twice the tempo.
+function hear_at(sound: List<F64>, tempo: F64) -> Result<Heard, Text> {
+  if tempo < 30.0 || tempo > 300.0 { return Err(f"a tempo of {tempo} is not from 30 to 300 beats a minute") }
+  return listen(sound, Some(tempo))
+}
+
+function listen(sound: List<F64>, tempo: Option<F64>) -> Result<Heard, Text> {
+  if list_length(sound) < score.place(3.0) * 2 { return Err("music must have 3 seconds or more for its beats") }
+  const one = list_map(list_range(0, list_length(sound) / 2), fn(i: I64) -> F64 { return 0.5 * (sound[i * 2] + sound[i * 2 + 1]) })
+  const bands = [band(one, 30.0, 150.0), band(one, 150.0, 800.0), band(one, 800.0, 3000.0), band(one, 3000.0, 12000.0)]
+  const most = list_map(bands, top)
+  if list_all(most, fn(x: F64) -> Bool { return x < 0.0001 }) { return Err("the music has no sound") }
+  const deep = starts(bands[0], most[0])
+  const others = list_map([1, 2, 3], fn(k: I64) -> List<F64> { return starts(bands[k], most[k]) })
+  const count = list_length(deep)
+  const raw = list_map(list_range(0, count), fn(i: I64) -> F64 { return deep[i] * 1.5 + others[0][i] + others[1][i] + others[2][i] })
+  const mean = score.mean(raw)
+  const spread = f64_max(0.000001, f64_sqrt(score.mean(list_map(raw, fn(x: F64) -> F64 { return (x - mean) * (x - mean) }))))
+  // A start is in the steps next to it too.
+  const at = fn(i: I64) -> F64 { return if i < 0 || i >= count { 0.0 } else { raw[i] / spread } }
+  const notes = list_map(list_range(0, count), fn(i: I64) -> F64 { return at(i) + 0.6 * (at(i - 1) + at(i + 1)) + 0.14 * (at(i - 2) + at(i + 2)) })
+  const long = period(list_map(notes, fn(x: F64) -> F64 { return x - mean / spread * 2.48 }), tempo)
+
+  // For each step, the best row of beats that ends there.
+  const near = int_of_f64(f64_round(long * 0.5))
+  const far = int_of_f64(f64_round(long * 2.0))
+  const costs = list_map(list_range(0, far + 1), fn(d: I64) -> F64 {
+    const off = f64_log(f64_of_int(int_max(1, d)) / long)
+    return 100.0 * off * off
+  })
+  var totals: List<F64> = []
+  var before: List<I64> = []
+  for i in list_range(0, count) {
+    var best = 0.0
+    var from = -1
+    for d in list_range(near, int_min(far, i) + 1) {
+      const total = totals[i - d] - costs[d]
+      if total > best {
+        best = total
+        from = i - d
+      }
+    }
+    totals = list_push(totals, notes[i] + best)
+    before = list_push(before, from)
+  }
+  var last = int_max(0, count - int_of_f64(long) - 1)
+  for i in list_range(last, count) {
+    if totals[i] > totals[last] { last = i }
+  }
+  var found: List<I64> = []
+  while last >= 0 {
+    found = list_push(found, last)
+    last = before[last]
+  }
+  found = list_reverse(found)
+  // A quiet start and a quiet end have no beats: only a row of beats without notes.
+  const least = 0.5 * score.mean(list_map(found, fn(i: I64) -> F64 { return notes[i] }))
+  while list_length(found) > 1 && notes[found[0]] < least { found = list_slice(found, 1, list_length(found)) }
+  while list_length(found) > 1 && notes[found[list_length(found) - 1]] < least { found = list_slice(found, 0, list_length(found) - 1) }
+
+  const row = found
+  const strong = fn(from: I64) -> F64 {
+    var sum = 0.0
+    var many = 0.0
+    for k in list_range(0, list_length(row)) {
+      if k % 4 == from {
+        const i = row[k]
+        sum += deep[i] + (if i > 0 { deep[i - 1] } else { 0.0 }) + (if i + 1 < count { deep[i + 1] } else { 0.0 })
+        many += 1.0
+      }
+    }
+    return if many == 0.0 { 0.0 } else { sum / many }
+  }
+  var first = 0
+  for k in [1, 2, 3] {
+    if strong(k) > strong(first) * 1.05 { first = k }
+  }
+  const phase = first
+  // A step holds the sound until its end, and a note starts in its middle.
+  const times = list_map(row, fn(i: I64) -> F64 { return (f64_of_int(i) + 0.5) / steps() })
+  const level = fn(k: I64) -> List<F64> { return list_map(bands[k], fn(x: F64) -> F64 { return x / most[k] }) }
+  return Ok(Heard {
+    tempo: 60.0 * steps() / long, beats: times,
+    bars: list_map(list_filter(list_range(0, list_length(times)), fn(k: I64) -> Bool { return k % 4 == phase }), fn(k: I64) -> F64 { return times[k] }),
+    low: level(0), middle: level(1), high: level(3),
+  })
+}
+
+/// A level of music at a time, for a picture that moves with it. It goes up at once, and falls in a tenth of a
+/// second or so.
+function level(levels: List<F64>, time: F64) -> F64 {
+  const i = int_of_f64(f64_floor(time * steps()))
+  return list_fold(list_range(0, 30), 0.0, fn(most: F64, back: I64) -> F64 {
+    const k = i - back
+    return if k < 0 || k >= list_length(levels) { most } else { f64_max(most, levels[k] * f64_exp(0.0 - f64_of_int(back) / 10.0)) }
+  })
+}
+
+/// Scenes whose cuts land on some times, such as the beats or the bars of music. Each cut goes to the next time
+/// before or after it. A scene that would then be shorter than half of what it was keeps its length.
+function onto(scenes: List<cut.Scene>, times: List<F64>) -> List<cut.Scene> {
+  const cuts = cut.cuts(scenes)
+  var out = scenes
+  // How much later the cut before is now.
+  var moved = 0.0
+  for i in list_range(0, list_length(cuts)) {
+    const best = list_fold(times, 1000000.0, fn(near: F64, t: F64) -> F64 { return if f64_abs(t - cuts[i]) < f64_abs(near - cuts[i]) { t } else { near } })
+    const now = best - cuts[i]
+    const long = scenes[i].seconds
+    if times != [] && long + now - moved >= long * 0.5 {
+      out = list_set(out, i, cut.Scene { ..scenes[i], seconds: long + now - moved })
+      moved = now
+    }
+  }
+  return out
+}

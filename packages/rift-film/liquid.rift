@@ -1,0 +1,1503 @@
+module liquid
+
+import cloth
+import film
+import score
+
+// Water, honey, and paint that fall, pour, splash, and fill a glass. `run` works out the whole movement before the
+// film starts, and `solids` gives the surface at a time.
+//
+// Small drops carry the liquid, each with its speed and with how the speed changes around it (Jiang and others,
+// "The Affine Particle-In-Cell Method", 2015). In each step a grid takes their speeds, and a pressure in it takes
+// away what would press the liquid together, with things that go through a part of a cell (Batty and others, "A Fast
+// Variational Framework", 2007) and a surface that lies between the cells (Enright and others, 2003). The surface of
+// the film goes around the drops (Zhu and Bridson, "Animating Sand as a Fluid", 2005). Lengths are metres.
+
+type Fluid = record {
+  /// How thick it is: square metres a second. Water has 0.000001, and honey 0.007.
+  thick: F64
+  /// How much its surface pulls itself together: that of water is 0.000073.
+  pull: F64
+}
+
+/// Liquid that is there from a time on.
+type Part = record {
+  time: F64
+  /// The box that it lies in, and how far a point is from its surface, less than 0 inside.
+  low: film.Point
+  high: film.Point
+  form: fn(film.Point) -> F64
+  speed: film.Point
+}
+
+/// A round opening that liquid comes out of.
+type Spout = record {
+  at: fn(F64) -> film.Point
+  /// The direction, in metres a second.
+  speed: fn(F64) -> film.Point
+  r: F64
+  from: F64
+  until: F64
+}
+
+/// All that moves a liquid.
+type Tank = record {
+  fluid: Fluid
+  /// The box in which it moves. With `walls` it stays in it, and without them it flows out and is gone.
+  low: film.Point
+  high: film.Point
+  walls: Bool
+  /// The side of a cell of the grid. A cell holds 8 drops, so the smallest drop is half of it.
+  cell: F64
+  parts: List<Part>
+  spouts: List<Spout>
+  /// What it cannot go through. A wall is at least two cells thick.
+  things: List<cloth.Thing>
+  /// What pulls it down at a time: 9.81 metres a second, each second.
+  falls: fn(F64) -> film.Point
+  /// The seconds that it moves before the film starts, with everything as at the time 0.
+  before: F64
+}
+
+/// The surface at a moment, packed as numbers of 4 bytes: 6 for each corner, its place and how far it goes until
+/// the next moment, and the numbers of three corners for each triangle.
+type Skin = record {
+  corners: Bytes
+  triangles: Bytes
+}
+
+/// The movement of a liquid, `rate` moments a second.
+type Take = record {
+  name: Text
+  moments: List<Skin>
+}
+
+/// How many moments a second has.
+function rate() -> F64 {
+  return 60.0
+}
+
+/// How many tasks share the work of a step. The movement is the same on every computer, as this number is.
+function groups() -> I64 {
+  return 12
+}
+
+function water() -> Fluid {
+  return Fluid { thick: 0.000001, pull: 0.000073 }
+}
+
+function milk() -> Fluid {
+  return Fluid { thick: 0.000002, pull: 0.000045 }
+}
+
+function paint() -> Fluid {
+  return Fluid { thick: 0.0004, pull: 0.00003 }
+}
+
+function honey() -> Fluid {
+  return Fluid { thick: 0.007, pull: 0.00005 }
+}
+
+/// An empty tank. Add `parts` and `spouts`.
+function tank(fluid: Fluid, low: film.Point, high: film.Point, cell: F64) -> Tank {
+  return Tank { fluid: fluid, low: low, high: high, walls: true, cell: cell, parts: [], spouts: [], things: [], falls: fn(t: F64) -> film.Point { return film.point(0.0, -9.81, 0.0) }, before: 0.0 }
+}
+
+/// Liquid that lies in a box, from one corner to the other.
+function pool(low: film.Point, high: film.Point) -> Part {
+  return Part { time: -1000.0, low: low, high: high, form: fn(p: film.Point) -> F64 { return -1.0 }, speed: film.point(0.0, 0.0, 0.0) }
+}
+
+/// A ball of liquid that is there from a time on, with a speed.
+function drop(time: F64, at: film.Point, r: F64, speed: film.Point) -> Part {
+  const half = film.point(r, r, r)
+  return Part { time: time, low: film.minus(at, half), high: film.plus(at, half), form: fn(p: film.Point) -> F64 { return film.long(film.minus(p, at)) - r }, speed: speed }
+}
+
+/// A spout that stays where it is.
+function spout(at: film.Point, speed: film.Point, r: F64, from: F64, until: F64) -> Spout {
+  return Spout { at: fn(t: F64) -> film.Point { return at }, speed: fn(t: F64) -> film.Point { return speed }, r: r, from: from, until: until }
+}
+
+/// A round glass that is open at the top: the middle of its bottom, its outer radius, its height, and how thick its
+/// wall and its bottom are.
+function glass(at: film.Point, r: F64, high: F64, thick: F64) -> cloth.Thing {
+  return cloth.Thing.Form(fn(t: F64, p: film.Point) -> F64 {
+    const out = f64_sqrt((p.x - at.x) * (p.x - at.x) + (p.z - at.z) * (p.z - at.z))
+    const y = p.y - at.y
+    const side = out - r
+    const end = f64_max(0.0 - y, y - high)
+    const around = if side > 0.0 && end > 0.0 { f64_sqrt(side * side + end * end) } else { f64_max(side, end) }
+    // The room inside goes on above the glass.
+    const room = f64_min(r - thick - out, y - thick)
+    return f64_max(around, room)
+  })
+}
+
+// --- The grid ---
+
+/// Cells around the box: one before the first cell of a side, and two after the last. Places in it are in cells,
+/// and the box starts at 1.
+type Grid = record {
+  low: film.Point
+  cell: F64
+  /// The cells of the box along each axis, and all of them.
+  inner: List<I64>
+  size: List<I64>
+  /// The steps from a cell to the next one along each axis.
+  steps: List<I64>
+  count: I64
+}
+
+function grid_of(t: Tank) -> Grid {
+  const span = film.minus(t.high, t.low)
+  const inner = list_map([span.x, span.y, span.z], fn(x: F64) -> I64 { return int_max(4, int_of_f64(f64_round(x / t.cell))) })
+  const size = list_map(inner, fn(n: I64) -> I64 { return n + 3 })
+  return Grid { low: t.low, cell: t.cell, inner: inner, size: size, steps: [1, size[0], size[0] * size[1]], count: size[0] * size[1] * size[2] }
+}
+
+function in_grid(g: Grid, p: film.Point) -> film.Point {
+  return film.plus(film.times(film.minus(p, g.low), 1.0 / g.cell), film.point(1.0, 1.0, 1.0))
+}
+
+function in_world(g: Grid, x: F64, y: F64, z: F64) -> film.Point {
+  return film.plus(g.low, film.point((x - 1.0) * g.cell, (y - 1.0) * g.cell, (z - 1.0) * g.cell))
+}
+
+function filled(count: I64, value: F64) -> List<F64> {
+  return list_map(list_range(0, count), fn(_: I64) -> F64 { return value })
+}
+
+function clamp(x: F64, low: F64, high: F64) -> F64 {
+  return f64_max(low, f64_min(high, x))
+}
+
+/// Drops: places in the grid, speeds in metres a second, and how much the speed along each axis changes over a cell
+/// (3 numbers for each drop). Each has one list for each axis.
+type Drops = record {
+  x: List<F64>
+  y: List<F64>
+  z: List<F64>
+  speed: List<List<F64>>
+  turn: List<List<F64>>
+}
+
+function no_drops() -> Drops {
+  return Drops { x: [], y: [], z: [], speed: [[], [], []], turn: [[], [], []] }
+}
+
+/// The speeds along one axis, in the middle of the side of each cell that is towards 0. `known` is 1 where there is
+/// one.
+type Sides = record {
+  speed: List<F64>
+  known: List<F64>
+}
+
+/// The speeds along an axis that the drops give to the grid.
+function given(all: List<Drops>, g: Grid, axis: I64) -> Sides {
+  var sum = filled(g.count, 0.0)
+  var weight = filled(g.count, 0.0)
+  const row = g.steps[1]
+  const layer = g.steps[2]
+  // The sides along the axis are at whole numbers, and in the middle of a cell along the others.
+  const ox = if axis == 0 { 0.0 } else { 0.5 }
+  const oy = if axis == 1 { 0.0 } else { 0.5 }
+  const oz = if axis == 2 { 0.0 } else { 0.5 }
+  const mx = f64_of_int(g.inner[0]) + 1.0 - ox * 2.0
+  const my = f64_of_int(g.inner[1]) + 1.0 - oy * 2.0
+  const mz = f64_of_int(g.inner[2]) + 1.0 - oz * 2.0
+  for d in all {
+    const speeds = d.speed[axis]
+    const turns = d.turn[axis]
+    for n in list_range(0, list_length(speeds)) {
+      const x = clamp(d.x[n] - ox, 1.0, mx)
+      const y = clamp(d.y[n] - oy, 1.0, my)
+      const z = clamp(d.z[n] - oz, 1.0, mz)
+      const i = int_of_f64(x)
+      const j = int_of_f64(y)
+      const k = int_of_f64(z)
+      const a = x - f64_of_int(i)
+      const b = y - f64_of_int(j)
+      const c = z - f64_of_int(k)
+      const tx = turns[n * 3]
+      const ty = turns[n * 3 + 1]
+      const tz = turns[n * 3 + 2]
+      const at = i + row * j + layer * k
+      const s = speeds[n] - a * tx - b * ty - c * tz
+      const w00 = (1.0 - b) * (1.0 - c)
+      const w10 = b * (1.0 - c)
+      const w01 = (1.0 - b) * c
+      const w11 = b * c
+      put(inout sum, inout weight, at, w00 * (1.0 - a), s)
+      put(inout sum, inout weight, at + 1, w00 * a, s + tx)
+      put(inout sum, inout weight, at + row, w10 * (1.0 - a), s + ty)
+      put(inout sum, inout weight, at + row + 1, w10 * a, s + ty + tx)
+      put(inout sum, inout weight, at + layer, w01 * (1.0 - a), s + tz)
+      put(inout sum, inout weight, at + layer + 1, w01 * a, s + tz + tx)
+      put(inout sum, inout weight, at + layer + row, w11 * (1.0 - a), s + tz + ty)
+      put(inout sum, inout weight, at + layer + row + 1, w11 * a, s + tz + ty + tx)
+    }
+  }
+  for i in list_range(0, g.count) {
+    const w = weight[i]
+    if w > 0.000001 {
+      sum = list_set(sum, i, sum[i] / w)
+      weight = list_set(weight, i, 1.0)
+    } else {
+      sum = list_set(sum, i, 0.0)
+      weight = list_set(weight, i, 0.0)
+    }
+  }
+  return Sides { speed: sum, known: weight }
+}
+
+function put(inout sum: List<F64>, inout weight: List<F64>, at: I64, w: F64, speed: F64) -> Unit {
+  sum = list_set(sum, at, sum[at] + w * speed)
+  weight = list_set(weight, at, weight[at] + w)
+}
+
+/// What the cells know of the liquid.
+type Cells = record {
+  /// How far the middle of a cell is from the surface, in cells, less than 0 inside.
+  far: List<F64>
+  /// How full a cell is: 1 at rest.
+  full: List<F64>
+  /// How much the surface bends there, over a cell: more than 0 on a drop.
+  bend: List<F64>
+}
+
+function cells_of(all: List<Drops>, g: Grid, bends: Bool) -> Cells {
+  var far = filled(g.count, 2.0)
+  var full = filled(g.count, 0.0)
+  const row = g.steps[1]
+  const layer = g.steps[2]
+  for d in all {
+    for n in list_range(0, list_length(d.x)) {
+      const x = d.x[n] - 0.5
+      const y = d.y[n] - 0.5
+      const z = d.z[n] - 0.5
+      const i = int_of_f64(x)
+      const j = int_of_f64(y)
+      const k = int_of_f64(z)
+      const a = x - f64_of_int(i)
+      const b = y - f64_of_int(j)
+      const c = z - f64_of_int(k)
+      const at = i + row * j + layer * k
+      for corner in list_range(0, 8) {
+        const di = corner % 2
+        const dj = corner / 2 % 2
+        const dk = corner / 4
+        const o = at + di + row * dj + layer * dk
+        const ax = f64_abs(f64_of_int(di) - a)
+        const ay = f64_abs(f64_of_int(dj) - b)
+        const az = f64_abs(f64_of_int(dk) - c)
+        full = list_set(full, o, full[o] + (1.0 - ax) * (1.0 - ay) * (1.0 - az) * 0.125)
+        const near = f64_sqrt(ax * ax + ay * ay + az * az) - 0.6
+        if near < far[o] { far = list_set(far, o, near) }
+      }
+    }
+  }
+  if !bends { return Cells { far: far, full: full, bend: [] } }
+  return Cells { far: far, full: full, bend: bend_of(full, g) }
+}
+
+/// Each cell with a part of the ones next to it.
+function blurred(cells: List<F64>, g: Grid) -> List<F64> {
+  var out = cells
+  for step in g.steps {
+    const from = out
+    for i in list_range(step, g.count - step) { out = list_set(out, i, 0.25 * (from[i - step] + from[i + step]) + 0.5 * from[i]) }
+  }
+  return out
+}
+
+/// How much the edge of what is full bends (Brackbill and others, 1992).
+function bend_of(full: List<F64>, g: Grid) -> List<F64> {
+  const c = blurred(blurred(list_map(full, fn(x: F64) -> F64 { return f64_min(1.0, x) }), g), g)
+  var out = filled(g.count, 0.0)
+  const row = g.steps[1]
+  const layer = g.steps[2]
+  for i in list_range(layer + row + 1, g.count - layer - row - 1) {
+    const m = c[i]
+    if m < 0.02 || m > 0.98 { continue }
+    const x = (c[i + 1] - c[i - 1]) * 0.5
+    const y = (c[i + row] - c[i - row]) * 0.5
+    const z = (c[i + layer] - c[i - layer]) * 0.5
+    const square = x * x + y * y + z * z
+    if square < 0.0004 { continue }
+    const xx = c[i + 1] - 2.0 * m + c[i - 1]
+    const yy = c[i + row] - 2.0 * m + c[i - row]
+    const zz = c[i + layer] - 2.0 * m + c[i - layer]
+    const xy = (c[i + 1 + row] - c[i + 1 - row] - c[i - 1 + row] + c[i - 1 - row]) * 0.25
+    const xz = (c[i + 1 + layer] - c[i + 1 - layer] - c[i - 1 + layer] + c[i - 1 - layer]) * 0.25
+    const yz = (c[i + row + layer] - c[i + row - layer] - c[i - row + layer] + c[i - row - layer]) * 0.25
+    const along = x * x * xx + y * y * yy + z * z * zz + 2.0 * (x * y * xy + x * z * xz + y * z * yz)
+    out = list_set(out, i, clamp((along - square * (xx + yy + zz)) / (square * f64_sqrt(square)), -1.0, 1.0))
+  }
+  return out
+}
+
+// --- Things ---
+
+/// The things at one time.
+type Solids = record {
+  /// How far the middle of each cell is from a thing, in cells.
+  far: List<F64>
+  /// How fast the surface of the nearest one comes, in metres a second.
+  comes: List<F64>
+  /// Nothing moves.
+  still: Bool
+  /// For each axis, how much of the side of a cell is open, 0 to 1.
+  open: List<List<F64>>
+}
+
+/// How far a place of the grid is from things, and from the sides of a box with walls, in cells.
+function far_at(t: Tank, g: Grid, time: F64, p: film.Point) -> F64 {
+  var near = 1000.0
+  if t.walls {
+    near = f64_min(near, f64_min(p.x - 1.0, f64_of_int(g.inner[0]) + 1.0 - p.x))
+    near = f64_min(near, f64_min(p.y - 1.0, f64_of_int(g.inner[1]) + 1.0 - p.y))
+    near = f64_min(near, f64_min(p.z - 1.0, f64_of_int(g.inner[2]) + 1.0 - p.z))
+  }
+  const place = in_world(g, p.x, p.y, p.z)
+  for thing in t.things { near = f64_min(near, cloth.far_from(thing, time, place) / g.cell) }
+  return near
+}
+
+/// The same for the cells of some layers of the grid.
+function far_from_things(t: Tank, g: Grid, time: F64, from: I64, until: I64) -> List<F64> {
+  var out: List<F64> = []
+  for k in list_range(from, until) {
+    for j in list_range(0, g.size[1]) {
+      for i in list_range(0, g.size[0]) { out = list_push(out, far_at(t, g, time, film.point(f64_of_int(i) + 0.5, f64_of_int(j) + 0.5, f64_of_int(k) + 0.5))) }
+    }
+  }
+  return out
+}
+
+function things_at(t: Tank, g: Grid, time: F64) -> List<F64> {
+  if list_length(t.things) == 0 && !t.walls { return filled(g.count, 1000.0) }
+  const deep = g.size[2]
+  const parts = groups()
+  const work = list_map(list_range(0, parts), fn(n: I64) -> Task<List<F64>> { return spawn far_from_things(t, g, time, deep * n / parts, deep * (n + 1) / parts) })
+  return list_flat_map(work, fn(w: Task<List<F64>>) -> List<F64> { return wait(w) })
+}
+
+/// How much of the sides along an axis is open. A side is between two cells, one on each side of it.
+function open_sides(far: List<F64>, g: Grid, walls: Bool, axis: I64) -> List<F64> {
+  var out = filled(g.count, 0.0)
+  const step = g.steps[axis]
+  for k in list_range(1, g.inner[2] + 2) {
+    for j in list_range(1, g.inner[1] + 2) {
+      for i in list_range(1, g.inner[0] + 2) {
+        const at = i + g.steps[1] * j + g.steps[2] * k
+        const place = if axis == 0 { i } else if axis == 1 { j } else { k }
+        const outside = place == 1 || place == g.inner[axis] + 1
+        const beside = i > g.inner[0] && axis != 0 || j > g.inner[1] && axis != 1 || k > g.inner[2] && axis != 2
+        if walls && (outside || beside) { continue }
+        const part = clamp((far[at] + far[at - step]) * 0.5 + 0.5, 0.0, 1.0)
+        out = list_set(out, at, if part < 0.05 { 0.0 } else { part })
+      }
+    }
+  }
+  return out
+}
+
+/// The things between two moments, `part` of the way from the first.
+function things_between(first: List<F64>, second: List<F64>, part: F64, g: Grid, walls: Bool) -> Solids {
+  const still = first == second
+  const far = if still { first } else { list_map(list_range(0, g.count), fn(i: I64) -> F64 { return first[i] + (second[i] - first[i]) * part }) }
+  const comes = if still { first } else { list_map(list_range(0, g.count), fn(i: I64) -> F64 { return clamp((first[i] - second[i]) * g.cell * rate(), -20.0, 20.0) }) }
+  const work = list_map([0, 1, 2], fn(axis: I64) -> Task<List<F64>> { return spawn open_sides(far, g, walls, axis) })
+  return Solids { far: far, comes: comes, still: still, open: list_map(work, fn(w: Task<List<F64>>) -> List<F64> { return wait(w) }) }
+}
+
+/// The speed along an axis of a thing at a side of a cell.
+function thing_speed(s: Solids, at: I64, step: I64) -> F64 {
+  return (s.comes[at] + s.comes[at - step]) * 0.5 * clamp(s.far[at] - s.far[at - step], -1.0, 1.0)
+}
+
+// --- A step ---
+
+/// A thick liquid takes on the speed next to it, and sticks to things.
+function thickened(s: Sides, open: List<F64>, g: Grid, much: F64) -> Sides {
+  const row = g.steps[1]
+  const layer = g.steps[2]
+  var u = s.speed
+  const known = s.known
+  var all: List<I64> = []
+  for i in list_range(layer, g.count - layer) {
+    if known[i] > 0.0 && open[i] > 0.0 { all = list_push(all, i) }
+  }
+  for _ in list_range(0, int_min(60, 6 + int_of_f64(much * 3.0))) {
+    for i in all {
+      var sum = 0.0
+      var count = 0.0
+      for step in [1, row, layer] {
+        for n in [i - step, i + step] {
+          if open[n] == 0.0 { count += 1.0 } else if known[n] > 0.0 {
+            sum += u[n]
+            count += 1.0
+          }
+        }
+      }
+      u = list_set(u, i, (s.speed[i] + much * sum) / (1.0 + much * count))
+    }
+  }
+  return Sides { speed: u, known: known }
+}
+
+/// Gives a speed to the sides next to the known ones, some layers of them.
+function spread(s: Sides, g: Grid, layers: I64) -> Sides {
+  var u = s.speed
+  var known = s.known
+  const ways = [1, -1, g.steps[1], 0 - g.steps[1], g.steps[2], 0 - g.steps[2]]
+  const inside = fn(at: I64) -> Bool {
+    const i = at % g.steps[1]
+    const j = at / g.steps[1] % g.size[1]
+    const k = at / g.steps[2]
+    return i >= 1 && j >= 1 && k >= 1 && i <= g.inner[0] + 1 && j <= g.inner[1] + 1 && k <= g.inner[2] + 1
+  }
+  var edge: List<I64> = []
+  for i in list_range(g.steps[2], g.count - g.steps[2]) {
+    if known[i] != 1.0 { continue }
+    for way in ways {
+      if known[i + way] == 0.0 && inside(i + way) {
+        known = list_set(known, i + way, 0.5)
+        edge = list_push(edge, i + way)
+      }
+    }
+  }
+  for _ in list_range(0, layers) {
+    for i in edge {
+      var sum = 0.0
+      var count = 0.0
+      for way in ways {
+        if known[i + way] == 1.0 {
+          sum += u[i + way]
+          count += 1.0
+        }
+      }
+      u = list_set(u, i, sum / f64_max(1.0, count))
+    }
+    for i in edge { known = list_set(known, i, 1.0) }
+    var next: List<I64> = []
+    for i in edge {
+      for way in ways {
+        if known[i + way] == 0.0 && inside(i + way) {
+          known = list_set(known, i + way, 0.5)
+          next = list_push(next, i + way)
+        }
+      }
+    }
+    edge = next
+  }
+  // The last layer has no speed yet.
+  for i in edge { known = list_set(known, i, 0.0) }
+  return Sides { speed: u, known: known }
+}
+
+/// How full a cell with liquid at rest is, by how far it is from a thing, whose part of it has no drops.
+function full_beside(far: F64) -> F64 {
+  const near = clamp(far, -1.0, 1.0)
+  return if near > 0.0 { 1.0 - (1.0 - near) * (1.0 - near) * 0.5 } else { (1.0 + near) * (1.0 + near) * 0.5 }
+}
+
+/// How much a cell must grow, or shrink when less than 0, to be as full as liquid at rest. It takes some moments.
+function grows(at: I64, wet: List<F64>, c: Cells, s: Solids, g: Grid) -> F64 {
+  const rest = full_beside(s.far[at])
+  if rest < 0.2 { return 0.0 }
+  const more = c.full[at] / rest - 1.0
+  if more >= 0.0 { return f64_min(more, 1.0) }
+  // At the surface a cell can be a little full.
+  for axis in list_range(0, 3) {
+    const by = g.steps[axis]
+    if s.open[axis][at] > 0.0 && wet[at - by] == 0.0 || s.open[axis][at + by] > 0.0 && wet[at + by] == 0.0 { return 0.0 }
+  }
+  return f64_max(more, -0.5)
+}
+
+/// The pressure in each cell, as the speed that it takes from a side.
+type Pressure = record {
+  cells: List<F64>
+  /// 1 in a cell with liquid.
+  wet: List<F64>
+}
+
+/// The part of the way from the middle of a wet cell to that of a dry one at which the surface is.
+function surface_at(far: List<F64>, wet: I64, dry: I64) -> F64 {
+  const inside = f64_min(far[wet], -0.05)
+  return f64_max(0.15, inside / (inside - f64_max(far[dry], 0.05)))
+}
+
+/// The cells that have liquid, and those in a thing next to them: a side that is partly in a thing would let the
+/// pressure out into the air there.
+function wet_cells(c: Cells, s: Solids, g: Grid) -> List<F64> {
+  var wet = filled(g.count, 0.0)
+  for k in list_range(1, g.inner[2] + 1) {
+    for j in list_range(1, g.inner[1] + 1) {
+      for i in list_range(1, g.inner[0] + 1) {
+        const at = i + g.steps[1] * j + g.steps[2] * k
+        if c.far[at] >= 0.0 { continue }
+        var room = 0.0
+        for axis in list_range(0, 3) { room += s.open[axis][at] + s.open[axis][at + g.steps[axis]] }
+        if room > 0.0 { wet = list_set(wet, at, 1.0) }
+      }
+    }
+  }
+  const liquid_only = wet
+  for at in list_range(g.steps[2], g.count - g.steps[2]) {
+    if liquid_only[at] == 0.0 { continue }
+    for axis in list_range(0, 3) {
+      const by = g.steps[axis]
+      if s.open[axis][at] > 0.0 && s.far[at - by] < 0.0 { wet = list_set(wet, at - by, 1.0) }
+      if s.open[axis][at + by] > 0.0 && s.far[at + by] < 0.0 { wet = list_set(wet, at + by, 1.0) }
+    }
+  }
+  return wet
+}
+
+/// The pressure that keeps the liquid as large as it is, by conjugate gradients with an incomplete Cholesky
+/// factor (Bridson, "Fluid Simulation for Computer Graphics").
+function pressure(sides: List<Sides>, c: Cells, s: Solids, g: Grid, step: F64, pull: F64, was: List<F64>) -> Pressure {
+  const wet = wet_cells(c, s, g)
+  var place = list_map(list_range(0, g.count), fn(_: I64) -> I64 { return -1 })
+  var all: List<I64> = []
+  for at in list_range(0, g.count) {
+    if wet[at] > 0.0 {
+      place = list_set(place, at, list_length(all))
+      all = list_push(all, at)
+    }
+  }
+  const count = list_length(all)
+  // One row for each wet cell, and a last one of zeros for a neighbour that is not there. `low` and `high` are the
+  // rows of the neighbours, and `ties` how much a cell and its higher neighbour share, 3 numbers for each row.
+  var own = filled(count + 1, 0.0)
+  var right = filled(count + 1, 0.0)
+  var ties = filled((count + 1) * 3, 0.0)
+  var low = list_map(list_range(0, (count + 1) * 3), fn(_: I64) -> I64 { return count })
+  var high = low
+  var p = filled(count + 1, 0.0)
+  // The surface pulls with this speed for a bend of 1.
+  const pulls = pull * step / (g.cell * g.cell)
+  for n in list_range(0, count) {
+    const at = all[n]
+    var sum = 0.0
+    var b = grows(at, wet, c, s, g) * g.cell * 25.0
+    for axis in list_range(0, 3) {
+      const by = g.steps[axis]
+      const u = sides[axis].speed
+      const open_low = s.open[axis][at]
+      const open_high = s.open[axis][at + by]
+      b += open_low * u[at] - open_high * u[at + by]
+      if !s.still { b += (1.0 - open_low) * thing_speed(s, at, by) - (1.0 - open_high) * thing_speed(s, at + by, by) }
+      for way in [0 - by, by] {
+        const open = if way < 0 { open_low } else { open_high }
+        if open == 0.0 { continue }
+        const other = at + way
+        if wet[other] > 0.0 {
+          sum += open
+          if way > 0 {
+            ties = list_set(ties, n * 3 + axis, 0.0 - open)
+            high = list_set(high, n * 3 + axis, place[other])
+          } else { low = list_set(low, n * 3 + axis, place[other]) }
+        } else {
+          const part = surface_at(c.far, at, other)
+          sum += open / part
+          if pulls > 0.0 { b += open / part * pulls * (c.bend[at] * (1.0 - part) + c.bend[other] * part) }
+        }
+      }
+    }
+    own = list_set(own, n, f64_max(sum, 0.000001))
+    right = list_set(right, n, b)
+    p = list_set(p, n, was[at])
+  }
+  // The factor.
+  var factor = filled(count + 1, 0.0)
+  for n in list_range(0, count) {
+    const a = low[n * 3]
+    const b = low[n * 3 + 1]
+    const d = low[n * 3 + 2]
+    const fa = factor[a]
+    const fb = factor[b]
+    const fd = factor[d]
+    const ta = ties[a * 3] * fa
+    const tb = ties[b * 3 + 1] * fb
+    const td = ties[d * 3 + 2] * fd
+    const rest = ta * fa * (ties[a * 3 + 1] + ties[a * 3 + 2]) + tb * fb * (ties[b * 3] + ties[b * 3 + 2]) + td * fd * (ties[d * 3] + ties[d * 3 + 1])
+    const e = own[n] - ta * ta - tb * tb - td * td - 0.97 * rest
+    factor = list_set(factor, n, 1.0 / f64_sqrt(if e < 0.25 * own[n] { own[n] } else { e }))
+  }
+  var left = times(own, ties, low, high, p)
+  for n in list_range(0, count) { left = list_set(left, n, right[n] - left[n]) }
+  var z = solved(factor, ties, low, high, left)
+  var way = z
+  var was_long = dot(left, z)
+  const enough = g.cell * 0.002 / step
+  for _ in list_range(0, 300) {
+    if count == 0 || largest(left) <= f64_min(enough, 0.002) { break }
+    const moved = times(own, ties, low, high, way)
+    const under = dot(way, moved)
+    if under <= 0.0 { break }
+    const a = was_long / under
+    for n in list_range(0, count) {
+      p = list_set(p, n, p[n] + a * way[n])
+      left = list_set(left, n, left[n] - a * moved[n])
+    }
+    z = solved(factor, ties, low, high, left)
+    const long = dot(left, z)
+    const b = long / was_long
+    was_long = long
+    for n in list_range(0, count) { way = list_set(way, n, z[n] + b * way[n]) }
+  }
+  var out = filled(g.count, 0.0)
+  for n in list_range(0, count) { out = list_set(out, all[n], p[n]) }
+  return Pressure { cells: out, wet: wet }
+}
+
+function times(own: List<F64>, ties: List<F64>, low: List<I64>, high: List<I64>, x: List<F64>) -> List<F64> {
+  var out = own
+  for n in list_range(0, list_length(own) - 1) {
+    const a = low[n * 3]
+    const b = low[n * 3 + 1]
+    const c = low[n * 3 + 2]
+    const up = ties[n * 3] * x[high[n * 3]] + ties[n * 3 + 1] * x[high[n * 3 + 1]] + ties[n * 3 + 2] * x[high[n * 3 + 2]]
+    out = list_set(out, n, own[n] * x[n] + up + ties[a * 3] * x[a] + ties[b * 3 + 1] * x[b] + ties[c * 3 + 2] * x[c])
+  }
+  return out
+}
+
+function solved(factor: List<F64>, ties: List<F64>, low: List<I64>, high: List<I64>, x: List<F64>) -> List<F64> {
+  const count = list_length(factor) - 1
+  var out = x
+  for n in list_range(0, count) {
+    const a = low[n * 3]
+    const b = low[n * 3 + 1]
+    const c = low[n * 3 + 2]
+    const before = ties[a * 3] * factor[a] * out[a] + ties[b * 3 + 1] * factor[b] * out[b] + ties[c * 3 + 2] * factor[c] * out[c]
+    out = list_set(out, n, (x[n] - before) * factor[n])
+  }
+  for m in list_range(1, count + 1) {
+    const n = count - m
+    const after = ties[n * 3] * out[high[n * 3]] + ties[n * 3 + 1] * out[high[n * 3 + 1]] + ties[n * 3 + 2] * out[high[n * 3 + 2]]
+    out = list_set(out, n, (out[n] - after * factor[n]) * factor[n])
+  }
+  return out
+}
+
+function dot(a: List<F64>, b: List<F64>) -> F64 {
+  var sum = 0.0
+  for i in list_range(0, list_length(a)) { sum += a[i] * b[i] }
+  return sum
+}
+
+function largest(a: List<F64>) -> F64 {
+  var most = 0.0
+  for x in a { most = f64_max(most, f64_abs(x)) }
+  return most
+}
+
+/// The speeds along an axis after the pressure, with some layers around the liquid.
+function after_pressure(before: Sides, p: Pressure, c: Cells, s: Solids, g: Grid, axis: I64, pulls: F64) -> Sides {
+  const by = g.steps[axis]
+  const open = s.open[axis]
+  var u = before.speed
+  var known = filled(g.count, 0.0)
+  for k in list_range(1, g.inner[2] + 2) {
+    for j in list_range(1, g.inner[1] + 2) {
+      for i in list_range(1, g.inner[0] + 2) {
+        const at = i + g.steps[1] * j + g.steps[2] * k
+        const wet = p.wet[at] > 0.0
+        const wet_low = p.wet[at - by] > 0.0
+        if !wet && !wet_low { continue }
+        // The speed through a side that is mostly in a thing is not that of the liquid next to it.
+        if open[at] < 0.5 {
+          // A thing lets nothing through it, and lets the liquid slide along it.
+          const box = s.far[at] > 0.5 && s.far[at - by] > 0.5
+          if box || f64_abs(s.far[at] - s.far[at - by]) > 0.5 {
+            u = list_set(u, at, if box || s.still { 0.0 } else { thing_speed(s, at, by) })
+            known = list_set(known, at, 1.0)
+          }
+          continue
+        }
+        var push = p.cells[at] - p.cells[at - by]
+        if wet != wet_low {
+          const inside = if wet { at } else { at - by }
+          const outside = if wet { at - by } else { at }
+          const part = surface_at(c.far, inside, outside)
+          const air = if pulls > 0.0 { pulls * (c.bend[inside] * (1.0 - part) + c.bend[outside] * part) } else { 0.0 }
+          push = (p.cells[inside] - air) / part * (if wet { 1.0 } else { -1.0 })
+        }
+        u = list_set(u, at, u[at] - push)
+        known = list_set(known, at, 1.0)
+      }
+    }
+  }
+  return spread(Sides { speed: u, known: known }, g, 3)
+}
+
+/// The speed along an axis at a place of the grid.
+function speed_at(u: List<F64>, g: Grid, axis: I64, px: F64, py: F64, pz: F64) -> F64 {
+  const x = if axis == 0 { clamp(px, 1.0, f64_of_int(g.inner[0]) + 0.999) } else { clamp(px - 0.5, 1.0, f64_of_int(g.inner[0])) }
+  const y = if axis == 1 { clamp(py, 1.0, f64_of_int(g.inner[1]) + 0.999) } else { clamp(py - 0.5, 1.0, f64_of_int(g.inner[1])) }
+  const z = if axis == 2 { clamp(pz, 1.0, f64_of_int(g.inner[2]) + 0.999) } else { clamp(pz - 0.5, 1.0, f64_of_int(g.inner[2])) }
+  return between(u, g, x, y, z)
+}
+
+/// The value of a list at a place between 8 of its cells.
+function between(u: List<F64>, g: Grid, x: F64, y: F64, z: F64) -> F64 {
+  const i = int_of_f64(x)
+  const j = int_of_f64(y)
+  const k = int_of_f64(z)
+  const a = x - f64_of_int(i)
+  const b = y - f64_of_int(j)
+  const c = z - f64_of_int(k)
+  const row = g.steps[1]
+  const at = i + row * j + g.steps[2] * k
+  const up = at + g.steps[2]
+  const first = (u[at] * (1.0 - a) + u[at + 1] * a) * (1.0 - b) + (u[at + row] * (1.0 - a) + u[at + row + 1] * a) * b
+  const second = (u[up] * (1.0 - a) + u[up + 1] * a) * (1.0 - b) + (u[up + row] * (1.0 - a) + u[up + row + 1] * a) * b
+  return first * (1.0 - c) + second * c
+}
+
+/// Moves drops with the speeds of the grid, and keeps them out of things.
+function moved(d: Drops, sides: List<List<F64>>, s: Solids, g: Grid, step: F64, walls: Bool) -> Drops {
+  const u = sides[0]
+  const v = sides[1]
+  const w = sides[2]
+  const by = step / g.cell
+  const wide = f64_of_int(g.inner[0]) + 1.0
+  const high = f64_of_int(g.inner[1]) + 1.0
+  const deep = f64_of_int(g.inner[2]) + 1.0
+  const room = 0.25
+  var ox: List<F64> = []
+  var oy: List<F64> = []
+  var oz: List<F64> = []
+  var su: List<F64> = []
+  var sv: List<F64> = []
+  var sw: List<F64> = []
+  var tu: List<F64> = []
+  var tv: List<F64> = []
+  var tw: List<F64> = []
+  for n in list_range(0, list_length(d.x)) {
+    const x = d.x[n]
+    const y = d.y[n]
+    const z = d.z[n]
+    var vx = speed_at(u, g, 0, x, y, z)
+    var vy = speed_at(v, g, 1, x, y, z)
+    var vz = speed_at(w, g, 2, x, y, z)
+    const mx = x + vx * by * 0.5
+    const my = y + vy * by * 0.5
+    const mz = z + vz * by * 0.5
+    var px = x + speed_at(u, g, 0, mx, my, mz) * by
+    var py = y + speed_at(v, g, 1, mx, my, mz) * by
+    var pz = z + speed_at(w, g, 2, mx, my, mz) * by
+    // A drop that is in a thing after half of the way stays there, so that it does not go through a thin one.
+    if between(s.far, g, clamp(mx - 0.5, 1.0, wide - 0.001), clamp(my - 0.5, 1.0, high - 0.001), clamp(mz - 0.5, 1.0, deep - 0.001)) < 0.0 {
+      px = mx
+      py = my
+      pz = mz
+    }
+    const cx = clamp(px - 0.5, 1.0, wide - 0.001)
+    const cy = clamp(py - 0.5, 1.0, high - 0.001)
+    const cz = clamp(pz - 0.5, 1.0, deep - 0.001)
+    const far = between(s.far, g, cx, cy, cz)
+    if far < room {
+      const nx = between(s.far, g, cx + 0.5, cy, cz) - between(s.far, g, cx - 0.5, cy, cz)
+      const ny = between(s.far, g, cx, cy + 0.5, cz) - between(s.far, g, cx, cy - 0.5, cz)
+      const nz = between(s.far, g, cx, cy, cz + 0.5) - between(s.far, g, cx, cy, cz - 0.5)
+      const long = f64_sqrt(nx * nx + ny * ny + nz * nz)
+      if long > 0.01 {
+        const out = f64_min(room - far, 1.0) / long
+        px += nx * out
+        py += ny * out
+        pz += nz * out
+        const comes = if s.still { 0.0 } else { between(s.comes, g, cx, cy, cz) }
+        const into = f64_min(0.0, (vx * nx + vy * ny + vz * nz) / long - comes) / long
+        vx -= nx * into
+        vy -= ny * into
+        vz -= nz * into
+      }
+    }
+    if walls {
+      const qx = clamp(px, 1.0 + room, wide - room)
+      const qy = clamp(py, 1.0 + room, high - room)
+      const qz = clamp(pz, 1.0 + room, deep - room)
+      if qx != px { vx = 0.0 }
+      if qy != py { vy = 0.0 }
+      if qz != pz { vz = 0.0 }
+      px = qx
+      py = qy
+      pz = qz
+    }
+    if px <= 1.0 || py <= 1.0 || pz <= 1.0 || px >= wide || py >= high || pz >= deep {
+      continue
+    }
+    // The change of the speed around the drop.
+    turned(inout tu, u, g, 0, x, y, z)
+    turned(inout tv, v, g, 1, x, y, z)
+    turned(inout tw, w, g, 2, x, y, z)
+    ox = list_push(ox, px)
+    oy = list_push(oy, py)
+    oz = list_push(oz, pz)
+    su = list_push(su, vx)
+    sv = list_push(sv, vy)
+    sw = list_push(sw, vz)
+  }
+  return Drops { x: ox, y: oy, z: oz, speed: [su, sv, sw], turn: [tu, tv, tw] }
+}
+
+/// Adds how much a speed changes over a cell along each axis.
+function turned(inout out: List<F64>, u: List<F64>, g: Grid, axis: I64, px: F64, py: F64, pz: F64) -> Unit {
+  const x = if axis == 0 { clamp(px, 1.0, f64_of_int(g.inner[0]) + 0.999) } else { clamp(px - 0.5, 1.0, f64_of_int(g.inner[0])) }
+  const y = if axis == 1 { clamp(py, 1.0, f64_of_int(g.inner[1]) + 0.999) } else { clamp(py - 0.5, 1.0, f64_of_int(g.inner[1])) }
+  const z = if axis == 2 { clamp(pz, 1.0, f64_of_int(g.inner[2]) + 0.999) } else { clamp(pz - 0.5, 1.0, f64_of_int(g.inner[2])) }
+  const i = int_of_f64(x)
+  const j = int_of_f64(y)
+  const k = int_of_f64(z)
+  const a = x - f64_of_int(i)
+  const b = y - f64_of_int(j)
+  const c = z - f64_of_int(k)
+  const row = g.steps[1]
+  const at = i + row * j + g.steps[2] * k
+  const up = at + g.steps[2]
+  const u000 = u[at]
+  const u100 = u[at + 1]
+  const u010 = u[at + row]
+  const u110 = u[at + row + 1]
+  const u001 = u[up]
+  const u101 = u[up + 1]
+  const u011 = u[up + row]
+  const u111 = u[up + row + 1]
+  const a1 = 1.0 - a
+  const b1 = 1.0 - b
+  const c1 = 1.0 - c
+  out = list_push(out, ((u100 - u000) * b1 + (u110 - u010) * b) * c1 + ((u101 - u001) * b1 + (u111 - u011) * b) * c)
+  out = list_push(out, ((u010 - u000) * a1 + (u110 - u100) * a) * c1 + ((u011 - u001) * a1 + (u111 - u101) * a) * c)
+  out = list_push(out, ((u001 - u000) * a1 + (u101 - u100) * a) * b1 + ((u011 - u010) * a1 + (u111 - u110) * a) * b)
+}
+
+// --- What comes in ---
+
+/// A number from -1 to 1 for each `i`. One number and the next have nothing in common, or drops that are out of order
+/// by it would lie in rows, which show on still liquid.
+function noise(i: I64) -> F64 {
+  const mixed = fn(x: I64) -> I64 { return ((x ^ (x >> 15)) * 1540483477) & 2147483647 }
+  return score.noise(mixed(mixed(mixed((i + 17) & 2147483647))))
+}
+
+/// Adds the place of a drop in the grid, when it is in the box and not in a thing.
+function added(inout places: List<F64>, g: Grid, far: List<F64>, p: film.Point) -> Unit {
+  const q = in_grid(g, p)
+  const inside = fn(x: F64, axis: I64) -> Bool { return x > 1.0 && x < f64_of_int(g.inner[axis]) + 1.0 }
+  if !inside(q.x, 0) || !inside(q.y, 1) || !inside(q.z, 2) { return }
+  if between(far, g, q.x - 0.5, q.y - 0.5, q.z - 0.5) < 0.0 { return }
+  places = list_push(places, q.x)
+  places = list_push(places, q.y)
+  places = list_push(places, q.z)
+}
+
+/// Drops at places, all with one speed.
+function drops_at(places: List<F64>, speed: film.Point) -> Drops {
+  const count = list_length(places) / 3
+  const axis = fn(n: I64) -> List<F64> { return list_map(list_range(0, count), fn(i: I64) -> F64 { return places[i * 3 + n] }) }
+  const none = filled(count * 3, 0.0)
+  return Drops { x: axis(0), y: axis(1), z: axis(2), speed: [filled(count, speed.x), filled(count, speed.y), filled(count, speed.z)], turn: [none, none, none] }
+}
+
+/// The drops of a part: 8 in each cell, a little out of order.
+function drops_of(part: Part, g: Grid, far: List<F64>) -> Drops {
+  var places: List<F64> = []
+  const side = g.cell * 0.5
+  const count = fn(long: F64) -> I64 { return int_max(1, int_of_f64(f64_round(long / side))) }
+  const size = film.minus(part.high, part.low)
+  const wide = count(size.x)
+  const high = count(size.y)
+  for k in list_range(0, count(size.z)) {
+    for j in list_range(0, high) {
+      for i in list_range(0, wide) {
+        const n = ((k * high + j) * wide + i) * 3
+        const at = fn(m: I64, axis: I64) -> F64 { return (f64_of_int(m) + 0.5 + 0.3 * noise(n + axis)) * side }
+        const p = film.plus(part.low, film.point(at(i, 0), at(j, 1), at(k, 2)))
+        if part.form(p) < 0.0 { added(inout places, g, far, p) }
+      }
+    }
+  }
+  return drops_at(places, part.speed)
+}
+
+/// The drops that come out of a spout in a step. `out` is how much of a layer has come out.
+function poured(s: Spout, g: Grid, far: List<F64>, time: F64, step: F64, inout out: F64, seed: I64) -> Drops {
+  if time < s.from || time >= s.until { return no_drops() }
+  const speed = s.speed(time)
+  const fast = film.long(speed)
+  if fast == 0.0 { return no_drops() }
+  var places: List<F64> = []
+  const along = film.times(speed, 1.0 / fast)
+  const side = film.unit(film.cross(along, if f64_abs(along.y) < 0.9 { film.point(0.0, 1.0, 0.0) } else { film.point(1.0, 0.0, 0.0) }))
+  const other = film.cross(along, side)
+  const space = g.cell * 0.5
+  const half = int_of_f64(f64_ceil(s.r / space))
+  out += fast * step / space
+  while out >= 1.0 {
+    out -= 1.0
+    for j in list_range(0 - half, half + 1) {
+      for i in list_range(0 - half, half + 1) {
+        const n = seed * 65537 + ((j + half) * 1024 + i + half) * 3 + int_of_f64(out * 8.0) * 131071
+        const a = (f64_of_int(i) + 0.3 * noise(n)) * space
+        const b = (f64_of_int(j) + 0.3 * noise(n + 1)) * space
+        if a * a + b * b > s.r * s.r { continue }
+        const c = (out + 0.3 * noise(n + 2)) * space
+        added(inout places, g, far, film.plus(s.at(time), film.plus(film.times(along, c), film.plus(film.times(side, a), film.times(other, b)))))
+      }
+    }
+  }
+  return drops_at(places, speed)
+}
+
+// --- The whole movement ---
+
+function fastest(all: List<Drops>) -> F64 {
+  var most = 0.0
+  for d in all {
+    for n in list_range(0, list_length(d.x)) {
+      const x = d.speed[0][n]
+      const y = d.speed[1][n]
+      const z = d.speed[2][n]
+      most = f64_max(most, x * x + y * y + z * z)
+    }
+  }
+  return f64_sqrt(most)
+}
+
+/// Shares drops out over the groups that move at the same time.
+function shared(all: List<Drops>, more: Drops) -> List<Drops> {
+  const count = list_length(more.x)
+  if count == 0 { return all }
+  const slice = fn(x: List<F64>, n: I64, each: I64) -> List<F64> { return list_slice(x, count * n / groups() * each, count * (n + 1) / groups() * each) }
+  return list_map(list_range(0, groups()), fn(n: I64) -> Drops {
+    const d = all[n]
+    const joined = fn(first: List<List<F64>>, second: List<List<F64>>, each: I64) -> List<List<F64>> {
+      return list_map([0, 1, 2], fn(axis: I64) -> List<F64> { return list_concat(first[axis], slice(second[axis], n, each)) })
+    }
+    return Drops { x: list_concat(d.x, slice(more.x, n, 1)), y: list_concat(d.y, slice(more.y, n, 1)), z: list_concat(d.z, slice(more.z, n, 1)), speed: joined(d.speed, more.speed, 1), turn: joined(d.turn, more.turn, 3) }
+  })
+}
+
+/// The movement of a liquid for some seconds.
+function run(t: Tank, seconds: F64) -> Take {
+  const g = grid_of(t)
+  var all = list_map(list_range(0, groups()), fn(_: I64) -> Drops { return no_drops() })
+  var push = filled(g.count, 0.0)
+  var out = list_map(t.spouts, fn(_: Spout) -> F64 { return 0.0 })
+  var skins: List<Task<Skin>> = []
+  var moments: List<Skin> = []
+  const first = 0 - int_of_f64(f64_round(t.before * rate()))
+  const last = int_of_f64(f64_ceil(seconds * rate())) + 1
+  // Waves on the surface move less than a cell in a step.
+  const waves = if t.fluid.pull > 0.0 { f64_sqrt(g.cell * g.cell * g.cell / (6.3 * t.fluid.pull)) } else { 1.0 }
+  var now = things_at(t, g, 0.0)
+  var seed = 0
+  for moment in list_range(first, last + 1) {
+    const time = f64_max(0.0, f64_of_int(moment) / rate())
+    for part in t.parts {
+      const starts = int_max(first, int_of_f64(f64_round(clamp(part.time, -1.0, 100000.0) * rate())))
+      if starts == moment { all = shared(all, drops_of(part, g, now)) }
+    }
+    if moment >= 0 {
+      skins = list_push(skins, spawn skin(all, t, time, now, g))
+      // A few surfaces at a time, so that they need little memory.
+      if list_length(skins) - list_length(moments) > 8 { moments = list_push(moments, wait(skins[list_length(moments)])) }
+    }
+    if moment == last { break }
+    const next = if moment < 0 { now } else { things_at(t, g, time + 1.0 / rate()) }
+    var done = 0.0
+    while done < 0.999999 {
+      const falls = t.falls(time + done / rate())
+      const fast = fastest(all) + film.long(falls) / rate()
+      const part = f64_min(1.0 - done, f64_max(0.1, f64_min(waves, g.cell / f64_max(fast, 0.0001)) * rate()))
+      const step = part / rate()
+      const things = things_between(now, next, done + part * 0.5, g, t.walls)
+      for n in list_range(0, list_length(t.spouts)) {
+        var much = out[n]
+        seed += 1
+        all = shared(all, poured(t.spouts[n], g, things.far, time + done / rate(), step, inout much, seed))
+        out = list_set(out, n, much)
+      }
+      const drops = all
+      const cells = spawn cells_of(drops, g, t.fluid.pull > 0.0)
+      const thick = t.fluid.thick * step / (g.cell * g.cell)
+      const free = list_map(list_map([0, 1, 2], fn(axis: I64) -> Task<Sides> { return spawn free_sides(drops, g, axis, film.times(falls, step), things.open[axis], thick) }), fn(w: Task<Sides>) -> Sides { return wait(w) })
+      const wet = wait(cells)
+      const p = pressure(free, wet, things, g, step, t.fluid.pull, push)
+      push = p.cells
+      const pulls = t.fluid.pull * step / (g.cell * g.cell)
+      const speeds = list_map(list_map([0, 1, 2], fn(axis: I64) -> Task<Sides> { return spawn after_pressure(free[axis], p, wet, things, g, axis, pulls) }), fn(w: Task<Sides>) -> List<F64> { return wait(w).speed })
+      all = list_map(list_map(drops, fn(d: Drops) -> Task<Drops> { return spawn moved(d, speeds, things, g, step, t.walls) }), fn(w: Task<Drops>) -> Drops { return wait(w) })
+      done += part
+    }
+    now = next
+  }
+  for n in list_range(list_length(moments), list_length(skins)) { moments = list_push(moments, wait(skins[n])) }
+  return named(moments)
+}
+
+/// The same movement, from a file when it is there. The first time it is worked out and written, and so it is after a
+/// change of the tank or of the seconds.
+function kept(path: Text, t: Tank, seconds: F64) -> Result<Take, Text>
+effects { fs } {
+  // The number goes up with each change to how a liquid moves or looks.
+  const mark = bytes_concat(bytes_of_text("rift liquid 2\n"), bytes_of_text(marked(t, seconds)))
+  match file_read_bytes(path) {
+    Ok(file) => {
+      match unpacked(file, mark) {
+        Some(moments) => return Ok(named(moments))
+        None => {}
+      }
+    }
+    Err(_) => {}
+  }
+  const take = run(t, seconds)
+  file_write_bytes(path, packed(take.moments, mark))?
+  return Ok(take)
+}
+
+/// A number for all that moves a liquid. Another tank has another one: it looks at what moves in each moment.
+function marked(t: Tank, seconds: F64) -> Text {
+  const g = grid_of(t)
+  const point = fn(p: film.Point) -> List<F64> { return [p.x, p.y, p.z] }
+  // Places all over a box.
+  const some = fn(low: film.Point, high: film.Point) -> List<film.Point> {
+    const size = film.minus(high, low)
+    return list_map(list_range(0, 60), fn(i: I64) -> film.Point {
+      const at = fn(axis: I64) -> F64 { return noise(i * 3 + axis) * 0.5 + 0.5 }
+      return film.plus(low, film.point(size.x * at(0), size.y * at(1), size.z * at(2)))
+    })
+  }
+  var all = [t.fluid.thick * 1000000.0, t.fluid.pull * 1000000.0, t.cell, t.before, seconds, if t.walls { 1.0 } else { 0.0 }]
+  all = list_concat(all, list_concat(point(t.low), point(t.high)))
+  for part in t.parts {
+    all = list_concat(all, list_concat([part.time], list_concat(point(part.low), list_concat(point(part.high), point(part.speed)))))
+    for p in some(part.low, part.high) { all = list_push(all, part.form(p)) }
+  }
+  for s in t.spouts { all = list_concat(all, [s.r, s.from, s.until]) }
+  const places = some(t.low, t.high)
+  for moment in list_range(0, int_of_f64(f64_ceil(seconds * rate())) + 2) {
+    const time = f64_of_int(moment) / rate()
+    all = list_concat(all, point(t.falls(time)))
+    for s in t.spouts { all = list_concat(all, list_concat(point(s.at(time)), point(s.speed(time)))) }
+    for thing in t.things {
+      for p in places { all = list_push(all, cloth.far_from(thing, time, p) / g.cell) }
+    }
+  }
+  return hex_of_bytes(sha256(bytes_pack_f32_le(all)))
+}
+
+function packed(moments: List<Skin>, mark: Bytes) -> Bytes {
+  var out = mark
+  const add = fn(all: Bytes, part: Bytes) -> Bytes { return bytes_concat(bytes_push_u64_le(all, u64_bits(bytes_length(part))), part) }
+  for s in moments { out = add(add(out, s.corners), s.triangles) }
+  return out
+}
+
+/// The moments of a file, or none when it has another mark or is not whole.
+function unpacked(file: Bytes, mark: Bytes) -> Option<List<Skin>> {
+  if !bytes_starts_with(file, mark) { return None }
+  const long = bytes_length(file)
+  var parts: List<Bytes> = []
+  var at = bytes_length(mark)
+  while at < long {
+    if at + 8 > long { return None }
+    const size = option_unwrap_or(int_of_u64(bytes_u64_le(file, at)), -1)
+    if size < 0 || size > long - at - 8 { return None }
+    parts = list_push(parts, bytes_slice(file, at + 8, at + 8 + size))
+    at += 8 + size
+  }
+  const count = list_length(parts)
+  if count == 0 || count % 2 != 0 { return None }
+  var moments: List<Skin> = []
+  for i in list_range(0, count / 2) { moments = list_push(moments, Skin { corners: parts[i * 2], triangles: parts[i * 2 + 1] }) }
+  return Some(moments)
+}
+
+function named(moments: List<Skin>) -> Take {
+  const hash = sha256(bytes_concat(moments[list_length(moments) / 2].corners, moments[list_length(moments) - 1].corners))
+  return Take { name: f"liquid {hex_of_bytes(hash)}", moments: moments }
+}
+
+/// The speeds along an axis before the pressure.
+function free_sides(all: List<Drops>, g: Grid, axis: I64, falls: film.Point, open: List<F64>, thick: F64) -> Sides {
+  const s = given(all, g, axis)
+  const by = if axis == 0 { falls.x } else if axis == 1 { falls.y } else { falls.z }
+  var u = s.speed
+  for i in list_range(0, g.count) {
+    if s.known[i] > 0.0 { u = list_set(u, i, u[i] + by) }
+  }
+  const all_sides = Sides { speed: u, known: s.known }
+  return spread(if thick > 0.001 { thickened(all_sides, open, g, thick) } else { all_sides }, g, 1)
+}
+
+// --- The surface ---
+
+/// The surface around drops.
+function skin(all: List<Drops>, t: Tank, time: F64, things: List<F64>, g: Grid) -> Skin {
+  // Two cells of the surface for one of the grid.
+  const fine = 2.0
+  var low = film.point(1000000.0, 1000000.0, 1000000.0)
+  var high = film.point(0.0, 0.0, 0.0)
+  var some = false
+  for d in all {
+    for n in list_range(0, list_length(d.x)) {
+      some = true
+      low = film.point(f64_min(low.x, d.x[n]), f64_min(low.y, d.y[n]), f64_min(low.z, d.z[n]))
+      high = film.point(f64_max(high.x, d.x[n]), f64_max(high.y, d.y[n]), f64_max(high.z, d.z[n]))
+    }
+  }
+  if !some { return Skin { corners: bytes_empty(), triangles: bytes_empty() } }
+  const start = film.point(f64_floor(low.x) - 2.0, f64_floor(low.y) - 2.0, f64_floor(low.z) - 2.0)
+  const count = fn(from: F64, to: F64) -> I64 { return int_of_f64((f64_ceil(to) - from + 2.0) * fine) + 1 }
+  const wide = count(start.x, high.x)
+  const tall = count(start.y, high.y)
+  const deep = count(start.z, high.z)
+  const layer = wide * tall
+  const total = layer * deep
+  // The mean place of the drops around each point.
+  var weight = filled(total, 0.0)
+  var mx = filled(total, 0.0)
+  var my = filled(total, 0.0)
+  var mz = filled(total, 0.0)
+  const reach = 3.0
+  for d in all {
+    for n in list_range(0, list_length(d.x)) {
+      const x = (d.x[n] - start.x) * fine
+      const y = (d.y[n] - start.y) * fine
+      const z = (d.z[n] - start.z) * fine
+      const i0 = int_of_f64(f64_ceil(x - reach))
+      const i1 = int_of_f64(x + reach) + 1
+      for k in list_range(int_of_f64(f64_ceil(z - reach)), int_of_f64(z + reach) + 1) {
+        const dz = f64_of_int(k) - z
+        for j in list_range(int_of_f64(f64_ceil(y - reach)), int_of_f64(y + reach) + 1) {
+          const dy = f64_of_int(j) - y
+          const flat = dz * dz + dy * dy
+          if flat >= reach * reach { continue }
+          for i in list_range(i0, i1) {
+            const dx = f64_of_int(i) - x
+            const near = 1.0 - (flat + dx * dx) / (reach * reach)
+            if near <= 0.0 { continue }
+            const w = near * near * near
+            const at = i + wide * j + layer * k
+            weight = list_set(weight, at, weight[at] + w)
+            mx = list_set(mx, at, mx[at] - w * dx)
+            my = list_set(my, at, my[at] - w * dy)
+            mz = list_set(mz, at, mz[at] - w * dz)
+          }
+        }
+      }
+    }
+  }
+  var far = filled(total, 1.0)
+  for i in list_range(0, total) {
+    const w = weight[i]
+    if w <= 0.0 { continue }
+    const x = mx[i] / w
+    const y = my[i] / w
+    const z = mz[i] / w
+    far = list_set(far, i, f64_sqrt(x * x + y * y + z * z) - 0.75)
+  }
+  far = without_gaps(up_to_things(far, start, wide, tall, deep, things, g), all, start, wide, tall, deep, things, g)
+  // The speeds of the drops, and not those of the grid, which are not real next to a thing.
+  const sides = list_map([0, 1, 2], fn(axis: I64) -> List<F64> { return spread(given(all, g, axis), g, 2).speed })
+  return net(far, start, wide, tall, deep, sides, t, time, g)
+}
+
+/// A corner in each cell that the surface goes through, and two triangles around each line of the grid that it
+/// crosses (Gibson 1998).
+function net(far: List<F64>, start: film.Point, wide: I64, tall: I64, deep: I64, sides: List<List<F64>>, t: Tank, time: F64, g: Grid) -> Skin {
+  const layer = wide * tall
+  var corner = list_map(far, fn(_: F64) -> I64 { return -1 })
+  var places: List<F64> = []
+  var cells: List<I64> = []
+  const ends = [0, 1, wide, wide + 1, layer, layer + 1, layer + wide, layer + wide + 1]
+  // The lines of a cell, from one end to the other.
+  const lines = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7]
+  for k in list_range(0, deep - 1) {
+    for j in list_range(0, tall - 1) {
+      for i in list_range(0, wide - 1) {
+        const at = i + wide * j + layer * k
+        var inside = 0
+        for e in ends { if far[at + e] < 0.0 { inside += 1 } }
+        if inside == 0 || inside == 8 { continue }
+        var x = 0.0
+        var y = 0.0
+        var z = 0.0
+        var count = 0.0
+        for l in list_range(0, 12) {
+          const a = lines[l * 2]
+          const b = lines[l * 2 + 1]
+          const fa = far[at + ends[a]]
+          const fb = far[at + ends[b]]
+          if (fa < 0.0) == (fb < 0.0) { continue }
+          const part = fa / (fa - fb)
+          x += f64_of_int(a % 2) * (1.0 - part) + f64_of_int(b % 2) * part
+          y += f64_of_int(a / 2 % 2) * (1.0 - part) + f64_of_int(b / 2 % 2) * part
+          z += f64_of_int(a / 4) * (1.0 - part) + f64_of_int(b / 4) * part
+          count += 1.0
+        }
+        corner = list_set(corner, at, list_length(cells))
+        cells = list_push(cells, at)
+        places = list_push(places, f64_of_int(i) + x / count)
+        places = list_push(places, f64_of_int(j) + y / count)
+        places = list_push(places, f64_of_int(k) + z / count)
+      }
+    }
+  }
+  var triangles: List<F64> = []
+  for at in cells {
+    const inside = far[at] < 0.0
+    for axis in list_range(0, 3) {
+      const along = if axis == 0 { 1 } else if axis == 1 { wide } else { layer }
+      if inside == (far[at + along] < 0.0) { continue }
+      const u = if axis == 0 { wide } else if axis == 1 { layer } else { 1 }
+      const v = if axis == 0 { layer } else if axis == 1 { 1 } else { wide }
+      const p = corner[at - u - v]
+      const q = corner[if inside { at - v } else { at - u }]
+      const r = corner[at]
+      const s = corner[if inside { at - u } else { at - v }]
+      for c in [p, q, r, p, r, s] { triangles = list_push(triangles, f64_of_int(c)) }
+    }
+  }
+  const smooth = smoothed(places, triangles)
+  const normals = normals_of(smooth, list_map(triangles, int_of_f64))
+  var corners: List<F64> = []
+  for n in list_range(0, list_length(smooth) / 3) {
+    // A half of a cell of the grid for each cell of the surface. A corner next to a thing that looks at it lies on
+    // it: the liquid touches a glass without bumps, and with no air between.
+    const q = onto(film.point(start.x + smooth[n * 3] * 0.5, start.y + smooth[n * 3 + 1] * 0.5, start.z + smooth[n * 3 + 2] * 0.5), film.point(normals[n * 3], normals[n * 3 + 1], normals[n * 3 + 2]), t, time, g)
+    const p = in_world(g, q.x, q.y, q.z)
+    // Where it is a moment later. In small steps, as liquid that runs against a wall turns there.
+    var next = q
+    for part in list_range(1, 5) {
+      const v = film.point(speed_at(sides[0], g, 0, next.x, next.y, next.z), speed_at(sides[1], g, 1, next.x, next.y, next.z), speed_at(sides[2], g, 2, next.x, next.y, next.z))
+      next = outside(film.plus(next, film.times(v, 0.25 / rate() / g.cell)), t, time + f64_of_int(part) * 0.25 / rate(), g)
+    }
+    const goes = film.times(film.minus(next, q), g.cell)
+    for number in [p.x, p.y, p.z, goes.x, goes.y, goes.z] { corners = list_push(corners, number) }
+  }
+  return Skin { corners: bytes_pack_f32_le(corners), triangles: bytes_pack_f32_le(triangles) }
+}
+
+/// How far a place is from a thing, in cells.
+function thing_at(things: List<F64>, g: Grid, x: F64, y: F64, z: F64) -> F64 {
+  return between(things, g, clamp(x - 0.5, 0.0, f64_of_int(g.inner[0]) + 1.0), clamp(y - 0.5, 0.0, f64_of_int(g.inner[1]) + 1.0), clamp(z - 0.5, 0.0, f64_of_int(g.inner[2]) + 1.0))
+}
+
+/// The way out of a thing at a place, by how far places are from it.
+function away_from(far: fn(film.Point) -> F64, p: film.Point) -> film.Point {
+  const along = fn(step: film.Point) -> F64 { return far(film.plus(p, step)) - far(film.minus(p, step)) }
+  return film.point(along(film.point(0.5, 0.0, 0.0)), along(film.point(0.0, 0.5, 0.0)), along(film.point(0.0, 0.0, 0.5)))
+}
+
+/// A place in a thing goes out to its surface.
+function outside(p: film.Point, t: Tank, time: F64, g: Grid) -> film.Point {
+  const from = fn(q: film.Point) -> F64 { return far_at(t, g, time, q) }
+  const far = from(p)
+  if far >= 0.0 { return p }
+  const away = away_from(from, p)
+  const long = film.long(away)
+  return if long < 0.3 { p } else { film.minus(p, film.times(away, far / long)) }
+}
+
+/// A place on the surface of the liquid, with its normal. Close to a thing it goes to the surface of the thing, but
+/// not where the liquid ends on it, as at the edge of a puddle: that edge would get teeth.
+function onto(p: film.Point, normal: film.Point, t: Tank, time: F64, g: Grid) -> film.Point {
+  const from = fn(q: film.Point) -> F64 { return far_at(t, g, time, q) }
+  const far = from(p)
+  if far >= 0.7 { return p }
+  const away = away_from(from, p)
+  const long = film.long(away)
+  if long < 0.3 || far >= 0.0 && film.dot(normal, away) > -0.4 * long { return p }
+  return film.minus(p, film.times(away, far / long))
+}
+
+/// No holes where the cells around are full: the drops are a little out of order.
+function without_gaps(far: List<F64>, all: List<Drops>, start: film.Point, wide: I64, tall: I64, deep: I64, things: List<F64>, g: Grid) -> List<F64> {
+  const full = blurred(cells_of(all, g, false).full, g)
+  const rest = blurred(list_map(things, full_beside), g)
+  var out = far
+  for i in list_range(0, wide * tall * deep) {
+    if far[i] < 0.0 || far[i] >= 1.0 { continue }
+    const x = start.x + f64_of_int(i % wide) * 0.5
+    const y = start.y + f64_of_int(i / wide % tall) * 0.5
+    const z = start.z + f64_of_int(i / wide / tall) * 0.5
+    if thing_at(rest, g, x, y, z) > 0.15 && thing_at(full, g, x, y, z) > 0.75 * thing_at(rest, g, x, y, z) { out = list_set(out, i, -0.3) }
+  }
+  return out
+}
+
+/// Liquid that is one and a half cells from a thing goes up to it, and a little into it, so that no gap is between them.
+function up_to_things(far: List<F64>, start: film.Point, wide: I64, tall: I64, deep: I64, things: List<F64>, g: Grid) -> List<F64> {
+  var out = far
+  const from = 1.5
+  const cell_of = fn(p: F64, first: F64, count: I64) -> F64 { return clamp((p - first) * 2.0, 0.0, f64_of_int(count) - 1.001) }
+  const fine = Grid { ..g, steps: [1, wide, wide * tall] }
+  for k in list_range(0, deep) {
+    for j in list_range(0, tall) {
+      for i in list_range(0, wide) {
+        const x = start.x + f64_of_int(i) * 0.5
+        const y = start.y + f64_of_int(j) * 0.5
+        const z = start.z + f64_of_int(k) * 0.5
+        const near = thing_at(things, g, x, y, z)
+        if near >= from { continue }
+        const at = (k * tall + j) * wide + i
+        if near < -0.75 {
+          out = list_set(out, at, 1.0)
+          continue
+        }
+        const away = away_from(fn(p: film.Point) -> F64 { return thing_at(things, g, p.x, p.y, p.z) }, film.point(x, y, z))
+        const long = film.long(away)
+        if long < 0.3 { continue }
+        const by = (from - near) / long
+        const there = between(far, fine, cell_of(x + away.x * by, start.x, wide), cell_of(y + away.y * by, start.y, tall), cell_of(z + away.z * by, start.z, deep))
+        out = list_set(out, at, f64_min(far[at], there))
+      }
+    }
+  }
+  return out
+}
+
+/// Corners without the steps of the grid: each moves to the middle of the ones next to it, and then back a little
+/// more, so that the body stays as large as it was (Taubin 1995).
+function smoothed(places: List<F64>, triangles: List<F64>) -> List<F64> {
+  var out = places
+  var count = filled(list_length(places) / 3, 0.0)
+  for t in triangles { count = list_set(count, int_of_f64(t), count[int_of_f64(t)] + 2.0) }
+  for much in [0.6, -0.62, 0.6, -0.62, 0.6, -0.62, 0.6, -0.62, 0.6, -0.62] {
+    var sum = filled(list_length(places), 0.0)
+    for t in list_range(0, list_length(triangles) / 3) {
+      const a = int_of_f64(triangles[t * 3]) * 3
+      const b = int_of_f64(triangles[t * 3 + 1]) * 3
+      const c = int_of_f64(triangles[t * 3 + 2]) * 3
+      for n in list_range(0, 3) {
+        const x = out[a + n]
+        const y = out[b + n]
+        const z = out[c + n]
+        sum = list_set(sum, a + n, sum[a + n] + y + z)
+        sum = list_set(sum, b + n, sum[b + n] + x + z)
+        sum = list_set(sum, c + n, sum[c + n] + x + y)
+      }
+    }
+    for i in list_range(0, list_length(out)) {
+      if count[i / 3] > 0.0 { out = list_set(out, i, out[i] + much * (sum[i] / count[i / 3] - out[i])) }
+    }
+  }
+  return out
+}
+
+function numbers_of(packed: Bytes) -> List<F64> {
+  const none: List<F64> = []
+  return option_unwrap_or(bytes_unpack_f32_le(packed), none)
+}
+
+/// The normal of each corner: those of the triangles around it, a large one more than a small one.
+function normals_of(places: List<F64>, triangles: List<I64>) -> List<F64> {
+  var normals = filled(list_length(places), 0.0)
+  const place = fn(n: I64) -> film.Point { return film.point(places[n * 3], places[n * 3 + 1], places[n * 3 + 2]) }
+  for t in list_range(0, list_length(triangles) / 3) {
+    const a = place(triangles[t * 3])
+    const n = film.cross(film.minus(place(triangles[t * 3 + 1]), a), film.minus(place(triangles[t * 3 + 2]), a))
+    for c in list_range(0, 3) {
+      const at = triangles[t * 3 + c] * 3
+      normals = list_set(normals, at, normals[at] + n.x)
+      normals = list_set(normals, at + 1, normals[at + 1] + n.y)
+      normals = list_set(normals, at + 2, normals[at + 2] + n.z)
+    }
+  }
+  return units(normals)
+}
+
+/// Each three numbers as a direction with a length of 1.
+function units(all: List<F64>) -> List<F64> {
+  var out = all
+  for c in list_range(0, list_length(all) / 3) {
+    const n = film.unit(film.point(all[c * 3], all[c * 3 + 1], all[c * 3 + 2]))
+    out = list_set(out, c * 3, n.x)
+    out = list_set(out, c * 3 + 1, n.y)
+    out = list_set(out, c * 3 + 2, n.z)
+  }
+  return out
+}
+
+/// Normals that are more like those next to them, `times` over. The drops leave small bumps on still liquid, which only
+/// its highlights show.
+function calmed(normals: List<F64>, triangles: List<I64>, times: I64) -> List<F64> {
+  var out = normals
+  for _ in list_range(0, times) {
+    var sum = out
+    for t in list_range(0, list_length(triangles) / 3) {
+      for n in list_range(0, 3) {
+        const all = out[triangles[t * 3] * 3 + n] + out[triangles[t * 3 + 1] * 3 + n] + out[triangles[t * 3 + 2] * 3 + n]
+        for c in list_range(0, 3) {
+          const at = triangles[t * 3 + c] * 3 + n
+          sum = list_set(sum, at, sum[at] + all)
+        }
+      }
+    }
+    out = units(sum)
+  }
+  return out
+}
+
+/// The mesh of a surface, with one form: where each corner is a moment later.
+function mesh_of(s: Skin) -> film.Mesh {
+  const corners = numbers_of(s.corners)
+  const triangles = list_map(numbers_of(s.triangles), int_of_f64)
+  // The places a `part` of the way to the next moment.
+  const places = fn(part: F64) -> List<F64> {
+    return list_map(list_range(0, list_length(corners) / 2), fn(i: I64) -> F64 { return corners[i / 3 * 6 + i % 3] + corners[i / 3 * 6 + i % 3 + 3] * part })
+  }
+  const first = calmed(normals_of(places(0.0), triangles), triangles, 4)
+  const second = calmed(normals_of(places(1.0), triangles), triangles, 4)
+  var rows: List<F64> = []
+  var moves: List<F64> = []
+  for c in triangles {
+    for n in list_range(0, 3) { rows = list_push(rows, corners[c * 6 + n]) }
+    for n in list_range(0, 3) { rows = list_push(rows, first[c * 3 + n]) }
+    for n in list_range(3, 6) { moves = list_push(moves, corners[c * 6 + n]) }
+    for n in list_range(0, 3) { moves = list_push(moves, second[c * 3 + n] - first[c * 3 + n]) }
+  }
+  return film.mesh(rows, [], [], [moves])
+}
+
+/// How much liquid there is at a time, in cubic metres.
+function volume(t: Take, time: F64) -> F64 {
+  const s = t.moments[int_max(0, int_min(list_length(t.moments) - 1, int_of_f64(time * rate())))]
+  const corners = numbers_of(s.corners)
+  const triangles = numbers_of(s.triangles)
+  const place = fn(n: I64) -> film.Point {
+    const at = int_of_f64(triangles[n]) * 6
+    return film.point(corners[at], corners[at + 1], corners[at + 2])
+  }
+  var sum = 0.0
+  for n in list_range(0, list_length(triangles) / 3) {
+    const a = place(n * 3)
+    const c = film.cross(place(n * 3 + 1), place(n * 3 + 2))
+    sum += (a.x * c.x + a.y * c.y + a.z * c.z) / 6.0
+  }
+  return sum
+}
+
+/// Clear water. `color` is what is left of white light after it.
+function clear(color: film.Color) -> film.Material {
+  return film.Material { ..film.glass(color, 0.0, 0.0), index: 1.33 }
+}
+
+/// The liquid at a time: one solid, or none when there is no liquid.
+function solids(t: Take, time: F64, material: film.Material) -> List<film.Solid> {
+  const last = list_length(t.moments) - 1
+  const at = clamp(time * rate(), 0.0, f64_of_int(last))
+  const moment = int_min(int_max(0, last - 1), int_of_f64(at + 0.001))
+  const s = t.moments[moment]
+  if bytes_length(s.triangles) == 0 { return [] }
+  const made = film.Made { name: f"{t.name} {moment}", make: fn() -> film.Mesh { return mesh_of(s) }, numbers: [f64_max(0.0, at - f64_of_int(moment))] }
+  return [film.solid(film.Body.Made(made), film.move(0.0, 0.0, 0.0), material)]
+}

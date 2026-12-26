@@ -1,0 +1,837 @@
+module model
+
+import bones
+import film
+import studio
+
+// Models from GLB and glTF 2.0 files, with their pictures, bones, forms, and movements. Blender, Mixamo,
+// Meshy, and most libraries of models write them.
+
+/// A part of a model with one material.
+type Drawn = record {
+  /// The joint that it hangs on.
+  joint: I64
+  mesh: film.Mesh
+  material: film.Material
+  /// The number of the bones that move it, or -1.
+  skin: I64
+}
+
+/// The joints that move the corners of a mesh, and the places that take the corners to each of them.
+type Skin = record {
+  joints: List<I64>
+  back: List<film.Place>
+}
+
+type Kind = union {
+  At
+  Turn
+  Size
+  Forms
+}
+
+type Way = union {
+  Step
+  Straight
+  Smooth
+}
+
+/// How one number, or some, of a joint change over the time.
+type Track = record {
+  joint: I64
+  kind: Kind
+  way: Way
+  times: List<F64>
+  values: List<F64>
+  /// How many numbers there are at a time.
+  each: I64
+}
+
+/// A movement, such as a walk.
+type Clip = record {
+  name: Text
+  seconds: F64
+  tracks: List<Track>
+}
+
+/// The joints of a model at a time, and how much of each form each joint has.
+type Pose = record {
+  joints: List<bones.Joint>
+  forms: List<List<F64>>
+}
+
+type Model = record {
+  path: Text
+  skeleton: bones.Skeleton
+  /// The pose in the file.
+  rest: Pose
+  /// The names of the forms of each joint, such as `smile`.
+  forms: List<List<Text>>
+  parts: List<Drawn>
+  skins: List<Skin>
+  clips: List<Clip>
+  /// The corners of the box around it in that pose.
+  low: film.Point
+  high: film.Point
+}
+
+// --- JSON ---
+
+function part(j: Json, name: Text) -> Json {
+  return match j {
+    Json.Object(o) => map_get_or(o, name, Json.Null)
+    _ => Json.Null
+  }
+}
+
+function items(j: Json) -> List<Json> {
+  return match j {
+    Json.Array(all) => all
+    _ => []
+  }
+}
+
+function number(j: Json, other: F64) -> F64 {
+  return match j {
+    Json.Float(x) => x
+    Json.Int(n) => f64_of_int(n)
+    _ => other
+  }
+}
+
+function whole(j: Json, other: I64) -> I64 {
+  return match j {
+    Json.Int(n) => n
+    Json.Float(x) => int_of_f64(x)
+    _ => other
+  }
+}
+
+function text(j: Json) -> Text {
+  return match j {
+    Json.Text(t) => t
+    _ => ""
+  }
+}
+
+/// Some numbers, or others when there are not as many.
+function numbers(j: Json, other: List<F64>) -> List<F64> {
+  const all = list_map(items(j), fn(x: Json) -> F64 { return number(x, 0.0) })
+  return if list_length(all) == list_length(other) { all } else { other }
+}
+
+// --- The file ---
+
+/// A file, and where the bytes of its buffers are.
+type File = record {
+  path: Text
+  json: Json
+  buffers: List<Bytes>
+  /// The file that each buffer is in, and where it starts there.
+  places: List<film.Sheet>
+}
+
+function folder(path: Text) -> Text {
+  const parts = text_split(path, "/")
+  return text_join(list_push(list_slice(parts, 0, list_length(parts) - 1), ""), "/")
+}
+
+/// The path that a link of a file means.
+function real_path(uri: Text) -> Text {
+  return match percent_decode(bytes_of_text(uri)) {
+    Some(plain) => option_unwrap_or(text_of_bytes(plain), uri)
+    None => uri
+  }
+}
+
+function read(path: Text) -> Result<File, Text>
+effects { fs }
+{
+  const all = file_read_bytes(path)?
+  var json = bytes_empty()
+  var inside: Option<film.Sheet> = None
+  if bytes_starts_with(all, b"glTF") {
+    var at = 12
+    while at + 8 <= bytes_length(all) {
+      const long = int_of_u32(bytes_u32_le(all, at))
+      if at + 8 + long > bytes_length(all) { return Err(f"{path}: the file ends too early") }
+      if at == 12 { json = bytes_slice(all, 20, 20 + long) } else if inside == None { inside = Some(film.Sheet { path: path, from: at + 8, length: long }) }
+      at += 8 + long
+    }
+  } else {
+    json = all
+  }
+  const root = match text_of_bytes(json) {
+    Some(t) => json_parse(t)?
+    None => { return Err(f"{path} is not a GLB or glTF file") }
+  }
+  if !text_starts_with(text(part(part(root, "asset"), "version")), "2") { return Err(f"{path} is not a glTF 2.0 file") }
+  for needs in items(part(root, "extensionsRequired")) {
+    const name = text(needs)
+    if list_contains(["KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_texture_basisu"], name) { return Err(f"{path} is compressed ({name}). Save it without compression") }
+  }
+  var buffers: List<Bytes> = []
+  var places: List<film.Sheet> = []
+  for b in items(part(root, "buffers")) {
+    const uri = text(part(b, "uri"))
+    if uri == "" {
+      match inside {
+        Some(s) => {
+          buffers = list_push(buffers, bytes_slice(all, s.from, s.from + s.length))
+          places = list_push(places, s)
+        }
+        None => return Err(f"{path} has a buffer without bytes")
+      }
+    } else if text_starts_with(uri, "data:") {
+      match base64_decode(text_slice(uri, option_unwrap_or(text_find(uri, ","), 0) + 1, text_length(uri))) {
+        Some(bytes) => { buffers = list_push(buffers, bytes) }
+        None => return Err(f"{path} has a buffer that is not base64")
+      }
+      places = list_push(places, film.Sheet { path: "", from: 0, length: 0 })
+    } else {
+      const other = folder(path) + real_path(uri)
+      buffers = list_push(buffers, file_read_bytes(other)?)
+      places = list_push(places, film.Sheet { path: other, from: 0, length: 0 })
+    }
+  }
+  return Ok(File { path: path, json: root, buffers: buffers, places: places })
+}
+
+function nth(f: File, list: Text, i: I64) -> Result<Json, Text> {
+  const all = items(part(f.json, list))
+  return if i >= 0 && i < list_length(all) { Ok(all[i]) } else { Err(f"{f.path} has no {list} {i}") }
+}
+
+/// How many bytes a number has, by its code in the file.
+function size_of(code: I64) -> I64 {
+  return if code == 5120 || code == 5121 { 1 } else if code == 5122 || code == 5123 { 2 } else { 4 }
+}
+
+function number_at(bytes: Bytes, at: I64, code: I64, even: Bool) -> F64 {
+  const signed = fn(n: I64, half: I64) -> F64 {
+    const value = f64_of_int(if n >= half { n - 2 * half } else { n })
+    return if even { f64_max(-1.0, value / f64_of_int(half - 1)) } else { value }
+  }
+  return match code {
+    5120 => signed(int_of_u8(bytes[at]), 128)
+    5121 => f64_of_int(int_of_u8(bytes[at])) / (if even { 255.0 } else { 1.0 })
+    5122 => signed(bytes_u16_le(bytes, at), 32768)
+    5123 => f64_of_int(bytes_u16_le(bytes, at)) / (if even { 65535.0 } else { 1.0 })
+    5125 => f64_of_int(int_of_u32(bytes_u32_le(bytes, at)))
+    _ => match bytes_unpack_f32_le(bytes_slice(bytes, at, at + 4)) {
+      Some(x) => x[0]
+      None => 0.0
+    }
+  }
+}
+
+/// Reads `count` times `each` numbers of a view of a buffer.
+function view(f: File, number_of: I64, from: I64, code: I64, even: Bool, each: I64, count: I64, packed: Bool) -> Result<List<F64>, Text> {
+  const v = nth(f, "bufferViews", number_of)?
+  const buffer = whole(part(v, "buffer"), 0)
+  if buffer < 0 || buffer >= list_length(f.buffers) { return Err(f"{f.path} has no buffer {buffer}") }
+  const bytes = f.buffers[buffer]
+  const start = whole(part(v, "byteOffset"), 0) + from
+  const one = size_of(code) * each
+  const stride = if packed { one } else { int_max(one, whole(part(v, "byteStride"), one)) }
+  if start < 0 || count < 0 || (count > 0 && start + stride * (count - 1) + one > bytes_length(bytes)) { return Err(f"{f.path}: the file ends too early") }
+  if code == 5126 && stride == one {
+    match bytes_unpack_f32_le(bytes_slice(bytes, start, start + one * count)) {
+      Some(all) => return Ok(all)
+      None => {}
+    }
+  }
+  var out: List<F64> = []
+  for i in list_range(0, count) {
+    for k in list_range(0, each) { out = list_push(out, number_at(bytes, start + i * stride + k * size_of(code), code, even)) }
+  }
+  return Ok(out)
+}
+
+/// Numbers of the file, with `each` for one thing.
+type Numbers = record {
+  each: I64
+  all: List<F64>
+}
+
+function accessor(f: File, i: I64) -> Result<Numbers, Text> {
+  const a = nth(f, "accessors", i)?
+  const each = match text(part(a, "type")) {
+    "SCALAR" => 1
+    "VEC2" => 2
+    "VEC3" => 3
+    "VEC4" => 4
+    "MAT4" => 16
+    other => { return Err(f"{f.path} has numbers of the type {other}") }
+  }
+  const count = whole(part(a, "count"), 0)
+  const code = whole(part(a, "componentType"), 0)
+  const even = part(a, "normalized") == Json.Bool(true)
+  const from = whole(part(a, "byteOffset"), 0)
+  if count < 0 || count > 50000000 { return Err(f"{f.path} has too many numbers") }
+  var all = match part(a, "bufferView") {
+    Json.Int(n) => view(f, n, from, code, even, each, count, false)?
+    _ => list_map(list_range(0, count * each), fn(_: I64) -> F64 { return 0.0 })
+  }
+  const sparse = part(a, "sparse")
+  if sparse != Json.Null {
+    const some = whole(part(sparse, "count"), 0)
+    const at = part(sparse, "indices")
+    const to = part(sparse, "values")
+    const which = view(f, whole(part(at, "bufferView"), -1), whole(part(at, "byteOffset"), 0), whole(part(at, "componentType"), 0), false, 1, some, true)?
+    const values = view(f, whole(part(to, "bufferView"), -1), whole(part(to, "byteOffset"), 0), code, even, each, some, true)?
+    for k in list_range(0, some) {
+      const place = int_of_f64(which[k])
+      if place >= count { return Err(f"{f.path} has a number at a place that does not exist") }
+      for e in list_range(0, each) { all = list_set(all, place * each + e, values[k * each + e]) }
+    }
+  }
+  return Ok(Numbers { each: each, all: all })
+}
+
+/// Numbers that a part of a mesh can have, such as its normals.
+function attribute(f: File, from: Json, name: Text, count: I64, sizes: List<I64>) -> Result<Option<Numbers>, Text> {
+  match part(from, name) {
+    Json.Int(i) => {
+      const found = accessor(f, i)?
+      if !list_contains(sizes, found.each) || list_length(found.all) != count * found.each { return Err(f"{f.path}: {name} does not have a value for each corner") }
+      return Ok(Some(found))
+    }
+    _ => return Ok(None)
+  }
+}
+
+// --- Materials ---
+
+/// The picture that a part of a material names.
+function sheet(f: File, from: Json) -> Result<Option<film.Sheet>, Text>
+effects { fs }
+{
+  const i = whole(part(from, "index"), -1)
+  if i < 0 { return Ok(None) }
+  const texture = nth(f, "textures", i)?
+  const webp = part(part(part(texture, "extensions"), "EXT_texture_webp"), "source")
+  const image = nth(f, "images", whole(part(texture, "source"), whole(webp, -1)))?
+  const uri = text(part(image, "uri"))
+  if uri == "" {
+    const v = nth(f, "bufferViews", whole(part(image, "bufferView"), -1))?
+    const buffer = whole(part(v, "buffer"), 0)
+    if buffer < 0 || buffer >= list_length(f.places) || f.places[buffer].path == "" { return Err(f"{f.path} has a picture inside its text. Save it as a GLB file") }
+    const place = f.places[buffer]
+    return Ok(Some(film.Sheet { path: place.path, from: place.from + whole(part(v, "byteOffset"), 0), length: whole(part(v, "byteLength"), 0) }))
+  }
+  if text_starts_with(uri, "data:") { return Err(f"{f.path} has a picture inside its text. Save it as a GLB file") }
+  const path = folder(f.path) + real_path(uri)
+  return Ok(Some(film.Sheet { path: path, from: 0, length: bytes_length(file_read_bytes(path)?) }))
+}
+
+/// A material, and how its places in the pictures move.
+type Look = record {
+  material: film.Material
+  /// Which set of places it uses, and the move, the turn, and the size of them.
+  set: I64
+  at_x: F64
+  at_y: F64
+  turn: F64
+  size_x: F64
+  size_y: F64
+}
+
+/// The look of a part without a material. Its corners can have colours.
+function plain_look() -> Look {
+  return Look { material: film.Material { ..film.plastic(film.gray(0.8), 0.6), finish: film.Finish { ..film.plain_finish(), pattern: film.Pattern.Maps(film.Maps { color: None, rough: None, normal: None, light: None, alpha: 0.0, lean: 1.0 }) } }, set: 0, at_x: 0.0, at_y: 0.0, turn: 0.0, size_x: 1.0, size_y: 1.0 }
+}
+
+function look(f: File, i: I64) -> Result<Look, Text>
+effects { fs }
+{
+  if i < 0 { return Ok(plain_look()) }
+  const m = nth(f, "materials", i)?
+  const more = part(m, "extensions")
+  const old = part(more, "KHR_materials_pbrSpecularGlossiness")
+  const base = part(m, "pbrMetallicRoughness")
+  const unlit = part(more, "KHR_materials_unlit") != Json.Null
+  const colored = if old != Json.Null { part(old, "diffuseTexture") } else { part(base, "baseColorTexture") }
+  const color = numbers(if old != Json.Null { part(old, "diffuseFactor") } else { part(base, "baseColorFactor") }, [1.0, 1.0, 1.0, 1.0])
+  const glow = numbers(part(m, "emissiveFactor"), [0.0, 0.0, 0.0])
+  const strong = number(part(part(more, "KHR_materials_emissive_strength"), "emissiveStrength"), 1.0)
+  const clear = number(part(part(more, "KHR_materials_transmission"), "transmissionFactor"), 0.0)
+  const own = film.Color { r: color[0], g: color[1], b: color[2], a: 1.0 }
+  const plain = film.Material {
+    ..film.plastic(own, if old != Json.Null { 1.0 - number(part(old, "glossinessFactor"), 1.0) } else { number(part(base, "roughnessFactor"), 1.0) }),
+    metal: if old != Json.Null { 0.0 } else { number(part(base, "metallicFactor"), 1.0) },
+    light: film.Color { r: glow[0] * strong, g: glow[1] * strong, b: glow[2] * strong, a: 1.0 },
+    clear: clear, index: number(part(part(more, "KHR_materials_ior"), "ior"), 1.5),
+  }
+  const color_sheet = sheet(f, colored)?
+  const alpha = match text(part(m, "alphaMode")) {
+    "MASK" => f64_max(0.0001, number(part(m, "alphaCutoff"), 0.5) / f64_max(color[3], 0.0001))
+    "BLEND" => 0.0 - f64_max(0.0001, color[3])
+    _ => 0.0
+  }
+  const maps = film.Maps {
+    color: color_sheet, rough: if old != Json.Null { None } else { sheet(f, part(base, "metallicRoughnessTexture"))? },
+    normal: sheet(f, part(m, "normalTexture"))?, light: if unlit { color_sheet } else { sheet(f, part(m, "emissiveTexture"))? },
+    alpha: alpha, lean: number(part(part(m, "normalTexture"), "scale"), 1.0),
+  }
+  const lit = if unlit { film.Material { ..film.lit(own), rough: 1.0 } } else { plain }
+  // All pictures of a material go by the places of the first one that it has.
+  const places = list_filter([colored, part(base, "metallicRoughnessTexture"), part(m, "normalTexture"), part(m, "emissiveTexture")], fn(j: Json) -> Bool { return j != Json.Null })
+  const first = if places == [] { Json.Null } else { places[0] }
+  const moved = part(part(first, "extensions"), "KHR_texture_transform")
+  const at = numbers(part(moved, "offset"), [0.0, 0.0])
+  const size = numbers(part(moved, "scale"), [1.0, 1.0])
+  return Ok(Look {
+    material: film.Material { ..lit, finish: film.Finish { ..film.plain_finish(), pattern: film.Pattern.Maps(maps) } },
+    set: whole(part(moved, "texCoord"), whole(part(first, "texCoord"), 0)), at_x: at[0], at_y: at[1], turn: number(part(moved, "rotation"), 0.0), size_x: size[0], size_y: size[1],
+  })
+}
+
+// --- Meshes ---
+
+/// The corners of triangles from the numbers of corners in one of the forms of the file.
+function triangles(mode: I64, order: List<I64>) -> Result<List<I64>, Text> {
+  const n = list_length(order)
+  match mode {
+    4 => return Ok(list_slice(order, 0, n / 3 * 3))
+    5 => return Ok(list_flat_map(list_range(0, int_max(0, n - 2)), fn(i: I64) -> List<I64> { return if i % 2 == 0 { [order[i], order[i + 1], order[i + 2]] } else { [order[i + 1], order[i], order[i + 2]] } }))
+    6 => return Ok(list_flat_map(list_range(1, int_max(1, n - 1)), fn(i: I64) -> List<I64> { return [order[0], order[i], order[i + 1]] }))
+    _ => return Err("lines and points")
+  }
+}
+
+/// Three numbers of a list, after the numbers in `to`.
+function push_three(to: List<F64>, from: List<F64>, at: I64) -> List<F64> {
+  return list_push(list_push(list_push(to, from[at]), from[at + 1]), from[at + 2])
+}
+
+/// The triangles of a part of a mesh with one material, with its bones when a skin moves it. Lines and points
+/// give None.
+function primitive(f: File, p: Json, l: Look, skinned: Bool) -> Result<Option<film.Mesh>, Text> {
+  const from = part(p, "attributes")
+  const at = accessor(f, whole(part(from, "POSITION"), -1))?
+  if at.each != 3 { return Err(f"{f.path}: a place does not have three numbers") }
+  const count = list_length(at.all) / 3
+  const order = match part(p, "indices") {
+    Json.Int(i) => list_map(accessor(f, i)?.all, int_of_f64)
+    _ => list_range(0, count)
+  }
+  if list_any(order, fn(i: I64) -> Bool { return i < 0 || i >= count }) { return Err(f"{f.path}: a triangle has a corner that does not exist") }
+  const corners = match triangles(whole(part(p, "mode"), 4), order) {
+    Ok(all) => all
+    Err(_) => { return Ok(None) }
+  }
+  if corners == [] { return Ok(None) }
+  const normals = attribute(f, from, "NORMAL", count, [3])?
+  const places = attribute(f, from, f"TEXCOORD_{l.set}", count, [2])?
+  const colors = attribute(f, from, "COLOR_0", count, [3, 4])?
+  const joints = if skinned { attribute(f, from, "JOINTS_0", count, [4])? } else { None }
+  const weights = if skinned { attribute(f, from, "WEIGHTS_0", count, [4])? } else { None }
+  const c = f64_cos(l.turn)
+  const s = f64_sin(l.turn)
+  var rows: List<F64> = []
+  var maps: List<F64> = []
+  for k in list_range(0, list_length(corners)) {
+    const i = corners[k]
+    rows = push_three(rows, at.all, i * 3)
+    match normals {
+      Some(n) => { rows = push_three(rows, n.all, i * 3) }
+      None => {
+        // The side of the triangle.
+        const first = k / 3 * 3
+        const corner = fn(j: I64) -> film.Point { return film.point(at.all[corners[first + j] * 3], at.all[corners[first + j] * 3 + 1], at.all[corners[first + j] * 3 + 2]) }
+        const n = film.unit(film.cross(film.minus(corner(1), corner(0)), film.minus(corner(2), corner(0))))
+        rows = push_three(rows, [n.x, n.y, n.z], 0)
+      }
+    }
+    match places {
+      Some(uv) => {
+        const u = uv.all[i * 2] * l.size_x
+        const v = uv.all[i * 2 + 1] * l.size_y
+        maps = list_push(list_push(maps, c * u + s * v + l.at_x), c * v - s * u + l.at_y)
+      }
+      None => { maps = list_push(list_push(maps, 0.0), 0.0) }
+    }
+    match colors {
+      Some(some) => { maps = push_three(maps, some.all, i * some.each) }
+      None => { maps = push_three(maps, [1.0, 1.0, 1.0], 0) }
+    }
+  }
+  var bone: List<F64> = []
+  match joints {
+    Some(j) => {
+      match weights {
+        Some(w) => {
+          for i in corners {
+            const sum = f64_max(0.000001, w.all[i * 4] + w.all[i * 4 + 1] + w.all[i * 4 + 2] + w.all[i * 4 + 3])
+            for k in list_range(0, 4) { bone = list_push(bone, j.all[i * 4 + k]) }
+            for k in list_range(0, 4) { bone = list_push(bone, w.all[i * 4 + k] / sum) }
+          }
+        }
+        None => {}
+      }
+    }
+    None => {}
+  }
+  var forms: List<List<F64>> = []
+  for target in items(part(p, "targets")) {
+    const moved = attribute(f, target, "POSITION", count, [3])?
+    const leaned = attribute(f, target, "NORMAL", count, [3])?
+    const three = fn(some: Option<Numbers>, i: I64) -> List<F64> {
+      return match some {
+        Some(n) => [n.all[i * 3], n.all[i * 3 + 1], n.all[i * 3 + 2]]
+        None => [0.0, 0.0, 0.0]
+      }
+    }
+    var one: List<F64> = []
+    for i in corners {
+      for x in three(moved, i) { one = list_push(one, x) }
+      for x in three(leaned, i) { one = list_push(one, x) }
+    }
+    forms = list_push(forms, one)
+  }
+  return Ok(Some(film.mesh(rows, maps, bone, forms)))
+}
+
+// --- Joints and movements ---
+
+function joint_of(node: Json) -> bones.Joint {
+  const m = numbers(part(node, "matrix"), list_map(list_range(0, 16), fn(_: I64) -> F64 { return 0.0 }))
+  if part(node, "matrix") != Json.Null { return bones.joint_of(place_of(m, 0)) }
+  const at = numbers(part(node, "translation"), [0.0, 0.0, 0.0])
+  const t = numbers(part(node, "rotation"), [0.0, 0.0, 0.0, 1.0])
+  const size = numbers(part(node, "scale"), [1.0, 1.0, 1.0])
+  return bones.Joint { at: film.point(at[0], at[1], at[2]), turn: bones.even(bones.Turn { x: t[0], y: t[1], z: t[2], w: t[3] }), size: film.point(size[0], size[1], size[2]) }
+}
+
+/// A place from 16 numbers, column after column.
+function place_of(m: List<F64>, i: I64) -> film.Place {
+  const a = i * 16
+  return film.Place {
+    xx: m[a], xy: m[a + 4], xz: m[a + 8], x: m[a + 12],
+    yx: m[a + 1], yy: m[a + 5], yz: m[a + 9], y: m[a + 13],
+    zx: m[a + 2], zy: m[a + 6], zz: m[a + 10], z: m[a + 14],
+  }
+}
+
+function clip_of(f: File, c: Json, nth_name: I64, new: List<I64>, forms: List<List<Text>>) -> Result<Clip, Text> {
+  const samplers = items(part(c, "samplers"))
+  var tracks: List<Track> = []
+  var seconds = 0.0
+  for channel in items(part(c, "channels")) {
+    const target = part(channel, "target")
+    const node = whole(part(target, "node"), -1)
+    const which = whole(part(channel, "sampler"), -1)
+    if node < 0 || node >= list_length(new) || which < 0 || which >= list_length(samplers) { continue }
+    const joint = new[node]
+    const path = text(part(target, "path"))
+    const kind = match path {
+      "translation" => Kind.At
+      "rotation" => Kind.Turn
+      "scale" => Kind.Size
+      _ => Kind.Forms
+    }
+    const each = match kind {
+      Kind.Turn => 4
+      Kind.Forms => list_length(forms[joint])
+      _ => 3
+    }
+    if each == 0 || (kind == Kind.Forms && path != "weights") { continue }
+    const way = match text(part(samplers[which], "interpolation")) {
+      "STEP" => Way.Step
+      "CUBICSPLINE" => Way.Smooth
+      _ => Way.Straight
+    }
+    const times = accessor(f, whole(part(samplers[which], "input"), -1))?.all
+    const values = accessor(f, whole(part(samplers[which], "output"), -1))?.all
+    if list_length(times) == 0 || list_length(values) != list_length(times) * each * (if way == Way.Smooth { 3 } else { 1 }) { return Err(f"{f.path}: a movement does not have a value for each time") }
+    seconds = f64_max(seconds, times[list_length(times) - 1])
+    tracks = list_push(tracks, Track { joint: joint, kind: kind, way: way, times: times, values: values, each: each })
+  }
+  const name = text(part(c, "name"))
+  return Ok(Clip { name: if name == "" { f"{nth_name}" } else { name }, seconds: seconds, tracks: tracks })
+}
+
+/// The place of a time in a list that goes up: the last one that is not after it.
+function before(times: List<F64>, t: F64) -> I64
+example before([0.0, 1.0, 2.0], 1.5) == 1
+example before([0.0, 1.0, 2.0], 9.0) == 2
+example before([1.0, 2.0], 0.0) == 0
+{
+  var low = 0
+  var high = list_length(times)
+  while high - low > 1 {
+    const middle = (low + high) / 2
+    if times[middle] <= t { low = middle } else { high = middle }
+  }
+  return low
+}
+
+/// The numbers of a track at a time.
+function at_time(k: Track, t: F64) -> List<F64> {
+  const i = before(k.times, t)
+  const last = i + 1 >= list_length(k.times) || t <= k.times[i]
+  const e = k.each
+  if k.way == Way.Smooth {
+    if last { return list_slice(k.values, (i * 3 + 1) * e, (i * 3 + 2) * e) }
+    const d = k.times[i + 1] - k.times[i]
+    const s = (t - k.times[i]) / d
+    const s2 = s * s
+    const s3 = s2 * s
+    return list_map(list_range(0, e), fn(n: I64) -> F64 {
+      const v = fn(place: I64) -> F64 { return k.values[(i * 3 + place) * e + n] }
+      return (2.0 * s3 - 3.0 * s2 + 1.0) * v(1) + d * (s3 - 2.0 * s2 + s) * v(2) + (3.0 * s2 - 2.0 * s3) * v(4) + d * (s3 - s2) * v(3)
+    })
+  }
+  const one = list_slice(k.values, i * e, (i + 1) * e)
+  if last || k.way == Way.Step { return one }
+  const s = (t - k.times[i]) / (k.times[i + 1] - k.times[i])
+  const two = list_slice(k.values, (i + 1) * e, (i + 2) * e)
+  if k.kind == Kind.Turn {
+    const q = bones.between(turn_of(one), turn_of(two), s)
+    return [q.x, q.y, q.z, q.w]
+  }
+  return list_map(list_range(0, e), fn(n: I64) -> F64 { return one[n] * (1.0 - s) + two[n] * s })
+}
+
+function turn_of(v: List<F64>) -> bones.Turn {
+  return bones.even(bones.Turn { x: v[0], y: v[1], z: v[2], w: v[3] })
+}
+
+// --- The model ---
+
+/// The joints of a file so that each one comes after the one above it.
+function sorted(above: List<I64>) -> List<I64> {
+  var out: List<I64> = []
+  var done = list_map(above, fn(_: I64) -> Bool { return false })
+  var grew = true
+  while grew {
+    grew = false
+    for i in list_range(0, list_length(above)) {
+      if !done[i] && (above[i] < 0 || done[above[i]]) {
+        out = list_push(out, i)
+        done = list_set(done, i, true)
+        grew = true
+      }
+    }
+  }
+  return out
+}
+
+/// The parts of a mesh. The caller sets the joint and the skin of each.
+function drawn(f: File, primitives: List<Json>, skinned: Bool) -> Result<List<Drawn>, Text>
+effects { fs }
+{
+  var made: List<Drawn> = []
+  for p in primitives {
+    const l = look(f, whole(part(p, "material"), -1))?
+    match primitive(f, p, l, skinned)? {
+      Some(mesh) => { made = list_push(made, Drawn { joint: 0, mesh: mesh, material: l.material, skin: -1 }) }
+      None => {}
+    }
+  }
+  return Ok(made)
+}
+
+/// The skins of a file. `new` has the number of each joint in the model.
+function skins_of(f: File, new: List<I64>) -> Result<List<Skin>, Text> {
+  var skins: List<Skin> = []
+  for s in items(part(f.json, "skins")) {
+    const old = list_map(items(part(s, "joints")), fn(j: Json) -> I64 { return whole(j, -1) })
+    if list_any(old, fn(i: I64) -> Bool { return i < 0 || i >= list_length(new) }) { return Err(f"{f.path}: a mesh has a bone that does not exist") }
+    const places = match part(s, "inverseBindMatrices") {
+      Json.Int(i) => {
+        const all = accessor(f, i)?
+        if all.each != 16 || list_length(all.all) < 16 * list_length(old) { return Err(f"{f.path}: a bone has no place") }
+        list_map(list_range(0, list_length(old)), fn(k: I64) -> film.Place { return place_of(all.all, k) })
+      }
+      _ => list_map(old, fn(_: I64) -> film.Place { return film.move(0.0, 0.0, 0.0) })
+    }
+    skins = list_push(skins, Skin { joints: list_map(old, fn(i: I64) -> I64 { return new[i] }), back: places })
+  }
+  return Ok(skins)
+}
+
+/// Reads a model. Call it in `main`, before the film.
+function open(path: Text) -> Result<Model, Text>
+effects { fs }
+{
+  const f = read(path)?
+  const nodes = items(part(f.json, "nodes"))
+  const count = list_length(nodes)
+  var above = list_map(nodes, fn(_: Json) -> I64 { return -1 })
+  for i in list_range(0, count) {
+    for child in items(part(nodes[i], "children")) {
+      const c = whole(child, -1)
+      if c < 0 || c >= count { return Err(f"{path} has no joint {c}") }
+      above = list_set(above, c, i)
+    }
+  }
+  const order = sorted(above)
+  if list_length(order) != count { return Err(f"{path}: a joint is above itself") }
+  var new = above
+  for i in list_range(0, count) { new = list_set(new, order[i], i) }
+  const above_now = above
+  // What is in the scene that shows first. A file without a scene shows all.
+  const scenes = items(part(f.json, "scenes"))
+  const which = whole(part(f.json, "scene"), 0)
+  const roots = if which < list_length(scenes) { list_map(items(part(scenes[which], "nodes")), fn(j: Json) -> I64 { return whole(j, -1) }) } else { list_filter(list_range(0, count), fn(i: I64) -> Bool { return above_now[i] < 0 }) }
+  var shows: List<Bool> = []
+  var joints: List<bones.Joint> = []
+  var names: List<Text> = []
+  var above_new: List<I64> = []
+  var form_names: List<List<Text>> = []
+  var form_rest: List<List<F64>> = []
+  var parts: List<Drawn> = []
+  var meshes: Map<Text, List<Drawn>> = map_empty()
+  for i in order {
+    const node = nodes[i]
+    const up = if above[i] < 0 { -1 } else { new[above[i]] }
+    shows = list_push(shows, list_contains(roots, i) || (up >= 0 && shows[up]))
+    joints = list_push(joints, joint_of(node))
+    names = list_push(names, text(part(node, "name")))
+    above_new = list_push(above_new, up)
+    const number_of = whole(part(node, "mesh"), -1)
+    if number_of < 0 {
+      form_names = list_push(form_names, [])
+      form_rest = list_push(form_rest, [])
+      continue
+    }
+    const m = nth(f, "meshes", number_of)?
+    const primitives = items(part(m, "primitives"))
+    const forms = if primitives == [] { 0 } else { list_length(items(part(primitives[0], "targets"))) }
+    const given = items(part(part(m, "extras"), "targetNames"))
+    form_names = list_push(form_names, list_map(list_range(0, forms), fn(k: I64) -> Text { return if k < list_length(given) { text(given[k]) } else { f"{k}" } }))
+    const none = list_map(list_range(0, forms), fn(_: I64) -> F64 { return 0.0 })
+    form_rest = list_push(form_rest, numbers(part(node, "weights"), numbers(part(m, "weights"), none)))
+    if !shows[list_length(shows) - 1] { continue }
+    const skin = whole(part(node, "skin"), -1)
+    const key = f"{number_of} {skin >= 0}"
+    if !map_has(meshes, key) { meshes = map_set(meshes, key, drawn(f, primitives, skin >= 0)?) }
+    const here = list_length(joints) - 1
+    parts = list_concat(parts, list_map(map_get_or(meshes, key, []), fn(d: Drawn) -> Drawn { return Drawn { ..d, joint: here, skin: if d.mesh.bones { skin } else { -1 } } }))
+  }
+  const skins = skins_of(f, new)?
+  if list_any(parts, fn(d: Drawn) -> Bool { return d.skin >= list_length(skins) }) { return Err(f"{path}: a mesh has bones that do not exist") }
+  var clips: List<Clip> = []
+  for c in items(part(f.json, "animations")) { clips = list_push(clips, clip_of(f, c, list_length(clips), new, form_names)?) }
+  const made = Model {
+    path: path, skeleton: bones.Skeleton { names: names, above: above_new }, rest: Pose { joints: joints, forms: form_rest }, forms: form_names,
+    parts: parts, skins: skins, clips: clips, low: film.point(0.0, 0.0, 0.0), high: film.point(0.0, 0.0, 0.0),
+  }
+  return measured(made)
+}
+
+/// The model with the box around its rest pose.
+function measured(m: Model) -> Result<Model, Text> {
+  const far = 1000000000000000000.0
+  var low = film.point(far, far, far)
+  var high = film.point(0.0 - far, 0.0 - far, 0.0 - far)
+  for s in solids(m, m.rest, film.move(0.0, 0.0, 0.0)) {
+    const none: List<F64> = []
+    const rows = match s.body {
+      film.Body.Posed(p) => studio.posed_rows(p)?
+      film.Body.Mesh(mesh) => studio.mesh_rows(mesh)?
+      _ => none
+    }
+    for i in list_range(0, list_length(rows) / 6) {
+      const p = bones.point_of(film.within(s.place, film.move(rows[i * 6], rows[i * 6 + 1], rows[i * 6 + 2])))
+      low = film.point(f64_min(low.x, p.x), f64_min(low.y, p.y), f64_min(low.z, p.z))
+      high = film.point(f64_max(high.x, p.x), f64_max(high.y, p.y), f64_max(high.z, p.z))
+    }
+  }
+  return if low.x > high.x { Err(f"{m.path} has no triangles to show") } else { Ok(Model { ..m, low: low, high: high }) }
+}
+
+/// A movement of the model by its name.
+function clip(m: Model, name: Text) -> Result<Clip, Text> {
+  match list_find(m.clips, fn(c: Clip) -> Bool { return c.name == name }) {
+    Some(c) => return Ok(c)
+    None => return Err(f"{m.path} has no movement \"{name}\". It has {text_join(list_map(m.clips, fn(c: Clip) -> Text { return c.name }), ", ")}")
+  }
+}
+
+/// A part of a movement, such as one step of a long walk.
+function cut(c: Clip, from: F64, to: F64) -> Clip {
+  const start = f64_max(0.0, from)
+  const end = f64_max(start, f64_min(c.seconds, to))
+  return Clip {
+    name: c.name, seconds: end - start,
+    tracks: list_map(c.tracks, fn(k: Track) -> Track {
+      // The other ways need the times of the file, so theirs can be before the start.
+      if k.way != Way.Straight { return Track { ..k, times: list_map(k.times, fn(t: F64) -> F64 { return t - start }) } }
+      const inside = list_filter(k.times, fn(t: F64) -> Bool { return t > start && t < end })
+      const times = list_push(list_concat([start], inside), end)
+      return Track { ..k, times: list_map(times, fn(t: F64) -> F64 { return t - start }), values: list_flat_map(times, fn(t: F64) -> List<F64> { return at_time(k, t) }) }
+    }),
+  }
+}
+
+/// The pose of a movement at a time. It starts again when it is over.
+function posed(m: Model, c: Clip, time: F64) -> Pose {
+  const t = if c.seconds <= 0.0 { 0.0 } else { time - c.seconds * f64_floor(time / c.seconds) }
+  return held(m, c, t)
+}
+
+/// The pose of a movement at a time. It keeps its last pose when it is over.
+function held(m: Model, c: Clip, time: F64) -> Pose {
+  var joints = m.rest.joints
+  var forms = m.rest.forms
+  for k in c.tracks {
+    const v = at_time(k, time)
+    const j = joints[k.joint]
+    match k.kind {
+      Kind.At => { joints = list_set(joints, k.joint, bones.Joint { ..j, at: film.point(v[0], v[1], v[2]) }) }
+      Kind.Turn => { joints = list_set(joints, k.joint, bones.Joint { ..j, turn: turn_of(v) }) }
+      Kind.Size => { joints = list_set(joints, k.joint, bones.Joint { ..j, size: film.point(v[0], v[1], v[2]) }) }
+      Kind.Forms => { forms = list_set(forms, k.joint, v) }
+    }
+  }
+  return Pose { joints: joints, forms: forms }
+}
+
+/// A pose between two others, such as from a walk to a run: 0 is the first one, and 1 the second one.
+function mixed(a: Pose, b: Pose, part: F64) -> Pose {
+  return Pose {
+    joints: list_map(list_range(0, list_length(a.joints)), fn(i: I64) -> bones.Joint { return bones.joint_between(a.joints[i], b.joints[i], part) }),
+    forms: list_map(list_range(0, list_length(a.forms)), fn(i: I64) -> List<F64> {
+      return list_map(list_range(0, list_length(a.forms[i])), fn(k: I64) -> F64 { return a.forms[i][k] * (1.0 - part) + b.forms[i][k] * part })
+    }),
+  }
+}
+
+/// A pose with more of a form, such as a smile, in every part that has it. Large and small letters are the same.
+function formed(m: Model, p: Pose, name: Text, much: F64) -> Pose {
+  const wanted = text_lower_ascii(name)
+  var forms = p.forms
+  for i in list_range(0, list_length(forms)) {
+    for k in list_range(0, list_length(forms[i])) {
+      if text_lower_ascii(m.forms[i][k]) == wanted { forms = list_set(forms, i, list_set(forms[i], k, much)) }
+    }
+  }
+  return Pose { ..p, forms: forms }
+}
+
+/// The solids of a model in a pose, at a place in the world.
+function solids(m: Model, p: Pose, at: film.Place) -> List<film.Solid> {
+  const places = bones.places(m.skeleton, p.joints)
+  const moves = list_map(m.skins, fn(s: Skin) -> List<F64> {
+    return list_flat_map(list_range(0, list_length(s.joints)), fn(k: I64) -> List<F64> {
+      const w = film.within(places[s.joints[k]], s.back[k])
+      return [w.xx, w.xy, w.xz, w.x, w.yx, w.yy, w.yz, w.y, w.zx, w.zy, w.zz, w.z]
+    })
+  })
+  return list_map(m.parts, fn(d: Drawn) -> film.Solid {
+    const forms = if d.mesh.forms > 0 { p.forms[d.joint] } else { [] }
+    // Bones say where a mesh is in the whole, so its own joint does not count.
+    if d.skin >= 0 { return film.solid(film.Body.Posed(film.Posed { mesh: d.mesh, numbers: list_concat(moves[d.skin], forms) }), at, d.material) }
+    const body = if forms == [] { film.Body.Mesh(d.mesh) } else { film.Body.Posed(film.Posed { mesh: d.mesh, numbers: forms }) }
+    return film.solid(body, film.within(at, places[d.joint]), d.material)
+  })
+}
+
+/// A place for a model that makes it `high`, with its lowest point at a `y` of 0 and its middle above the origin.
+function standing(m: Model, high: F64) -> film.Place {
+  const by = high / f64_max(m.high.y - m.low.y, 0.000001)
+  return film.within(film.scale(by, by, by), film.move((m.low.x + m.high.x) * -0.5, 0.0 - m.low.y, (m.low.z + m.high.z) * -0.5))
+}

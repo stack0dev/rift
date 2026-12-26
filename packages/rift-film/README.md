@@ -64,25 +64,46 @@ scene of three. The folder can be removed at any time.
 - `clips.rift` reads facts from video files before the film. Its shots run without a frame that
   repeats, and `clips.steady` holds a shot against a camera that shakes. `review.rift` is the `check`
   command.
+- `track.rift` follows a sign, a floor, or a face in a clip, and pins layers, labels, and solids to it.
+- `settings.rift` lets the command line change a film: `--set price=$9`. `flashes.rift` finds flashes
+  that can cause a seizure, for the `check` command.
 - `cut.rift` puts scenes one after the other. A scene comes in with `Cut`, `Fade`, `Push`, `Lift`,
   or `Dive`.
+- `script.rift` makes a film from a script. A voice reads the lines, and each scene gets the length of
+  its line and the time of each word. `captions.rift` shows the words as they are said. The voice is
+  one of the Mac, a program such as `speakers/qwen.py`, or a recording. `told.rift` is an example.
 - `words.rift` sets lines of text and brings them in by letter or by word. `motion.rift` has the
   curves of movement.
-- `film.rift` has the parts of a frame: letters, boxes, pictures, solids, lamps, materials, and the
-  camera. The short side of the stage is 1080 units, its middle is at 0, 0, and y goes up.
+- `film.rift` has the parts of a frame: letters, boxes, pictures, solids, lamps, the camera, and
+  materials, such as glass, wax, wood, marble, brushed metal, worn paint, and a picture on a solid. The short
+  side of the stage is 1080 units, its middle is at 0, 0, and y goes up.
 - `solids.rift` puts solid letters and things over the layers of a frame, in the lengths of the stage.
+- `photo.rift` puts things in a photo studio: paper, lamps, and a camera that has them in its view.
+- `model.rift` reads GLB and glTF files: meshes, pictures, bones, forms, and movements. `bones.rift` has the
+  joints of a skeleton, and puts a hand or a foot at a place.
+- `human.rift` finds the parts of a body in the joints of a model, and puts the movement of one body on another.
+  `capture.rift` reads motion capture from BVH files. `act.rift` makes people walk, run, stand, wave, look at a
+  point, and move their hands while they speak. `mouth.rift` moves the lips with the words of a script, and
+  blinks. `figure.rift` makes a person, so a film needs no model.
 - `pen.rift` makes paths: lines, arcs, curves, letters, and the `d` of an SVG path. `svg.rift` reads
   whole SVG files, such as icons.
 - `fall.rift` works out how things fall, bounce, and push each other.
+- `cloth.rift` moves flags, sheets, capes, and skirts: they hang, blow in the wind, and lie on things and people.
+- `liquid.rift` moves water, milk, paint, and honey: they pour, splash, fill a glass, and flow around things.
 - `synth.rift` makes music with the synthesizers and drums of the 1980s. A list says how much plays
   from which time on.
 - `neon.rift` draws chrome letters, a neon grid, a striped sun, and the faults of a video tape.
+- `band.rift` makes music with recordings of real instruments, from a SoundFont file that you have. Tunes, chords, and
+  drums are short texts. `beats.rift` finds the tempo and the beats of finished music, and moves cuts to them.
 - `score.rift` makes the music from the times of the cuts. A `film.Track` is music or another sound
   from a file, or the sound of a video, with a level that can change. A `film.Voice` is a sound file
   with a start time, and the rest is less loud under it. The film gets a loudness of -14 LUFS by
   ITU-R BS.1770, with its highest level under -1.5 dB, unless `film.Sound` has other numbers.
 - `studio.rift` draws frames and writes files. `letters.rift` and `form.rift` read the fonts and
   make the solid letters.
+- `carve.rift` makes solids from paths and from other solids: raised, turned, joined, and cut, with
+  round seams. `measure.rift` finds their sizes, pieces, holes, and gaps, for the `check` and `solids`
+  commands.
 
 ## Footage
 

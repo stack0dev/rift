@@ -88,6 +88,16 @@ typedef struct {
     float seed, unused;
 } RFSparks;
 
+enum {
+    RF_PLAIN = 0,
+    RF_WOOD = 1,     // rings around `along`, which are `size` wide
+    RF_MARBLE = 2,   // veins, `size` apart
+    RF_BRUSHED = 3,  // lines along `along`, `size` wide
+    RF_SPUN = 4,     // lines around `along`, `size` wide
+    RF_PRINT = 5,    // a picture from -1 to 1 across, seen from the front. What is light in it is up to `size` higher
+    RF_MAPS = 6,     // the pictures of a model, by the places in them that its shape has
+};
+
 typedef struct {
     float place[3][4];  // three rows, from the mesh to the world
     float color[4];     // r, g, b, and how rough it is, 0 to 1
@@ -96,6 +106,16 @@ typedef struct {
     float index;        // of refraction
     float spread;       // how much the index differs between red and blue
     float mesh;
+    float deep[4];      // how far red, green, and blue light goes inside it, 0 for a surface, and how rough what is under a worn surface is
+    // The finish. Its lengths are those of the mesh.
+    float second[4];    // the other colour of the pattern, r, g, b, and an RF_ pattern. For RF_PRINT: the picture, 0, 0, and
+                        // the pattern. For RF_MAPS: the pictures of the colour, of how rough (green) and how much a metal
+                        // (blue) it is, and of its normals, 0 for none
+    float along[4];     // the direction of the pattern, x, y, z, and its size. For RF_MAPS: the picture of its light, or 0; what
+                        // its alpha does: 0 nothing, above 0 the least alpha that shows, below 0 the part of the light that it
+                        // stops; and how strong the normals are
+    float under[4];     // the colour where the surface is worn off, r, g, b, and how much that is a metal
+    float marks[4];     // how much is worn, how much is smudged, 0 to 1, the size of both, and a number that moves them all
 } RFSolid;
 
 // A lamp: a rectangle that gives light on the side of cross(u, v).
@@ -106,15 +126,41 @@ typedef struct {
     float color[4];     // r, g, b, and 1 when the camera sees it
 } RFLamp;
 
+// Smoke, dust, or fog in a box or a ball with a half side or a radius of 1.
+typedef struct {
+    float place[3][4];  // three rows, from the box or the ball to the world
+    float color[4];     // r, g, b, and how many times light meets it in a length of 1 where it is densest
+    float light[4];     // the light that it gives, r, g, b, and how much light goes on ahead, -1 to 1
+    float drift[4];     // how far its swirls have moved against the wind, and how far they have changed
+    float round;        // 1 for a ball
+    float swirl;        // the size of the largest swirls, or 0 for none
+    float gaps;         // how much is clear between the swirls, 0 to 1
+    float soft;         // the part from its sides to its middle over which it gets denser, 0 to 1
+} RFSmoke;
+
 // Keeps a shape of rows of 6 floats. A mesh has three rows for a triangle: x, y, z and the normal of
 // each corner. A stroke has one for each straight part: x, y, and the part of the path at its start,
 // then at its end. Sparks are one RFSparks. 0 is an error.
 int64_t rn_film_mesh(const uint8_t *points, int64_t length);
+// Keeps a shape of hairs for solids: smooth curves with `each` rows of 4 floats, x, y, z and the radius.
+// A hair goes from its second row to the one before its last. 0 is an error.
+int64_t rn_film_hairs(const uint8_t *points, int64_t length, int64_t each);
+// Keeps the triangles of a model. The rows of all `corners` as for rn_film_mesh, then for each part in
+// `parts` (the bits of RF_PART_): for each corner a place in the pictures and a colour, u, v, r, g, b;
+// for each corner the numbers of 4 bones, then how much each one moves it; and `forms` times a row for
+// each corner, how far its place and its normal move in a form. 0 is an error.
+enum { RF_PART_MAPS = 1, RF_PART_BONES = 2 };
+int64_t rn_film_model(const uint8_t *points, int64_t length, int64_t corners, int64_t parts, int64_t forms);
+// A model in a pose: three rows of 4 floats for each bone, then how much of each form it has. 0 is an error.
+int64_t rn_film_pose(int64_t model, const uint8_t *numbers, int64_t length);
 // Lets go of all shapes, but not between rn_film_begin and rn_film_end.
 void rn_film_forget(void);
 // Opens a picture or a video, turned as its camera noted it. rn_film_media_width and rn_film_media_height give the size of the
 // last one, and rn_film_media_seconds its length, 0 for a picture.
 int64_t rn_film_media(const char *path);
+// Opens a picture that is a part of a file, for RF_MAPS. With `plain` its numbers are no colours. A length
+// of 0 is the rest of the file.
+int64_t rn_film_media_part(const char *path, int64_t from, int64_t length, bool plain);
 double rn_film_media_width(void);
 double rn_film_media_height(void);
 double rn_film_media_seconds(void);
@@ -125,11 +171,22 @@ double rn_film_media_rate(void); // the frames in a second of the last one, 0 fo
 // of the width and the height.
 int64_t rn_film_movement(const char *path, double from, double to);
 uint64_t rn_film_movement_bytes(void);
+// Opens a video to read its frames in grey, from a time to another and up to a tenth of a second around them, no larger than
+// `long_side`. rn_film_grey_next reads the next frame: 1 when there is one, 0 at the end, and -1 for an error. Then
+// rn_film_grey_bytes has a byte for each pixel, row after row from the top, upright as the video shows. The bytes stay until the
+// next call of rn_film_grey_next or rn_film_grey_close.
+bool rn_film_grey(const char *path, double from, double to, int64_t long_side);
+int64_t rn_film_grey_next(void);
+double rn_film_grey_time(void);
+int64_t rn_film_grey_width(void);
+int64_t rn_film_grey_height(void);
+uint64_t rn_film_grey_bytes(void);
+void rn_film_grey_close(void);
 
 // A frame is rn_film_begin, rn_film_step for each step, and rn_film_end.
 bool rn_film_begin(const uint8_t *look, int64_t length);
-// A step is an RFStep, then its layers, its solids, and its lamps.
-bool rn_film_step(const uint8_t *step, int64_t length, int64_t flats, int64_t solids, int64_t lamps);
+// A step is an RFStep, then its layers, its solids, its lamps, and its smoke.
+bool rn_film_step(const uint8_t *step, int64_t length, int64_t flats, int64_t solids, int64_t lamps, int64_t smokes);
 bool rn_film_end(void);
 // Keeps the frame in place of drawing it, so that a program can find out first whether it drew the
 // same frames before.

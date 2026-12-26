@@ -11,6 +11,8 @@ type Scene = record {
   enter: Enter
   /// Noises, at times since its start.
   cues: List<film.Cue>
+  /// What is said, at times since its start.
+  voices: List<film.Voice>
 }
 
 /// How a scene takes the place of the one before, with the seconds that this takes.
@@ -25,7 +27,7 @@ type Enter = union {
 }
 
 function scene(seconds: F64, draw: fn(F64) -> film.Frame) -> Scene {
-  return Scene { seconds: seconds, draw: draw, enter: Enter.Dive(0.5), cues: [] }
+  return Scene { seconds: seconds, draw: draw, enter: Enter.Dive(0.5), cues: [], voices: [] }
 }
 
 function entering(s: Scene, enter: Enter) -> Scene {
@@ -34,6 +36,10 @@ function entering(s: Scene, enter: Enter) -> Scene {
 
 function sounding(s: Scene, cues: List<film.Cue>) -> Scene {
   return Scene { ..s, cues: list_concat(s.cues, cues) }
+}
+
+function speaking(s: Scene, voices: List<film.Voice>) -> Scene {
+  return Scene { ..s, voices: list_concat(s.voices, voices) }
 }
 
 function seconds_of(e: Enter) -> F64 {
@@ -112,10 +118,13 @@ function between(a: film.Frame, b: film.Frame, enter: Enter, x: F64, stage: film
       to = film.moved(film.faded(to, motion.part(x, 0.35, 0.35)), sized(0.82 + into * 0.18))
     }
   }
-  const first = match b.world {
-    Some(_) => x < 0.5 && a.world != None
-    None => true
+  const has_world = fn(f: film.Frame) -> Bool {
+    return match f.world {
+      Some(_) => true
+      None => false
+    }
   }
+  const first = !has_world(b) || x < 0.5 && has_world(a)
   return film.Frame {
     back_top: film.mixed(a.back_top, b.back_top, t),
     back_low: film.mixed(a.back_low, b.back_low, t),
@@ -156,11 +165,19 @@ function cues(scenes: List<Scene>) -> List<film.Cue> {
   })
 }
 
-/// A film of scenes, one after the other. Each one starts with a frame. The noises of the scenes go
-/// into the sound.
+/// The voices of all the scenes, at their times in the film.
+function voices(scenes: List<Scene>) -> List<film.Voice> {
+  const from = starts(scenes)
+  return list_flat_map(list_range(0, list_length(scenes)), fn(i: I64) -> List<film.Voice> {
+    return list_map(scenes[i].voices, fn(v: film.Voice) -> film.Voice { return film.Voice { ..v, at: v.at + from[i] } })
+  })
+}
+
+/// A film of scenes, one after the other. Each one starts with a frame. The noises and the voices of
+/// the scenes go into the sound.
 function film_of(width: I64, height: I64, rate: I64, scenes: List<Scene>, sound: film.Sound) -> film.Film {
   const from = list_map(starts(scenes), fn(at: F64) -> F64 { return f64_round(at * f64_of_int(rate)) / f64_of_int(rate) })
   const stage = film.stage(width, height)
-  const all = film.Sound { ..sound, cues: list_concat(sound.cues, cues(scenes)) }
+  const all = film.Sound { ..sound, cues: list_concat(sound.cues, cues(scenes)), voices: list_concat(sound.voices, voices(scenes)) }
   return film.Film { width: width, height: height, rate: rate, seconds: seconds(scenes), sound: all, marks: from, draw: fn(t: F64) -> film.Frame { return draw(scenes, from, stage, t) } }
 }

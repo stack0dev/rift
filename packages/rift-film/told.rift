@@ -1,0 +1,43 @@
+module told
+
+import captions
+import cut
+import desk
+import film
+import letters
+import motion
+import score
+import script
+
+// A film that a script makes: its scenes are as long as its lines, and its captions follow the voice.
+// The voice is one that every Mac has. With `script.qwen("Male, about 40, ...")` in its place, a model
+// reads the lines, and the film gets new times by itself.
+
+function main() -> Result<Unit, Text>
+effects { ffi, fs, io, clock, env, process }
+{
+  const root = "packages/rift-film"
+  const heavy = letters.open(f"{root}/fonts/Inter.ttf", 850.0, 1)?
+  const folder = option_unwrap_or(env_get("RIFT_FILM_VOICES"), "target/rift-native/voices")
+  const told = script.tell(folder, script.Speaker.Mac("Samantha"), [
+    script.line("write", "You write the words of the film."),
+    script.line("read", "A voice reads them, and each scene is *as long as its line.*"),
+    script.line("change", "Change {1|one} word, and the whole film *finds its times again.*"),
+  ])?
+  const look = captions.style(heavy, 96.0, 900.0)
+  const colors = [film.hex("1c2b4a"), film.hex("3a1f4d"), film.hex("12403a")]
+  var scenes: List<cut.Scene> = []
+  for i in list_range(0, 3) {
+    const line = told.lines[i]
+    const color = colors[i]
+    scenes = list_push(scenes, cut.entering(script.scene(line, 0.25, 0.3, fn(t: F64) -> film.Frame {
+      const now = t - 0.25
+      const done = film.box(0.0, -820.0, 900.0, 10.0, 5.0, film.gray(0.25))
+      const part = film.box(-450.0 + 450.0 * motion.part(now, 0.0, line.seconds), -820.0, 900.0 * motion.part(now, 0.0, line.seconds), 10.0, 5.0, film.gray(1.0))
+      return film.frame(color, list_concat([done, part], captions.shown(look, line, 0.0, now)))
+    }), cut.Enter.Push(0.35)))
+  }
+  const all = scenes
+  const music = fn() -> List<F64> { return score.theme(cut.seconds(all), 110.0, cut.cuts(all)) }
+  return desk.run(program_args(), cut.film_of(1080, 1920, 30, all, film.Sound { ..film.silence(), music: music }), [heavy])
+}

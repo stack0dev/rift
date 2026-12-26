@@ -1,5 +1,6 @@
 module studio
 
+import carve
 import film
 import form
 import letters
@@ -8,6 +9,18 @@ import score
 import window
 
 extern "C" "librift_native" function rn_film_mesh(points: Bytes, length: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_hairs(points: Bytes, length: I64, each: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_model(points: Bytes, length: I64, corners: I64, parts: I64, forms: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_pose(model: I64, numbers: Bytes, length: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_media_part(path: Text, from: I64, length: I64, plain: Bool) -> I64
 effects { ffi }
 
 extern "C" "librift_native" function rn_film_forget() -> Unit
@@ -34,10 +47,31 @@ effects { ffi }
 extern "C" "librift_native" function rn_film_movement_bytes() -> U64
 effects { ffi }
 
+extern "C" "librift_native" function rn_film_grey(path: Text, from: F64, to: F64, long_side: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_next() -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_time() -> F64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_width() -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_height() -> I64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_bytes() -> U64
+effects { ffi }
+
+extern "C" "librift_native" function rn_film_grey_close() -> Unit
+effects { ffi }
+
 extern "C" "librift_native" function rn_film_begin(look: Bytes, length: I64) -> Bool
 effects { ffi }
 
-extern "C" "librift_native" function rn_film_step(step: Bytes, length: I64, flats: I64, solids: I64, lamps: I64) -> Bool
+extern "C" "librift_native" function rn_film_step(step: Bytes, length: I64, flats: I64, solids: I64, lamps: I64, smokes: I64) -> Bool
 effects { ffi }
 
 extern "C" "librift_native" function rn_film_end() -> Bool
@@ -153,13 +187,15 @@ function scaled(side: I64, scale: F64) -> I64 {
 type Stock = record {
   faces: List<letters.Face>
   shapes: Map<Text, I64>
+  /// How many bytes they have.
+  bytes: I64
   /// How long the paths of the strokes are, by their names.
   lengths: Map<Text, F64>
   media: Map<Text, I64>
 }
 
 function stock(faces: List<letters.Face>) -> Stock {
-  return Stock { faces: faces, shapes: map_empty(), lengths: map_empty(), media: map_empty() }
+  return Stock { faces: faces, shapes: map_empty(), bytes: 0, lengths: map_empty(), media: map_empty() }
 }
 
 function face_of(s: Stock, id: I64) -> Result<letters.Face, Text> {
@@ -173,16 +209,27 @@ function face_of(s: Stock, id: I64) -> Result<letters.Face, Text> {
 function keep(inout s: Stock, key: Text, points: List<F64>) -> Result<I64, Text>
 effects { ffi }
 {
-  var id = -1
-  if list_length(points) > 0 {
-    const bytes = bytes_pack_f32_le(points)
-    id = rn_film_mesh(bytes, bytes_length(bytes))
-    if id == 0 { return window.failed<I64>() }
-  }
+  return keep_rows(inout s, key, points, 0)
+}
+
+/// As `keep`, for hairs with `each` rows of 4 numbers, or for rows of 6 numbers when it is 0.
+function keep_rows(inout s: Stock, key: Text, points: List<F64>, each: I64) -> Result<I64, Text>
+effects { ffi }
+{
+  if points == [] { return kept(inout s, key, -1, 0) }
+  const bytes = bytes_pack_f32_le(points)
+  return kept(inout s, key, if each > 0 { rn_film_hairs(bytes, bytes_length(bytes), each) } else { rn_film_mesh(bytes, bytes_length(bytes)) }, bytes_length(bytes))
+}
+
+/// Notes the number that the GPU library gave a shape, and how many bytes it holds for it.
+function kept(inout s: Stock, key: Text, id: I64, bytes: I64) -> Result<I64, Text>
+effects { ffi }
+{
+  if id == 0 { return window.failed<I64>() }
   // The map leaves the stock for a moment: one that two values hold is copied at each change.
   const shapes = s.shapes
   s = Stock { ..s, shapes: map_empty() }
-  s = Stock { ..s, shapes: map_set(shapes, key, id) }
+  s = Stock { ..s, shapes: map_set(shapes, key, id), bytes: s.bytes + bytes }
   return Ok(id)
 }
 
@@ -210,30 +257,131 @@ effects { ffi }
   }
 }
 
+/// The number of a picture of a model, or 0 for none. `plain` is for numbers that are no colours.
+function sheet_id(inout s: Stock, sheet: Option<film.Sheet>, plain: Bool) -> Result<F64, Text>
+effects { ffi }
+{
+  match sheet {
+    Some(p) => {
+      const key = f"{p.path} {p.from} {p.length} {plain}"
+      match map_get(s.media, key) {
+        Some(id) => return Ok(f64_of_int(id))
+        None => {}
+      }
+      const id = rn_film_media_part(p.path, p.from, p.length, plain)
+      if id == 0 { return window.failed<F64>() }
+      s = Stock { ..s, media: map_set(s.media, key, id) }
+      return Ok(f64_of_int(id))
+    }
+    None => return Ok(0.0)
+  }
+}
+
+/// The triangles of a body, three rows of 6 numbers for each. Fur and smoke have none.
+function body_mesh(s: Stock, body: film.Body) -> Result<List<F64>, Text> {
+  return match body {
+    film.Body.Letter(face, glyph, depth, round) => Ok(form.solid(form.bands(form.outline(face_of(s, face)?, glyph)), depth, round, 1.0 / 160.0))
+    film.Body.Ball => Ok(form.ball())
+    film.Body.Block(x, y, z, round) => Ok(form.block(x, y, z, round))
+    film.Body.Ring(thick) => Ok(form.ring(thick))
+    film.Body.Ground => Ok(form.ground())
+    film.Body.Paper(p) => Ok(form.paper(p.front, p.back, p.wide, p.bend, p.high))
+    film.Body.Relief(r) => form.relief(r.heights, r.across, r.depth)
+    film.Body.Tube(tube) => Ok(form.tube(tube.sections, tube.round))
+    film.Body.Raised(raised) => Ok(carve.raised(raised))
+    film.Body.Turned(turned) => Ok(carve.turned(turned))
+    film.Body.Mix(mix) => carve.mixed(mix, fn(face: I64, glyph: I64) -> Result<List<form.Band>, Text> { return Ok(form.bands(form.outline(face_of(s, face)?, glyph))) })
+    film.Body.Fur(_) => Err("fur cannot grow on fur")
+    film.Body.Smoke(_) => Err("fur cannot grow on smoke")
+    film.Body.Mesh(m) => mesh_rows(m)
+    film.Body.Posed(p) => posed_rows(p)
+    film.Body.Made(m) => posed_rows(film.Posed { mesh: m.make(), numbers: m.numbers })
+  }
+}
+
+/// Some of the numbers of a mesh, `each` for a corner, after `before` for each corner.
+function mesh_part(m: film.Mesh, before: I64, each: I64) -> Result<List<F64>, Text> {
+  match bytes_unpack_f32_le(bytes_slice(m.points, before * m.corners * 4, (before + each) * m.corners * 4)) {
+    Some(rows) => return Ok(rows)
+    None => return Err("a mesh is not complete")
+  }
+}
+
+function mesh_rows(m: film.Mesh) -> Result<List<F64>, Text> {
+  return mesh_part(m, 0, 6)
+}
+
+/// The triangles of a mesh in a pose, as the GPU library works them out for a frame.
+function posed_rows(p: film.Posed) -> Result<List<F64>, Text> {
+  const m = p.mesh
+  var rows = mesh_rows(m)?
+  const forms = list_length(p.numbers) - m.forms
+  const before = 6 + (if m.maps { 5 } else { 0 })
+  const after = before + (if m.bones { 8 } else { 0 })
+  for k in list_range(0, m.forms) {
+    const much = p.numbers[forms + k]
+    if much == 0.0 { continue }
+    const moved = mesh_part(m, after + 6 * k, 6)?
+    for i in list_range(0, list_length(rows)) { rows = list_set(rows, i, rows[i] + much * moved[i]) }
+  }
+  if !m.bones { return Ok(rows) }
+  const bones = mesh_part(m, before, 8)?
+  const n = p.numbers
+  for i in list_range(0, m.corners) {
+    var out = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for k in list_range(0, 4) {
+      const much = bones[i * 8 + 4 + k]
+      const at = int_of_f64(bones[i * 8 + k]) * 12
+      if at + 12 > forms { return Err("a pose has too few bones for its mesh") }
+      if much == 0.0 { continue }
+      for r in list_range(0, 3) {
+        const b = at + r * 4
+        out = list_set(out, r, out[r] + much * (n[b] * rows[i * 6] + n[b + 1] * rows[i * 6 + 1] + n[b + 2] * rows[i * 6 + 2] + n[b + 3]))
+        out = list_set(out, r + 3, out[r + 3] + much * (n[b] * rows[i * 6 + 3] + n[b + 1] * rows[i * 6 + 4] + n[b + 2] * rows[i * 6 + 5]))
+      }
+    }
+    for r in list_range(0, 6) { rows = list_set(rows, i * 6 + r, out[r]) }
+  }
+  return Ok(rows)
+}
+
+function flag(on: Bool, bit: I64) -> I64 {
+  return if on { bit } else { 0 }
+}
+
 function body_id(inout s: Stock, body: film.Body) -> Result<I64, Text>
 effects { ffi }
 {
-  const key = match body {
-    film.Body.Letter(face, glyph, depth, round) => f"solid {face} {glyph} {depth} {round}"
-    film.Body.Ball => "ball"
-    film.Body.Block(x, y, z, round) => f"block {x} {y} {z} {round}"
-    film.Body.Ring(thick) => f"ring {thick}"
-    film.Body.Ground => "ground"
-    film.Body.Tube(tube) => tube.name
-  }
+  const key = film.body_name(body)
   match map_get(s.shapes, key) {
     Some(id) => return Ok(id)
     None => {}
   }
-  const points = match body {
-    film.Body.Letter(face, glyph, depth, round) => form.solid(form.outline(face_of(s, face)?, glyph), depth, round, 160)
-    film.Body.Ball => form.ball()
-    film.Body.Block(x, y, z, round) => form.block(x, y, z, round)
-    film.Body.Ring(thick) => form.ring(thick)
-    film.Body.Ground => form.ground()
-    film.Body.Tube(tube) => form.tube(tube.sections, tube.round)
+  match body {
+    film.Body.Fur(fur) => {
+      if fur.hairs < 1 || fur.hairs > 2000000 { return Err(f"fur has 1 to 2000000 hairs, and this one has {fur.hairs}") }
+      return keep_rows(inout s, key, form.fur(body_mesh(s, fur.on)?, fur), form.hair_rows())
+    }
+    film.Body.Mesh(m) => return kept(inout s, key, rn_film_model(m.points, bytes_length(m.points), m.corners, flag(m.maps, 1) + flag(m.bones, 2), m.forms), bytes_length(m.points))
+    film.Body.Posed(p) => {
+      const mesh = body_id(inout s, film.Body.Mesh(p.mesh))?
+      const numbers = bytes_pack_f32_le(p.numbers)
+      return kept(inout s, key, rn_film_pose(mesh, numbers, bytes_length(numbers)), bytes_length(numbers))
+    }
+    film.Body.Made(m) => {
+      const mesh = match map_get(s.shapes, m.name) {
+        Some(id) => id
+        None => {
+          const made = m.make()
+          kept(inout s, m.name, body_id(inout s, film.Body.Mesh(made))?, 0)?
+        }
+      }
+      if m.numbers == [] { return kept(inout s, key, mesh, 0) }
+      const numbers = bytes_pack_f32_le(m.numbers)
+      return kept(inout s, key, rn_film_pose(mesh, numbers, bytes_length(numbers)), bytes_length(numbers))
+    }
+    _ => return keep(inout s, key, body_mesh(s, body)?)
   }
-  return keep(inout s, key, points)
 }
 
 // --- The numbers of rift_film.h ---
@@ -319,6 +467,11 @@ effects { ffi }
 
 /// How many numbers a layer has.
 function flat_length() -> I64 {
+  return 44
+}
+
+/// How many numbers a solid has.
+function solid_length() -> I64 {
   return 44
 }
 
@@ -446,6 +599,7 @@ effects { ffi }
 {
   var out: List<F64> = []
   for o in world.solids {
+    if is_smoke(o) { continue }
     const id = body_id(inout s, o.body)?
     if id >= 0 {
       const m = o.material
@@ -453,9 +607,67 @@ effects { ffi }
       put_color(inout out, m.color, m.rough)
       put_color(inout out, m.light, m.metal)
       four(inout out, m.clear, m.index, m.spread, f64_of_int(id))
+      put_color(inout out, m.deep, m.finish.under_rough)
+      put_finish(inout s, inout out, m.finish)?
     }
   }
   return Ok(out)
+}
+
+function put_finish(inout s: Stock, inout out: List<F64>, f: film.Finish) -> Result<Unit, Text>
+effects { ffi }
+{
+  const pattern = match f.pattern {
+    film.Pattern.Plain => 0.0
+    film.Pattern.Wood => 1.0
+    film.Pattern.Marble => 2.0
+    film.Pattern.Brushed => 3.0
+    film.Pattern.Spun => 4.0
+    film.Pattern.Print(_) => 5.0
+    film.Pattern.Maps(_) => 6.0
+  }
+  const second = match f.pattern {
+    film.Pattern.Print(path) => film.Color { r: f64_of_int(media_id(inout s, path)?), g: 0.0, b: 0.0, a: 1.0 }
+    film.Pattern.Maps(m) => film.Color { r: sheet_id(inout s, m.color, false)?, g: sheet_id(inout s, m.rough, true)?, b: sheet_id(inout s, m.normal, true)?, a: 1.0 }
+    _ => f.second
+  }
+  const along = match f.pattern {
+    film.Pattern.Maps(m) => film.point(sheet_id(inout s, m.light, false)?, m.alpha, m.lean)
+    // A pattern without a direction goes along x.
+    _ => if f.along == film.point(0.0, 0.0, 0.0) { film.point(1.0, 0.0, 0.0) } else { f.along }
+  }
+  put_color(inout out, second, pattern)
+  four(inout out, along.x, along.y, along.z, f64_max(f.size, 0.000001))
+  put_color(inout out, f.under, f.under_metal)
+  four(inout out, f.wear, f.smudges, f64_max(f.marks, 0.000001), f.seed)
+  return Ok(())
+}
+
+function is_smoke(o: film.Solid) -> Bool {
+  return match o.body {
+    film.Body.Smoke(_) => true
+    _ => false
+  }
+}
+
+function smokes(world: film.World) -> List<F64> {
+  var out: List<F64> = []
+  for o in world.solids {
+    match o.body {
+      film.Body.Smoke(smoke) => {
+        // Smoke with nothing in it takes time and shows nothing.
+        if smoke.density > 0.0 {
+          put_place(inout out, o.place)
+          put_color(inout out, o.material.color, smoke.density)
+          put_color(inout out, o.material.light, smoke.forward)
+          four(inout out, smoke.drift.x, smoke.drift.y, smoke.drift.z, smoke.change)
+          four(inout out, if smoke.round { 1.0 } else { 0.0 }, smoke.swirl, smoke.gaps, smoke.soft)
+        }
+      }
+      _ => {}
+    }
+  }
+  return out
 }
 
 function lamps(world: film.World) -> List<F64> {
@@ -524,14 +736,14 @@ effects { ffi }
   return window.done(rn_film_end())
 }
 
-/// Lets go of the shapes when there are many. Paths and sparks that change in every frame would
-/// fill the memory.
+/// Lets go of the shapes when there are many. Paths, sparks, cloth, and water that change in every
+/// frame would fill the memory.
 function tidy(inout s: Stock) -> Unit
 effects { ffi }
 {
-  if map_size(s.shapes) > 4000 {
+  if map_size(s.shapes) > 4000 || s.bytes > 1000000000 {
     rn_film_forget()
-    s = Stock { ..s, shapes: map_empty(), lengths: map_empty() }
+    s = Stock { ..s, shapes: map_empty(), bytes: 0, lengths: map_empty() }
   }
 }
 
@@ -560,16 +772,18 @@ effects { ffi }
     flats(inout s, inout flat, now.layers, film.move(0.0, 0.0, 0.0))?
     var solid: List<F64> = []
     var lamp: List<F64> = []
+    var smoke: List<F64> = []
     match now.world {
       Some(w) => {
         solid = solids(inout s, w)?
         lamp = lamps(w)
+        smoke = smokes(w)
       }
       None => {}
     }
-    const step = bytes_pack_f32_le(list_concat(list_concat(list_concat(step_numbers(now, size), flat), solid), lamp))
-    // The numbers of a layer, a solid, and a lamp.
-    window.done(rn_film_step(step, bytes_length(step), list_length(flat) / flat_length(), list_length(solid) / 24, list_length(lamp) / 16))?
+    const step = bytes_pack_f32_le(list_concat(list_concat(list_concat(list_concat(step_numbers(now, size), flat), solid), lamp), smoke))
+    // The numbers of a layer, a solid, a lamp, and a smoke.
+    window.done(rn_film_step(step, bytes_length(step), list_length(flat) / flat_length(), list_length(solid) / solid_length(), list_length(lamp) / 16, list_length(smoke) / 28))?
   }
   return Ok(())
 }

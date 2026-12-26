@@ -7,7 +7,7 @@ sh packages/rift-native/build.sh
 xcrun clang -O1 -g -fsanitize=address,undefined -fobjc-arc -fobjc-arc-exceptions -Wall -Wextra -Werror \
   -mmacosx-version-min=14.0 -framework AppKit -framework Metal -framework QuartzCore -framework ImageIO \
   -framework CoreGraphics -framework CoreText -framework Security -framework Carbon \
-  -framework AVFoundation -framework MetalPerformanceShaders -framework CoreMedia -framework CoreVideo packages/rift-native/shim/scene_check.m \
+  -framework Accelerate -framework AVFoundation -framework MetalPerformanceShaders -framework CoreMedia -framework CoreVideo packages/rift-native/shim/scene_check.m \
   packages/rift-native/shim/rift_native_macos.m -o target/rift-native/scene_check
 MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 target/rift-native/scene_check
 export DYLD_LIBRARY_PATH="$PWD/target/rift-native"

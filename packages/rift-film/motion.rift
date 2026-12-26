@@ -38,6 +38,16 @@ example travel(0.5) == 0.5
   return 1.0 - 8.0 * left * left * left * left
 }
 
+/// Starts and ends softly, from 0 at 0 to 1 at 1. It stays there before and after.
+function soft(x: F64) -> F64
+example soft(-1.0) == 0.0
+example soft(0.5) == 0.5
+example soft(3.0) == 1.0
+{
+  const t = f64_max(0.0, f64_min(1.0, x))
+  return t * t * (3.0 - 2.0 * t)
+}
+
 /// Goes a little past its end and comes back.
 function pop(x: F64) -> F64
 example pop(1.0) == 1.0
