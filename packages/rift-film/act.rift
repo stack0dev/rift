@@ -352,7 +352,9 @@ function talk(b: human.Body, p: model.Pose, words: List<script.Word>, time: F64)
   if much <= 0.0 { return p }
   // Each strong word, or each fourth one when no word is strong.
   const some = list_any(words, fn(w: script.Word) -> Bool { return w.strong })
-  var beat = 0.0
+  // One hand does more, and it changes from word to word.
+  var left = 0.0
+  var right = 0.0
   var nod = 0.0
   var which = 0
   for i in list_range(0, list_length(words)) {
@@ -361,20 +363,15 @@ function talk(b: human.Body, p: model.Pose, words: List<script.Word>, time: F64)
     // Up before the word, down on it, and slowly back.
     const lifts = motion.soft((time - at + 0.32) / 0.22) * (1.0 - motion.soft((time - at + 0.1) / 0.1))
     const falls = motion.soft((time - at + 0.1) / 0.1) * (1.0 - motion.soft((time - at) / 0.5))
-    beat += lifts - falls
+    left += (lifts - falls) * (if which % 3 == 0 { 0.45 } else { 1.0 })
+    right += (lifts - falls) * (if which % 3 == 1 { 0.45 } else { 1.0 })
     nod += falls
-    which += if time > at { 1 } else { 0 }
+    which += 1
   }
   const drift = fn(seed: F64) -> F64 { return motion.drift(time * 0.7, seed) }
-  // One hand does more, and it changes from word to word.
-  const turn = which % 3
-  const now = beat
-  const strong = fn(side: I64) -> F64 { return if turn == side { 0.45 } else { 1.0 } }
-  const arm = fn(side: I64) -> Arm {
-    const seed = f64_of_int(side) * 7.0
-    const up = now * strong(side)
+  const arm = fn(up: F64, seed: F64) -> Arm {
     return Arm { ahead: 18.0 + 7.0 * up + 4.0 * drift(seed), out: 14.0 + 4.0 * drift(seed + 1.0), bend: 78.0 + 17.0 * up + 7.0 * drift(seed + 2.0), across: 6.0 + 10.0 * drift(seed + 3.0) - 6.0 * up }
   }
   const down = human.turned(b, p, "head", bones.around(bones.apply(bones.back(b.facing), axis_x()), 5.0 * nod * much))
-  return with_arm(b, with_arm(b, down, "left", arm(0), much), "right", arm(1), much)
+  return with_arm(b, with_arm(b, down, "left", arm(left, 0.0), much), "right", arm(right, 7.0), much)
 }

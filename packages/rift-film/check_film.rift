@@ -402,6 +402,28 @@ effects { io }
   ok(head(act.gaze(one, still, film.point(3.0, 1.6, 3.0), 1.0)).x > 0.6 && f64_abs(head(still).x) < 0.2, "a head turns to a point")?
   const waved = act.wave(one, still, "right", 1.5, 3.0)
   ok(human.where(one, waved, "right hand").y > human.where(one, waved, "right arm").y && is(human.where(one, waved, "left hand"), human.where(one, still, "left hand"), 0.0001), "a wave moves one arm")?
+
+  // A jump within the time of one frame shows a hand in two places.
+  const said = list_map(list_range(0, 6), fn(i: I64) -> script.Word { return script.Word { text: "word", strong: i % 2 == 0, from: 0.3 + 0.4 * f64_of_int(i), to: 0.6 + 0.4 * f64_of_int(i) } })
+  const fastest = fn(moves: fn(F64) -> model.Pose) -> F64 {
+    const step = 1.0 / 600.0
+    return list_fold(list_range(0, 2100), 0.0, fn(most: F64, i: I64) -> F64 {
+      const before = moves(f64_of_int(i) * step)
+      const after = moves(f64_of_int(i + 1) * step)
+      return list_fold(["left hand", "right hand", "head"], most, fn(so_far: F64, part: Text) -> F64 {
+        return f64_max(so_far, film.long(film.minus(human.where(one, after, part), human.where(one, before, part))) / step)
+      })
+    })
+  }
+  const smooth = fn(name: Text, moves: fn(F64) -> model.Pose) -> Result<Unit, Text> effects { io } {
+    const most = fastest(moves)
+    return ok(most < 8.0, f"{name} does not jump ({text_of_f64_fixed(most, 2)} in a second)")
+  }
+  smooth("a talk", fn(t: F64) -> model.Pose { return act.talk(one, act.standing(one, t, 0.0), said, t) })?
+  smooth("a wave", fn(t: F64) -> model.Pose { return act.wave(one, act.standing(one, t, 0.0), "right", t, 3.0) })?
+  smooth("a walk", fn(t: F64) -> model.Pose { return model.posed(small, walk, t) })?
+  const run = act.going(one, act.run())
+  smooth("a run", fn(t: F64) -> model.Pose { return model.posed(small, run, t) })?
   return Ok(())
 }
 
