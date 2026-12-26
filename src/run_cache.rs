@@ -96,7 +96,7 @@ fn digest(path: &Path) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-fn publish(dir: &Path, code: &str) -> Result<(), String> {
+fn publish(dir: &Path, emitted: &aot_c::EmitResult) -> Result<(), String> {
     let temp = dir.with_extension(format!("{}.tmp", std::process::id()));
     DirBuilder::new()
         .mode(0o700)
@@ -105,7 +105,7 @@ fn publish(dir: &Path, code: &str) -> Result<(), String> {
     let exe = temp.join("program");
     let checksum = temp.join("sha256");
     let result = (|| {
-        aot_c::compile_c(code, &[], &exe)?;
+        aot_c::compile_c(emitted, &exe)?;
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
         fs::write(&checksum, digest(&exe)?).map_err(|e| e.to_string())?;
         fs::set_permissions(&checksum, fs::Permissions::from_mode(0o600))
@@ -151,7 +151,7 @@ pub(super) fn run(args: &Args) -> Result<ExitCode, String> {
         if !emitted.libs.is_empty() {
             return Err("--cached-aot cannot cache external libraries".into());
         }
-        publish(&dir, &emitted.c_source)?;
+        publish(&dir, &emitted)?;
     }
     private(&dir, true, 0o077)?;
     let exe = dir.join("program");

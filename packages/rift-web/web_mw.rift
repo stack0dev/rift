@@ -14,10 +14,23 @@ type CorsConfig = record {
 type RateWindow = record {
   window_start_ms: I64
   count: I64
+  /// The number of the window, which no other window of the limiter has.
+  seq: I64
+}
+
+/// The start of a window. It is out of date when the entry of `key` has another `seq` or is gone.
+type WindowStart = record {
+  at_ms: I64
+  key: Text
+  seq: I64
 }
 
 type RateState = record {
   entries: Map<Text, RateWindow>
+  /// Earliest first, from index `first` on. Every entry has one that is up to date.
+  starts: List<WindowStart>
+  first: I64
+  next_seq: I64
 }
 
 type RateLimiter = record {
@@ -200,7 +213,7 @@ example match web_http.parse_request(bytes_of_text("POST /submit HTTP/1.1\r\nHos
 /// Create a channel-backed fixed-window rate limiter with a bounded key table.
 function new_rate_limiter(max_requests: I64, window_ms: I64, max_keys: I64) -> RateLimiter {
   const ch = channel<RateState>(1)
-  send<RateState>(ch, RateState { entries: map_empty<Text, RateWindow>() })
+  send<RateState>(ch, RateState { entries: map_empty<Text, RateWindow>(), starts: [], first: 0, next_seq: 0 })
   return RateLimiter {
     max_requests: int_max(0, max_requests),
     window_ms: int_max(1, window_ms),
@@ -209,44 +222,70 @@ function new_rate_limiter(max_requests: I64, window_ms: I64, max_keys: I64) -> R
   }
 }
 
-function is_expired(entry: RateWindow, now_ms: I64, window_ms: I64) -> Bool {
-  return now_ms < entry.window_start_ms || now_ms - entry.window_start_ms >= window_ms
+function is_expired(start_ms: I64, now_ms: I64, window_ms: I64) -> Bool {
+  return now_ms < start_ms || now_ms - start_ms >= window_ms
 }
 
-function evict_for_capacity(entries: Map<Text, RateWindow>, now_ms: I64, window_ms: I64, max_keys: I64) -> Map<Text, RateWindow> {
-  var next = entries
-  for k in map_keys<Text, RateWindow>(entries) {
-    match map_get<Text, RateWindow>(next, k) {
-      Some(w) => {
-        if is_expired(w, now_ms, window_ms) {
-          next = map_remove<Text, RateWindow>(next, k)
-        }
-      }
-      None => {}
-    }
+function is_current(entries: Map<Text, RateWindow>, start: WindowStart) -> Bool {
+  match map_get<Text, RateWindow>(entries, start.key) {
+    Some(w) => return w.seq == start.seq
+    None => return false
   }
-  while map_size<Text, RateWindow>(next) >= max_keys {
-    const keys = map_keys<Text, RateWindow>(next)
-    if list_length<Text>(keys) == 0 { break }
-    var oldest_key = keys[0]
-    var oldest_start = match map_get<Text, RateWindow>(next, oldest_key) {
-      Some(w) => w.window_start_ms
-      None => now_ms
-    }
-    for k in keys {
-      match map_get<Text, RateWindow>(next, k) {
-        Some(w) => {
-          if w.window_start_ms < oldest_start {
-            oldest_start = w.window_start_ms
-            oldest_key = k
-          }
-        }
-        None => {}
-      }
-    }
-    next = map_remove<Text, RateWindow>(next, oldest_key)
+}
+
+// The functions below read a field of `st` inside the record update that replaces it, so that the
+// map and the list change in place.
+
+function drop_window(inout st: RateState, start: WindowStart) -> Unit {
+  if is_current(st.entries, start) {
+    st = RateState { ..st, entries: map_remove<Text, RateWindow>(st.entries, start.key) }
   }
-  return next
+}
+
+/// Removes the expired windows, and then the earliest ones until there is room for one more.
+function evict_for_capacity(inout st: RateState, now_ms: I64, window_ms: I64, max_keys: I64) -> Unit {
+  // A window is expired when it started too long ago or after `now_ms`, so they are at both ends.
+  while st.first < list_length<WindowStart>(st.starts) && is_expired(st.starts[st.first].at_ms, now_ms, window_ms) {
+    drop_window(inout st, st.starts[st.first])
+    st = RateState { ..st, first: st.first + 1 }
+  }
+  var last = list_length<WindowStart>(st.starts) - 1
+  while last >= st.first && is_expired(st.starts[last].at_ms, now_ms, window_ms) {
+    drop_window(inout st, st.starts[last])
+    st = RateState { ..st, starts: list_remove<WindowStart>(st.starts, last) }
+    last -= 1
+  }
+  while map_size<Text, RateWindow>(st.entries) >= max_keys {
+    drop_window(inout st, st.starts[st.first])
+    st = RateState { ..st, first: st.first + 1 }
+  }
+}
+
+/// The index after the last start that is not later than `at_ms`.
+function place_of(st: RateState, at_ms: I64) -> I64 {
+  var low = st.first
+  var high = list_length<WindowStart>(st.starts)
+  // Most windows start later than all before.
+  if low == high || st.starts[high - 1].at_ms <= at_ms { return high }
+  while low < high {
+    const mid = low + (high - low) / 2
+    if st.starts[mid].at_ms <= at_ms { low = mid + 1 } else { high = mid }
+  }
+  return low
+}
+
+/// Starts a window with one request for `key`, which has no entry.
+function start_window(inout st: RateState, key: Text, now_ms: I64) -> Unit {
+  const seq = st.next_seq
+  const place = place_of(st, now_ms)
+  const window = RateWindow { window_start_ms: now_ms, count: 1, seq: seq }
+  st = RateState { ..st, next_seq: seq + 1, entries: map_set<Text, RateWindow>(st.entries, key, window) }
+  st = RateState { ..st, starts: list_insert<WindowStart>(st.starts, place, WindowStart { at_ms: now_ms, key: key, seq: seq }) }
+  if list_length<WindowStart>(st.starts) - 64 > 2 * map_size<Text, RateWindow>(st.entries) {
+    const entries = st.entries
+    const current = list_filter<WindowStart>(list_drop<WindowStart>(st.starts, st.first), fn(s: WindowStart) -> Bool { return is_current(entries, s) })
+    st = RateState { ..st, starts: current, first: 0 }
+  }
 }
 
 function rate_limiter_window_check() -> Bool
@@ -258,10 +297,24 @@ example rate_limiter_window_check()
   return ok && !allow(rl, "a", 1200)
 }
 
+/// Checks which client a full table forgets. A client that it knows gets no second request.
+function rate_limiter_eviction_check() -> Bool
+example rate_limiter_eviction_check()
+{
+  const rl = new_rate_limiter(1, 1000, 3)
+  // "b" comes late, so its window is the earliest.
+  const filled = allow(rl, "a", 105) && allow(rl, "b", 100) && allow(rl, "c", 105)
+  const forgot_b = allow(rl, "d", 110) && !allow(rl, "a", 110) && !allow(rl, "c", 110)
+  // "a" and "c" started together, and "a" came first.
+  const forgot_a = allow(rl, "e", 111) && !allow(rl, "c", 111) && !allow(rl, "d", 111) && allow(rl, "a", 111)
+  close_rate_limiter(rl)
+  return filled && forgot_b && forgot_a
+}
+
 /// Record one request for `key` at `now_ms`, returning `true` when within the limit.
 function allow(limiter: RateLimiter, key: Text, now_ms: I64) -> Bool
 {
-  const st = match receive<RateState>(limiter.state) {
+  var st = match receive<RateState>(limiter.state) {
     Some(s) => s
     None => { return false }
   }
@@ -269,27 +322,25 @@ function allow(limiter: RateLimiter, key: Text, now_ms: I64) -> Bool
     send<RateState>(limiter.state, st)
     return false
   }
-  var entries = st.entries
-  match map_get<Text, RateWindow>(entries, key) {
+  match map_get<Text, RateWindow>(st.entries, key) {
     Some(existing) => {
-      if !is_expired(existing, now_ms, limiter.window_ms) {
-        if existing.count >= limiter.max_requests {
-          send<RateState>(limiter.state, RateState { entries: entries })
-          return false
+      if !is_expired(existing.window_start_ms, now_ms, limiter.window_ms) {
+        const allowed = existing.count < limiter.max_requests
+        if allowed {
+          st = RateState { ..st, entries: map_set<Text, RateWindow>(st.entries, key, RateWindow { ..existing, count: existing.count + 1 }) }
         }
-        entries = map_set<Text, RateWindow>(entries, key, RateWindow { window_start_ms: existing.window_start_ms, count: existing.count + 1 })
-        send<RateState>(limiter.state, RateState { entries: entries })
-        return true
+        send<RateState>(limiter.state, st)
+        return allowed
       }
-      entries = map_remove<Text, RateWindow>(entries, key)
+      st = RateState { ..st, entries: map_remove<Text, RateWindow>(st.entries, key) }
     }
     None => {}
   }
-  if map_size<Text, RateWindow>(entries) >= limiter.max_keys {
-    entries = evict_for_capacity(entries, now_ms, limiter.window_ms, limiter.max_keys)
+  if map_size<Text, RateWindow>(st.entries) >= limiter.max_keys {
+    evict_for_capacity(inout st, now_ms, limiter.window_ms, limiter.max_keys)
   }
-  entries = map_set<Text, RateWindow>(entries, key, RateWindow { window_start_ms: now_ms, count: 1 })
-  send<RateState>(limiter.state, RateState { entries: entries })
+  start_window(inout st, key, now_ms)
+  send<RateState>(limiter.state, st)
   return true
 }
 

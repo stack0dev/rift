@@ -1,0 +1,38 @@
+module byte_literals
+
+function grow(b: Bytes) -> Bytes {
+  return bytes_push(b, b'!')
+}
+
+function kind(b: Bytes) -> Text {
+  return if b == b"GET" { "get" } else { if b == b"" { "empty" } else { "other" } }
+}
+
+function main() -> Unit
+effects { io }
+{
+  // Each pass starts from the same constant, so a change in place would show.
+  for i in list_range(0, 3) {
+    var b = b"ab"
+    b = grow(b)
+    b = bytes_set(b, 0, b'\x00')
+    b = bytes_push_u16_be(b, 258)
+    print(hex_of_bytes(b))
+    var set = b"xyz"
+    set = bytes_set(set, i, b'%')
+    print(hex_of_bytes(set))
+    print(hex_of_bytes(bytes_concat(b"ab", b"\r\n")) + hex_of_bytes(bytes_concat(b"ab", b"")))
+    print(hex_of_bytes(grow(b"")))
+  }
+  const kept = b"ab"
+  const held = [kept, kept, b"\xff\x00"]
+  print(hex_of_bytes(bytes_concat(kept, kept)) + " " + hex_of_bytes(held[2]) + " " + text_of_int(bytes_length(held[0])))
+  print(kind(b"GET") + " " + kind(bytes_empty()) + " " + kind(b"GOT") + " " + text_of_int(int_of_u8(b"GET"[1])))
+  var seen = map_set<Bytes, I64>(map_empty<Bytes, I64>(), b"one", 1)
+  for i in list_range(0, 300) {
+    const key = bytes_push_u16_be(b"k", i % 100)
+    seen = map_set<Bytes, I64>(seen, key, map_get_or<Bytes, I64>(seen, key, 0) + i)
+  }
+  seen = map_set<Bytes, I64>(seen, bytes_of_text("one"), 2)
+  print(text_of_int(map_size<Bytes, I64>(seen)) + " " + text_of_int(map_get_or<Bytes, I64>(seen, b"one", 0)) + " " + text_of_int(map_get_or<Bytes, I64>(seen, b"k\x00\x07", 0)))
+}

@@ -10,7 +10,8 @@
 //!   JavaScript/TypeScript can call `instance.exports.fib(35n)` cleanly), plus WASI `_start`
 //!   when the entry takes no arguments.
 //! - Imports `wasi_snapshot_preview1.fd_write` only when `print`/`eprint` is reachable,
-//!   so pure Rift libraries require zero host imports in browsers and Node.js.
+//!   so pure Rift libraries require zero host imports in browsers and Node.js. A module that
+//!   hashes a map key imports `random_get`, for the key of the hash.
 //! - Turns each reachable `extern "C"` function into an import: the module is the name of the
 //!   library, and the name is the C symbol (`CImport`). The host that starts the module gives it.
 //! - Supports `Text` (Boyer-Moore-Horspool `text_contains`, `text_join`, `text_split`,
@@ -37,7 +38,7 @@ use crate::ffi::{self, CRet, CType};
 use crate::store::Workspace;
 use crate::tir::{self, Builtin, Const, End, Func, Kind, Op, Part, Target, Val};
 use crate::value::Value;
-use crate::vm::Width;
+use crate::vm::{self, Width};
 
 use encode::*;
 use runtime::{Features, Helpers, WasiImports, emit_helpers};
@@ -226,6 +227,7 @@ fn emit_wasm_inner<'a>(
                     || ty_mentions_map(ws, &sig.ret, &mut seen))
             {
                 feat.map = true;
+                feat.map_key = true;
                 feat.val_eq = true;
                 break;
             }
@@ -264,7 +266,7 @@ fn emit_wasm_inner<'a>(
             vec![TY_I32],
         ));
     }
-    if feat.wasi_random {
+    if feat.wasi_random || feat.map_key {
         wasi.random_get = Some(add_wasi("random_get", vec![TY_I32, TY_I32], vec![TY_I32]));
     }
     if feat.wasi_args {
@@ -884,12 +886,17 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         | "bytes_eq_const" | "bytes_of_text" | "bytes_of_list" | "list_of_bytes" => {
             feat.bytes = true
         }
-        "map_empty" | "map_size" | "map_get" | "map_get_or" | "map_has" | "map_set"
-        | "map_remove" | "map_keys" | "map_values" => {
+        "map_empty" | "map_size" | "map_keys" | "map_values" => {
             feat.map = true;
             feat.val_eq = true;
         }
+        "map_get" | "map_get_or" | "map_has" | "map_set" | "map_remove" => {
+            feat.map = true;
+            feat.map_key = true;
+            feat.val_eq = true;
+        }
         "json_text" | "json_parse" | "text_of_f64" => {
+            feat.map_key |= name == "json_parse";
             feat.json = true;
             feat.bytes = true;
             feat.map = true;
@@ -1084,6 +1091,7 @@ fn scan_func_features(
                 Op::CompareValue { .. } => feat.val_eq = true,
                 Op::MapTakeAt { .. } | Op::MapPutAt { .. } => {
                     feat.map = true;
+                    feat.map_key = true;
                     feat.val_eq = true;
                 }
                 Op::MakeClosure { index, .. } => {
@@ -1835,7 +1843,7 @@ fn emit_inst(
     let helpers = ctx.helpers;
     let dst = inst.dst;
     match &inst.op {
-        Op::Step | Op::Enter | Op::Leave | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}
+        Op::Step | Op::Enter(_) | Op::Leave(_) | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}
         Op::Const(cv) => {
             let d = dst.unwrap();
             match *cv {
@@ -1855,6 +1863,11 @@ fn emit_inst(
             match &f.values[*idx as usize] {
                 Value::Text(t) => {
                     let addr = data.intern_text(t.as_str());
+                    c.i32_const(addr);
+                    c.local_set(lay.loc(d));
+                }
+                Value::Bytes(b) => {
+                    let addr = data.intern_bytes(b.as_slice());
                     c.i32_const(addr);
                     c.local_set(lay.loc(d));
                 }
@@ -2364,6 +2377,18 @@ fn emit_inst(
                 }
             }
             c.local_set(d);
+        }
+        Op::CallExtern {
+            builtin: Some(vm::Builtin::ListPart),
+            args,
+            ..
+        } => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.dup);
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.call(helpers.list_slice.expect("list_slice"));
+            c.local_set(lay.loc(dst.unwrap()));
         }
         Op::CallExtern {
             func, args, types, ..

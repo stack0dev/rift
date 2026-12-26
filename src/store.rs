@@ -21,7 +21,7 @@ use crate::r#gen::{Generator, int_bounds, int_in_range};
 use crate::host::Host;
 use crate::lexer::Fnv;
 use crate::native;
-use crate::par::{par_chunks_mut, par_map, par_map_chunks, par_zip2_mut};
+use crate::par::{par_chunks_mut, par_map, par_map_chunks, par_map_slow, par_zip2_mut};
 use crate::parser::{
     ParsedDef, ParserScratch, Preamble, parse_def, parse_def_with, parse_preamble,
     parse_preamble_with, split_file,
@@ -525,6 +525,8 @@ pub struct Workspace {
     lemma_users: BTreeSet<SymbolId>,
     /// How many definitions `prove_stops` has decided the sites of.
     stops_decided: u64,
+    /// How many definitions `analysed` decided because no sites were kept for them.
+    stops_decided_for_code: AtomicU64,
     /// Whether every open site is a diagnostic (`STP001`): `rift check --deny-open`.
     pub deny_open: bool,
     /// Whether `prove_stops` decides the sites of the prelude's own code too. A check
@@ -1019,6 +1021,7 @@ impl Workspace {
             all_stops_dirty: true,
             lemma_users: BTreeSet::new(),
             stops_decided: 0,
+            stops_decided_for_code: AtomicU64::new(0),
             deny_open: false,
             stops_of_prelude: true,
             strict_reachable_std: HashSet::new(),
@@ -2030,10 +2033,13 @@ impl Workspace {
                 .flatten();
             let (sites, gave_up) = match kept {
                 Some(r) => (r.sites.clone(), r.gave_up),
-                None => match crate::stops::analyse_whole(self, id) {
-                    Some(a) => (a.sites, a.gave_up),
-                    None => return Box::new(Analysed::default()),
-                },
+                None => {
+                    self.stops_decided_for_code.fetch_add(1, Ordering::Relaxed);
+                    match crate::stops::analyse_whole(self, id) {
+                        Some(a) => (a.sites, a.gave_up),
+                        None => return Box::new(Analysed::default()),
+                    }
+                }
             };
             Box::new(Analysed {
                 proofs: tir::Proofs::of(&sites, gave_up),
@@ -2749,7 +2755,7 @@ impl Workspace {
         }
         let results = {
             let ws = &*self;
-            par_map(&runs, self.threads, |_, &(id, key, first, n, law)| {
+            par_map_slow(&runs, self.threads, |_, &(id, key, first, n, law)| {
                 let found = if law {
                     ws.run_law(id, first, n)
                 } else {
@@ -2783,7 +2789,7 @@ impl Workspace {
     /// threads first.
     fn prepare_tests_code(&self, runs: &[(SymbolId, u64, usize, usize, bool)]) {
         let units: Vec<Vec<native::Unit>> =
-            par_map(runs, self.threads, |_, &(id, _, _, n, law)| {
+            par_map_slow(runs, self.threads, |_, &(id, _, _, n, law)| {
                 let Some(answer) = self.tests_answer(id) else {
                     return Vec::new();
                 };
@@ -3427,6 +3433,10 @@ impl Workspace {
     /// were decided from the same texts (`stops_key`). A definition has no sites while
     /// it or a definition it names has an error. Returns the definitions decided, in id
     /// order.
+    ///
+    /// Call it before `run_examples`: the typed forms that examples and laws run take
+    /// their flags from the sites kept here, and decide them again when there are none
+    /// (`analysed`).
     pub fn prove_stops(&mut self) -> Vec<SymbolId> {
         let mut affected: Vec<SymbolId> = if std::mem::take(&mut self.all_stops_dirty) {
             self.stops_dirty.clear();
@@ -3560,7 +3570,7 @@ impl Workspace {
         }
         let decided = {
             let ws = &*self;
-            par_map(&todo, self.threads, |_, &(id, _)| {
+            par_map_slow(&todo, self.threads, |_, &(id, _)| {
                 crate::stops::analyse_whole(ws, id)
             })
         };
@@ -3750,6 +3760,13 @@ impl Workspace {
     /// How many definitions `prove_stops` has decided the sites of, counting each time.
     pub fn stops_decided(&self) -> u64 {
         self.stops_decided
+    }
+
+    /// How many definitions had their sites decided for their typed form, with none kept
+    /// by `prove_stops`: the ones `prove_stops` skips, as those of the prelude, and every
+    /// one when it did not run first.
+    pub fn stops_decided_for_code(&self) -> u64 {
+        self.stops_decided_for_code.load(Ordering::Relaxed)
     }
 
     /// Takes the sites of `old` for the definitions of the same name, so that a rebuilt

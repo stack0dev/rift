@@ -1361,3 +1361,219 @@ fn the_tree_of_the_benchmark_twelve_and_sixteen_deep_reports_the_stacks_it_maps_
         every_stack_unmapped("the tree");
     }
 }
+
+/// A program that spawns `waited` pairs of tasks and waits for them, so that tasks whose
+/// job a `wait` ran are among the jobs on the queue, then spawns tasks that print and polls
+/// them with a `select` that has an `otherwise` arm.
+fn polls_after(waited: u32) -> String {
+    format!(
+        "function one(k: I64) -> I64 {{ return k }}
+function says(k: I64, done: Channel<I64>) -> Unit
+effects {{ io }}
+{{
+  print(\"job \" + text_of_int(k))
+  send<I64>(done, k)
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const done = channel<I64>(100)
+  var i = 0
+  while i < {waited} {{
+    const a = spawn one(i)
+    const b = spawn one(i)
+    const _ = wait<I64>(a) + wait<I64>(b)
+    i = i + 1
+  }}
+  for k in list_range(0, 50) {{ const _ = spawn says(k, done) }}
+  var got = 0
+  while got < 40 {{
+    select {{
+      receive<I64>(done) as v => {{ got = got + 1 }}
+      otherwise => {{ print(\"poll\") }}
+    }}
+  }}
+  print(\"entry ends\")
+}}
+"
+    )
+}
+
+#[test]
+fn tasks_a_wait_ran_do_not_change_the_order_of_the_jobs_left_on_one_thread() {
+    let _turn = serial();
+    let mut first = None;
+    for waited in [0, 1, 5, 31, 32, 33, 200] {
+        let ws = workspace(&[("t.rift", &program(&polls_after(waited)))]);
+        for mode in MODES {
+            let (trace, out) = record(&ws, mode, 1);
+            let jobs: Vec<&str> = out.lines().filter(|l| l.starts_with("job")).collect();
+            let oldest_first: Vec<String> = (0..50).map(|k| format!("job {k}")).collect();
+            assert_eq!(jobs, oldest_first, "{mode:?} after {waited} pairs");
+            let expected = first.get_or_insert_with(|| out.clone());
+            assert_eq!(&out, expected, "{mode:?} after {waited} pairs");
+            for replayed in MODES {
+                let (again, error) = replay(&ws, replayed, &trace);
+                assert_eq!(
+                    (again, error),
+                    (out.clone(), None),
+                    "{mode:?} in {replayed:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Eight tasks that each copy, change, keep, and drop the parts of one value: every kind of
+/// allocation that has a count (a text, a record, a case, a list, a map, a function value).
+const SHARED: &str = "type Row = record {
+  n: I64
+  name: Text
+}
+
+type All = record {
+  row: Row
+  rows: List<Row>
+  table: Map<Text, Row>
+  doc: Json
+  add: fn(I64) -> I64
+}
+
+function made() -> All {
+  const extra = Row { n: 2, name: \"extra\" }
+  var rows: List<Row> = []
+  var table = map_empty<Text, Row>()
+  for i in list_range(0, 16) {
+    const r = Row { n: i, name: \"row \" + text_of_int(i) }
+    rows = list_push<Row>(rows, r)
+    table = map_set<Text, Row>(table, r.name, r)
+  }
+  const inner = map_set<Text, Json>(map_empty<Text, Json>(), \"b\", Json.Int(5))
+  return All {
+    row: extra,
+    rows: rows,
+    table: table,
+    doc: Json.Object(inner),
+    add: fn(x: I64) -> I64 { return x + extra.n }
+  }
+}
+
+function field(j: Json) -> Json {
+  return match j {
+    Json.Object(m) => map_get_or<Text, Json>(m, \"b\", Json.Null)
+    _ => Json.Null
+  }
+}
+
+function pick(a: All, i: I64) -> Row {
+  if i < 0 {
+    return a.rows[0]
+  }
+  return a.row
+}
+
+function work(a: All, passes: I64) -> I64 {
+  var total = 0
+  var kept: List<Row> = []
+  var i = 0
+  while i < passes {
+    const one = [a.row]
+    const changed = Row { ..a.row, n: i }
+    const big = list_filter<Row>(a.rows, fn(r: Row) -> Bool { return r.n > 7 })
+    const maps = [a.table]
+    const fns = [a.add]
+    const add = fns[0]
+    const docs = [field(a.doc)]
+    total = total + one[0].n + changed.n + list_length<Row>(big) + pick(a, i).n
+    total = total + map_size<Text, Row>(maps[0]) + add(i) + list_length<Json>(docs)
+    kept = list_push<Row>(kept, a.rows[i % 16])
+    if list_length<Row>(kept) > 8 {
+      kept = [changed]
+    }
+    i = i + 1
+  }
+  return total + map_size<Text, Row>(map_set<Text, Row>(a.table, \"new\", a.row))
+}
+
+function main() -> Unit
+effects { io }
+{
+  const a = made()
+  var tasks: List<Task<I64>> = []
+  for t in list_range(0, 8) {
+    tasks = list_push<Task<I64>>(tasks, spawn work(a, 3000))
+  }
+  for t in tasks {
+    print(text_of_int(wait<I64>(t)))
+  }
+  print(text_of_int(map_size<Text, Row>(a.table) + list_length<Row>(a.rows) + list_length<Text>(map_keys<Text, Row>(a.table))))
+}
+";
+
+#[test]
+fn eight_tasks_that_copy_and_change_the_parts_of_one_value_agree_with_one_thread_and_leak_nothing()
+{
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(SHARED))]);
+    let one = agree(&ws, None, "shared parts");
+    assert_eq!(one.result, Ok("Unit".into()));
+    for mode in MODES {
+        no_leak(&ws, mode, None, 8, "shared parts");
+        // Stopped while every task holds parts of the value.
+        no_leak(&ws, mode, Some(200_000), 8, "shared parts at a step limit");
+    }
+}
+
+#[test]
+fn parts_of_a_shared_value_have_the_count_they_started_with_after_the_run() {
+    let _s = serial();
+    let src = "type Row = record {
+  n: I64
+  name: Text
+}
+
+function keeps(r: Row, m: Map<Text, Row>, f: fn(I64) -> I64, n: I64) -> I64 {
+  var s = 0
+  var i = 0
+  while i < n {
+    const k = [r]
+    const ms = [m]
+    const fs = [f]
+    const g = fs[0]
+    s = s + k[0].n + map_size<Text, Row>(ms[0]) + g(1)
+    i = i + 1
+  }
+  return s
+}
+
+function fan(r: Row) -> I64 {
+  const m = map_set<Text, Row>(map_empty<Text, Row>(), r.name, r)
+  const f = fn(x: I64) -> I64 { return x + r.n }
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 8) {
+    tasks = list_push<Task<I64>>(tasks, spawn keeps(r, m, f, 20000))
+  }
+  var s = 0
+  for t in tasks {
+    s = s + wait<I64>(t)
+  }
+  return s
+}
+";
+    let ws = workspace(&[("t.rift", &program(src))]);
+    let fan = ws.lookup("t", "fan").unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let name = Value::text("name");
+            let row = Value::Record(vec![Value::Int(2), name.clone()].into());
+            let counts = (row.count(), name.count());
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let limits = limits(mode, None, tasks);
+            let r = vm::run(&ws, fan, vec![row.clone()], &mut host, limits);
+            assert_eq!(r, Ok(Value::Int(8 * 20_000 * 6)), "{mode:?} on {tasks}");
+            assert_eq!((row.count(), name.count()), counts, "{mode:?} on {tasks}");
+        }
+    }
+}

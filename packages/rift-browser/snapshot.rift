@@ -279,32 +279,26 @@ function indent_str(depth: I64) -> Text {
   return text_join(parts, "")
 }
 
-type WalkAcc = record {
-  refs: List<RefEntry>
-  lines: List<Text>
-}
-
-function walk_snapshot(doc: dom.Document, node_id: I64, depth: I64, label_map: Map<Text, Text>, acc0: WalkAcc) -> WalkAcc {
+function walk_snapshot(doc: dom.Document, node_id: I64, depth: I64, label_map: Map<Text, Text>, inout refs: List<RefEntry>, inout lines: List<Text>) -> Unit {
   const node = match dom.get_node(doc, node_id) {
     Some(n) => n
-    None => { return acc0 }
+    None => { return }
   }
-  var acc = acc0
   match node.kind {
     dom.NodeKind.Document => {
       for cid in node.children {
-        acc = walk_snapshot(doc, cid, depth, label_map, acc)
+        walk_snapshot(doc, cid, depth, label_map, inout refs, inout lines)
       }
-      return acc
+      return
     }
     dom.NodeKind.Element => {
       if is_hidden_node(doc, node) {
-        return acc
+        return
       }
       const pad = indent_str(depth)
       match interactive_role(doc, node) {
         Some(role) => {
-          const ref_num = list_length(acc.refs) + 1
+          const ref_num = list_length(refs) + 1
           const ref_id = f"@e{ref_num}"
           const name = truncate_text(accessible_name(doc, node, label_map), 100)
           const href = option_unwrap_or(dom.node_attr(node, "href"), "")
@@ -347,10 +341,9 @@ function walk_snapshot(doc: dom.Document, node_id: I64, depth: I64, label_map: M
           if disabled {
             detail = detail + " [disabled]"
           }
-          return WalkAcc {
-            refs: list_push(acc.refs, entry),
-            lines: list_push(acc.lines, detail),
-          }
+          refs = list_push(refs, entry)
+          lines = list_push(lines, detail)
+          return
         }
         None => {}
       }
@@ -358,24 +351,24 @@ function walk_snapshot(doc: dom.Document, node_id: I64, depth: I64, label_map: M
       if is_heading_tag(node.tag) {
         const txt = truncate_text(dom.inner_text(doc, node.id), 140)
         if txt != "" {
-          acc = WalkAcc { ..acc, lines: list_push(acc.lines, f"{pad}{node.tag}: {txt}") }
+          lines = list_push(lines, f"{pad}{node.tag}: {txt}")
         }
-        return acc
+        return
       }
 
       if is_landmark_tag(node.tag) {
         const lbl = option_unwrap_or(dom.node_attr(node, "aria-label"), "")
         const header_line = if lbl != "" { f"{pad}[{node.tag} \"{lbl}\"]" } else { f"{pad}[{node.tag}]" }
-        const before_len = list_length(acc.lines)
-        var child_acc = WalkAcc { refs: acc.refs, lines: list_push(acc.lines, header_line) }
+        const before_len = list_length(lines)
+        lines = list_push(lines, header_line)
         for cid in node.children {
-          child_acc = walk_snapshot(doc, cid, depth + 1, label_map, child_acc)
+          walk_snapshot(doc, cid, depth + 1, label_map, inout refs, inout lines)
         }
         // Drop empty landmark wrapper if it emitted no children
-        if list_length(child_acc.lines) == before_len + 1 {
-          return acc
+        if list_length(lines) == before_len + 1 {
+          lines = list_remove(lines, before_len)
         }
-        return child_acc
+        return
       }
 
       if is_text_block_tag(node.tag) {
@@ -398,30 +391,32 @@ function walk_snapshot(doc: dom.Document, node_id: I64, depth: I64, label_map: M
         if !has_interactive {
           const txt = truncate_text(dom.inner_text(doc, node.id), 160)
           if txt != "" {
-            acc = WalkAcc { ..acc, lines: list_push(acc.lines, f"{pad}- {txt}") }
+            lines = list_push(lines, f"{pad}- {txt}")
           }
-          return acc
+          return
         }
       }
 
       for cid in node.children {
-        acc = walk_snapshot(doc, cid, depth, label_map, acc)
+        walk_snapshot(doc, cid, depth, label_map, inout refs, inout lines)
       }
-      return acc
+      return
     }
-    _ => return acc
+    _ => {}
   }
 }
 
 /// Captures an agent-friendly semantic snapshot with sequential `@e1`, `@e2`, ... interactive refs.
 function capture(doc: dom.Document) -> PageSnapshot {
   const label_map = build_label_map(doc)
-  const acc = walk_snapshot(doc, doc.root, 0, label_map, WalkAcc { refs: [], lines: [] })
+  var refs: List<RefEntry> = []
+  var lines: List<Text> = []
+  walk_snapshot(doc, doc.root, 0, label_map, inout refs, inout lines)
   return PageSnapshot {
     url: doc.url,
     title: dom.title(doc),
-    refs: acc.refs,
-    lines: acc.lines,
+    refs: refs,
+    lines: lines,
   }
 }
 

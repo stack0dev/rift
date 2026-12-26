@@ -2,13 +2,24 @@
 //! A replacement must consume the same owned operands as the original instructions.
 use super::*;
 use tir::Inst;
+mod arrays;
 mod fusion;
 mod lists;
 mod maps;
+mod pushes;
 mod ranges;
+mod records;
+mod skip;
 mod split;
 mod stream;
 mod trees;
+
+/// Code for a jump from one block to another, before and after its moves.
+#[derive(Default)]
+pub(super) struct Edge {
+    pub(super) before: String,
+    pub(super) after: String,
+}
 
 #[derive(Default)]
 pub(super) struct Plan {
@@ -17,10 +28,16 @@ pub(super) struct Plan {
     pub(super) trees: BTreeSet<trees::Tree>,
     pub(super) tree_builder: bool,
     pub(super) json_pool: bool,
+    pub(super) fixed_rows: bool,
     pub(super) searches: BTreeSet<Val>,
     omit_drop: BTreeSet<Val>,
     packed: BTreeSet<Val>,
     splits: BTreeSet<Val>,
+    /// Each record kept in C locals, with its number of fields.
+    records: BTreeMap<Val, usize>,
+    pub(super) edges: BTreeMap<(usize, usize), Edge>,
+    /// The number of lists that a loop appends to through a pointer.
+    appended: usize,
     pub(super) declarations: String,
 }
 
@@ -47,6 +64,9 @@ impl Plan {
                         plan.map_fold(&facts, funcs, &block.insts[i..]);
                     }
                     plan.fold_sum(&facts, funcs, inst);
+                    if !plan.code.contains_key(&d) {
+                        plan.fold_powers(&facts, funcs, inst);
+                    }
                 }
                 match &inst.op {
                     // Only index a text defined by an instruction in another
@@ -227,6 +247,11 @@ impl Plan {
             }
         }
         plan.stream(f, &facts);
+        for bi in 0..f.blocks.len() {
+            plan.skip_flags(f, &facts, bi);
+        }
+        plan.pushes(f, &facts);
+        plan.arrays(f, &facts);
         plan
     }
 
@@ -250,6 +275,11 @@ impl Plan {
             if !code.is_empty() {
                 let _ = writeln!(out, "  {code}");
             }
+            return true;
+        }
+        if let Op::Drop { a } = inst.op
+            && self.drop_record(out, a)
+        {
             return true;
         }
         if let Op::Drop { a } = inst.op

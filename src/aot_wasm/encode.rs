@@ -106,6 +106,7 @@ pub const OP_I64_XOR: u8 = 0x85;
 pub const OP_I64_SHL: u8 = 0x86;
 pub const OP_I64_SHR_S: u8 = 0x87;
 pub const OP_I64_SHR_U: u8 = 0x88;
+pub const OP_I64_ROTL: u8 = 0x89;
 
 pub const OP_F64_ABS: u8 = 0x99;
 pub const OP_F64_NEG: u8 = 0x9a;
@@ -144,6 +145,8 @@ pub const SCRATCH_EXIT_STATUS: i32 = 520; // 4-byte exit status set by `set_exit
 pub const SCRATCH_WASI: i32 = 528; // 16-byte scratch for WASI clock/random/args
 pub const SCRATCH_TASK_HEAD: i32 = 544; // 4-byte head of pending FIFO task queue
 pub const SCRATCH_TASK_TAIL: i32 = 548; // 4-byte tail of pending FIFO task queue
+pub const SCRATCH_HASH_KEY: i32 = 552; // 16-byte key of the hash of map keys
+pub const SCRATCH_HASH_KEY_SET: i32 = 568; // 4 bytes, 1 once the key is read
 pub const SCRATCH_FREELIST: i32 = 576; // 22 power-of-2 size-class free-list heads (88 bytes: 576..664)
 pub const FREELIST_CLASSES: i32 = 22; // 16 B .. 32 MiB (`16 << cls`)
 pub const CALL_STACK_BASE: i32 = 1024; // 7 KiB call-value argument stack (1024..8192)
@@ -282,6 +285,7 @@ impl TypePool {
 pub struct DataPool {
     pub bytes: Vec<u8>,
     texts: BTreeMap<String, i32>,
+    byte_strings: BTreeMap<Vec<u8>, i32>,
 }
 
 impl DataPool {
@@ -289,6 +293,7 @@ impl DataPool {
         Self {
             bytes: Vec::new(),
             texts: BTreeMap::new(),
+            byte_strings: BTreeMap::new(),
         }
     }
 
@@ -296,10 +301,7 @@ impl DataPool {
         if let Some(&addr) = self.texts.get(s) {
             return addr;
         }
-        while !self.bytes.len().is_multiple_of(8) {
-            self.bytes.push(0);
-        }
-        let addr = (DATA_START as usize + self.bytes.len()) as i32;
+        let addr = self.align();
         // Header: [0: rc=0 (immortal)][4: tag=TAG_TEXT][8: len][12..: utf-8 bytes]
         self.bytes.extend_from_slice(&0i32.to_le_bytes());
         self.bytes.extend_from_slice(&TAG_TEXT.to_le_bytes());
@@ -308,6 +310,30 @@ impl DataPool {
         self.bytes.extend_from_slice(s.as_bytes());
         self.texts.insert(s.to_string(), addr);
         addr
+    }
+
+    /// The address of a `Bytes` that is never freed or changed: its count is 0,
+    /// and its capacity is 0, so a push or a set copies it first.
+    pub fn intern_bytes(&mut self, b: &[u8]) -> i32 {
+        if let Some(&addr) = self.byte_strings.get(b) {
+            return addr;
+        }
+        let addr = self.align();
+        // Header: [0: rc=0][4: TAG_BYTES][8: len][12: cap][16: 0][20: data_ptr]
+        for word in [0, TAG_BYTES, b.len() as i32, 0, 0, addr + 24] {
+            self.bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        self.bytes.extend_from_slice(b);
+        self.byte_strings.insert(b.to_vec(), addr);
+        addr
+    }
+
+    /// Pads the data to 8 bytes and returns the address of what is added next.
+    fn align(&mut self) -> i32 {
+        while !self.bytes.len().is_multiple_of(8) {
+            self.bytes.push(0);
+        }
+        (DATA_START as usize + self.bytes.len()) as i32
     }
 
     pub fn heap_start(&self) -> i32 {

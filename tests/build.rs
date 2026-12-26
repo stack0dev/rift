@@ -795,6 +795,19 @@ fn matrix_products_match_scalar_sums_in_c_wasm_and_rift() {
 }
 
 #[test]
+fn list_slices_match_in_c_wasm_and_rift() {
+    let source = include_str!("common/list_slices.rift");
+    compare_aot_with_bytecode("list_slices", source);
+    let dir = common::TestDir::new("build-wasm-list-slices");
+    let src = dir.join("list_slices.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(
+        &src,
+        "548423\n872400\n66296\n928084\n923755\n646196\n[row 0:0 row 1:1 row 2:2]27 30\n",
+    );
+}
+
+#[test]
 fn float32_bytes_match_in_c_wasm_and_rift() {
     let source = include_str!("common/f32_bytes.rift");
     compare_aot_with_bytecode("f32_bytes", source);
@@ -804,6 +817,35 @@ fn float32_bytes_match_in_c_wasm_and_rift() {
     check_wasm_output(
         &src,
         "0000803f000020c00000804b\n00000080010000000000807f0000c07f\n",
+    );
+}
+
+#[test]
+fn byte_literals_and_bytes_map_keys_match_in_c_wasm_and_rift() {
+    let source = include_str!("common/byte_literals.rift");
+    compare_aot_with_bytecode("byte_literals", source);
+    let dir = common::TestDir::new("build-wasm-byte-literals");
+    let src = dir.join("byte_literals.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(
+        &src,
+        concat!(
+            "0062210102\n",
+            "25797a\n",
+            "61620d0a6162\n",
+            "21\n",
+            "0062210102\n",
+            "78257a\n",
+            "61620d0a6162\n",
+            "21\n",
+            "0062210102\n",
+            "787925\n",
+            "61620d0a6162\n",
+            "21\n",
+            "61626162 ff00 2\n",
+            "get empty other 69\n",
+            "101 2 321\n",
+        ),
     );
 }
 
@@ -1681,6 +1723,174 @@ effects { io }
     assert!(!run_aot.status.success(), "expected shape mismatch trap");
     let stderr = String::from_utf8_lossy(&run_aot.stderr);
     assert!(stderr.contains("shapes do not match"), "stderr: {stderr}");
+}
+
+#[test]
+fn aot_c_array_expressions_run_in_one_loop_and_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "array_expressions",
+        r#"module array_expressions
+
+function show(a: Array) -> Unit
+effects { io }
+{
+  print(text_join(list_map<F64, Text>(array_to_list(a), text_of_f64), " "))
+}
+
+/// The caller keeps `x` and `y`, so the result needs an array of its own.
+function mix(x: Array, y: Array, k: F64) -> Array {
+  return array_sub(array_scale(x, k), array_mul(y, array_add_number(x, 1.0)))
+}
+
+/// The last read of `b` is inside the expression, and `x` is read twice.
+function given_up(x: Array) -> Array {
+  const b = array_neg(array_abs(x))
+  const product = array_mul(array_scale(x, 0.5), b)
+  return array_max_of(array_add(product, x), array_min_of(array_sqrt(array_abs(x)), x))
+}
+
+function length(x: Array, y: Array) -> F64 {
+  const d = array_sub(x, y)
+  return f64_sqrt(array_sum(array_mul(array_scale(d, 1.0), d)))
+}
+
+/// The print stays before the operations that follow it.
+function told(x: Array) -> Array
+effects { io }
+{
+  const twice = array_scale(x, 2.0)
+  print("told")
+  return array_add_number(array_power(twice, 2.0), 0.5)
+}
+
+function main() -> Unit
+effects { io }
+{
+  const x = array_linspace(-1.5, 3.0, 7)
+  var y = array_linspace(0.1, 0.9, 7)
+  const kept = y
+  for i in list_range(0, 5) {
+    y = array_add(y, array_scale(x, 0.25))
+    if i == 2 { show(y) }
+  }
+  show(y)
+  show(kept)
+  show(mix(x, y, 0.3))
+  show(given_up(x))
+  show(told(x))
+  print(text_of_f64(length(x, y)) + " " + text_of_f64(array_product(array_div_number(array_exp(x), 2.0))))
+  show(array_add(array_neg(array_zeros([0])), array_zeros([0])))
+  show(x)
+}
+"#,
+    );
+    let expressions = code.matches("RiftArrayLeaf _leaf[]").count();
+    assert_eq!(expressions, 6, "every expression of two or more parts");
+}
+
+#[test]
+fn aot_c_powers_match_bytecode_for_the_exponents_that_a_c_compiler_rewrites() {
+    compare_aot_with_bytecode(
+        "powers",
+        r#"module powers
+
+function main() -> Unit
+effects { io }
+{
+  for i in list_range(0, 4000) {
+    const x = 0.1 + f64_of_int(i) * 0.00685
+    const powers = [f64_pow(x, 2.0), f64_pow(x, 0.5), f64_pow(x, -1.0), f64_pow(2.0, x), f64_pow(10.0, x)]
+    print(text_join(list_map<F64, Text>(powers, text_of_f64), " "))
+  }
+  print(text_of_array(array_power(array_linspace(0.1, 27.5, 400), 2.0)))
+}
+"#,
+    );
+}
+
+#[test]
+fn aot_c_an_array_expression_stops_at_shapes_that_do_not_match_after_the_prints_before_it() {
+    let dir = common::TestDir::new("build-aot-c-expression-trap");
+    let src = dir.join("trap.rift");
+    std::fs::write(
+        &src,
+        r#"module trap
+
+function main() -> Unit
+effects { io }
+{
+  const a = array_linspace(0.0, 1.0, 4)
+  const b = array_linspace(0.0, 1.0, 5)
+  print("before")
+  print(text_of_f64(array_sum(array_mul(array_scale(a, 2.0), b))))
+  print("after")
+}
+"#,
+    )
+    .unwrap();
+    let exe = dir.join("trap");
+    let build = Command::new(rift_bin())
+        .args(["build", "--aot-c"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = common::bounded("run the program", || Command::new(&exe).output().unwrap());
+    assert!(!run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "before\n");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("shapes do not match"), "stderr: {stderr}");
+}
+
+/// Characters at each end of each length in UTF-8, at every distance from the end of a text,
+/// patterns that repeat closely and far apart, and more matches than the C stack keeps.
+#[test]
+fn aot_c_replaces_searches_and_decodes_text_as_bytecode_does() {
+    compare_aot_with_bytecode(
+        "decoded",
+        r#"module decoded
+
+function told(text: Text, from: Text, to: Text) -> Text {
+  const out = text_replace(text, from, to)
+  var hash = 7
+  var count = 0
+  for c in text_codes(out) {
+    hash = (hash * 31 + c) % 1000000007
+    count = count + 1
+  }
+  const at = match text_find(text, from) { Some(i) => i None => -1 }
+  return f"{count} {hash} {at} {list_length(text_split(text, from))} {list_length(text_codes(out))}"
+}
+
+function repeated(text: Text, n: I64) -> Text {
+  return text_join(list_map<I64, Text>(list_range(0, n), fn(_: I64) -> Text { return text }), "")
+}
+
+function main() -> Unit
+effects { io }
+{
+  const ends = text_of_codes([1, 127, 128, 2047, 2048, 4095, 4096, 53247, 53248, 55295, 57344, 65533, 65535, 65536, 262144, 1114111])
+  for i in list_range(0, 17) {
+    const text = text_slice(ends, 0, i) + "東京"
+    print(told(text, "東", "x") + " " + told(text, "京", "東京駅"))
+  }
+  for n in [1, 3, 63, 64, 65, 300] {
+    print(told(repeated("東京 a", n), "東京", "東京駅") + " " + told(repeated("東京 a", n), "京 a東", ""))
+    print(told(repeated("aab", n), "aab", "b") + " " + told(repeated("a", n), "aa", "bcd"))
+  }
+  for gap in list_range(0, 200) {
+    const text = repeated("ab", gap) + "needle;" + repeated("-dle", gap) + "needle"
+    print(told(text, "needle", "é") + " " + told(text, "needle;", "") + " " + told(text, "needles", ""))
+  }
+}
+"#,
+    );
 }
 
 #[test]
@@ -3988,6 +4198,444 @@ effects { io }
 }
 
 #[test]
+fn aot_c_loops_that_skip_flags_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "skip_flags",
+        r#"module skip_flags
+
+function flags(n: I64, every: I64, at: I64) -> List<Bool> {
+  var out: List<Bool> = []
+  var i = 0
+  while i < n {
+    out = list_push<Bool>(out, i % every == at)
+    i = i + 1
+  }
+  return out
+}
+
+/// The body of a flag that is set calls a function, so the others are skipped.
+function places(xs: List<Bool>, from: I64, to: I64) -> Text {
+  var out = ""
+  var i = from
+  while i < to {
+    if xs[i] { out = out + " " + text_of_int(i) }
+    i = i + 1
+  }
+  return out
+}
+
+function clear(xs: List<Bool>, from: I64, last: I64) -> Text {
+  var out = ""
+  var i = from
+  while i <= last {
+    if !xs[i] { out = out + " " + text_of_int(i) }
+    i = i + 1
+  }
+  return out
+}
+
+function each(xs: List<Bool>) -> Text {
+  var out = ""
+  var i = 0
+  while i < list_length<Bool>(xs) {
+    if xs[i] { out = out + " " + text_of_int(i) }
+    i = i + 1
+  }
+  return out
+}
+
+/// Both sides change something, so no element is skipped.
+function both(xs: List<Bool>) -> Text {
+  var out = ""
+  var other = 0
+  var i = 0
+  while i < list_length<Bool>(xs) {
+    if xs[i] { out = out + " " + text_of_int(i) } else { other = other + i }
+    i = i + 1
+  }
+  return out + " / " + text_of_int(other)
+}
+
+/// The counter moves by two, so the elements between are not read.
+function by_two(xs: List<Bool>) -> Text {
+  var out = ""
+  var i = 0
+  while i < list_length<Bool>(xs) {
+    if xs[i] { out = out + " " + text_of_int(i) }
+    i = i + 2
+  }
+  return out
+}
+
+function primes(n: I64) -> I64 {
+  var composite: List<Bool> = []
+  var i = 0
+  while i <= n {
+    composite = list_push<Bool>(composite, false)
+    i = i + 1
+  }
+  var count = 0
+  var p = 2
+  while p <= n {
+    if !composite[p] {
+      count = count + 1
+      var m = p * p
+      while m <= n {
+        composite = list_set<Bool>(composite, m, true)
+        m = m + p
+      }
+    }
+    p = p + 1
+  }
+  return count
+}
+
+function main() -> Unit
+effects { io }
+{
+  var n = 0
+  while n < 40 {
+    for every in [1, 2, 7, 9, 50] {
+      const xs = flags(n, every, every - 1)
+      print(places(xs, 0, n) + " |" + clear(xs, 0, n - 1) + " |" + each(xs))
+      print(places(xs, n / 3, n) + " |" + clear(xs, n / 2, n - 1))
+      print(both(xs) + " |" + by_two(xs))
+    }
+    print(text_of_int(primes(n)))
+    n = n + 1
+  }
+  print(places(flags(64, 64, 63), 0, 64) + places(flags(9, 9, 8), 5, 3))
+  print(text_of_int(primes(20000)))
+}
+"#,
+    );
+    let calls = code.matches(" = rift_skip_flags(").count();
+    assert_eq!(calls, 4, "places, clear, each and primes skip flags");
+}
+
+#[test]
+fn aot_c_loops_that_skip_flags_stop_at_an_index_outside_the_list() {
+    let dir = common::TestDir::new("skip-flags-stops");
+    for (name, from, to, prints) in [
+        ("past", 0, 21, "3"),
+        ("far", 30, 40, ""),
+        ("negative", -1, 4, ""),
+        ("huge", 5, i64::MAX, ""),
+    ] {
+        let src = dir.join(format!("{name}.rift"));
+        let exe = dir.join(name);
+        std::fs::write(
+            &src,
+            format!(
+                r#"module {name}
+
+function show(xs: List<Bool>, from: I64, to: I64) -> Unit
+effects {{ io }}
+{{
+  var i = from
+  while i < to {{
+    if xs[i] {{ print(text_of_int(i)) }}
+    i = i + 1
+  }}
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  var xs: List<Bool> = []
+  for i in list_range(0, 20) {{ xs = list_push<Bool>(xs, i == 3) }}
+  show(xs, {from}, {to})
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let built = common::bounded("build the program", || {
+            Command::new(rift_bin())
+                .args(["build", "--aot-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap()
+        });
+        assert!(built.status.success(), "{built:?}");
+        let ran = common::bounded("run the program", || Command::new(&exe).output().unwrap());
+        assert!(!ran.status.success(), "{name} did not stop");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), prints);
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("list index out of range"),
+            "{name}: {ran:?}"
+        );
+    }
+}
+
+#[test]
+fn aot_c_records_that_stay_in_one_function_make_no_allocation_and_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "private_records",
+        r#"module private_records
+
+type Point = record { x: I64, y: I64 }
+type State = record { n: I64, half: F64, odd: Bool, name: Text, seen: List<I64> }
+
+/// Two records trade places in each pass, so a jump moves the fields of both.
+function trade(n: I64) -> I64 {
+  var a = Point { x: 1, y: 2 }
+  var b = Point { x: 30, y: 40 }
+  for i in list_range(0, n) {
+    const old = a
+    a = Point { ..b, x: b.x + i }
+    b = Point { ..old, y: old.y - i }
+  }
+  return a.x * 1000000 + a.y * 10000 + b.x * 100 + b.y
+}
+
+/// A new record replaces the one before it on one side of a branch.
+function replaced(n: I64) -> I64 {
+  var p = Point { x: 0, y: 1 }
+  for i in list_range(0, n) {
+    if i % 3 == 0 { p = Point { x: p.y, y: p.x + i } } else { p = Point { ..p, y: p.y + 1 } }
+  }
+  return p.x * 1000 + p.y
+}
+
+/// The copy keeps its own text and list when the first record changes.
+function copied(n: I64) -> Text {
+  var s = State { n: 0, half: 0.5, odd: false, name: "s", seen: [] }
+  var kept = s
+  for i in list_range(0, n) {
+    if i == n / 2 { kept = s }
+    s = State { ..s, n: s.n + i, half: s.half * 1.5, odd: !s.odd, name: s.name + text_of_int(i), seen: list_push<I64>(s.seen, i * i) }
+  }
+  const last = if s.odd { "odd" } else { "even" }
+  return f"{s.n} {s.half} {last} {s.name} {list_length(s.seen)} / {kept.n} {kept.half} {kept.name} {list_length(kept.seen)}"
+}
+
+function early(n: I64, stop: I64) -> Text {
+  var s = State { n: 0, half: 1.0, odd: true, name: "e", seen: [7, 8] }
+  while s.n < n {
+    if s.n == stop { return s.name + text_of_int(s.seen[0]) }
+    s = State { ..s, n: s.n + 1, name: s.name + "." }
+  }
+  return text_of_int(list_length(s.seen))
+}
+
+/// The record itself leaves the function, so it is made as before.
+function escapes(n: I64) -> Point {
+  var p = Point { x: n, y: 0 }
+  for i in list_range(0, n) { p = Point { ..p, y: p.y + i } }
+  return p
+}
+
+function main() -> Unit
+effects { io }
+{
+  for n in [0, 1, 2, 7, 10] {
+    print(text_of_int(trade(n)) + " " + text_of_int(replaced(n)) + " " + text_of_int(escapes(n).y))
+    print(copied(n))
+    print(early(n, 3))
+  }
+}
+"#,
+    );
+    // `escapes` alone makes a record in memory.
+    let made = code
+        .matches("RiftRecord *_r = (RiftRecord *)malloc")
+        .count();
+    assert_eq!(made, 1, "{code}");
+    assert!(code.contains("_field_v"), "{code}");
+}
+
+#[test]
+fn aot_c_folds_of_powers_match_bytecode_at_the_ends_of_the_ranges() {
+    let code = compare_aot_with_bytecode(
+        "powers",
+        r#"module powers
+
+function plain(xs: List<I64>, start: I64) -> I64 {
+  return list_fold<I64, I64>(xs, start, fn(total: I64, x: I64) -> I64 { return (total * 31 + x) % 1000000007 })
+}
+
+function swapped(xs: List<I64>, start: I64) -> I64 {
+  return list_fold<I64, I64>(xs, start, fn(total: I64, x: I64) -> I64 { return (x + 4000000000 * total) % 97 })
+}
+
+function mapped(xs: List<I64>, start: I64) -> I64 {
+  const m = 2147483647
+  const ys = list_map<I64, I64>(xs, fn(x: I64) -> I64 { return (x * 3 + 1) % m })
+  return list_fold<I64, I64>(ys, start, fn(total: I64, x: I64) -> I64 { return (total * 257 + x) % m })
+}
+
+/// A mapped value can be negative, so each step is taken alone.
+function lowered(xs: List<I64>, start: I64) -> I64 {
+  const ys = list_map<I64, I64>(xs, fn(x: I64) -> I64 { return x - 5 })
+  return list_fold<I64, I64>(ys, start, fn(total: I64, x: I64) -> I64 { return (total * 31 + x) % 1009 })
+}
+
+function main() -> Unit
+effects { io }
+{
+  var lists: List<List<I64>> = [[], [4294967295, 4294967295, 4294967295, 4294967295, 4294967295]]
+  for n in list_range(1, 14) {
+    var xs: List<I64> = []
+    for i in list_range(0, n) { xs = list_push<I64>(xs, i * 987654321 % 4294967296) }
+    lists = list_push<List<I64>>(lists, xs)
+    lists = list_push<List<I64>>(lists, list_set<I64>(xs, n - 1, -3))
+    lists = list_push<List<I64>>(lists, list_set<I64>(xs, n / 2, 4294967296))
+    lists = list_push<List<I64>>(lists, list_set<I64>(xs, n / 3, 9007199254740993))
+  }
+  for xs in lists {
+    for start in [0, 7, 96, 97, 1000000006, 1000000007, 2147483646, 2147483647, -1, -2000000000] {
+      print(f"{plain(xs, start)} {swapped(xs, start)} {mapped(xs, start)} {lowered(xs, start)}")
+    }
+  }
+}
+"#,
+    );
+    assert_eq!(code.matches("uint64_t _x0 = ").count(), 3, "{code}");
+}
+
+#[test]
+fn aot_c_folds_of_powers_stop_at_an_overflow() {
+    let dir = common::TestDir::new("powers-stop");
+    let src = dir.join("stop.rift");
+    let exe = dir.join("stop");
+    for item in ["9223372036854775807", "3074457345618258603"] {
+        std::fs::write(
+            &src,
+            format!(
+                r#"module stop
+
+function main() -> Unit
+effects {{ io }}
+{{
+  var xs = list_range(0, 9)
+  xs = list_set<I64>(xs, 6, {item})
+  const ys = list_map<I64, I64>(xs, fn(x: I64) -> I64 {{ return (x * 3 + 1) % 1009 }})
+  print(text_of_int(list_fold<I64, I64>(ys, 5, fn(total: I64, x: I64) -> I64 {{ return (total * 31 + x) % 1009 }})))
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let built = common::bounded("build the program", || {
+            Command::new(rift_bin())
+                .args(["build", "--aot-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap()
+        });
+        assert!(built.status.success(), "{built:?}");
+        let ran = common::bounded("run the program", || Command::new(&exe).output().unwrap());
+        assert!(!ran.status.success(), "{item} did not stop");
+        assert!(ran.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("overflow"),
+            "{item}: {ran:?}"
+        );
+    }
+}
+
+#[test]
+fn aot_c_loops_that_append_through_a_pointer_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "appends",
+        r#"module appends
+
+type State = record { n: I64, seen: List<I64>, name: Text }
+
+function sum(xs: List<I64>) -> I64 {
+  return list_fold<I64, I64>(xs, 0, fn(a: I64, b: I64) -> I64 { return a * 7 % 1000003 + b })
+}
+
+/// The caller still holds the list, so the first append copies it.
+function given(xs: List<I64>, n: I64) -> List<I64> {
+  var out = xs
+  var i = 0
+  while list_length(out) < n {
+    if i % 3 != 1 { out = list_push(out, i) }
+    i = i + 1
+  }
+  return out
+}
+
+/// The inner loop leaves by `break`, and the outer one by `return`.
+function nested(n: I64) -> List<I64> {
+  var out: List<I64> = []
+  for i in list_range(0, n) {
+    for j in list_range(0, 9) {
+      if j > i { break }
+      out = list_push(out, i * j)
+    }
+    if list_length(out) > 30 { return out }
+    out = list_push(out, -i)
+  }
+  return out
+}
+
+function in_record(n: I64) -> Text {
+  var s = State { n: 0, seen: [], name: "s" }
+  for i in list_range(0, n) {
+    const before = list_length(s.seen)
+    s = State { ..s, n: s.n + before, seen: list_push(s.seen, i * i) }
+    if i == 11 { s = State { ..s, name: s.name + "!" } }
+  }
+  return f"{s.n} {sum(s.seen)} {s.name}"
+}
+
+/// The list is given up in the loop, so each append uses the header.
+function reset(n: I64) -> Text {
+  var s = State { n: 0, seen: [], name: "r" }
+  for i in list_range(0, n) {
+    s = State { ..s, seen: list_push(s.seen, i) }
+    if i % 5 == 4 { s = State { ..s, n: s.n + sum(s.seen), seen: [] } }
+  }
+  return f"{s.n} {list_length(s.seen)}"
+}
+
+function kinds(n: I64) -> Text {
+  var flags: List<Bool> = []
+  var bytes: List<U8> = []
+  var halves: List<F64> = []
+  var texts: List<Text> = []
+  var rows: List<List<I64>> = []
+  for i in list_range(0, n) {
+    if i % 2 == 0 {
+      flags = list_push(flags, i % 3 == 0)
+      halves = list_push(halves, f64_of_int(i) * 0.5)
+    }
+    bytes = list_push(bytes, u8_wrap(i * 100))
+    texts = list_push(texts, "t" + text_of_int(i))
+    rows = list_push(rows, [i, i + 1])
+  }
+  var out = text_join(texts, "")
+  for x in flags { out = out + if x { "t" } else { "f" } }
+  for x in bytes { out = out + " " + text_of_int(int_of_u8(x)) }
+  for x in halves { out = out + " " + text_of_f64(x) }
+  for x in rows { out = out + " " + text_of_int(sum(x)) }
+  return out
+}
+
+function main() -> Unit
+effects { io }
+{
+  const start = [5, 6, 7]
+  for n in [0, 1, 2, 4, 5, 17, 40] {
+    const more = given(start, n)
+    print(f"{sum(more)} {list_length(more)} {sum(start)} {sum(nested(n))} {in_record(n)} {reset(n)}")
+    print(kinds(n))
+  }
+}
+"#,
+    );
+    // One in each of `given`, `nested`, and `in_record`, and five in `kinds`.
+    assert_eq!(code.matches("RiftList *_list_").count(), 8, "{code}");
+}
+
+#[test]
 fn aot_c_repeated_parse_and_code_views_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "temporary_inputs",
@@ -4705,6 +5353,56 @@ function main() -> Unit effects { io } {
 }
 
 #[test]
+fn a_built_in_function_is_a_function_value_on_all_targets() {
+    let source = r#"module refs
+
+function apply<A, B>(f: fn(A) -> B, x: A) -> B { return f(x) }
+
+/// The call goes through a function value that the compiler cannot see.
+function choose(short: Bool) -> fn(Text) -> Text {
+  return if short { text_trim } else { text_upper_ascii }
+}
+
+function each(xs: List<Text>, f: fn(Text) -> Unit effects { io }) -> Unit
+effects { io }
+{
+  for x in xs { f(x) }
+}
+
+function show(xs: List<I64>) -> Text {
+  return text_join(list_map<I64, Text>(xs, text_of_int), ",")
+}
+
+function main() -> Unit
+effects { io }
+{
+  const xs = [3, 1, 2]
+  print(show(xs))
+  for i in list_range(0, 2) { print("[" + apply(choose(i == 0), "  Ab ") + "]") }
+  each(["one", "two"], print)
+  print(show(list_map([bytes_of_text("ab"), bytes_empty()], bytes_length)))
+  print(show(list_map([u8_wrap(7), u8_wrap(300)], int_of_u8)))
+  print(text_of_f64(apply(f64_sqrt, 2.25)) + " " + text_of_int(apply(text_length, "héllo")))
+  const data = bytes_of_text("x")
+  const push: fn(Bytes, U8) -> Bytes = bytes_push
+  print(text_of_int(bytes_length(push(push(data, 65), 66))) + " " + text_of_int(bytes_length(data)))
+  const both = [int_max, int_min]
+  for f in both { print(text_of_int(f(4, 9))) }
+  const read: fn(Bytes, I64) -> I64 = bytes_u16_le
+  print(text_of_int(read(bytes_of_text("abc"), 1)))
+  match apply(int_of_text, "42") { Some(n) => print(text_of_int(n)) None => print("none") }
+  match apply(int_of_text, "x") { Some(n) => print(text_of_int(n)) None => print("none") }
+}
+"#;
+    let expected = "3,1,2\n[Ab]\n[  AB ]\none\ntwo\n2,0\n7,44\n1.5 5\n3 1\n9\n4\n25442\n42\nnone\n";
+    assert!(!compare_aot_with_bytecode("refs", source).is_empty());
+    let dir = common::TestDir::new("built-in-values");
+    let src = dir.join("refs.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(&src, expected);
+}
+
+#[test]
 fn static_handlers_pass_replacements_to_other_functions_on_all_targets() {
     let source = r#"module handlers
 function live() -> I64 effects { clock } { return now_ms() }
@@ -4780,4 +5478,419 @@ fn static_linking_is_explicit_and_never_retries_a_failed_link() {
         assert_eq!(args.lines().filter(|&a| a == "call").count(), 1);
         assert_eq!(args.lines().any(|a| a == "-static"), static_link);
     }
+}
+
+/// Every text is UTF-8. A compiled program refuses other bytes where the interpreter does.
+#[cfg(unix)]
+#[test]
+fn a_compiled_program_refuses_text_from_outside_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let bad = std::ffi::OsStr::from_bytes(b"w\xe9z");
+    let dir = common::TestDir::new("outside-text");
+    let src = dir.join("outside.rift");
+    let exe = dir.join("outside");
+    std::fs::write(
+        &src,
+        r#"module outside
+
+function main() -> Unit
+effects { env, fs, io }
+{
+  match env_get("RIFT_TEST_TEXT") { Some(t) => print("some " + t) None => print("none") }
+  match dir_list("names") {
+    Ok(names) => print(text_join(names, ","))
+    Err(e) => print(if text_ends_with(e, "is not UTF-8 text") { "refused" } else { e })
+  }
+  match read_line() { Some(t) => print("line " + t) None => print("end") }
+  print(text_join(program_args(), ","))
+}
+"#,
+    )
+    .unwrap();
+    let names = dir.join("names");
+    std::fs::create_dir(&names).unwrap();
+    // The file system of macOS refuses such a name.
+    let _ = std::fs::write(names.join(bad), "");
+    let build = Command::new(rift_bin())
+        .args(["build", "--aot-c"])
+        .args([&src, std::path::Path::new("-o"), &exe])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = |mut command: Command, line: &[u8], env: &std::ffi::OsStr| {
+        let mut child = command
+            .current_dir(&*dir)
+            .env("RIFT_TEST_TEXT", env)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A program that stopped before it read leaves a closed pipe.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), line);
+        let out = common::bounded("the program", || child.wait_with_output().unwrap());
+        (
+            out.status.success(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let interpreted = || {
+        let mut c = Command::new(rift_bin());
+        c.arg("run").arg(&src);
+        c
+    };
+    let good = std::ffi::OsStr::new("wéz");
+    for (line, env) in [
+        ("wéz\n".as_bytes(), good),
+        (b"ok\r\n", bad),
+        (b"w\xe9z\n", good),
+        (b"w\xc3", good),
+    ] {
+        let a = run(interpreted(), line, env);
+        let b = run(Command::new(&exe), line, env);
+        assert_eq!((a.0, &a.1), (b.0, &b.1), "{line:?}: {} {}", a.2, b.2);
+        assert_eq!(a.0, std::str::from_utf8(line).is_ok());
+        if !a.0 {
+            let message = "cannot read standard input: stream did not contain valid UTF-8";
+            assert!(
+                a.2.contains(message) && b.2.contains(message),
+                "{} {}",
+                a.2,
+                b.2
+            );
+        }
+    }
+    // The interpreter reads its arguments before the program starts, a compiled program when
+    // it asks for them.
+    let mut with_args = interpreted();
+    with_args.args(["--", "ok"]).arg(bad);
+    let (ok, _, error) = run(with_args, b"ok\n", good);
+    assert!(
+        !ok && error.contains("argument 5 is not UTF-8 text"),
+        "{error}"
+    );
+    let mut with_args = Command::new(&exe);
+    with_args.arg("ok").arg(bad);
+    let (ok, _, error) = run(with_args, b"ok\n", good);
+    assert!(
+        !ok && error.contains("program argument 2 is not UTF-8 text"),
+        "{error}"
+    );
+}
+
+/// The result of a C function can be a part of its argument.
+#[cfg(unix)]
+#[test]
+fn a_text_that_a_c_function_returns_is_copied_before_its_argument_is_dropped() {
+    let source = r#"module returned
+
+extern "C" "libc" function strstr(text: Text, part: Text) -> Option<Text>
+effects { ffi }
+
+extern "C" "libc" function strpbrk(text: Text, any: Text) -> Text
+effects { ffi }
+
+function main() -> Unit
+effects { ffi, io }
+{
+  for i in list_range(0, 50) {
+    const long = "a text that needs memory of its own, number " + text_of_int(i)
+    match strstr(long + " and more", "number") { Some(t) => print(t) None => print("none") }
+    print(strpbrk(long + "!", "0123456789"))
+  }
+}
+"#;
+    let code = compare_aot_with_bytecode("returned", source);
+    let calls: Vec<_> = code.match_indices("const char *_s = ").collect();
+    assert_eq!(calls.len(), 2);
+    for (at, _) in calls {
+        let block = code[at..].split_once("\n  }").unwrap().0;
+        let copied = block.find("strlen(_s)").or(block.find("rift_val_opt_text"));
+        assert!(
+            copied.unwrap() < block.find("rift_drop").unwrap(),
+            "{block}"
+        );
+    }
+}
+
+/// SipHash-1-3 of `bytes` under the key of two zero words, by Rust's own code.
+fn sip_of_zero_key(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_compiled_program_hashes_map_keys_with_siphash_under_a_key_of_its_process() {
+    let dir = common::TestDir::new("aot-siphash");
+    let src = dir.join("app.rift");
+    std::fs::write(
+        &src,
+        r#"module app
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(map_size<Text, I64>(map_set<Text, I64>(map_empty<Text, I64>(), "a", 1))))
+}
+"#,
+    )
+    .unwrap();
+    let app = dir.join("app.c");
+    let emit = Command::new(rift_bin())
+        .args(["build", "--emit-c"])
+        .args([&app, &src])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&emit.stderr);
+    assert!(emit.status.success(), "{error}");
+    let probe = dir.join("probe.c");
+    std::fs::write(
+        &probe,
+        r#"#define main app_main
+#include "app.c"
+#undef main
+int main(int argc, char **argv) {
+  app_main(argc, argv);
+  printf("%d\n", rift_sip_start.v0 != 0 && rift_sip_start.v1 != 0x646f72616e646f6dULL);
+  rift_hash_key(0, 0);
+  for (size_t n = 0; n < 40; n++) {
+    /* A block of its own, so a sanitizer sees a read past the text. */
+    char *text = malloc(n ? n : 1);
+    for (size_t i = 0; i < n; i++) text[i] = (char)(200 + i);
+    printf("%" PRIu64 "\n", rift_hash_text((RiftSpan){ text, n }));
+    free(text);
+  }
+  printf("%" PRIu64 "\n", rift_hash_val(rift_val_int(-7)));
+  return 0;
+}
+"#,
+    )
+    .unwrap();
+    let exe = dir.join("probe");
+    let build = Command::new("cc")
+        .args(["-O1", "-w", "-o"])
+        .args([&exe, &probe])
+        .arg("-lm")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&build.stderr);
+    assert!(build.status.success(), "{error}");
+    let run = Command::new(&exe).output().unwrap();
+    assert!(run.status.success());
+    let mut expected = String::from("1\n1\n");
+    for n in 0..40u8 {
+        let text: Vec<u8> = (0..n).map(|i| i.wrapping_add(200)).collect();
+        expected += &format!("{}\n", sip_of_zero_key(&text));
+    }
+    expected += &format!("{}\n", sip_of_zero_key(&(-7i64).to_le_bytes()));
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), expected);
+}
+
+#[test]
+fn a_wasm_module_hashes_map_keys_with_siphash_under_a_key_from_its_host() {
+    if !Command::new("node")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let dir = common::TestDir::new("wasm-siphash");
+    let compile = |name: &str, body: &str| {
+        let src = dir.join(format!("{name}.rift"));
+        let out = dir.join(format!("{name}.wasm"));
+        std::fs::write(&src, format!("module {name}\n{body}")).unwrap();
+        let build = Command::new(rift_bin())
+            .args(["build", "--wasm"])
+            .args([&src, std::path::Path::new("-o"), &out])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&build.stderr);
+        assert!(build.status.success(), "{error}");
+        out
+    };
+    let keyed = compile(
+        "keyed",
+        r#"
+function main() -> Unit
+effects { io }
+{
+  var texts = map_empty<Text, I64>()
+  var bytes = map_empty<Bytes, I64>()
+  var ints = map_empty<I64, I64>()
+  var key = ""
+  for i in list_range(0, 26) {
+    texts = map_set<Text, I64>(texts, key, i)
+    bytes = map_set<Bytes, I64>(bytes, bytes_of_text(key + "."), i)
+    ints = map_set<I64, I64>(ints, i - 3, i)
+    key = key + text_slice("abcdefghijklmnopqrstuvwxyz", i, i + 1)
+  }
+  print("made")
+  print(text_of_int(map_size<Text, I64>(texts) + map_size<Bytes, I64>(bytes) + map_size<I64, I64>(ints)))
+}
+"#,
+    );
+    let plain = compile(
+        "plain",
+        r#"
+function shown(x: F64) -> Text
+{
+  return text_of_f64(x)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(shown(1.5))
+}
+"#,
+    );
+    let mut hashes = Vec::new();
+    for i in 0..26u8 {
+        let mut key: Vec<u8> = (0..i).map(|c| b'a' + c).collect();
+        hashes.push(sip_of_zero_key(&key) as u32);
+        key.push(b'.');
+        hashes.push(sip_of_zero_key(&key) as u32);
+        hashes.push(sip_of_zero_key(&(i64::from(i) - 3).to_le_bytes()) as u32);
+    }
+    let js = format!(
+        r#"
+const fs = require('fs');
+const module = (path) => new WebAssembly.Module(fs.readFileSync(path));
+const imports = (path) => WebAssembly.Module.imports(module(path)).map((i) => i.name);
+const keyed = {keyed:?};
+if (imports({plain:?}).includes('random_get')) throw new Error('no map key is hashed there');
+const hashes = {hashes:?};
+let memory, reads = 0, missing = null, status = 0;
+const wasi = {{
+  random_get(at, length) {{
+    if (length !== 16) throw new Error('a key of ' + length);
+    reads++;
+    new Uint8Array(memory.buffer, at, length).fill(0);
+    return status;
+  }},
+  fd_write() {{
+    // The maps are alive at the first line, and hold the hash of each key.
+    missing ??= hashes.filter((h) => !new Uint32Array(memory.buffer).includes(h));
+    return 0;
+  }},
+}};
+const run = () => {{
+  const app = new WebAssembly.Instance(module(keyed), {{ wasi_snapshot_preview1: wasi }});
+  memory = app.exports.memory;
+  app.exports._start();
+}};
+run();
+if (reads !== 1) throw new Error(reads + ' reads of the key');
+if (missing.length) throw new Error('hashes not found: ' + missing);
+status = 52;
+let stopped = false;
+try {{ run(); }} catch (e) {{ stopped = e instanceof WebAssembly.RuntimeError; }}
+if (!stopped) throw new Error('ran without a key');
+"#
+    );
+    let run = Command::new("node").args(["-e", &js]).output().unwrap();
+    let error = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{error}");
+}
+
+#[test]
+fn aot_c_maps_and_splits_match_bytecode_over_many_sizes_and_removals() {
+    compare_aot_with_bytecode(
+        "mapwalk",
+        r#"module mapwalk
+
+function text_times(t: Text, n: I64) -> Text
+{
+  var out = ""
+  for i in list_range(0, n) { out = out + t }
+  return out
+}
+
+function keys_line(m: Map<Text, I64>) -> I64
+{
+  var sum = 7
+  for k in map_keys<Text, I64>(m) {
+    sum = (sum * 31 + text_length(k) * 1000 + map_get_or<Text, I64>(m, k, -1)) % 1000000007
+  }
+  return sum
+}
+
+/// Sets, reads, and removes random keys, with a second name for the map at times.
+function walk(seed: I64, keys: I64, steps: I64) -> Text
+{
+  var texts = map_empty<Text, I64>()
+  var ints = map_empty<I64, I64>()
+  var kept = texts
+  var x = seed
+  var found = 0
+  for i in list_range(0, steps) {
+    x = x * 48271 % 2147483647
+    const k = x % keys
+    const op = x / 1000 % 10
+    const name = text_times("k", k % 19) + text_of_int(k)
+    if op < 5 {
+      texts = map_set<Text, I64>(texts, name, i)
+      ints = map_set<I64, I64>(ints, k * 4294967296, map_get_or<I64, I64>(ints, k * 4294967296, 0) + 1)
+    } else {
+      if op < 9 {
+        texts = map_remove<Text, I64>(texts, name)
+        ints = map_remove<I64, I64>(ints, k * 4294967296)
+      } else {
+        match map_get<Text, I64>(kept, name) { Some(v) => { found = found + v } None => { found = found + 1 } }
+        if x % 7 == 0 { kept = texts }
+      }
+    }
+    if map_has<Text, I64>(texts, name) { found = found + 3 }
+  }
+  var counts = 0
+  for v in map_values<I64, I64>(ints) { counts = (counts * 31 + v) % 1000000007 }
+  return text_join([
+    text_of_int(map_size<Text, I64>(texts)), text_of_int(map_size<I64, I64>(ints)),
+    text_of_int(keys_line(texts)), text_of_int(keys_line(kept)), text_of_int(counts), text_of_int(found),
+  ], " ")
+}
+
+/// Reads the fields of a split in order, backwards, and at random places.
+function fields(count: I64, wide: I64) -> Text
+{
+  var parts: List<Text> = []
+  for i in list_range(0, count) {
+    parts = list_push<Text>(parts, if i % 5 == 3 { "" } else { text_times("x", i * 7 % wide) + text_of_int(i) })
+  }
+  const text = text_join(parts, ",")
+  const row = text_split(text, ",")
+  var seen = map_empty<Text, I64>()
+  for part in row { seen = map_set<Text, I64>(seen, part, map_get_or<Text, I64>(seen, part, 0) + 1) }
+  const again = text_split(text, ",")
+  var empty = 0
+  var x = 1
+  for i in list_range(0, count) {
+    x = x * 48271 % 2147483647
+    if again[x % count] == "" { empty = empty + 1 }
+    if again[count - 1 - i] == "" { empty = empty + 1 }
+  }
+  return text_join([text_of_int(list_length(row)), text_of_int(keys_line(seen)), text_of_int(empty)], " ")
+}
+
+function main() -> Unit
+effects { io }
+{
+  for keys in [1, 5, 8, 9, 12, 16, 17, 33, 100, 700] {
+    for seed in list_range(1, 7) { print(walk(seed * 7919 + keys, keys, 600)) }
+  }
+  for count in [1, 2, 4, 5, 6, 63, 64, 511, 512, 513, 1100, 3000] {
+    for wide in [1, 3, 70, 200] { print(fields(count, wide)) }
+  }
+}
+"#,
+    );
 }

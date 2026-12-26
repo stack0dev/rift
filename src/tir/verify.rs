@@ -786,9 +786,10 @@ fn predecessors(func: &Func) -> Result<Vec<Vec<usize>>, String> {
 }
 
 /// The immediate dominator of each block, by the method of Cooper, Harvey, and Kennedy.
-/// Fails when a block names a body of a function value that `Func::inlined` does not
-/// hold, when a body is inside one that is not earlier, or when a block of a body
-/// returns.
+/// Fails when a block names a body that `Func::inlined` does not hold, when a body is
+/// inside one that is not earlier, when an `Enter` or a `Leave` is not at an edge of the
+/// body it names, when a jump goes to a block that starts in another body than the one the
+/// jump is in, or when a body returns from the function.
 fn check_inlined(func: &Func) -> Result<(), String> {
     for (k, i) in func.inlined.iter().enumerate() {
         if i.outer as usize > k {
@@ -802,11 +803,37 @@ fn check_inlined(func: &Func) -> Result<(), String> {
                 b.inlined
             ));
         }
-        if b.inlined != 0 && matches!(b.end, End::Return(_)) {
-            return Err(format!(
-                "b{bi} returns from inside inlined body {}",
-                b.inlined
-            ));
+    }
+    let mut ends = Vec::with_capacity(func.blocks.len());
+    for (bi, b) in func.blocks.iter().enumerate() {
+        let mut at = b.inlined;
+        for inst in &b.insts {
+            let wrong = match inst.op {
+                Op::Enter(k) => (func.inlined.get((k as usize).wrapping_sub(1)))
+                    .is_none_or(|i| i.outer != at || i.call != inst.span),
+                Op::Leave(k) => k == 0 || k != at,
+                _ => false,
+            };
+            if wrong {
+                return Err(format!("b{bi} has an `{:?}` in inlined body {at}", inst.op));
+            }
+            at = func.context_after(at, &inst.op);
+        }
+        if at != 0 && matches!(b.end, End::Return(_)) {
+            return Err(format!("b{bi} returns from inside inlined body {at}"));
+        }
+        ends.push(at);
+    }
+    for (bi, (b, at)) in func.blocks.iter().zip(ends).enumerate() {
+        for t in b.end.each_target() {
+            // `predecessors` fails for a block that is not there.
+            let to = func.blocks.get(t.block.0 as usize);
+            if let Some(to) = to.filter(|to| to.inlined != at) {
+                return Err(format!(
+                    "b{bi} goes from inlined body {at} to b{}, which starts in {}",
+                    t.block.0, to.inlined
+                ));
+            }
         }
     }
     Ok(())
@@ -1307,7 +1334,7 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             }
             Some(Kind::Value)
         }
-        Op::Step | Op::Enter | Op::Leave => None,
+        Op::Step | Op::Enter(_) | Op::Leave(_) => None,
         Op::Check { cond, .. } => {
             expect(*cond, Kind::Bool)?;
             None
@@ -1839,11 +1866,40 @@ mod tests {
         f.inlined.push(crate::tir::Inlined {
             call: Span::default(),
             outer: 0,
+            func: None,
         });
         fails(&f, &format!("b{last} returns from inside inlined body 1"));
         f.blocks[last].inlined = 0;
         f.inlined[0].outer = 1;
         fails(&f, "inlined body 1 is inside body 1");
+    }
+
+    #[test]
+    fn an_edge_of_a_body_that_is_not_where_the_body_is_fails() {
+        let edge = |op| inst(None, op);
+        let with = |at: usize, insts: Vec<Inst>| {
+            let mut f = good();
+            f.inlined.push(crate::tir::Inlined {
+                call: Span::default(),
+                outer: 0,
+                func: None,
+            });
+            f.blocks[at].insts.splice(0..0, insts);
+            f
+        };
+        let last = good().blocks.len() - 1;
+        let both = vec![edge(Op::Enter(1)), edge(Op::Leave(1))];
+        assert_eq!(verify(&with(last, both), false), Ok(()));
+        fails(&with(last, vec![edge(Op::Enter(2))]), "in inlined body 0");
+        fails(&with(last, vec![edge(Op::Leave(1))]), "in inlined body 0");
+        fails(
+            &with(last, vec![edge(Op::Enter(1))]),
+            "returns from inside inlined body 1",
+        );
+        fails(
+            &with(0, vec![edge(Op::Enter(1))]),
+            "b0 goes from inlined body 1",
+        );
     }
 
     #[test]

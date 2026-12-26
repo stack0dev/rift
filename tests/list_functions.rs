@@ -1,13 +1,16 @@
 //! list_sort, list_contains, list_index_of, list_reverse, list_insert, list_remove,
-//! and list_range.
+//! list_slice, and list_range.
 
 mod common;
 #[path = "common/counting.rs"]
 mod counting;
 
+use common::modes::{run_entry, workspace};
 use common::*;
 use rift::host::LiveHost;
-use rift::vm::{self, Limits};
+use rift::vm::{self, Limits, Native};
+
+const MODES: [Native; 3] = [Native::Off, Native::Tir, Native::Typed];
 
 fn run_src(src: &str) -> Result<String, String> {
     let ws = build(&[("t.rift", src)]);
@@ -362,4 +365,90 @@ fn list_index_by_min_by_and_max_by() {
     ))
     .unwrap();
     assert_eq!(out, "2\nnone\nnone\nnone\nb\ne\n");
+}
+
+#[test]
+fn list_slice_gives_the_same_elements_from_a_list_it_changes_and_from_one_it_copies() {
+    let ws = workspace(&[("t.rift", include_str!("common/list_slices.rift"))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let (off, _) = run_entry(&ws, main, Vec::new(), Native::Off, None);
+    assert!(off.result.is_ok(), "{:?}", off.result);
+    assert_eq!(off.output.lines().count(), 7);
+    assert!(!off.output.contains("different"), "{}", off.output);
+    for mode in [Native::Tir, Native::Typed] {
+        assert_eq!(
+            off,
+            run_entry(&ws, main, Vec::new(), mode, None).0,
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn list_slice_agrees_and_leaks_nothing_at_every_step_limit() {
+    let src = main_src(
+        r#"  var names = ["a", "b", "c", "d", "e", "f"]
+  const kept = names
+  names = list_slice<Text>(names, 1, 6)
+  while list_length<Text>(names) > 1 {
+    names = list_slice<Text>(names, 0, list_length<Text>(names) - 1)
+    print(text_join(names, ""))
+  }
+  const numbers = list_slice<I64>([1, 2, 3, 4, 5, 6, 7, 8, 9], 3, 5)
+  print(text_of_int(numbers[0] + numbers[1]) + text_join(kept, ""))
+  const _ = list_slice<Text>(names, 1, 3)"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let whole = run_entry(&ws, main, Vec::new(), Native::Off, None).0;
+    let error = &whole.result.as_ref().unwrap_err().message;
+    assert_eq!(
+        error,
+        "list_slice from 1 to 3 is outside the list (length 1)"
+    );
+    for limit in (1..=whole.steps + 1).map(Some).chain([None]) {
+        let off = run_entry(&ws, main, Vec::new(), Native::Off, limit).0;
+        for mode in [Native::Tir, Native::Typed] {
+            let run = || run_entry(&ws, main, Vec::new(), mode, limit).0;
+            assert_eq!(off, run(), "{mode:?} at limit {limit:?}");
+            drop(run());
+            let before = counting::live();
+            drop(run());
+            assert_eq!(
+                counting::live(),
+                before,
+                "{mode:?} at limit {limit:?} leaks"
+            );
+        }
+    }
+}
+
+/// The bytes each mode allocates to take the elements of a list of `n` off its end or its
+/// front one at a time.
+fn bytes_to_empty(items: &str, rest: &str, n: u64, mode: Native) -> u64 {
+    let src = main_src(&format!(
+        "  var xs = list_map(list_range(0, {n}), {items})\n  var passes = 0\n  while list_length(xs) > 0 {{\n    xs = list_slice(xs, {rest})\n    passes = passes + 1\n  }}\n  print(text_of_int(passes))"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let ((o, _), bytes) = counting::allocated_by(|| run_entry(&ws, main, Vec::new(), mode, None));
+    assert_eq!(o.output, format!("{n}\n"));
+    bytes
+}
+
+#[test]
+fn a_loop_that_shortens_a_list_with_list_slice_does_not_copy_it() {
+    const NUMBERS: &str = "fn(i: I64) -> I64 { return i }";
+    const TEXTS: &str = "text_of_int";
+    for mode in MODES {
+        for items in [NUMBERS, TEXTS] {
+            // A copy on each pass would allocate the square of the length.
+            assert_linear("bytes off the end", 2_000, |n| {
+                bytes_to_empty(items, "0, list_length(xs) - 1", n, mode)
+            });
+            assert_linear("bytes off the front", 2_000, |n| {
+                bytes_to_empty(items, "1, list_length(xs)", n, mode)
+            });
+        }
+    }
 }

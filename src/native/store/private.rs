@@ -1,8 +1,9 @@
 //! Native optimizations run on private copies of verified functions.
 //! The caller, the list loop and the scalar callback stay in one
 //! code unit. They share its dependency list and invalidation lifetime.
-//! Each call still takes its step and checks the nesting limit.
-use super::{SymbolId, Workspace, typed, typed_form};
+//! Each call still takes its step and checks the nesting limit, also where the body of
+//! a small function or callback stands in place of it (`tir::inline`).
+use super::{Forms, SymbolId, Workspace, typed, typed_form};
 use crate::tir::{Func, Kind, Op, Unit, Val};
 use std::collections::HashMap;
 
@@ -23,6 +24,43 @@ pub(super) struct Copies {
     units: HashMap<SymbolId, Vec<Func>>,
 }
 
+/// The form of `unit` after the passes that change only machine code, or `None` when none
+/// changes it. It depends on no other unit of the batch, so units run on threads.
+pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
+    let Unit::Func(id) = unit else { return None };
+    let original = typed_form(ws, id);
+    let mut optimized = None;
+    if !ws.audits_proofs() {
+        optimized = crate::tir::inline::lower(original, |id| Some(typed_form(ws, id)), false);
+        if let Some(body) = crate::tir::fill::lower(optimized.as_ref().unwrap_or(original), ws) {
+            optimized = Some(body);
+        }
+        for pass in [
+            crate::tir::direct::lower,
+            crate::tir::split::lower,
+            super::ranges::lower,
+            crate::tir::sums::defer,
+            crate::tir::series::fold,
+            super::remainders::reduce,
+        ] {
+            if let Some(body) = pass(optimized.as_ref().unwrap_or(original)) {
+                optimized = Some(body);
+            }
+        }
+    }
+    if let Some(body) =
+        crate::tir::stream::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
+    {
+        optimized = Some(body);
+    }
+    if let Some(body) =
+        crate::tir::shared::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
+    {
+        optimized = Some(body);
+    }
+    optimized
+}
+
 impl Copies {
     pub(super) fn owner(&self, id: SymbolId) -> Option<SymbolId> {
         self.owners.get((SymbolId::MAX - id) as usize).copied()
@@ -39,35 +77,28 @@ impl Copies {
         )
     }
 
-    pub(super) fn add(&mut self, ws: &Workspace, unit: Unit) {
-        let Unit::Func(id) = unit else { return };
-        let original = typed_form(ws, id);
-        let mut optimized = None;
-        if !ws.audits_proofs() {
-            optimized = crate::tir::fill::lower(original, ws);
-            for pass in [
-                crate::tir::direct::lower,
-                crate::tir::split::lower,
-                super::ranges::lower,
-                crate::tir::sums::defer,
-                crate::tir::series::fold,
-                super::remainders::reduce,
-            ] {
-                if let Some(body) = pass(optimized.as_ref().unwrap_or(original)) {
-                    optimized = Some(body);
-                }
+    /// Adds to the names of `forms` the functions that the bodies put in its code call,
+    /// so the unit gets their addresses, keeps their batches mapped, and is dropped with
+    /// their code. `forms` names the functions the bodies are of, and the batch or the
+    /// store holds every function those name.
+    pub(super) fn add_names(&self, forms: &mut Forms) {
+        let Unit::Func(id) = forms.unit else { return };
+        let Some(unit) = self.units.get(&id) else {
+            return;
+        };
+        for c in unit.iter().flat_map(|f| &f.callees) {
+            if self.owner(c.symbol).is_none() && !forms.names.contains(&c.symbol) {
+                forms.names.push(c.symbol);
             }
         }
-        if let Some(body) =
-            crate::tir::stream::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-        {
-            optimized = Some(body);
-        }
-        if let Some(body) =
-            crate::tir::shared::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-        {
-            optimized = Some(body);
-        }
+        forms.callees = forms.names.len();
+    }
+
+    /// Adds the private copies of `unit`: its form after `optimized`, when a pass changed
+    /// it, and the loops and callbacks of its calls of list functions.
+    pub(super) fn add(&mut self, ws: &Workspace, unit: Unit, optimized: Option<Func>) {
+        let Unit::Func(id) = unit else { return };
+        let original = typed_form(ws, id);
         if let Some(body) = optimized {
             self.units.insert(id, vec![body]);
         }
@@ -186,6 +217,19 @@ impl Copies {
                 ) else {
                     continue;
                 };
+                let lifted = named.is_none().then(|| Func {
+                    symbol: lifted_id,
+                    ..callback.clone()
+                });
+                // A small callback goes into the loop.
+                let form = |s| match &lifted {
+                    Some(f) if s == lifted_id => Some(f),
+                    _ => Some(typed_form(ws, s)),
+                };
+                let body = (!ws.audits_proofs())
+                    .then(|| crate::tir::inline::lower(&body, form, false))
+                    .flatten()
+                    .unwrap_or(body);
                 if copies.is_empty() {
                     copies.push(caller.clone());
                 }
@@ -204,9 +248,7 @@ impl Copies {
                 args.extend(extra);
                 self.owners.push(*func);
                 copies.push(body);
-                if named.is_none() {
-                    let mut lifted = callback.clone();
-                    lifted.symbol = lifted_id;
+                if let Some(lifted) = lifted {
                     self.owners.push(id);
                     copies.push(lifted);
                 }
@@ -231,7 +273,7 @@ mod tests {
         let (ws, _) = Workspace::build(vec![("searches.rift".into(), source.into())], 1);
         let id = ws.lookup("searches", "main").unwrap();
         let mut copies = Copies::default();
-        copies.add(&ws, Unit::Func(id));
+        copies.add(&ws, Unit::Func(id), optimized(&ws, Unit::Func(id)));
         let funcs = &copies.units[&id];
         let mut names = Vec::new();
         for [body, callback] in funcs[1..].as_chunks::<2>().0 {
@@ -253,7 +295,38 @@ mod tests {
     }
 
     #[test]
-    fn scalar_loops_get_direct_calls_with_scalar_and_borrowed_captures() {
+    fn a_unit_names_the_functions_that_the_bodies_in_its_code_call() {
+        // `far` has a loop and stays a call; `near` goes into `f` and into its loop.
+        let src = "module demo
+function far(n: I64) -> I64 {
+  var s = 0
+  for i in list_range(0, n) { s += i }
+  return s
+}
+function near(n: I64) -> I64 { return far(n) + 1 }
+function f(xs: List<I64>) -> I64 { return near(list_length<I64>(xs)) }
+function g(xs: List<I64>) -> List<I64> {
+  return list_map<I64, I64>(xs, near)
+}
+";
+        let (ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
+        let far = ws.lookup("demo", "far").unwrap();
+        for name in ["f", "g"] {
+            let unit = Unit::Func(ws.lookup("demo", name).unwrap());
+            let mut copies = Copies::default();
+            copies.add(&ws, unit, optimized(&ws, unit));
+            let mut forms = super::super::forms_of(&ws, unit);
+            assert!(!forms.names.contains(&far), "{name}");
+            copies.add_names(&mut forms);
+            assert!(forms.names.contains(&far), "{name}");
+            assert_eq!(forms.callees, forms.names.len(), "{name}");
+            // The store makes code for the copies, and does not go back to the form.
+            assert!(typed::prepare(copies.items(unit).unwrap(), &forms.names).is_some());
+        }
+    }
+
+    #[test]
+    fn scalar_loops_hold_the_bodies_of_callbacks_with_scalar_and_borrowed_captures() {
         let src = r#"module demo
 function main() -> Unit
 effects { io }
@@ -269,7 +342,7 @@ effects { io }
         let (ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
         let id = ws.lookup("demo", "main").unwrap();
         let mut copies = Copies::default();
-        copies.add(&ws, Unit::Func(id));
+        copies.add(&ws, Unit::Func(id), optimized(&ws, Unit::Func(id)));
         let funcs = &copies.units[&id];
         assert_eq!(funcs.len(), 9);
         assert!(funcs[7].borrows.has(2));
@@ -277,14 +350,11 @@ effects { io }
             assert_eq!(copies.owner(callback.symbol), Some(id));
             let original = copies.owner(body.symbol).unwrap();
             assert_eq!(body.ret, typed_form(&ws, original).ret);
-            let mut direct = 0;
             for inst in body.blocks.iter().flat_map(|b| &b.insts) {
-                assert!(!matches!(inst.op, Op::CallValue { .. }));
-                if matches!(inst.op, Op::Call { func, .. } if func == callback.symbol) {
-                    direct += 1;
-                }
+                assert!(!matches!(inst.op, Op::CallValue { .. } | Op::Call { .. }));
             }
-            assert_eq!(direct, 1);
+            // The callback's body is in the loop.
+            assert_eq!(body.inlined[0].func, Some(callback.symbol));
         }
         let map = ws.lookup("prelude", "list_map").unwrap();
         let calls = |f: &Func| {
@@ -321,7 +391,7 @@ function f(rows: List<Row>) -> I64 {
         let (ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
         let id = ws.lookup("demo", "f").unwrap();
         let mut copies = Copies::default();
-        copies.add(&ws, Unit::Func(id));
+        copies.add(&ws, Unit::Func(id), optimized(&ws, Unit::Func(id)));
         // Two written callbacks have copies of their own. The loops call `big` itself.
         let loops: Vec<&Func> = (copies.units[&id][1..].iter())
             .filter(|f| copies.owner(f.symbol) != Some(id))

@@ -817,6 +817,9 @@ impl Holders {
 /// not (see `Run`).
 struct Pool {
     jobs: VecDeque<Task>,
+    /// The length of `jobs` at which `Run::push` takes the started tasks out
+    /// (`take_started`).
+    jobs_limit: usize,
     /// The tasks a stop took off a queue, whose jobs will not run, until the run ends
     /// (`Run::drop_jobs_left`).
     left: Vec<Task>,
@@ -830,6 +833,38 @@ struct Pool {
     /// On one thread: the stack runs of the tasks that gave the others a turn
     /// (`Wait::Turn`), until the thread finds no stack run ready (`Run::end_turn`).
     aside: Aside,
+}
+
+/// The least length at which a queue of jobs is searched for started tasks
+/// (`take_started`).
+const LEAST_JOBS_LIMIT: usize = 32;
+
+/// Takes the tasks whose job was taken out of `queue`, a queue of jobs that reached
+/// `limit`, and sets `limit` to twice the length left. The others keep their order.
+///
+/// A `wait` that runs a job itself leaves the task on the queue, since finding it there
+/// would take a search. Without this function the queue held every such task, with its
+/// result, until a thread had no other work, which on one thread is after the entry
+/// returned. Each call looks at no more than twice the tasks pushed since the call before,
+/// or `LEAST_JOBS_LIMIT`, so a push costs the same however long the queue is.
+///
+/// The caller drops the tasks after it let the pool's lock go: a result can hold values
+/// whose drop takes other locks.
+#[cold]
+#[inline(never)]
+#[must_use = "dropped with no lock held"]
+fn take_started(queue: &mut VecDeque<Task>, limit: &mut usize) -> Vec<Task> {
+    let mut started = Vec::new();
+    for _ in 0..queue.len() {
+        let Some(task) = queue.pop_front() else { break };
+        if task.has_job() {
+            queue.push_back(task);
+        } else {
+            started.push(task);
+        }
+    }
+    *limit = (queue.len() * 2).max(LEAST_JOBS_LIMIT);
+    started
 }
 
 /// The stack runs kept aside while the others have a turn (`Wait::Turn`), oldest first.
@@ -2587,6 +2622,9 @@ pub struct Run<'h> {
     flying: AtomicUsize,
     /// How many threads are in a C function that the program called.
     in_c: AtomicUsize,
+    /// Whether a thread went to sleep and left the host's output in its buffer
+    /// (`next_work`), because nothing waited for the world then.
+    unflushed: AtomicBool,
     /// How many tasks wait in a call that never ends, in a replay of a run that did not
     /// end well: an effect (`Begun::Never`), a `select` (`SelectTurn::Never`), a
     /// `receive_within` (`TimedReceive::Never`), a channel operation (`Turn::Never` in
@@ -2712,6 +2750,7 @@ impl<'h> Run<'h> {
             tasks,
             pool: Mutex::new(Pool {
                 jobs: VecDeque::new(),
+                jobs_limit: LEAST_JOBS_LIMIT,
                 left: Vec::new(),
                 live: Vec::new(),
                 spares: Vec::new(),
@@ -2742,6 +2781,7 @@ impl<'h> Run<'h> {
             flights: Mutex::new(Vec::new()),
             flying: AtomicUsize::new(0),
             in_c: AtomicUsize::new(0),
+            unflushed: AtomicBool::new(false),
             never: AtomicUsize::new(0),
             sockets_made: Mutex::new((Vec::new(), 0)),
             cycles: crate::cycle::Cycles::new(),
@@ -2914,6 +2954,7 @@ impl<'h> Run<'h> {
             next: None,
             leave: None,
             queue: VecDeque::new(),
+            queue_limit: LEAST_JOBS_LIMIT,
             serve: None,
             waited: None,
             ready_next: None,
@@ -2944,6 +2985,7 @@ impl<'h> Run<'h> {
             next: None,
             leave: None,
             queue: VecDeque::new(),
+            queue_limit: LEAST_JOBS_LIMIT,
             serve: None,
             waited: None,
             ready_next: None,
@@ -3166,6 +3208,7 @@ impl<'h> Run<'h> {
     /// A task stopped holding steps: it waits for another task, or it ended. On one
     /// thread the entry's task is the only one, and no task waits for steps after it.
     fn release(&self) {
+        crate::loan::settle();
         if self.tasks == 1 || !self.holders.limited {
             return;
         }
@@ -3311,10 +3354,20 @@ impl<'h> Run<'h> {
     fn push(&self, task: Task) {
         let mut p = lock(&self.pool);
         p.jobs.push_back(task);
+        let started = if p.jobs.len() >= p.jobs_limit {
+            let Pool {
+                jobs, jobs_limit, ..
+            } = &mut *p;
+            take_started(jobs, jobs_limit)
+        } else {
+            Vec::new()
+        };
         self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
         if self.idle.load(Ordering::Relaxed) > 0 {
             self.work.notify_one();
         }
+        drop(p);
+        drop(started);
     }
 
     /// The next work for thread `me` of the pool, which counts as running (`running`)
@@ -3334,6 +3387,9 @@ impl<'h> Run<'h> {
             if let Some(run) = self.take_ready(me) {
                 return Some(Work::Resume(run));
             }
+            // This thread may sleep, and what it borrowed can be the last references of
+            // values that hold a connection.
+            crate::loan::settle();
             // Every stack run that was ready ran: the tasks that gave them a turn go on,
             // behind one job when one is queued. Before this thread spins or sleeps:
             // they count in `running`, and nothing else would put them on a queue.
@@ -3396,8 +3452,16 @@ impl<'h> Run<'h> {
             // may wait for the world with nothing else to do, so the output tasks wrote
             // goes out first (`flush_before_sleep`). Once per sleep, then the thread looks
             // again.
-            // A C function can wait for the world too, such as one that shows a window.
-            if !flushed && (self.waits_for_world() || self.in_c.load(Ordering::Relaxed) > 0) {
+            // A C function can wait for the world too, such as one that shows a window. It
+            // can be called after this thread slept, so this thread says that it leaves
+            // the output, and the call writes it (`call_c`). This thread stores
+            // `unflushed` and then reads `in_c`, and the call does the reverse, so one of
+            // the two sees the other.
+            let waits = self.waits_for_world();
+            if !flushed && !waits {
+                self.unflushed.store(true, Ordering::SeqCst);
+            }
+            if !flushed && (waits || self.in_c.load(Ordering::SeqCst) > 0) {
                 drop(p);
                 self.flush_before_sleep();
                 flushed = true;
@@ -3438,22 +3502,33 @@ impl<'h> Run<'h> {
     /// is ready on thread `me`. Puts every one of them on its queue, oldest first, where
     /// the count each holds in `running` is the queue's, and takes a job when one is
     /// queued and the run is not stopping: the job is the thread's next work, so it
-    /// starts before the tasks that gave the turn go on. Out of line, for `next_work`.
+    /// starts before the tasks that gave the turn go on. A task whose job was taken is no
+    /// job: when `take_started` runs must not change the order. Out of line, for
+    /// `next_work`.
     #[cold]
     #[inline(never)]
     fn end_turn(&self, me: usize, until_done: bool) -> Option<Work> {
+        // Dropped after the lock is let go, as in `push`.
+        let mut started = Vec::new();
         let mut p = lock(&self.pool);
-        let job = match (self.stopping(), until_done) {
-            (true, _) => None,
-            (false, true) => p.jobs.pop_front(),
-            (false, false) => p.jobs.pop_back(),
-        };
+        let mut job = None;
+        while job.is_none() && !self.stopping() {
+            let next = match until_done {
+                true => p.jobs.pop_front(),
+                false => p.jobs.pop_back(),
+            };
+            match next {
+                Some(task) if task.has_job() => job = Some(task),
+                Some(task) => started.push(task),
+                None => break,
+            }
+        }
+        self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
         for run in p.aside.take() {
             self.queues[me].push(run);
         }
         self.aside.store(0, Ordering::Release);
         let task = job?;
-        self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
         self.running.fetch_add(1, Ordering::AcqRel);
         Some(Work::Job(task))
     }
@@ -3479,6 +3554,19 @@ impl<'h> Run<'h> {
     #[cold]
     fn flush_before_sleep(&self) {
         let _ = self.host(|h| h.flush());
+    }
+
+    /// Calls a C function, which can wait for the world for as long as it wants. The
+    /// output that a sleeping thread left in the host's buffer goes out first
+    /// (`next_work`).
+    fn call_c<T>(&self, call: impl FnOnce() -> T) -> T {
+        self.in_c.fetch_add(1, Ordering::SeqCst);
+        if self.unflushed.load(Ordering::SeqCst) && self.unflushed.swap(false, Ordering::SeqCst) {
+            self.flush_before_sleep();
+        }
+        let result = call();
+        self.in_c.fetch_sub(1, Ordering::Relaxed);
+        result
     }
 
     /// Whether slow effects are in flight or tasks wait on sockets or for a time: the run
@@ -5151,6 +5239,9 @@ pub struct Here<'r, 'h> {
     /// Only this thread reads it, so it takes no lock (`next_queued`), until a task waits
     /// (`Run::switched`).
     queue: VecDeque<Task>,
+    /// The length of `queue` at which `enqueue` takes the started tasks out
+    /// (`take_started`).
+    queue_limit: usize,
     /// On one thread, for the `Here` of the thread that called the run: runs the queue on
     /// a stack run when a task first waits (`Run::start_scheduler`).
     serve: Option<&'r (dyn Fn() + Sync)>,
@@ -5223,6 +5314,9 @@ impl Here<'_, '_> {
     fn enqueue(&mut self, task: Task) {
         if self.run.alone() {
             self.queue.push_back(task);
+            if self.queue.len() >= self.queue_limit {
+                drop(take_started(&mut self.queue, &mut self.queue_limit));
+            }
         } else {
             self.run.push(task);
         }
@@ -5293,6 +5387,7 @@ impl Here<'_, '_> {
         let Some(leave) = self.leave else {
             // Blocking fallback when no stack switching is available.
             let caller = self.tree();
+            crate::loan::settle();
             let mut p = lock(&self.run.pool);
             self.run.blocked.fetch_add(1, Ordering::SeqCst);
             fence(Ordering::SeqCst);
@@ -5707,6 +5802,8 @@ impl Here<'_, '_> {
         perform: Perform,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Result<Value, String>, String> {
+        // The call can take long, also on this thread.
+        crate::loan::settle();
         let has_timeout = self.run.timeout_ms().is_some();
         let leaves = match perform.kind() {
             Slow::Fs => self.run.overlaps() || has_timeout,
@@ -6907,6 +7004,7 @@ impl Here<'_, '_> {
             // Nothing else could run (or the task has no stack run): the output written
             // so far goes out before this thread sleeps in the system.
             let _ = self.run.host(|h| h.flush());
+            crate::loan::settle();
             match waiting {
                 SocketWait::Ready(_) => net::wait_fd(socket.wait_fd(dir), dir, deadline),
                 SocketWait::Turn(ticket) => {
@@ -7004,6 +7102,7 @@ enum Found {
 /// has no stack run to suspend, for no longer than until `deadline`: `Unit` when the
 /// time ended first, as a flight with a time limit ends (`Flight`).
 fn blocking_here(perform: Perform, deadline: Option<u64>) -> Result<Value, String> {
+    crate::loan::settle();
     let (sent, got) = std::sync::mpsc::channel();
     blocking::submit(Box::new(move || {
         let _ = sent.send(catch_unwind(AssertUnwindSafe(|| {
@@ -7897,10 +7996,9 @@ impl Effects for Here<'_, '_> {
         if let Some(result) = begun {
             return result;
         }
+        crate::loan::settle();
         // Without the host's lock, so that other tasks print, read, and write meanwhile.
-        self.run.in_c.fetch_add(1, Ordering::Relaxed);
-        let result = crate::ffi::call(spec, args);
-        self.run.in_c.fetch_sub(1, Ordering::Relaxed);
+        let result = self.run.call_c(|| crate::ffi::call(spec, args));
         let ended = self.run.host(|h| {
             h.end(&id, effect_name, args, &result);
             h.ended()
@@ -7928,6 +8026,7 @@ impl Effects for Here<'_, '_> {
     }
 
     fn take_steps(&mut self) -> Result<u64, String> {
+        crate::loan::settle();
         if self.is_cancelled() {
             return Err(TASK_CANCELLED.into());
         }

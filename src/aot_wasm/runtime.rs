@@ -31,6 +31,8 @@ pub struct Features {
     pub bytes: bool,
     pub float_bytes: bool,
     pub map: bool,
+    /// Whether a map key is hashed, which needs `random_get`.
+    pub map_key: bool,
     pub val_eq: bool,
     pub closures: bool,
     pub json: bool,
@@ -41,7 +43,12 @@ pub struct Features {
 
 impl Features {
     pub fn needs_wasi(&self) -> bool {
-        self.wasi_io || self.wasi_clock || self.wasi_random || self.wasi_args || self.wasi_exit
+        self.wasi_io
+            || self.wasi_clock
+            || self.wasi_random
+            || self.map_key
+            || self.wasi_args
+            || self.wasi_exit
     }
 }
 
@@ -194,6 +201,7 @@ pub fn emit_helpers(
         .map(|ctg| e.add(vec![], vec![TY_I64], build_now_ms_body(ctg)));
     let random_below = wasi
         .random_get
+        .filter(|_| feat.wasi_random)
         .map(|rg| e.add(vec![TY_I64], vec![TY_I64], build_random_below_body(rg)));
     let set_exit_status = if feat.wasi_exit {
         Some(e.add(vec![TY_I64], vec![], build_set_exit_status_body()))
@@ -406,7 +414,11 @@ pub fn emit_helpers(
         let eq_idx = e.add_self(vec![TY_I32, TY_I32], vec![TY_I32], |idx| {
             build_val_eq_body(idx, cmp_text, list_get_boxed, drop)
         });
-        let hash_idx = e.add(vec![TY_I32], vec![TY_I32], build_val_hash_body());
+        let hash_idx = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_val_hash_body(wasi.random_get),
+        );
         (Some(eq_idx), Some(hash_idx))
     } else {
         (None, None)
@@ -417,7 +429,7 @@ pub fn emit_helpers(
             Some(e.add(
                 vec![TY_I32, TY_I64, TY_I64],
                 vec![TY_I32],
-                build_list_slice_body(list_alloc, list_elem_size, memcpy, dup),
+                build_list_slice_body(list_alloc, list_elem_size, memcpy, dup, drop),
             )),
             Some(e.add(
                 vec![TY_I32, TY_I32],
@@ -1461,7 +1473,9 @@ fn build_random_below_body(random_get_idx: u32) -> Vec<u8> {
     c.i32_const(SCRATCH_WASI);
     c.i32_const(8);
     c.call(random_get_idx);
-    c.op(OP_DROP);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
     c.i32_const(SCRATCH_WASI);
     c.load(OP_I64_LOAD, 3, 0);
     c.local_get(0);
@@ -4050,8 +4064,11 @@ fn build_list_slice_body(
     elem_size_idx: u32,
     memcpy_idx: u32,
     dup_idx: u32,
+    drop_idx: u32,
 ) -> Vec<u8> {
-    // params: 0: list, 1: start (i64), 2: end (i64) -> i32 (List)
+    // Consumes the list. The only reference to a list keeps its allocation, unless less
+    // than a quarter of it would stay in use.
+    // params: 0: list (Take), 1: start (i64), 2: end (i64) -> i32 (List)
     // locals: 3: len, 4: s, 5: e, 6: nlen, 7: ek, 8: es, 9: out, 10: i, 11: odata
     let mut c = Code::new();
     c.local_get(0);
@@ -4085,6 +4102,84 @@ fn build_list_slice_body(
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 16);
     c.local_set(7);
+    // The only reference, and `nlen` is above 0 and at least a quarter of the capacity.
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_EQ);
+    c.local_get(6);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.op(OP_I32_AND);
+    c.local_get(6);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.i32_const(2);
+    c.op(OP_I32_SHR_U);
+    c.op(OP_I32_GE_S);
+    c.op(OP_I32_AND);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_set(11);
+        c.local_get(7);
+        c.i32_const(LK_VAL);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
+        for (from, to) in [(None, 4), (Some(5), 3)] {
+            // Drops the elements before `s`, then those from `e` on.
+            match from {
+                Some(local) => c.local_get(local),
+                None => c.i32_const(0),
+            }
+            c.local_set(10);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(10);
+            c.local_get(to);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(11);
+            c.local_get(10);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.call(drop_idx);
+            c.local_get(10);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(10);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+        }
+        c.op(OP_END);
+        // The runtime copy reads forward, so a left shift can overlap.
+        c.local_get(4);
+        c.if_(TY_VOID);
+        c.local_get(7);
+        c.call(elem_size_idx);
+        c.local_set(8);
+        c.local_get(11);
+        c.local_get(11);
+        c.local_get(4);
+        c.local_get(8);
+        c.op(OP_I32_MUL);
+        c.op(OP_I32_ADD);
+        c.local_get(6);
+        c.local_get(8);
+        c.op(OP_I32_MUL);
+        c.call(memcpy_idx);
+        c.op(OP_END);
+        c.local_get(0);
+        c.local_get(6);
+        c.store(OP_I32_STORE, 2, 8);
+        c.local_get(0);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
     c.local_get(7);
     c.local_get(6);
     c.call(list_alloc_idx);
@@ -4144,6 +4239,8 @@ fn build_list_slice_body(
         c.op(OP_END);
     }
     c.op(OP_END);
+    c.local_get(0);
+    c.call(drop_idx);
     c.local_get(9);
     c.finish_body(&[(9, TY_I32)])
 }
@@ -4560,22 +4657,26 @@ fn build_bytes_alloc_body(alloc_idx: u32) -> Vec<u8> {
 
 fn build_bytes_unique_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     // param 0: b -> i32
-    // locals: 1: len, 2: cap, 3: nb
+    // locals: 1: len, 2: cap, 3: nb, 4: rc
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 0);
+    c.local_tee(4);
     c.i32_const(1);
-    c.op(OP_I32_LE_S);
+    c.op(OP_I32_EQ);
     c.if_(TY_VOID);
     c.local_get(0);
     c.op(OP_RETURN);
     c.op(OP_END);
+    // A constant has the count 0: it is copied, and its count stays 0.
+    c.local_get(4);
+    c.if_(TY_VOID);
     c.local_get(0);
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 0);
+    c.local_get(4);
     c.i32_const(1);
     c.op(OP_I32_SUB);
     c.store(OP_I32_STORE, 2, 0);
+    c.op(OP_END);
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
     c.local_tee(1);
@@ -4604,7 +4705,7 @@ fn build_bytes_unique_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.call(memcpy_idx);
     c.op(OP_END);
     c.local_get(3);
-    c.finish_body(&[(3, TY_I32)])
+    c.finish_body(&[(4, TY_I32)])
 }
 
 fn build_bytes_reserve_body(alloc_idx: u32, free_idx: u32, memcpy_idx: u32) -> Vec<u8> {
@@ -5434,79 +5535,207 @@ fn build_val_eq_body(
     c.finish_body(&[(7, TY_I32)])
 }
 
-fn build_val_hash_body() -> Vec<u8> {
-    // param 0: v -> i32 (32-bit FNV-1a / Murmur mix)
-    // locals: 1: tag, 2: h, 3: len, 4: i, 5: lo (i64)
+/// The hash of a map key: the low half of SipHash-1-3 of its bytes, as in `src/hash.rs`,
+/// under a key that the module reads from `random_get` the first time it hashes. A module
+/// that never hashes a key has no such import, and its copy of this function is a trap.
+fn build_val_hash_body(random_get: Option<u32>) -> Vec<u8> {
+    // param 0: v -> i32
+    // locals: 1: tag, 2: len, 3: at, 4: end of the whole words, 5 to 8: v0..v3, 9: word
+    const TAG: u32 = 1;
+    const LEN: u32 = 2;
+    const AT: u32 = 3;
+    const END: u32 = 4;
+    const V: [u32; 4] = [5, 6, 7, 8];
+    const WORD: u32 = 9;
+
     let mut c = Code::new();
+    let Some(random_get) = random_get else {
+        c.op(OP_UNREACHABLE);
+        return c.finish_body(&[]);
+    };
+
     c.local_get(0);
     c.op(OP_I32_EQZ);
     c.if_(TY_VOID);
     c.i32_const(0);
     c.op(OP_RETURN);
     c.op(OP_END);
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 4);
-    c.local_set(1);
 
-    c.local_get(1);
-    c.i32_const(TAG_TEXT);
-    c.op(OP_I32_EQ);
+    c.i32_const(SCRATCH_HASH_KEY_SET);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.op(OP_I32_EQZ);
     c.if_(TY_VOID);
-    {
-        c.i32_const(-2128831035_i32); // 0x811c9dc5
-        c.local_set(2);
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.local_set(3);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(4);
-        c.local_get(3);
-        c.op(OP_I32_GE_U);
-        c.br_if(1);
-        c.local_get(2);
-        c.local_get(0);
-        c.local_get(4);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD8_U, 0, 12);
-        c.op(OP_I32_XOR);
-        c.i32_const(16777619); // FNV prime
-        c.op(OP_I32_MUL);
-        c.local_set(2);
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(4);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.local_get(2);
-        c.op(OP_RETURN);
-    }
+    c.i32_const(SCRATCH_HASH_KEY);
+    c.i32_const(16);
+    c.call(random_get);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.i32_const(SCRATCH_HASH_KEY_SET);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
     c.op(OP_END);
 
-    c.local_get(1);
+    let start = [
+        (0, 0x736f_6d65_7073_6575_u64),
+        (8, 0x646f_7261_6e64_6f6d),
+        (0, 0x6c79_6765_6e65_7261),
+        (8, 0x7465_6462_7974_6573),
+    ];
+    for (v, (key, constant)) in V.into_iter().zip(start) {
+        c.i32_const(SCRATCH_HASH_KEY);
+        c.load(OP_I64_LOAD, 3, key);
+        c.i64_const(constant as i64);
+        c.op(OP_I64_XOR);
+        c.local_set(v);
+    }
+
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 4);
+    c.local_tee(TAG);
     c.i32_const(TAG_BOX);
     c.op(OP_I32_EQ);
     c.if_(TY_VOID);
     {
         c.local_get(0);
         c.load(OP_I64_LOAD, 3, 8);
-        c.local_tee(5);
-        c.op(OP_I32_WRAP_I64);
-        c.local_get(5);
-        c.i64_const(32);
+        c.local_set(WORD);
+        sip_word(&mut c, V, WORD);
+        c.i64_const(8 << 56);
+        c.local_set(WORD);
+    }
+    c.op(OP_ELSE);
+    {
+        // The bytes of a text follow its header. A `Bytes` points to its own.
+        c.local_get(TAG);
+        c.i32_const(TAG_TEXT);
+        c.op(OP_I32_EQ);
+        c.if_(TY_I32);
+        c.local_get(0);
+        c.i32_const(12);
+        c.op(OP_I32_ADD);
+        c.op(OP_ELSE);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.op(OP_END);
+        c.local_tee(AT);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.local_tee(LEN);
+        c.i32_const(-8);
+        c.op(OP_I32_AND);
+        c.op(OP_I32_ADD);
+        c.local_set(END);
+
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(AT);
+        c.local_get(END);
+        c.op(OP_I32_EQ);
+        c.br_if(1);
+        c.local_get(AT);
+        c.load(OP_I64_LOAD, 0, 0);
+        c.local_set(WORD);
+        sip_word(&mut c, V, WORD);
+        c.local_get(AT);
+        c.i32_const(8);
+        c.op(OP_I32_ADD);
+        c.local_set(AT);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+
+        // The last word: the length in its top byte, and the bytes left, which are the
+        // top of the 8 bytes that end with the key. Memory lies before every value, so
+        // the load is in bounds; the shift takes out what is not of the key.
+        c.local_get(LEN);
+        c.op(OP_I64_EXTEND_I32_U);
+        c.i64_const(56);
+        c.op(OP_I64_SHL);
+        c.local_set(WORD);
+        c.local_get(LEN);
+        c.i32_const(7);
+        c.op(OP_I32_AND);
+        c.if_(TY_VOID);
+        c.local_get(AT);
+        c.local_get(LEN);
+        c.i32_const(7);
+        c.op(OP_I32_AND);
+        c.op(OP_I32_ADD);
+        c.i32_const(8);
+        c.op(OP_I32_SUB);
+        c.load(OP_I64_LOAD, 0, 0);
+        // The shift, 64 - 8 * (len & 7), is taken modulo 64.
+        c.i32_const(0);
+        c.local_get(LEN);
+        c.op(OP_I32_SUB);
+        c.i32_const(3);
+        c.op(OP_I32_SHL);
+        c.op(OP_I64_EXTEND_I32_U);
         c.op(OP_I64_SHR_U);
-        c.op(OP_I32_WRAP_I64);
-        c.op(OP_I32_XOR);
-        c.i32_const(-1640531527_i32); // 0x9e3779b9
-        c.op(OP_I32_MUL);
-        c.op(OP_RETURN);
+        c.local_get(WORD);
+        c.op(OP_I64_OR);
+        c.local_set(WORD);
+        c.op(OP_END);
     }
     c.op(OP_END);
 
-    c.i32_const(0);
-    c.finish_body(&[(4, TY_I32), (1, TY_I64)])
+    sip_word(&mut c, V, WORD);
+    c.local_get(V[2]);
+    c.i64_const(0xff);
+    c.op(OP_I64_XOR);
+    c.local_set(V[2]);
+    for _ in 0..3 {
+        sip_round(&mut c, V);
+    }
+    c.local_get(V[0]);
+    for v in &V[1..] {
+        c.local_get(*v);
+        c.op(OP_I64_XOR);
+    }
+    c.op(OP_I32_WRAP_I64);
+    c.finish_body(&[(4, TY_I32), (5, TY_I64)])
+}
+
+/// Takes the word in the local `word` into the state `v` with one round.
+fn sip_word(c: &mut Code, v: [u32; 4], word: u32) {
+    let mix = |c: &mut Code, into: u32| {
+        c.local_get(into);
+        c.local_get(word);
+        c.op(OP_I64_XOR);
+        c.local_set(into);
+    };
+    mix(c, v[3]);
+    sip_round(c, v);
+    mix(c, v[0]);
+}
+
+/// SipRound on the four locals `v`.
+fn sip_round(c: &mut Code, [v0, v1, v2, v3]: [u32; 4]) {
+    fn turn(c: &mut Code, v: u32, by: i64) {
+        c.local_get(v);
+        c.i64_const(by);
+        c.op(OP_I64_ROTL);
+    }
+    // a += b; b = rotl(b, by) ^ a
+    fn half(c: &mut Code, a: u32, b: u32, by: i64) {
+        c.local_get(a);
+        c.local_get(b);
+        c.op(OP_I64_ADD);
+        c.local_set(a);
+        turn(c, b, by);
+        c.local_get(a);
+        c.op(OP_I64_XOR);
+        c.local_set(b);
+    }
+    half(c, v0, v1, 13);
+    turn(c, v0, 32);
+    c.local_set(v0);
+    half(c, v2, v3, 16);
+    half(c, v0, v3, 21);
+    half(c, v2, v1, 17);
+    turn(c, v2, 32);
+    c.local_set(v2);
 }
 
 // ---------------------------------------------------------------------------

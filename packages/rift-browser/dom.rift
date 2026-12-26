@@ -122,14 +122,14 @@ function append_child(doc: Document, parent_id: I64, child_id: I64) -> Document 
   if parent_id < 0 || parent_id >= n || child_id < 0 || child_id >= n || parent_id == child_id {
     return doc
   }
-  var nodes = doc.nodes
-  const parent = nodes[parent_id]
-  const updated_parent = Node { ..parent, children: list_push(parent.children, child_id) }
-  nodes = list_set(nodes, parent_id, updated_parent)
-  const child = nodes[child_id]
-  const updated_child = Node { ..child, parent: parent_id }
-  nodes = list_set(nodes, child_id, updated_child)
-  return Document { ..doc, nodes: nodes }
+  // Each step reads `nodes` inside the record update and changes the node with `list_update`, so
+  // that neither the nodes nor the children of the parent are copied.
+  const linked = Document { ..doc, nodes: list_update(doc.nodes, parent_id, fn(parent: Node) -> Node {
+    return Node { ..parent, children: list_push(parent.children, child_id) }
+  }) }
+  return Document { ..linked, nodes: list_update(linked.nodes, child_id, fn(child: Node) -> Node {
+    return Node { ..child, parent: parent_id }
+  }) }
 }
 
 /// Creates an element and appends it directly to `parent_id`.
@@ -429,7 +429,7 @@ function descendant_elements(doc: Document, root_id: I64) -> List<I64> {
   while list_length(stack) > 0 {
     const last_idx = list_length(stack) - 1
     const cur_id = stack[last_idx]
-    stack = list_slice(stack, 0, last_idx)
+    stack = list_remove(stack, last_idx)
     match get_node(doc, cur_id) {
       Some(cur) => {
         if is_element(cur) {
@@ -489,7 +489,7 @@ function text_content(doc: Document, node_id: I64) -> Text {
   while list_length(stack) > 0 {
     const last = list_length(stack) - 1
     const cid = stack[last]
-    stack = list_slice(stack, 0, last)
+    stack = list_remove(stack, last)
     match get_node(doc, cid) {
       Some(n) => {
         match n.kind {
@@ -526,7 +526,7 @@ function inner_text(doc: Document, node_id: I64) -> Text {
   while list_length(stack) > 0 {
     const last = list_length(stack) - 1
     const cid = stack[last]
-    stack = list_slice(stack, 0, last)
+    stack = list_remove(stack, last)
     match get_node(doc, cid) {
       Some(n) => {
         match n.kind {

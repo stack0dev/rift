@@ -57,9 +57,9 @@ const SCORECARD = `${REPO}/blob/main/docs/scorecard.md`;
 
 // Source: README, "Latency".
 const CHECKS = [
-  ["First check", "85", "ms", "100,268 definitions across 1.19 million lines"],
-  ["Function body edit", "0.011", "ms", "in-memory check, 99th percentile"],
-  ["Edit saved to disk", "10.6", "ms", "transaction in a 500-file project, 99th percentile"],
+  ["First check", "55", "ms", "100,305 definitions across 1.19 million lines"],
+  ["Function body edit", "0.013", "ms", "in-memory check, 99th percentile"],
+  ["Edit saved to disk", "17.9", "ms", "transaction in a 500-file project, 99th percentile"],
 ] as const;
 
 // Source: docs/scorecard.md, "Cheap-model success" and "Controlled 2×2 factorial studies".
@@ -156,7 +156,7 @@ export default function Home() {
           title="Speed and memory"
           layout="stack"
           caption={<>
-            Compiled Rift runs close to Rust on our benchmarks. Select a language or <a href="#tab-modes">compare both Rift modes</a>.
+            Compiled Rift uses less CPU time than Rust on 7 of our 10 core programs. The other 3 are close. Select a language or <a href="#tab-modes">compare both Rift modes</a>.
             {" "}Rift AOT excludes build time. <code>rift run</code> includes compilation. Lower values are better.
           </>}
         >

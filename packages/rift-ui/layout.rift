@@ -1075,12 +1075,6 @@ function fills_node(n: node.Node) -> Bool {
   }
 }
 
-type BuildAcc = record {
-  boxes: List<LayoutBox>
-  heights: Map<Text, Height>
-  id: I64
-}
-
 function blank_box(id: I64, parent: I64, tag: Text, path: Text) -> LayoutBox {
   return LayoutBox {
     id: id,
@@ -1131,7 +1125,8 @@ type Context = record {
 }
 
 /// Lays out `n` in `room`. `known` is the size of `n` at the width of `room`, when the caller
-/// measured it. A function has at most eight parameters, because with more of them
+/// measured it. Adds the boxes of `n` to `boxes` and returns the id of its own box, or -1 when `n`
+/// is empty. A function has at most eight parameters, because with more of them
 /// Rift runs the whole program in its interpreter.
 function layout_node(
   n: node.Node,
@@ -1140,22 +1135,21 @@ function layout_node(
   room: Rect,
   context: Context,
   known: Option<Size>,
-  before: BuildAcc
-) -> BuildAcc {
+  inout boxes: List<LayoutBox>,
+  inout heights: Map<Text, Height>
+) -> I64 {
   const x = room.x
   const y = room.y
   const avail_w = room.w
   const avail_h = room.h
   const vp = context.viewport
   const font_opt = context.font
-  const boxes0 = before.boxes
-  var heights = before.heights
   match n {
-    node.Node.Empty => return BuildAcc { boxes: boxes0, heights: heights, id: -1 }
+    node.Node.Empty => return -1
     node.Node.Text(s) => {
       const lines = wrap_text_lines(s, 14, 400, avail_w, font_opt)
       const sz = known_or_measured(known, n, avail_w, font_opt)
-      const id = list_length(boxes0)
+      const id = list_length(boxes)
       const b = LayoutBox {
         ..blank_box(id, parent_id, "#text", path + "/#text"),
         role: "text",
@@ -1163,7 +1157,8 @@ function layout_node(
         lines: lines,
         rect: Rect { x: x, y: y, w: sz.w, h: sz.h },
       }
-      return BuildAcc { boxes: list_push(boxes0, b), heights: heights, id: id }
+      boxes = list_push(boxes, b)
+      return id
     }
     node.Node.Elem(tag, key, attrs, children) => {
       const cur_path = if text_length(key) > 0 { f"{path}/{tag}#{key}" } else { f"{path}/{tag}" }
@@ -1204,8 +1199,8 @@ function layout_node(
       } else if box_style.flex_grow && avail_h > bh {
         bh = avail_h
       } else if (role == "row" || role == "grid" || role == "toolbar") && avail_w > bw {
-        if parent_id >= 0 && parent_id < list_length(boxes0) {
-          if boxes0[parent_id].role != "row" {
+        if parent_id >= 0 && parent_id < list_length(boxes) {
+          if boxes[parent_id].role != "row" {
             bw = avail_w
           }
         }
@@ -1284,7 +1279,7 @@ function layout_node(
       }
       const bordered = box_style.bordered || is_modal || tag == "input" || role == "toast" || (tag == "button" && tone == "muted")
 
-      const my_id = list_length(boxes0)
+      const my_id = list_length(boxes)
       const scroll_y = if box_style.scrolls_y { map_get_or(context.scrolls.views, key, context.scrolls.all) } else { 0 }
       const area: List<AreaLine> = if tag == "textarea" { lines_in_area(txt, bw, font_opt) } else { [] }
       const prose: List<rich.Line> = if role == "prose" { prose_lines(children, prose_px(attrs), bw, font_opt) } else { [] }
@@ -1321,11 +1316,11 @@ function layout_node(
         sends: node.get_attr(attrs, "data-sends") == Some("true"),
         content: if role == "surface" { content_of(attrs) } else { no_rect() },
       }
-      var boxes = list_push(boxes0, placeholder_box)
+      boxes = list_push(boxes, placeholder_box)
 
       // Leaf primitives do not lay out child boxes
       if tag == "hr" || role == "prose" || role == "code" || role == "bar" || role == "mark" || tag == "textarea" || role == "divider" || is_heading(tag) || tag == "span" || tag == "p" || role == "paragraph" || tag == "button" || tag == "input" || role == "badge" || role == "progress" || role == "toast" {
-        return BuildAcc { boxes: boxes, heights: heights, id: my_id }
+        return my_id
       }
 
       const pad = if is_modal { modal_pad() } else { box_style.pad }
@@ -1355,10 +1350,8 @@ function layout_node(
           match placed_at(vis_kids[i]) {
             Some(r) => {
               const at = Rect { ..r, x: bx + r.x, y: by + r.y }
-              const sub = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, within, Some(Size { w: r.w, h: r.h }), BuildAcc { boxes: boxes, heights: heights, id: 0 })
-              boxes = sub.boxes
-              heights = sub.heights
-              child_ids = list_push(child_ids, sub.id)
+              const kid_id = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, within, Some(Size { w: r.w, h: r.h }), inout boxes, inout heights)
+              child_ids = list_push(child_ids, kid_id)
             }
             None => {}
           }
@@ -1367,28 +1360,22 @@ function layout_node(
         const side_w = int_clamp(option_unwrap_or(int_of_text(option_unwrap_or(node.get_attr(attrs, "data-side"), "")), 0), 0, bw)
         for i in list_range(0, int_min(nkids, 2)) {
           const at = if i == 0 { Rect { x: bx, y: by, w: side_w, h: bh } } else { Rect { x: bx + side_w, y: by, w: bw - side_w, h: bh } }
-          const sub = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, context, None, BuildAcc { boxes: boxes, heights: heights, id: 0 })
-          boxes = sub.boxes
-          heights = sub.heights
-          child_ids = list_push(child_ids, sub.id)
+          const kid_id = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, context, None, inout boxes, inout heights)
+          child_ids = list_push(child_ids, kid_id)
         }
       } else if role == "indent" {
         const side = number_attr(attrs, "data-side", 0)
         for i in list_range(0, int_min(nkids, 2)) {
           const at = if i == 0 { Rect { x: bx, y: by, w: side, h: bh } } else { Rect { x: bx + side, y: by, w: int_max(0, bw - side), h: bh } }
-          const sub = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, context, None, BuildAcc { boxes: boxes, heights: heights, id: 0 })
-          boxes = sub.boxes
-          heights = sub.heights
-          child_ids = list_push(child_ids, sub.id)
+          const kid_id = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, context, None, inout boxes, inout heights)
+          child_ids = list_push(child_ids, kid_id)
         }
       } else if (role == "centered" || role == "bubble") && nkids > 0 {
         const edge = if role == "bubble" { bubble_pad() } else { Size { w: 0, h: 0 } }
         const w = if role == "bubble" { bw - 2 * edge.w } else { int_min(bw, number_attr(attrs, "data-width", bw)) }
         const at = Rect { x: bx + (bw - w) / 2, y: by + edge.h, w: w, h: bh - 2 * edge.h }
-        const sub = layout_node(vis_kids[0], my_id, cur_path, at, context, None, BuildAcc { boxes: boxes, heights: heights, id: 0 })
-        boxes = sub.boxes
-        heights = sub.heights
-        child_ids = list_push(child_ids, sub.id)
+        const kid_id = layout_node(vis_kids[0], my_id, cur_path, at, context, None, inout boxes, inout heights)
+        child_ids = list_push(child_ids, kid_id)
       } else if role == "table" {
         const cells = table_cells(vis_kids)
         const widths = column_widths(cells, bw, font_opt)
@@ -1399,10 +1386,8 @@ function layout_node(
           const h = row_height(row, widths, font_opt)
           for i in list_range(0, list_length(row)) {
             const at = Rect { x: bx + left + cell_pad().w, y: by + top + cell_pad().h, w: widths[i] - 2 * cell_pad().w, h: h - 2 * cell_pad().h }
-            const sub = layout_node(row[i], my_id, f"{cur_path}[{list_length(bottoms)}.{i}]", at, context, None, BuildAcc { boxes: boxes, heights: heights, id: 0 })
-            boxes = sub.boxes
-            heights = sub.heights
-            if sub.id >= 0 { child_ids = list_push(child_ids, sub.id) }
+            const kid_id = layout_node(row[i], my_id, f"{cur_path}[{list_length(bottoms)}.{i}]", at, context, None, inout boxes, inout heights)
+            if kid_id >= 0 { child_ids = list_push(child_ids, kid_id) }
             left += widths[i]
           }
           top += h
@@ -1426,10 +1411,8 @@ function layout_node(
         }
         for i in entries_between(entries, top, top + bh) {
           const at = Rect { x: inner_x, y: by + entries[i].y - top, w: inner_w, h: entries[i].h }
-          const sub = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, context, Some(Size { w: inner_w, h: entries[i].h }), BuildAcc { boxes: boxes, heights: heights, id: 0 })
-          boxes = sub.boxes
-          heights = sub.heights
-          child_ids = list_push(child_ids, sub.id)
+          const kid_id = layout_node(vis_kids[i], my_id, f"{cur_path}[{i}]", at, context, Some(Size { w: inner_w, h: entries[i].h }), inout boxes, inout heights)
+          child_ids = list_push(child_ids, kid_id)
         }
         boxes = list_set(boxes, my_id, LayoutBox { ..boxes[my_id], entries: entries, content: Rect { x: 0, y: top, w: bw, h: total } })
         if top < limit {
@@ -1465,19 +1448,18 @@ function layout_node(
           c = 0
           while c < cols && i + c < nkids {
             const cx = inner_x + c * (col_w + gap)
-            const sub = layout_node(
+            const kid_id = layout_node(
               vis_kids[i + c],
               my_id,
               f"{cur_path}[{i + c}]",
               Rect { x: cx, y: cursor_y, w: col_w, h: row_h },
               within,
               Some(sizes[c]),
-              BuildAcc { boxes: boxes, heights: heights, id: 0 }
+              inout boxes,
+              inout heights
             )
-            boxes = sub.boxes
-            heights = sub.heights
-            if sub.id >= 0 {
-              child_ids = list_push(child_ids, sub.id)
+            if kid_id >= 0 {
+              child_ids = list_push(child_ids, kid_id)
             }
             c += 1
           }
@@ -1497,19 +1479,18 @@ function layout_node(
               cursor_y += line_h + gap
               line_h = 0
             }
-            const sub = layout_node(
+            const kid_id = layout_node(
               vis_kids[k],
               my_id,
               f"{cur_path}[{k}]",
               Rect { x: cursor_x, y: cursor_y, w: sz.w, h: sz.h },
               within,
               Some(sz),
-              BuildAcc { boxes: boxes, heights: heights, id: 0 }
+              inout boxes,
+              inout heights
             )
-            boxes = sub.boxes
-            heights = sub.heights
-            if sub.id >= 0 {
-              child_ids = list_push(child_ids, sub.id)
+            if kid_id >= 0 {
+              child_ids = list_push(child_ids, kid_id)
             }
             if sz.h > line_h { line_h = sz.h }
             cursor_x += sz.w + gap
@@ -1566,19 +1547,18 @@ function layout_node(
             } else if box_style.align == "flex-end" {
               cy = inner_y + (max_h - sz.h)
             }
-            const sub = layout_node(
+            const kid_id = layout_node(
               vis_kids[k],
               my_id,
               f"{cur_path}[{k}]",
               Rect { x: cursor_x, y: cy, w: sz.w, h: max_h },
               within,
               Some(sz),
-              BuildAcc { boxes: boxes, heights: heights, id: 0 }
+              inout boxes,
+              inout heights
             )
-            boxes = sub.boxes
-            heights = sub.heights
-            if sub.id >= 0 {
-              child_ids = list_push(child_ids, sub.id)
+            if kid_id >= 0 {
+              child_ids = list_push(child_ids, kid_id)
             }
             cursor_x += sz.w + extra_gap
             k += 1
@@ -1607,21 +1587,20 @@ function layout_node(
               }
             }
           }
-          const sub = layout_node(
+          const kid_id = layout_node(
             ch,
             my_id,
             f"{cur_path}[{k}]",
             Rect { x: cx, y: cursor_y, w: cw, h: rem_h },
             context,
             if cw == inner_w { Some(sz) } else { None },
-            BuildAcc { boxes: boxes, heights: heights, id: 0 }
+            inout boxes,
+            inout heights
           )
-          boxes = sub.boxes
-          heights = sub.heights
-          if sub.id >= 0 {
-            child_ids = list_push(child_ids, sub.id)
-            const actual_h = boxes[sub.id].rect.h
-            if !boxes[sub.id].is_modal {
+          if kid_id >= 0 {
+            child_ids = list_push(child_ids, kid_id)
+            const actual_h = boxes[kid_id].rect.h
+            if !boxes[kid_id].is_modal {
               cursor_y += actual_h + gap
             }
           }
@@ -1631,7 +1610,7 @@ function layout_node(
 
       const final_box = LayoutBox { ..boxes[my_id], children: child_ids }
       boxes = list_set(boxes, my_id, final_box)
-      return BuildAcc { boxes: boxes, heights: heights, id: my_id }
+      return my_id
     }
   }
 }
@@ -1713,16 +1692,19 @@ function compute_scrolled(root: node.Node, vp: Viewport, font_opt: Option<ttf.Fo
   }
   const avail_w = int_max(0, vp.width - pad_outer * 2)
   const avail_h = int_max(0, vp.height - pad_outer * 2)
-  const res = layout_node(
+  var boxes: List<LayoutBox> = []
+  var kept = heights
+  const root_id = layout_node(
     root,
     -1,
     "",
     Rect { x: pad_outer, y: pad_outer, w: avail_w, h: avail_h },
     Context { viewport: vp, font: font_opt, scrolls: scrolls },
     None,
-    BuildAcc { boxes: [], heights: heights, id: 0 }
+    inout boxes,
+    inout kept
   )
-  return LayoutTree { viewport: vp, boxes: res.boxes, root: res.id, heights: res.heights }
+  return LayoutTree { viewport: vp, boxes: boxes, root: root_id, heights: kept }
 }
 
 /// Pure zero-FS layout computation using accurate proportional text metrics.

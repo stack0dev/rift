@@ -114,7 +114,7 @@ fn series<'a>(f: &Func, facts: &Facts, info: &Loop<'a>) -> Option<(i64, i64, &'a
     let entry = &f.blocks[info.entry];
     if n < 64
         || !matches!(entry.end, End::Jump(_))
-        || entry.inlined != info.body.inlined
+        || f.context_at_end(entry) != info.body.inlined
         || !info
             .header
             .insts

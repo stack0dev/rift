@@ -4,11 +4,11 @@
 use super::*;
 
 #[derive(Default)]
-struct Flow<'a> {
-    from: Vec<Val>,
-    to: Vec<Val>,
-    users: Vec<&'a Inst>,
-    returned: bool,
+pub(super) struct Flow<'a> {
+    pub(super) from: Vec<Val>,
+    pub(super) to: Vec<Val>,
+    pub(super) users: Vec<&'a Inst>,
+    pub(super) returned: bool,
 }
 
 fn flow(f: &Func) -> Vec<Flow<'_>> {
@@ -93,6 +93,10 @@ impl Plan {
                     args[0],
                 );
             }
+            if matches!(inst.op, Op::MakeRecord { .. }) {
+                let graph = graph.get_or_insert_with(|| flow(f));
+                self.private_record(f, facts, graph, inst.dst.unwrap());
+            }
             // The literal pass emits an unboxed integer array in this case.
             let flat_literal = matches!(&inst.op, Op::MakeList{ items } if !items.is_empty()
                 && items.iter().all(|&item| matches!(facts.def(item),Some(&Op::Box{a}) if f.kind(a)==Kind::Int(IntKind::I64))));
@@ -115,15 +119,6 @@ impl Plan {
         }
         let mut room = 128; // At most 1 KiB of double arrays in one C frame.
         for inst in &f.blocks[0].insts {
-            if matches!(inst.op, Op::MakeRecord { .. }) {
-                let mut record = Plan::default();
-                if record
-                    .record(f, graph.get_or_insert_with(|| flow(f)), inst.dst.unwrap())
-                    .is_some()
-                {
-                    self.code.extend(record.code);
-                }
-            }
             let Op::MakeList { items } = &inst.op else {
                 continue;
             };
@@ -148,6 +143,7 @@ impl Plan {
             if ok.is_some() {
                 self.code.extend(local.code);
                 self.omit_drop.extend(local.omit_drop);
+                self.fixed_rows |= local.fixed_rows;
             }
         }
     }
@@ -236,6 +232,8 @@ impl Plan {
         Some(())
     }
 
+    // Write each flag as a bool. A write through a byte pointer can change the
+    // list's header by the rules of C, and each pass would load it again.
     fn bytes(&mut self, f: &Func, graph: &[Flow], start: Val) -> Option<()> {
         walk(graph, start, Moves::AcrossBlocks, |v, i| {
             let mut next = None;
@@ -246,12 +244,12 @@ impl Plan {
                 }
                 Op::ListSet { list, index, value } if list == v && f.kind(value) == Kind::Bool => {
                     let d = i.dst?;
-                    self.code.insert(d,format!("{{ RiftList *_l = (RiftList *){list}.data.p; if ((uint64_t){index} >= (uint64_t)_l->len) rift_trap(\"list index out of range\"); ((uint8_t *)_l->data)[{index}] = {value}; {d} = {list}; }}"));
+                    self.code.insert(d,format!("{{ RiftList *_l = (RiftList *){list}.data.p; if ((uint64_t){index} >= (uint64_t)_l->len) rift_trap(\"list index out of range\"); ((bool *)_l->data)[{index}] = {value}; {d} = {list}; }}"));
                     next = Some(d);
                 }
                 Op::ListGet { list, index } if f.kind(i.dst?) == Kind::Bool => {
                     let d = i.dst?;
-                    self.code.insert(d,format!("{{ RiftList *_l = (RiftList *){list}.data.p; if ((uint64_t){index} >= (uint64_t)_l->len) rift_trap(\"list index out of range\"); {d} = ((uint8_t *)_l->data)[{index}] != 0; }}"));
+                    self.code.insert(d,format!("{{ RiftList *_l = (RiftList *){list}.data.p; if ((uint64_t){index} >= (uint64_t)_l->len) rift_trap(\"list index out of range\"); {d} = ((bool *)_l->data)[{index}] != 0; }}"));
                 }
                 _ => return None,
             }
@@ -372,6 +370,7 @@ impl Plan {
             return None;
         }
         *room -= rows * cols;
+        self.fixed_rows = true;
         Some(())
     }
 }
@@ -417,46 +416,5 @@ impl Plan {
             ),
         );
         Some(())
-    }
-}
-
-// A record created here stays unique if all its aliases are moves and
-// field borrows. Direct takes still leave Unit behind for the next drop.
-impl Plan {
-    fn record(&mut self, f: &Func, graph: &[Flow], root: Val) -> Option<()> {
-        walk(graph, root, Moves::AcrossBlocks, |v, i| {
-            match &i.op {
-                Op::Drop { .. }
-                | Op::FieldNumber { .. }
-                | Op::Borrow {
-                    part: Part::Field(_),
-                    ..
-                } => {}
-                Op::TakeField { index, .. } => {
-                    let d = i.dst?;
-                    self.code.insert(d,format!("{{ RiftVal *_field = &((RiftRecord *){v}.data.p)->fields[{index}]; {d} = *_field; *_field = rift_val_unit(); }}"));
-                }
-                Op::UpdateRecord {
-                    base,
-                    values,
-                    positions,
-                } if *base == v => {
-                    let d = i.dst?;
-                    let mut code = format!("{{ RiftRecord *_r = (RiftRecord *){v}.data.p;");
-                    for (&value, &pos) in values.iter().zip(positions.iter()) {
-                        let k = f.kind(value);
-                        if k == Kind::Value {
-                            let _ = write!(code, " rift_drop(_r->fields[{pos}]);");
-                        }
-                        let _ = write!(code, " _r->fields[{pos}] = {};", box_expr(k, value));
-                    }
-                    let _ = write!(code, " {d} = {v}; }}");
-                    self.code.insert(d, code);
-                    return Some(Some(d));
-                }
-                _ => return None,
-            }
-            Some(None)
-        })
     }
 }

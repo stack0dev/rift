@@ -868,6 +868,7 @@ pub enum Builtin {
     IntRemoving,
     RangeLength,
     ListFill,
+    ListPart,
 }
 
 impl Builtin {
@@ -1077,6 +1078,7 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("split.field", B::SplitField, &[R, I, I], VALUE, OK),
         rust("map.find", B::MapFind, &[R, R], INT, OK),
         rust("list.fill", B::ListFill, &[T, I], VALUE, OK),
+        rust("list.part", B::ListPart, &[R, I, I], VALUE, FAILS),
         rust("range.length", B::RangeLength, &[I, I], INT, FAILS),
         rust("int.removing", B::IntRemoving, &[R, R], VALUE, OK),
     ]
@@ -1292,7 +1294,7 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("list_push", B::ListPush, &[T, T], VALUE, OK),
         rust("list_set", B::ListSet, &[T, I, T], VALUE, FAILS),
         compiler("list_update", &[T, I, T], VALUE),
-        rust("list_slice", B::ListSlice, &[R, I, I], VALUE, FAILS),
+        rust("list_slice", B::ListSlice, &[T, I, I], VALUE, FAILS),
         rust("list_concat", B::ListConcat, &[T, R], VALUE, OK),
         rust("list_sort", B::ListSort, &[T], VALUE, OK),
         rust(
@@ -1960,6 +1962,7 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         Builtin::JsonPush => stream::json_push(args.take(0), args.take(1)),
         Builtin::JsonFinish => stream::json_finish(args.read(0)),
         Builtin::ListFill => list_fill(args.take(0), int(args, 1)),
+        Builtin::ListPart => list_part(args.read(0), int(args, 1), int(args, 2))?,
         Builtin::RangeLength => Value::Int(range_length(int(args, 0), int(args, 1))?),
         Builtin::IntRemoving => text::optional_int(text::int_removing(args.read(0), args.read(1))),
         Builtin::SplitSource => args.read(0).clone(),
@@ -2052,7 +2055,10 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
             let (item, index) = (args.take(2), int(args, 1));
             list_set(args.take(0), index, item)?
         }
-        Builtin::ListSlice => list_slice(args.read(0), int(args, 1), int(args, 2))?,
+        Builtin::ListSlice => {
+            let (start, end) = (int(args, 1), int(args, 2));
+            list_slice(args.take(0), start, end)?
+        }
         Builtin::ListSort => {
             let elem = types.first().expect("the checker records list_sort's type");
             list_sort(ws, elem, args.take(0))
@@ -3067,15 +3073,29 @@ pub(crate) fn list_length(items: &Value) -> i64 {
     items.as_list().len() as i64
 }
 
-pub(crate) fn list_slice(items: &Value, start: i64, end: i64) -> Result<Value, String> {
+/// `list_slice`, which changes a list with one reference in place.
+pub(crate) fn list_slice(items: Value, start: i64, end: i64) -> Result<Value, String> {
+    let list = items.into_list();
+    let (start, end) = slice_range(&list, start, end)?;
+    Ok(Value::List(list.into_slice(start, end)))
+}
+
+/// `list_slice` of a list that the caller keeps.
+pub(crate) fn list_part(items: &Value, start: i64, end: i64) -> Result<Value, String> {
     let list = items.as_list();
+    let (start, end) = slice_range(list, start, end)?;
+    Ok(Value::List(list.slice(start, end)))
+}
+
+/// The range of a `list_slice`, when it is inside `list`.
+fn slice_range(list: &Items, start: i64, end: i64) -> Result<(usize, usize), String> {
     let len = list.len() as i64;
     if start < 0 || end < start || end > len {
         return Err(format!(
             "list_slice from {start} to {end} is outside the list (length {len})"
         ));
     }
-    Ok(Value::List(list.slice(start as usize, end as usize)))
+    Ok((start as usize, end as usize))
 }
 
 /// `list_sort` of a list whose elements have type `elem`.
@@ -4117,6 +4137,7 @@ fn end_run(
     result: Result<Value, Trap>,
     lost: Option<Box<dyn std::any::Any + Send>>,
 ) -> Result<Value, Trap> {
+    crate::loan::finish();
     let mut result = end_of(ws, run, result, lost);
     // A replay that follows a stop and stopped with lines of its trace not matched.
     if !run.over()
@@ -4342,9 +4363,12 @@ fn run_on_threads(
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
     let native = limits.native;
     let mut lost = None;
+    // From the first `spawn` until the threads are joined.
+    let threaded = crate::loan::Threaded::default();
     let root = std::thread::scope(|scope| {
         let threads = Mutex::new(Vec::new());
         let start = || {
+            threaded.start();
             for me in 1..limits.tasks {
                 let thread = std::thread::Builder::new()
                     .name("rift-task".into())
@@ -4462,6 +4486,7 @@ fn serve_run(ws: &Workspace, native: Native, run: &Run, until_done: bool, me: us
         true => serve::<true>(ws, native, run, until_done, me),
         false => serve::<false>(ws, native, run, until_done, me),
     }
+    crate::loan::finish();
 }
 
 /// Stops the process when a panic unwinds past the value this returns, which a thread

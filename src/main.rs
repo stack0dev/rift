@@ -1246,10 +1246,10 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             .as_ref()
             .is_some_and(|(pol, _)| pol.block_open_stops);
     ws.stops_of_prelude = false;
-    ws.run_examples();
     let before_stops = Instant::now();
     ws.prove_stops();
     let stops_time = before_stops.elapsed();
+    ws.run_examples();
     let elapsed = start.elapsed();
     let diags = user_diagnostics(&ws);
     let errors = diags
@@ -1656,8 +1656,8 @@ fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
     let (mut ws, _) = Workspace::build(inputs.clone(), threads);
     ws.deny_open = strict || policy_val.block_open_stops;
     ws.stops_of_prelude = false;
-    ws.run_examples();
     ws.prove_stops();
+    ws.run_examples();
     let elapsed = start.elapsed();
 
     let diags = user_diagnostics(&ws);
@@ -3464,9 +3464,9 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
         }
         if let Some(bin_path) = &out_path {
             if static_link {
-                rift::aot_c::compile_c_static(&emitted.c_source, &emitted.libs, bin_path)?;
+                rift::aot_c::compile_c_static(&emitted, bin_path)?;
             } else {
-                rift::aot_c::compile_c(&emitted.c_source, &emitted.libs, bin_path)?;
+                rift::aot_c::compile_c(&emitted, bin_path)?;
             }
             say!("built {} (aot-c, entry {})", bin_path.display(), entry_name);
         } else if let Some(c_path) = &emit_c_path {
@@ -3596,15 +3596,30 @@ fn run_embedded_bundle(
 
 mod challenge;
 
+/// The arguments after the name of the program.
+fn command_args() -> Result<Vec<String>, String> {
+    std::env::args_os()
+        .enumerate()
+        .skip(1)
+        .map(|(i, arg)| {
+            arg.into_string().map_err(|arg| {
+                let shown = arg.to_string_lossy();
+                format!("argument {i} is not UTF-8 text: `{shown}`")
+            })
+        })
+        .collect()
+}
+
 fn main() -> ExitCode {
     if let Ok(exe) = std::env::current_exe() {
         match rift::bundle::read_embedded(&exe) {
             Ok(Some(bundle)) => {
-                let cli_args: Vec<String> = std::env::args().skip(1).collect();
-                return run_embedded_bundle(bundle, cli_args).unwrap_or_else(|e| {
-                    report!("rift: {e}");
-                    ExitCode::from(2)
-                });
+                return command_args()
+                    .and_then(|args| run_embedded_bundle(bundle, args))
+                    .unwrap_or_else(|e| {
+                        report!("rift: {e}");
+                        ExitCode::from(2)
+                    });
             }
             Ok(None) => {}
             Err(e) => {
@@ -3618,7 +3633,13 @@ fn main() -> ExitCode {
     report!(
         "rift: this build leaves out the index checks of proved sites (--cfg rift_stage2). It is for measurement only: memory safety depends on the checker here. Do not ship it."
     );
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let raw = match command_args() {
+        Ok(args) => args,
+        Err(e) => {
+            report!("rift: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let rest = raw.get(1..).unwrap_or(&[]);
     let result = match raw.first().map(String::as_str) {
         Some("new") => cmd_new(rest),

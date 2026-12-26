@@ -869,29 +869,63 @@ function compose_grid_sheet(panels: List<StripPanel>, cols: I64) -> Image {
 
 // --- Zero-dependency Pure-Rift 8-bit RGB PNG encoder ---
 
-function crc32_step(crc: I64, byte_val: I64) -> I64 {
-  var c = crc ^ byte_val
-  var bit = 0
-  while bit < 8 {
-    if (c & 1) != 0 {
-      c = ((c >> 1) & 2147483647) ^ 3988292384
-    } else {
-      c = (c >> 1) & 2147483647
+/// The CRC-32 of each byte, then of each byte with one, two, and three zero bytes after it.
+function crc32_table() -> List<U32> {
+  var table: List<U32> = []
+  for byte in list_range(0, 256) {
+    var c = u32_wrap(byte)
+    for _ in list_range(0, 8) {
+      c = if (c & 1) == 1 { (c >> 1) ^ 3988292384 } else { c >> 1 }
     }
-    bit += 1
+    table = list_push(table, c)
   }
-  return c
+  for i in list_range(256, 1024) {
+    const c = table[i - 256]
+    table = list_push(table, (c >> 8) ^ table[int_of_u32(c & 255)])
+  }
+  return table
 }
 
-function crc32(data: Bytes) -> U32 {
-  var c = 4294967295
+/// The CRC-32 of a PNG chunk. It reads four bytes at a time.
+function crc32(data: Bytes) -> U32
+example int_of_u32(crc32(bytes_of_text("123456789"))) == 3421780262
+{
+  const table = crc32_table()
   const n = bytes_length(data)
+  var c: U32 = 4294967295
   var i = 0
+  while i + 4 <= n {
+    c = c ^ bytes_u32_le(data, i)
+    c = table[768 + int_of_u32(c & 255)] ^ table[512 + int_of_u32((c >> 8) & 255)] ^ table[256 + int_of_u32((c >> 16) & 255)] ^ table[int_of_u32(c >> 24)]
+    i += 4
+  }
   while i < n {
-    c = crc32_step(c, int_of_u8(data[i]))
+    c = (c >> 8) ^ table[int_of_u32(c & 255) ^ int_of_u8(data[i])]
     i += 1
   }
-  return u32_wrap(c ^ 4294967295)
+  return ~c
+}
+
+/// The Adler-32 checksum of a zlib stream.
+function adler32(data: Bytes) -> U32
+example int_of_u32(adler32(bytes_of_text("Wikipedia"))) == 300286872
+{
+  const n = bytes_length(data)
+  var s1 = 1
+  var s2 = 0
+  var i = 0
+  while i < n {
+    // The sums of 4096 bytes stay under 2^34.
+    const end = int_min(n, i + 4096)
+    while i < end {
+      s1 += int_of_u8(data[i])
+      s2 += s1
+      i += 1
+    }
+    s1 = s1 % 65521
+    s2 = s2 % 65521
+  }
+  return u32_wrap((s2 << 16) | s1)
 }
 
 function make_chunk(kind: Text, payload: Bytes) -> Bytes {
@@ -923,21 +957,11 @@ requires img.height > 0
 
   const row_bytes = img.width * 3
   var raw = bytes_empty()
-  var s1 = 1
-  var s2 = 0
   var r = 0
   while r < img.height {
     raw = bytes_push(raw, u8_wrap(0))
-    s2 = (s2 + s1) % 65521
     const base = r * row_bytes
-    const slice = bytes_slice(img.rgb, base, base + row_bytes)
-    raw = bytes_concat(raw, slice)
-    var k = 0
-    while k < row_bytes {
-      s1 = (s1 + int_of_u8(slice[k])) % 65521
-      s2 = (s2 + s1) % 65521
-      k += 1
-    }
+    raw = bytes_concat(raw, bytes_slice(img.rgb, base, base + row_bytes))
     r += 1
   }
 
@@ -956,7 +980,7 @@ requires img.height > 0
     off += block_len
   }
 
-  zlib = bytes_push_u32_be(zlib, u32_wrap((s2 << 16) | s1))
+  zlib = bytes_push_u32_be(zlib, adler32(raw))
   out = bytes_concat(out, make_chunk("IDAT", zlib))
   out = bytes_concat(out, make_chunk("IEND", bytes_empty()))
   return out

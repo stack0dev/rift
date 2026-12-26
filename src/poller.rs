@@ -278,6 +278,9 @@ fn serve(fd: i32, wake: i32) {
         for timer in due.drain(..) {
             timer.tell();
         }
+        // The last handle of a target, such as a channel with values, can have been a
+        // timer's, and its drop can leave loans on this thread.
+        crate::loan::settle();
     }
 }
 

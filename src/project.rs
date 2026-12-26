@@ -24,6 +24,7 @@ use crate::check::Iface;
 use crate::check::SymbolId;
 use crate::format;
 use crate::fsafe::{Dir, Kind, Lock, Taken};
+use crate::impact;
 use crate::json::{self, Json};
 use crate::law_lock::LawLock;
 use crate::lexer::Fnv;
@@ -295,7 +296,7 @@ pub struct TxResult {
     /// The failed laws whose results changed because of the transaction.
     pub failed_laws: Vec<Located>,
     /// What the changed definitions can reach; `None` when the changes were not applied.
-    pub impact: Option<ImpactSummary>,
+    pub impact: Option<impact::Summary>,
     /// Each symbol the transaction changed and its new revision; `None` if removed.
     pub revisions: Vec<(String, Option<u64>)>,
     /// Old versions the transaction created.
@@ -305,17 +306,6 @@ pub struct TxResult {
     /// The path and text of every file as the changes would leave it. Set only by
     /// `transact_preview`, and only for a dry run that reached the roll back.
     pub preview: Option<Vec<(String, String)>>,
-}
-
-/// `crate::impact::Impact` of the definitions a transaction changed, in counts and names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImpactSummary {
-    /// The definitions that depend on a changed one and did not change themselves.
-    pub affected: Vec<String>,
-    pub laws: usize,
-    /// The functions with examples.
-    pub functions_with_examples: usize,
-    pub entries: Vec<String>,
 }
 
 impl TxResult {
@@ -561,6 +551,9 @@ pub struct SyncStats {
     pub signatures: u64,
     pub bodies: u64,
 }
+
+/// The most names in each list of the `impact` of a transaction's result.
+const NAMES_REACHED: usize = 10;
 
 /// Records bigger than this together cause a checkpoint at the end of a commit.
 const WAL_LIMIT: u64 = 64 << 20;
@@ -1500,8 +1493,8 @@ impl Project {
         let mut ws = Workspace::build(inputs, self.threads).0;
         ws.adopt_examples(&self.ws);
         ws.adopt_stops(&self.ws);
-        ws.run_examples();
         ws.prove_stops();
+        ws.run_examples();
         self.ws = ws;
         names.extend(self.all_names());
         names.sort();
@@ -1833,8 +1826,8 @@ impl Project {
         self.synced.definitions += edits.iter().map(|e| e.changes() as u64).sum::<u64>();
         self.synced.signatures += done.ifaces_resolved as u64;
         self.synced.bodies += done.bodies_checked as u64;
-        self.ws.run_examples();
         self.ws.prove_stops();
+        self.ws.run_examples();
         self.disk = scanned.into_iter().collect();
         names.sort();
         names.dedup();
@@ -1889,8 +1882,8 @@ impl Project {
         fresh.stops_of_prelude = self.ws.stops_of_prelude;
         fresh.examples_native = self.ws.examples_native;
         fresh.compile_options = self.ws.compile_options;
-        fresh.run_examples();
         fresh.prove_stops();
+        fresh.run_examples();
         if let Some(d) = self.ws.differs_from(&fresh) {
             return Some(d);
         }
@@ -1973,8 +1966,8 @@ impl Project {
         fresh.stops_of_prelude = self.ws.stops_of_prelude;
         fresh.examples_native = self.ws.examples_native;
         fresh.compile_options = self.ws.compile_options;
-        fresh.run_examples();
         fresh.prove_stops();
+        fresh.run_examples();
         Ok(self.ws.differs_from(&fresh))
     }
 
@@ -2593,8 +2586,8 @@ impl Project {
             Ok(a) => a,
             Err(reason) => return Ok(TxResult::rejected(self.snapshot, reason, Vec::new())),
         };
-        let ran = self.ws.run_examples();
         self.ws.prove_stops();
+        let ran = self.ws.run_examples();
         let (failed_laws, failed_examples) = self
             .ws
             .test_diagnostics(&ran)
@@ -2871,7 +2864,7 @@ impl Project {
 
     /// What the definitions that `applied` changed can reach, in the project as it is
     /// with the changes.
-    fn impact_of(&self, applied: &Applied) -> ImpactSummary {
+    fn impact_of(&self, applied: &Applied) -> impact::Summary {
         let changed: Vec<SymbolId> = match applied {
             Applied::Incremental { touched, .. } => (touched.names.iter())
                 .filter_map(|name| self.resolve(name))
@@ -2885,14 +2878,7 @@ impl Project {
                 })
                 .collect(),
         };
-        let impact = crate::impact::of(&self.ws, &changed);
-        let name = |id| self.ws.qualified_name(id);
-        ImpactSummary {
-            affected: impact.reached.iter().map(|r| name(r.id)).collect(),
-            laws: impact.laws.len(),
-            functions_with_examples: impact.examples.len(),
-            entries: impact.entries.iter().map(|&id| name(id)).collect(),
-        }
+        impact::summary(&self.ws, &changed, NAMES_REACHED)
     }
 
     fn target_file(
@@ -4266,8 +4252,8 @@ impl Applied {
             }
             Applied::Rebuilt(old) => p.ws = *old,
         }
-        p.ws.run_examples();
         p.ws.prove_stops();
+        p.ws.run_examples();
     }
 }
 

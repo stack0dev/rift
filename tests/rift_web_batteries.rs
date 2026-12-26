@@ -237,6 +237,21 @@ effects { ffi, io, clock }
     return Err("stale worker overwrote completed job")
   }
 
+  // Due pending jobs and expired running jobs are claimed in one order, by run_at and then id.
+  const late = db_ok<I64>(web_jobs.enqueue_sqlite(conn, "mixed", "late", Json.Null, 300, 3, 0))?
+  const expired = db_ok<I64>(web_jobs.enqueue_sqlite(conn, "mixed", "expired", Json.Null, 200, 3, 0))?
+  const _ = db_ok<Option<web_jobs.Job>>(web_jobs.claim_next_with_lease_sqlite(conn, "mixed", 200, 50))?
+  const early = db_ok<I64>(web_jobs.enqueue_sqlite(conn, "mixed", "early", Json.Null, 100, 3, 0))?
+  const tied = db_ok<I64>(web_jobs.enqueue_sqlite(conn, "mixed", "tied", Json.Null, 200, 3, 0))?
+  for expected in [early, expired, tied, late] {
+    match db_ok<Option<web_jobs.Job>>(web_jobs.claim_next_with_lease_sqlite(conn, "mixed", 400, 1000))? {
+      Some(job) => {
+        if job.id != expected { return Err("claimed " + job.kind + " out of order") }
+      }
+      None => return Err("expected a due job in the mixed queue")
+    }
+  }
+
   // Verify effectful clock (`now_ms`) and effectful handler (`io`) compile and run through `run_once_with_clock_sqlite`.
   const _ = db_ok<I64>(web_jobs.enqueue_sqlite(conn, "live_clock", "ping", Json.Null, 0, 2, 0))?
   const ran_live = db_ok<Bool>(web_jobs.run_once_with_clock_sqlite(conn, "live_clock", 60000, 100, 1000, now_ms, fn(_j: web_jobs.Job) -> Result<Unit, Text> effects { io } {

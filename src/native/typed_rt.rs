@@ -34,7 +34,6 @@ mod pairs;
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
 
 use super::args::{Place, Places};
 use super::mem::{Stack, TypedEnter};
@@ -358,14 +357,32 @@ pub struct Site {
     pub func: SymbolId,
     pub span: Span,
     pub kind: SiteKind,
-    /// The spans of the calls of function values whose bodies the site's code is
-    /// lowered in place of, innermost first (`tir::Func::calls_around`): a stop there
-    /// reports a frame of `func` at each, below the site's own.
-    pub around: Box<[Span]>,
+    /// The calls whose bodies the site's code is in place of, each with the definition
+    /// it is written in, innermost first (`tir::Func::calls_around`): a stop there
+    /// reports a frame at each, below the site's own.
+    pub around: Box<[(SymbolId, Span)]>,
     /// In code that audits proofs (plan 097): the kinds of proved site the instruction
     /// is flagged for (`stops::audit::mask`), whose checks the code keeps. A stop here
     /// of one of those kinds is a defect of Rift. 0 in every other site.
     pub flagged: u16,
+}
+
+/// The frames that a stop in the code of one block reports: the definition the block is
+/// written in, and the calls it stands in (`Site::func`, `Site::around`).
+#[derive(Clone)]
+pub struct Frames {
+    pub func: SymbolId,
+    pub around: Box<[(SymbolId, Span)]>,
+}
+
+impl Frames {
+    /// The frames of the blocks of `f` with `Block::inlined` `at`.
+    pub fn of(f: &crate::tir::Func, at: u32) -> Frames {
+        Frames {
+            func: f.definition_at(at),
+            around: f.calls_around(at).into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -483,7 +500,7 @@ impl Stopped {
     fn push_site(&mut self, site: &Site) {
         self.push((site.func, site.span));
         for &call in site.around.iter() {
-            self.push((site.func, call));
+            self.push(call);
         }
     }
 
@@ -1891,7 +1908,7 @@ entries! {
         vm::int_div_checked(a, b);
     IntRemChecked => rt_int_rem_checked(|_, _| a: int, b: int) -> value ok =
         vm::int_rem_checked(a, b);
-    ListSlice => rt_list_slice(|_, _| items: read, start: int, end: int) -> value fails =
+    ListSlice => rt_list_slice(|_, _| items: take, start: int, end: int) -> value fails =
         vm::list_slice(items, start, end);
     ListSort => rt_list_sort(|cx, site| items: take) -> value ok = {
         let elem = call_types(cx, site)
@@ -1914,6 +1931,8 @@ entries! {
         vm::list_insert(items, index, item);
     ListRemove => rt_list_remove(|_, _| items: take, index: int) -> value fails =
         vm::list_remove(items, index);
+    ListPart => rt_list_part(|_, _| items: read, start: int, end: int) -> value fails =
+        vm::list_part(items, start, end);
     ListFill => rt_list_fill(|_, _| value: take, n: int) -> value ok =
         vm::list_fill(value, n);
     RangeLength => rt_range_length(|_, _| start: int, end: int) -> int fails =
@@ -2599,7 +2618,7 @@ fn allocation(v: &Value) -> Option<*const u8> {
         Value::List(items) => Some(items.as_ptr()),
         Value::Bytes(b) => Some(b.as_ptr()),
         Value::Map(m) => Some(std::ptr::from_ref(&**m).cast()),
-        Value::Func(f) => Some(Arc::as_ptr(&f.0).cast()),
+        Value::Func(f) => Some(f.as_ptr()),
         Value::Handle(h) => Some(h.as_ptr()),
         Value::Unit | Value::Bool(_) | Value::Int(_) | Value::F64(_) | Value::Variant(_, None) => {
             None

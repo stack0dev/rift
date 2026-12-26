@@ -8,10 +8,11 @@ use crate::ast::Shape;
 use crate::check::{EFFECT_NAMES, Effects, Iface, SymbolId, Ty};
 use crate::diag::{is_error, is_lint};
 use crate::host::{Host, LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
+use crate::impact::Summary;
 use crate::json::{self, Json};
 use crate::observe;
 use crate::par::default_threads;
-use crate::project::{ImpactSummary, Op, Project, TxOptions, TxResult, safe_join};
+use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
 use crate::report;
 use crate::sandbox::Sandbox;
 use crate::store::{FileKind, Located, Location, Workspace};
@@ -990,26 +991,15 @@ fn impact(p: &Project, args: &Json) -> Result<Json, String> {
     Ok(obj(fields))
 }
 
-/// The most names in each list of the `impact` of a `rift_edit` result.
-const MOST_IN_A_SUMMARY: usize = 10;
-
-fn impact_summary_json(i: &ImpactSummary) -> Json {
-    let names = |all: &[String]| {
-        Json::Array(
-            all.iter()
-                .take(MOST_IN_A_SUMMARY)
-                .cloned()
-                .map(Json::Str)
-                .collect(),
-        )
-    };
+fn impact_summary_json(i: &Summary) -> Json {
+    let names = |all: &[String]| Json::Array(all.iter().cloned().map(Json::Str).collect());
     obj(vec![
-        ("affected_count", n(i.affected.len())),
-        ("affected", names(&i.affected)),
+        ("affected_count", n(i.affected)),
+        ("affected", names(&i.first_affected)),
         ("law_count", n(i.laws)),
         ("example_function_count", n(i.functions_with_examples)),
-        ("entry_count", n(i.entries.len())),
-        ("entries", names(&i.entries)),
+        ("entry_count", n(i.entries)),
+        ("entries", names(&i.first_entries)),
     ])
 }
 

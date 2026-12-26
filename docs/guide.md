@@ -152,7 +152,7 @@ Print it with `rift guide`. It always matches the installed compiler.
   layouts verified by `_Static_assert`. `--wasm` compiles the reachable typed IR directly in pure Rust (zero external
   toolchain) to a WebAssembly 1.0 `.wasm` binary with direct function exports and WASI
   preview1 support (`_start`, `fd_write`, `clock_time_get` for `now_ms`, `random_get` for
-  `random_below`, `args_sizes_get`/`args_get` for `program_args`, and `proc_exit` for
+  `random_below` and for the secret key of the hash of map keys, `args_sizes_get`/`args_get` for `program_args`, and `proc_exit` for
   `set_exit_status`), deterministic single-threaded `spawn`/`wait` lowering, and an
   RC-driven power-of-2 free-list allocator (`__rift_drop`) so persistent browser and WASI
   instances run in bounded constant memory; adding `--js` also writes a zero-dependency ES module (`.mjs`) and
@@ -1778,7 +1778,8 @@ match command {
   list, like `const saved = items`, makes the next change copy it once.
   A list in a record field also changes in place in
   `h = Holder { ..h, items: list_push<I64>(h.items, x) }`, where the statement
-  replaces `h` and reads `h.items` once.
+  replaces `h` and no read of `h.items` runs after that one. A read that runs before
+  it, such as `count: list_length<I64>(h.items)` written before `items`, is free.
 - A record read with `items[i]` is shared with the list. Changing it and storing it back
   with `list_set` copies the record and the lists inside it. `list_update` and
   `map_update` change the element without that copy.

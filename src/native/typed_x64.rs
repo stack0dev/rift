@@ -28,8 +28,8 @@ use std::sync::Arc;
 use super::args::{self, Place};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
-    self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, MEMORY_ARGS, MEMORY_END, OPERANDS, RESULT_ADDRESS,
-    RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
+    self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, Frames, MEMORY_ARGS, MEMORY_END, OPERANDS,
+    RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use super::x64::{
     Asm, Cond, Label, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP,
@@ -1148,7 +1148,15 @@ impl TypedCode {
         let named_funcs: Vec<(SymbolId, &Func)> =
             named.iter().map(|&s| (s, by_symbol[&s])).collect();
         let units = std::slice::from_ref(&unit);
-        let generated = generate(0, units, &numbers, &HashMap::new(), &named_funcs, false)?;
+        let generated = generate(
+            0,
+            units,
+            &numbers,
+            &HashMap::new(),
+            &named_funcs,
+            false,
+            spawns(&unit),
+        )?;
         let out = &generated.units[0];
         let starts = out.starts.clone();
         let lambdas: Vec<(SymbolId, Vec<Option<usize>>)> = graph
@@ -1231,6 +1239,8 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
 struct Linker {
     labels: HashMap<Key, Label>,
     proved: HashMap<SymbolId, Label>,
+    /// Whether code tests a count for a loan before it changes it (`crate::loan`).
+    lends: bool,
     outside: HashMap<SymbolId, u64>,
     veneers: Vec<(SymbolId, bool, Label)>,
     far: Vec<(usize, u64)>,
@@ -1566,6 +1576,11 @@ fn emit_value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, cap
 // Batch generator
 // ============================================================================
 
+/// Whether `unit` has a `spawn`, so that its values can be shared by threads.
+pub(super) fn spawns(unit: &Prepared) -> bool {
+    unit.items.iter().any(|p| p.item.func.spawns())
+}
+
 pub(super) fn generate(
     batch: BatchId,
     units: &[Prepared],
@@ -1573,6 +1588,7 @@ pub(super) fn generate(
     outside: &HashMap<SymbolId, u64>,
     named: &[(SymbolId, &Func)],
     audit: bool,
+    lends: bool,
 ) -> Option<Generated> {
     let mut a = Asm::with_capacity(4096);
     emit_stub(&mut a);
@@ -1596,6 +1612,7 @@ pub(super) fn generate(
     let mut link = Linker {
         labels,
         proved,
+        lends,
         outside: outside.clone(),
         veneers: Vec::new(),
         far: Vec::new(),
@@ -1651,7 +1668,7 @@ pub(super) fn generate(
                 stop_epilogue: Label(0),
                 overflow: None,
                 colds: Vec::new(),
-                around: Vec::new(),
+                frames: Frames::of(p.item.func, 0),
                 consts: Vec::new(),
                 use_counts: Vec::new(),
                 block_facts: Vec::new(),
@@ -1744,7 +1761,7 @@ struct FnGen<'a, 'f> {
     stop_epilogue: Label,
     overflow: Option<Label>,
     colds: Vec<Cold>,
-    around: Vec<crate::span::Span>,
+    frames: Frames,
     consts: Vec<Option<Const>>,
     use_counts: Vec<u32>,
     block_facts: Vec<HashMap<SlotKey, SlotFact>>,
@@ -2021,8 +2038,8 @@ fn step_slot_facts(
     }
     match op {
         Op::Step
-        | Op::Enter
-        | Op::Leave
+        | Op::Enter(_)
+        | Op::Leave(_)
         | Op::Check { .. }
         | Op::IntArith { .. }
         | Op::IntBit { .. }
@@ -2387,10 +2404,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
     fn site(&mut self, span: crate::span::Span, kind: SiteKind, flagged: u16) -> u64 {
         let idx = self.sites.len();
         self.sites.push(Site {
-            func: self.func.symbol,
+            func: self.frames.func,
             span,
             kind,
-            around: self.around.clone().into_boxed_slice(),
+            around: self.frames.around.clone(),
             flagged: if self.audit { flagged } else { 0 },
         });
         table_index(self.batch, idx)
@@ -3084,7 +3101,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
         } else {
             b.insts.len()
         };
-        self.around = self.func.calls_around(b.inlined);
+        self.frames = Frames::of(self.func, b.inlined);
         for (ii, inst) in b.insts[..body_len].iter().enumerate() {
             self.at = (bi, ii);
             self.emit_inst(inst.dst, &inst.op, inst.span);
@@ -3094,8 +3111,6 @@ impl<'a, 'f> FnGen<'a, 'f> {
             self.emit_jump(&t);
             return;
         }
-        let b = &self.func.blocks[bi];
-        self.around = self.func.calls_around(b.inlined);
         match &b.end {
             End::Entry { checked, .. } => self.emit_jump(checked),
             End::Jump(t) => self.emit_jump(t),
@@ -3267,7 +3282,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
     fn emit_block_body(&mut self, bi: usize) {
         self.cur_facts = self.block_facts[bi].clone();
         let b = &self.func.blocks[bi];
-        self.around = self.func.calls_around(b.inlined);
+        self.frames = Frames::of(self.func, b.inlined);
         for inst in &b.insts {
             self.emit_inst(inst.dst, &inst.op, inst.span);
             step_slot_facts(&mut self.cur_facts, self.frame, inst.dst, &inst.op);
@@ -3474,6 +3489,14 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
     }
 
+    /// Branches to `slow` when the count in `RAX` says that some thread has a loan of the
+    /// value (`crate::loan`): the runtime then changes this thread's loan and not the
+    /// count, which other threads change too. Clobbers `RAX`.
+    fn emit_lent(&mut self, slow: Label) {
+        self.a.shr_imm(RAX, crate::loan::BATCH_SHIFT as u8);
+        self.a.jcc(Cond::Ne, slow);
+    }
+
     /// Inline atomic refcount increment for a `Value` whose tag word is in `RDX` and
     /// payload word is in `RSI`. Preserves `RDX` and `RSI`; clobbers `RAX` and `RCX`.
     /// Branches to `slow` untouched for `Map`, `Func`, `Handle`, and `Bytes`.
@@ -3500,6 +3523,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
         self.a.jcc(Cond::E, done);
 
         self.a.bind(add);
+        if self.link.lends {
+            self.a.mov_rm(RAX, RSI, 0);
+            self.emit_lent(slow);
+        }
         self.a.mov_imm(RCX, 1);
         self.a.lock_xadd_mr(RSI, 0, RCX);
         self.a.test_rr(RCX, RCX);
@@ -3540,9 +3567,15 @@ impl<'a, 'f> FnGen<'a, 'f> {
         self.a.bind(retry);
         self.a.cmp_ri(RAX, 1);
         self.a.jcc(Cond::E, slow);
+        let lends = self.link.lends;
+        if lends {
+            self.a.mov_rr(RCX, RAX);
+            self.emit_lent(slow);
+            self.a.mov_rr(RAX, RCX);
+        }
         self.a.lea(RCX, RAX, -1);
         self.a.lock_cmpxchg_mr(RDI, 0, RCX);
-        self.a.jcc(Cond::Ne, retry);
+        self.a.jcc(Cond::Ne, if lends { slow } else { retry });
 
         self.a.bind(unit);
         self.a.mov_mi(RSP, slot_off + TAG_OFF, 0);
@@ -3785,13 +3818,15 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     link.call_key(a, key)
                 });
             }
-            Op::Enter => {
+            Op::Enter(body) => {
                 self.a.test_rr(CALLS, CALLS);
                 self.emit_stop_branch(Cond::E, span, SiteKind::Nesting, 0);
                 self.a.sub_ri(CALLS, 1);
+                self.frames = Frames::of(self.func, *body);
             }
-            Op::Leave => {
+            Op::Leave(_) => {
                 self.a.add_ri(CALLS, 1);
+                self.frames = Frames::of(self.func, self.func.context_after(0, op));
             }
             Op::CallBuiltin { builtin, args } => {
                 self.emit_builtin(dst.unwrap(), *builtin, args, span);
@@ -5959,7 +5994,8 @@ mod tests {
                     .map(|&s| (s, *graph.iter().find(|f| f.symbol == s).unwrap()))
                     .collect();
                 let (numbers, units) = (number_graphs(&graph), std::slice::from_ref(&unit));
-                let g = generate(0, units, &numbers, &HashMap::new(), &named, false).unwrap();
+                let g =
+                    generate(0, units, &numbers, &HashMap::new(), &named, false, false).unwrap();
                 let first = *g.units[0].starts.values().min().unwrap();
                 let mut code = g.words[first..].to_vec();
                 for at in 0..code.len().saturating_sub(7) {

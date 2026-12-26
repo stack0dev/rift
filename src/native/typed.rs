@@ -78,7 +78,8 @@
 //! A function value written at `list_update` or `map_update` is not made (plan 062).
 //! Lowering puts its body in place of the call, between `Op::Enter` and `Op::Leave`,
 //! which check and change `x21` as a call does; its form has no blocks and gets no code.
-//! A site made in one of the body's blocks holds the spans of the calls around it
+//! The body of a small function stands in place of a call of it in the same way
+//! (`tir::inline`). A site made in such a body holds the calls around it
 //! (`Site::around`), so a stop there reports the frames the calls would have. Inside
 //! four such bodies the function value is called with `Op::CallLambda`: a `bl` to its
 //! code, which takes the arguments and then the captures as its normal code takes its
@@ -95,8 +96,8 @@ use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Held, KeptList, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
-    self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, MEMORY_ARGS, MEMORY_END, OPERANDS, RESULT_ADDRESS,
-    RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
+    self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, Frames, MEMORY_ARGS, MEMORY_END, OPERANDS,
+    RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel, Src};
@@ -489,6 +490,8 @@ struct Linker {
     steps: Label,
     /// The batch's `kept_call`.
     kept: Label,
+    /// Whether code tests a count for a loan before it changes it (`lent`).
+    lends: bool,
     outside: HashMap<SymbolId, u64>,
     /// The veneers: the function, whether the veneer is for proved calls, its label.
     veneers: Vec<(SymbolId, bool, Label)>,
@@ -630,6 +633,11 @@ pub(super) fn write_dump(g: &Generated, base: u64) {
 /// batch it calls. `None` when a branch is too far for its instruction. With `audit`
 /// the code keeps the check of every instruction whose site is proved and marks its
 /// site (`Site::flagged`); without, it leaves the check out (plan 097).
+/// Whether `unit` has a `spawn`, so that its values can be shared by threads.
+pub(super) fn spawns(unit: &Prepared) -> bool {
+    unit.items.iter().any(|p| p.item.func.spawns())
+}
+
 pub(super) fn generate(
     batch: BatchId,
     units: &[Prepared],
@@ -637,6 +645,7 @@ pub(super) fn generate(
     outside: &HashMap<SymbolId, u64>,
     named: &[(SymbolId, &Func)],
     audit: bool,
+    lends: bool,
 ) -> Option<Generated> {
     // Room for the code at once, so that the buffer is not copied as it grows: about 13
     // words per instruction in the benchmarks, and twice that as a margin. Pages of the
@@ -663,6 +672,7 @@ pub(super) fn generate(
         proved: HashMap::new(),
         steps,
         kept,
+        lends,
         outside: outside.clone(),
         veneers: Vec::new(),
         far: Vec::new(),
@@ -850,7 +860,15 @@ pub(super) fn generate_graph(
     let by_symbol: HashMap<SymbolId, &Func> = graph.iter().map(|f| (f.symbol, *f)).collect();
     let named_funcs: Vec<(SymbolId, &Func)> = named.iter().map(|&s| (s, by_symbol[&s])).collect();
     let units = std::slice::from_ref(&unit);
-    let generated = generate(0, units, &numbers, &HashMap::new(), &named_funcs, false)?;
+    let generated = generate(
+        0,
+        units,
+        &numbers,
+        &HashMap::new(),
+        &named_funcs,
+        false,
+        spawns(&unit),
+    )?;
     let words = &generated.units[0];
     let starts = words.starts.clone();
     let lambdas = (graph.iter())
@@ -1314,9 +1332,9 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     for i in (0..target.params.len()).filter(|&i| target.borrows.has(i)) {
         if i < declared {
             a.ldr_x(SCRATCH, SP, area_word);
-            give_up(a, SCRATCH, i as u32 * slot);
+            give_up(a, SCRATCH, i as u32 * slot, link.lends);
         } else if !in_place {
-            give_up(a, SP, passed + (i - declared) as u32 * slot);
+            give_up(a, SP, passed + (i - declared) as u32 * slot, link.lends);
         }
     }
     a.b(epilogue);
@@ -1335,12 +1353,22 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     a.ret();
 }
 
+/// Branches to `slow` when some thread has a loan of the value whose allocation is at `T2`
+/// (`crate::loan`): the runtime then changes this thread's loan and not the count, which
+/// other threads change too. Uses `T0`.
+fn lent(a: &mut Asm, slow: Label) {
+    a.ldr_x(T0, T2, 0);
+    a.lsr(T0, T0, crate::loan::BATCH_SHIFT);
+    a.cbnz(T0, slow);
+}
+
 /// Gives up the value in the 16-byte slot at `base + at` and leaves `Unit` there, as
 /// `FnGen::count_down` does: inline for a value without a pointer, a case without values,
 /// the empty list, and a count above 1, and through `rt_drop_slots` for the last
 /// reference, a map, and a function value. Uses `T0` to `T3`, and the slow path changes
 /// the registers a call may change, so a `base` other than `SP` is loaded again after.
-fn give_up(a: &mut Asm, base: X, at: u32) {
+/// `lends` is `Linker::lends`.
+fn give_up(a: &mut Asm, base: X, at: u32, lends: bool) {
     let (unit, sub, other, retry, slow, done) = (
         a.label(),
         a.label(),
@@ -1365,13 +1393,16 @@ fn give_up(a: &mut Asm, base: X, at: u32) {
     a.cmp_imm(T0, layout::KIND_EMPTY as u32);
     a.b_cond(Cond::Eq, unit);
     a.bind(sub);
+    if lends {
+        lent(a, slow);
+    }
     a.bind(retry);
     a.ldxr(T0, T2);
     a.cmp_imm(T0, 1);
     a.b_cond(Cond::Eq, slow);
     a.sub_imm(T0, T0, 1);
     a.stlxr(T1, T0, T2);
-    a.cbnz(T1, retry);
+    a.cbnz(T1, if lends { slow } else { retry });
     a.bind(unit);
     a.str_x(XZR, base, at / 8 + TAG_WORD);
     a.b(done);
@@ -1410,7 +1441,7 @@ enum Cold {
     /// `count` back, then writes the instructions `first..=last` of block `block`
     /// again, each `Step` counted alone, and goes to `done`, after the last of them in
     /// the block's code. So the run takes its next steps, gives way, or stops at the
-    /// same `Step` as with no group. `around`, `writing`, and `with_facts` are those of
+    /// same `Step` as with no group. `frames`, `writing`, and `with_facts` are those of
     /// the block's code where the group starts.
     StepGroup {
         block: usize,
@@ -1418,7 +1449,7 @@ enum Cold {
         last: usize,
         count: u32,
         done: Label,
-        around: Box<[crate::span::Span]>,
+        frames: Frames,
         writing: (usize, usize),
         with_facts: bool,
     },
@@ -1483,6 +1514,7 @@ enum Cold {
         extra: u8,
         index: Option<Val>,
         steps: u32,
+        enters: u32,
         again: Again,
         back: Label,
         reload: Vec<KeptList>,
@@ -1634,10 +1666,8 @@ struct FnGen<'g> {
     cold: Vec<(Label, Cold)>,
     /// The index of the function's first constant in the batch's constants.
     value_base: usize,
-    /// The spans of the calls of function values that the block being emitted is
-    /// lowered in place of, innermost first (`Func::calls_around`): each site made there
-    /// reports their frames below its own.
-    around: Box<[crate::span::Span]>,
+    /// The frames of the block being emitted, which each site made there reports.
+    frames: Frames,
     /// The holder and the part of each borrowed value, by `Val`, for the checks of a
     /// debug build.
     views: Vec<Option<(Val, Part)>>,
@@ -1670,9 +1700,9 @@ struct FnGen<'g> {
     /// What is known about the lists in owned slots at each list instruction (plan 102),
     /// and the facts made on the way into loops (plan 103).
     facts: &'g Facts,
-    /// By block and instruction, for each `Enter` and `Leave` of a body written in place
-    /// whose call the code does not count (`uncounted`).
-    uncounted: HashSet<(usize, usize)>,
+    /// By body in place of its call, whether the code leaves the count of the call out
+    /// (`uncounted`).
+    uncounted: Vec<bool>,
     /// The field indexes of the `TakeField` instructions of the function: a record of
     /// the function may hold `Unit` at such an index, where a field was moved out
     /// (rule 6 of the records, before `FnGen::element_at`).
@@ -1708,9 +1738,9 @@ struct FnGen<'g> {
     current: crate::span::Span,
 }
 
-/// The `Enter` and `Leave` instructions of `f`, by block and index, at which machine code
-/// leaves the count of the call out (plan 102): those of a body written in place of its
-/// call (`Func::inlined`) in which nothing reads the calls left.
+/// By body in place of its call (`Func::inlined`), as `Block::inlined` names it: whether
+/// machine code leaves the count of the call out at its `Enter` and `Leave` (plan 102),
+/// because nothing in the body reads the calls left.
 ///
 /// `Enter` checks that a call may start (`x21` is not 0) and counts it (`x21` less one),
 /// and `Leave` counts it back, as a call does; the typed interpreter does the same with
@@ -1725,83 +1755,30 @@ struct FnGen<'g> {
 /// blocks of a body written inside it, the code runs the same with `x21` one higher,
 /// and the nesting limit is reached at the same `Enter` or call as before.
 ///
-/// A body's `Enter` is the last instruction of a block that jumps to the body's first
-/// block, and its `Leave` is in the block that the body's blocks jump to when they
-/// return (`lower::inline`). Both are found from the blocks' bodies (`Block::inlined`);
-/// when an `Enter` or a `Leave` of the function is not where that rule puts it, every
-/// call of the function is counted.
-fn uncounted(f: &Func) -> HashSet<(usize, usize)> {
-    let none = HashSet::new();
+/// The body an instruction is in is the one its block starts in, until an `Enter` or a
+/// `Leave` before it (`Func::context_after`); `verify` checks that every path agrees.
+fn uncounted(f: &Func) -> Vec<bool> {
+    // By body: whether no instruction in it, or in a body inside it, reads the calls left.
+    let mut out = vec![true; f.inlined.len() + 1];
     if f.inlined.is_empty() {
-        return none;
+        return out;
     }
-    let bodies = f.inlined.len();
-    // By body, from 1: whether an instruction of its blocks, or of a body inside it,
-    // reads the calls left.
-    let mut reads = vec![false; bodies + 1];
     for b in &f.blocks {
-        let reader = |op: &Op| {
-            matches!(
-                op,
+        let mut at = b.inlined;
+        for inst in &b.insts {
+            let reads = matches!(
+                inst.op,
                 Op::Call { .. }
                     | Op::CallLambda { .. }
                     | Op::CallValue { .. }
                     | Op::Spawn { .. }
-                    | Op::Enter
-            )
-        };
-        if b.insts.iter().any(|i| reader(&i.op)) {
-            let mut at = b.inlined as usize;
-            while at != 0 && !std::mem::replace(&mut reads[at], true) {
-                at = f.inlined[at - 1].outer as usize;
+                    | Op::Enter(_)
+            );
+            let mut body = at as usize;
+            while reads && body != 0 && std::mem::replace(&mut out[body], false) {
+                body = f.inlined[body - 1].outer as usize;
             }
-        }
-    }
-    // The `Enter` and the `Leave` of each body.
-    let mut enters: Vec<Vec<(usize, usize)>> = vec![Vec::new(); bodies + 1];
-    let mut leaves: Vec<Vec<(usize, usize)>> = vec![Vec::new(); bodies + 1];
-    let mut before: Vec<Vec<usize>> = vec![Vec::new(); f.blocks.len()];
-    for (bi, b) in f.blocks.iter().enumerate() {
-        for t in b.end.each_target() {
-            before[t.block.0 as usize].push(bi);
-        }
-    }
-    let inside = |body: usize, outer: u32| body != 0 && f.inlined[body - 1].outer == outer;
-    for (bi, b) in f.blocks.iter().enumerate() {
-        for (k, inst) in b.insts.iter().enumerate() {
-            match inst.op {
-                Op::Enter => {
-                    let End::Jump(t) = &b.end else {
-                        return none;
-                    };
-                    let body = f.blocks[t.block.0 as usize].inlined as usize;
-                    if k + 1 != b.insts.len() || !inside(body, b.inlined) {
-                        return none;
-                    }
-                    enters[body].push((bi, k));
-                }
-                Op::Leave => {
-                    let Some(&first) = before[bi].first() else {
-                        return none;
-                    };
-                    let body = f.blocks[first].inlined as usize;
-                    let same = (before[bi].iter()).all(|&p| f.blocks[p].inlined as usize == body);
-                    if !same || !inside(body, b.inlined) {
-                        return none;
-                    }
-                    leaves[body].push((bi, k));
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut out = HashSet::new();
-    for body in 1..=bodies {
-        if enters[body].len() != 1 || leaves[body].len() != 1 {
-            return none;
-        }
-        if !reads[body] {
-            out.extend([enters[body][0], leaves[body][0]]);
+            at = f.context_after(at, &inst.op);
         }
     }
     out
@@ -2153,7 +2130,7 @@ impl<'g> FnGen<'g> {
             overflow: None,
             cold: Vec::new(),
             value_base: 0,
-            around: Box::new([]),
+            frames: Frames::of(f, 0),
             views,
             ints,
             written,
@@ -2576,10 +2553,10 @@ impl<'g> FnGen<'g> {
     fn site_flagged(&mut self, span: crate::span::Span, kind: SiteKind, flagged: u16) -> u64 {
         let sites = &mut self.tables.sites;
         sites.push(Site {
-            func: self.f.symbol,
+            func: self.frames.func,
             span,
             kind,
-            around: self.around.clone(),
+            around: self.frames.around.clone(),
             flagged: if self.audit { flagged } else { 0 },
         });
         table_index(self.tables.batch, sites.len() - 1)
@@ -2735,7 +2712,7 @@ impl<'g> FnGen<'g> {
         {
             self.a.bind(entry);
             self.prologue();
-            self.around = Box::new([]);
+            self.frames = Frames::of(self.f, 0);
             for (k, inst) in self.f.blocks[0].insts.iter().enumerate() {
                 self.inst((0, k), inst, 0);
             }
@@ -2852,7 +2829,7 @@ impl<'g> FnGen<'g> {
             }
             let block = &self.f.blocks[bi];
             // Every site is made while its block is emitted, cold code's too.
-            self.around = self.f.calls_around(block.inlined).into();
+            self.frames = Frames::of(self.f, block.inlined);
             self.writing = (bi, 0);
             self.next = if bi + 1 < count && written(bi + 1) {
                 bi + 1
@@ -3136,12 +3113,12 @@ impl<'g> FnGen<'g> {
                 last,
                 count,
                 done,
-                around,
+                frames,
                 writing,
                 with_facts,
             } => {
                 self.give_back(count);
-                let around = std::mem::replace(&mut self.around, around);
+                let frames = std::mem::replace(&mut self.frames, frames);
                 let with_facts = std::mem::replace(&mut self.with_facts, with_facts);
                 let writing = std::mem::replace(&mut self.writing, writing);
                 let f = self.f;
@@ -3164,7 +3141,7 @@ impl<'g> FnGen<'g> {
                     }
                 }
                 self.a.b(done);
-                (self.around, self.with_facts, self.writing) = (around, with_facts, writing);
+                (self.frames, self.with_facts, self.writing) = (frames, with_facts, writing);
                 return;
             }
             Cold::Update {
@@ -3184,6 +3161,7 @@ impl<'g> FnGen<'g> {
                 extra,
                 index,
                 steps,
+                enters,
                 again,
                 back,
                 reload,
@@ -3191,13 +3169,17 @@ impl<'g> FnGen<'g> {
                 // The call can make the list ready only when it has the kind already,
                 // or is the empty list before a push of a flat kind (`Items::ready`).
                 // It copies or allocates only what the instruction would: so not when
-                // a `Step` before the instruction may end the run, and not when the
-                // instruction's index is outside the list, for which it stops before
-                // it copies. An empty list is outside every index. Any other list
+                // a `Step` or an `Enter` before the instruction may end the run, and not
+                // when the instruction's index is outside the list, for which it stops
+                // before it copies. An empty list is outside every index. Any other list
                 // goes to the code made with no facts with no call.
                 let (call, same, not) = (self.a.label(), self.a.label(), self.a.label());
                 if steps > 0 {
                     self.a.cmp_imm(STEPS, steps);
+                    self.a.b_cond(Cond::Lo, not);
+                }
+                if enters > 0 {
+                    self.a.cmp_imm(CALLS, enters);
                     self.a.b_cond(Cond::Lo, not);
                 }
                 self.a.ldr_x(T0, SP, again.slot / 8 + PAYLOAD_WORD);
@@ -3280,6 +3262,7 @@ impl<'g> FnGen<'g> {
                 extra,
                 index,
                 steps,
+                enters,
             } = make;
             let at = self.slot_at(slot);
             if cfg!(debug_assertions) {
@@ -3325,6 +3308,7 @@ impl<'g> FnGen<'g> {
                 extra,
                 index,
                 steps,
+                enters,
                 again,
                 back,
                 reload: self.reloads(slot, entry.at.header),
@@ -3819,7 +3803,7 @@ impl<'g> FnGen<'g> {
                 last,
                 count,
                 done,
-                around: self.around.clone(),
+                frames: self.frames.clone(),
                 writing: self.writing,
                 with_facts: self.with_facts,
             };
@@ -3867,9 +3851,9 @@ impl<'g> FnGen<'g> {
     /// counted as one (`insts`): it reads no count of steps, calls no function, makes
     /// no effect, and its out-of-line code is only a stop or the runtime call of a
     /// list instruction that keeps every register, both of which `inst` makes give the
-    /// steps back. These are a constant, arithmetic and comparisons of numbers, a
-    /// list's length, and, in the code made with facts, a `ListGet` or a `ListSet`
-    /// whose list is known to have its kind and, for a set, one reference
+    /// steps back. These are a constant, the edges of a body in place of its call,
+    /// arithmetic and comparisons of numbers, a list's length, and, in the code made
+    /// with facts, a `ListGet` or a `ListSet` whose list is known to have its kind and, for a set, one reference
     /// (`Facts::only_stops`): the call of such an instruction is made only for an
     /// index outside the list, and stops the program. In the code made with no facts a
     /// list instruction is its runtime call, after which the first copy's slow paths
@@ -3878,6 +3862,8 @@ impl<'g> FnGen<'g> {
     fn counts_on(&self, bi: usize, j: usize, inst: &Inst) -> bool {
         match &inst.op {
             Op::Const(_)
+            | Op::Enter(_)
+            | Op::Leave(_)
             | Op::IntArith { .. }
             | Op::IntNeg { .. }
             | Op::IntBit { .. }
@@ -4112,17 +4098,22 @@ impl<'g> FnGen<'g> {
                 self.a.ldr_x(r, CONTEXT, typed_rt::SELECTED);
                 self.write_x(out(), r);
             }
-            Op::Enter => {
+            Op::Enter(body) => {
                 // The check is always made. The count is left out, here and at the
                 // `Leave`, when nothing in the body reads it (`uncounted`).
                 let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
                 self.a.cbz(CALLS, nesting);
-                if !self.uncounted.contains(&self.at) {
+                if !self.uncounted[*body as usize] {
                     self.a.sub_imm(CALLS, CALLS, 1);
                 }
+                self.frames = Frames::of(self.f, *body);
             }
-            Op::Leave if self.uncounted.contains(&self.at) => {}
-            Op::Leave => self.a.add_imm(CALLS, CALLS, 1),
+            Op::Leave(body) => {
+                if !self.uncounted[*body as usize] {
+                    self.a.add_imm(CALLS, CALLS, 1);
+                }
+                self.frames = Frames::of(self.f, self.f.inlined[*body as usize - 1].outer);
+            }
             Op::CallBuiltin { builtin, args } => self.builtin(span, out(), *builtin, args),
             Op::Step => {
                 // With no steps left in `x20`, the cold code takes the next chunk and
@@ -4327,8 +4318,7 @@ impl<'g> FnGen<'g> {
     //    `Items` allocation, whose count is at `LIST_COUNT`, or the static empty list,
     //    whose kind is `KIND_EMPTY` and whose count is never changed. Both counts are an
     //    `AtomicUsize` at offset 0 of the allocation, the only form `ldadd` and `ldxr`
-    //    take. A `Map` or a `Func` is an `Arc`, whose count this repository does not lay
-    //    out: those go to the runtime.
+    //    take. A `Map` and a `Func` (`thin::One`) go to the runtime.
     // 2. What the operand holds. `FieldNumber`, `Field`, `TakeField`, and `UpdateRecord`
     //    read a slot that holds a `Record`: the checker types the operand as a record (a
     //    nominal type over a record is the record itself), and `tir::verify` checks that
@@ -4359,6 +4349,10 @@ impl<'g> FnGen<'g> {
     //    and every free runs the Rust code with its ordering. `ldxr` and `stlxr` work
     //    beside the `ldadd` and `ldaddl` of Rust code on the same word: any write to the
     //    word between them makes the `stlxr` fail, and the loop loads again.
+    //    In a batch made after the program has a `spawn` (`Linker::lends`), both first
+    //    test whether a thread has a loan of the value (`lent`), and an `stlxr` that fails
+    //    goes to `rt_drop` too, which takes a loan when another thread changed the count.
+    //    Code without the test is right beside loans (`crate::loan`).
     // 5. `TakeField` and `UpdateRecord` write the fields in place only when the count is
     //    1, and then only the one handle of the fields writes them (`Fields::get_mut`,
     //    which `vm::take_field` and `vm::update_record` use). The count is read with a
@@ -4802,13 +4796,16 @@ impl<'g> FnGen<'g> {
         self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
         self.a.b_cond(Cond::Eq, unit);
         self.a.bind(sub);
+        if self.link.lends {
+            lent(self.a, slow);
+        }
         self.a.bind(retry);
         self.a.ldxr(T0, T2);
         self.a.cmp_imm(T0, 1);
         self.a.b_cond(Cond::Eq, slow);
         self.a.sub_imm(T0, T0, 1);
         self.a.stlxr(T1, T0, T2);
-        self.a.cbnz(T1, retry);
+        self.a.cbnz(T1, if self.link.lends { slow } else { retry });
         self.a.bind(unit);
         self.unit(SP, at);
     }
@@ -4834,6 +4831,9 @@ impl<'g> FnGen<'g> {
         self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
         self.a.b_cond(Cond::Eq, done);
         self.a.bind(add);
+        if self.link.lends {
+            lent(self.a, slow);
+        }
         self.a.movz(T0, 1, 0);
         self.a.ldadd(T0, T3, T2);
         self.a.cmp_imm(T3, 0);
@@ -5039,7 +5039,7 @@ impl<'g> FnGen<'g> {
     fn unless_list_index(&mut self, head: X, i: X, slow: Label) {
         // The measurement build of stage 2 leaves the compare out at a proved site.
         #[cfg(rift_stage2)]
-        if crate::tir::prove::stage2::proved(self.f.symbol, self.current) {
+        if crate::tir::prove::stage2::proved(self.frames.func, self.current) {
             return;
         }
         self.a.ldr_x(T1, head, LIST_LEN_WORD);
@@ -5050,7 +5050,7 @@ impl<'g> FnGen<'g> {
     /// unsigned.
     fn unless_below(&mut self, i: X, len: X, slow: Label) {
         #[cfg(rift_stage2)]
-        if crate::tir::prove::stage2::proved(self.f.symbol, self.current) {
+        if crate::tir::prove::stage2::proved(self.frames.func, self.current) {
             return;
         }
         self.a.cmp(i, len);
@@ -5195,7 +5195,7 @@ impl<'g> FnGen<'g> {
         let i = self.read_x(index, T2);
         // The measurement build of stage 2 leaves the compare out at a proved site.
         #[cfg(rift_stage2)]
-        let checked = !crate::tir::prove::stage2::proved(self.f.symbol, span);
+        let checked = !crate::tir::prove::stage2::proved(self.frames.func, span);
         #[cfg(not(rift_stage2))]
         let checked = true;
         let checked = checked && !known.inside;
@@ -6839,14 +6839,14 @@ impl<'g> FnGen<'g> {
                     // every value where the header reads it, as the jump would.
                     let f = self.f;
                     let header = &f.blocks[to];
-                    let around = f.calls_around(header.inlined).into();
-                    let around = std::mem::replace(&mut self.around, around);
+                    let frames = Frames::of(f, header.inlined);
+                    let frames = std::mem::replace(&mut self.frames, frames);
                     self.insts(to, &header.insts);
                     let End::Branch { cond, then, els } = &header.end else {
                         unreachable!("`tests_again` found a branch");
                     };
                     self.branch(to, *cond, then, els, next);
-                    self.around = around;
+                    self.frames = frames;
                 } else if to != next {
                     self.a.b(self.blocks[to]);
                 }
@@ -7623,7 +7623,7 @@ function fib(n: I64) -> I64 {
                     .count()
             };
             let value_calls = count(|op| matches!(op, Op::CallValue { .. }));
-            let written = count(|op| matches!(op, Op::CallLambda { .. } | Op::Enter));
+            let written = count(|op| matches!(op, Op::CallLambda { .. } | Op::Enter(_)));
             println!(
                 "{name}.main: {value_calls} calls of function values, {written} of function values written at the call"
             );

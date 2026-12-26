@@ -590,7 +590,7 @@ pub(super) fn emit_js_and_dts(
         if (globalThis.crypto && globalThis.crypto.getRandomValues) {{
           globalThis.crypto.getRandomValues(slice);
         }} else {{
-          for (let i = 0; i < bufLen; i++) slice[i] = (Math.random() * 256) | 0;
+          return 52; // ENOSYS: `Math.random` can be guessed
         }}
         return 0;
       }},
