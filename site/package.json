@@ -9,10 +9,10 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@pylonsync/client": "^0.22.80",
-    "@pylonsync/functions": "^0.22.80",
-    "@pylonsync/react": "^0.22.80",
-    "@pylonsync/sdk": "^0.22.80",
+    "@pylonsync/client": "^0.22.107",
+    "@pylonsync/functions": "^0.22.107",
+    "@pylonsync/react": "^0.22.107",
+    "@pylonsync/sdk": "^0.22.107",
     "@tabler/icons-react": "^3.57.0",
     "@tailwindcss/cli": "^4.3.0",
     "react": "^19.0.0",
@@ -20,7 +20,7 @@
     "tailwindcss": "^4.3.0"
   },
   "devDependencies": {
-    "@pylonsync/cli": "^0.22.80",
+    "@pylonsync/cli": "^0.22.107",
     "@types/node": "^22.0.0",
     "@types/react": "^19.2.10",
     "@types/react-dom": "^19.0.0",
