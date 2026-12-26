@@ -4,6 +4,7 @@ use super::*;
 use tir::Inst;
 mod arrays;
 mod bounded;
+mod exit;
 mod fusion;
 mod lists;
 mod maps;
@@ -15,6 +16,7 @@ mod split;
 mod stream;
 mod trees;
 pub(super) use bounded::Bounded;
+pub(super) use exit::last_functions;
 
 /// Code for a jump from one block to another, before and after its moves.
 #[derive(Default)]
@@ -51,6 +53,9 @@ pub(super) struct Plan {
     hashes: BTreeMap<Val, String>,
     /// The statement that writes such a local, by the map operation it comes before.
     hash_code: BTreeMap<Val, String>,
+    /// For each block of a function that ends the program, the index of the instruction
+    /// from which nothing is given up. Empty for any other function.
+    tails: Vec<Option<usize>>,
     /// The second copy of a loop, by its header.
     bounded: BTreeMap<usize, Bounded>,
 }
