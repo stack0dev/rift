@@ -64,6 +64,7 @@ typedef struct {
      thread that then tests its condition again. */
   RiftFiber *signals[RIFT_SIGNALS];
   int signal_count;
+  bool contended; /* It waited for the lock since it last took a task. */
 } RiftThread;
 static RIFT_THREAD_LOCAL RiftThread rift_thread;
 
@@ -100,7 +101,11 @@ static void rift_signal(RiftFiber *f) {
   me->signals[me->signal_count++] = f;
 }
 
-static void rift_lock(void) { pthread_mutex_lock(&rift_task_lock); }
+static void rift_lock(void) {
+  if (!pthread_mutex_trylock(&rift_task_lock)) return;
+  pthread_mutex_lock(&rift_task_lock);
+  rift_me()->contended = true;
+}
 
 static void rift_unlock(void) {
   pthread_mutex_unlock(&rift_task_lock);
@@ -741,8 +746,14 @@ static RiftFiber *rift_take_ready(void) {
 
 #define RIFT_JOB_TURN 64 /* One in so many turns is for a job, however many tasks are ready. */
 
-/* Runs one task. False when there is none. */
+/* Runs one task. False when there is none, and when the threads that run spend
+   their time on the lock: then one less is faster, and this one leaves the tasks
+   that are ready to the others. `rift_spin` takes one that waits too long. */
 static bool rift_run_next(void) {
+  RiftThread *me = rift_me();
+  bool contended = me->contended;
+  me->contended = false;
+  if (contended && rift_running > 1 && !rift_jobs) return false;
   RiftFiber *f = rift_first_job && rift_taken % RIFT_JOB_TURN == 0 ? NULL : rift_take_ready();
   if (!f) {
     RiftTask *job = rift_take_job();
