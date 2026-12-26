@@ -312,6 +312,9 @@ ten times as long. A frame has one world, so put all its solids in one list. In 
 only one of the two shows its solids, so for a title that stays while the footage changes, make one
 scene and fade the footage in it.
 
+The studio does not see gaps and walls under 0.003. Make a world of small things, in metres, larger: `film.larger(world, 10.0)`
+gives the same picture with all lengths 10 times as long.
+
 Glass shows the layers below `film.world_layer`: bent through a ball or a bottle, and straight through
 a thin `film.Body.Block`. Rough glass, such as 0.3, shows them blurred.
 
@@ -342,6 +345,39 @@ const solids = [cloth.solid(blows, t, film.plastic(film.hex("e8442e"), 0.8))]
 - Only the points of the cloth stop at things. An edge that is thinner than a cell can show through it.
 - `cloth.printed(material, "flag.png")` puts a picture on the cloth, which bends with it. Do not use `film.printed`
   here: its picture stays where it is while the cloth moves.
+
+### Water and other liquids
+
+`liquid.rift` moves water, milk, paint, and honey. They fall, splash, fill a glass, and flow around things.
+
+```rift
+// In `main`, before the film. A box of the world with cells of 2.2 millimetres.
+const pour = liquid.Tank {
+  ..liquid.tank(liquid.water(), film.point(-0.06, 0.0, -0.06), film.point(0.06, 0.2, 0.06), 0.0022),
+  walls: false,                                                    // what goes out of the box is gone
+  things: [liquid.glass(film.point(0.0, 0.0, 0.0), 0.042, 0.125, 0.0055)],
+  spouts: [liquid.spout(film.point(0.012, 0.196, 0.0), film.point(-0.1, -0.7, 0.0), 0.0075, 0.2, 2.6)],
+}
+const water = liquid.kept("pour.bin", pour, 4.0)?
+
+// In the scene. The camera, the lamps, and the solids are in metres.
+const solids = list_push(liquid.solids(water, t, liquid.clear(film.hex("eaf6ff"))), glass)
+const world = film.larger(film.World { camera: camera, solids: solids, lamps: lamps, sky: sky, horizon: horizon, ground: ground, backdrop: true }, 10.0)
+```
+
+- Lengths are in metres, and speeds in metres a second. A real size looks right: a drop is 0.005, and a glass is 0.1 high.
+  A film of a small splash shows it at a tenth of its speed: `liquid.solids(crown, t / 10.0, paint)`.
+- `parts` are there from the start or fall at a time: `liquid.pool(low, high)` and `liquid.drop(time, at, r, speed)`.
+  `liquid.spout(at, speed, r, from, until)` pours.
+- `things` are those of `cloth.rift`: `Floor`, `Ball`, `Rod`, and `Form`, and they can move. A wall must be 2 cells thick
+  or more. `liquid.glass(at, r, high, thick)` is only the form that holds the liquid. Draw the glass itself with
+  `film.turned`, with walls 0.0003 thinner on the inside, so that the two surfaces are not at one place.
+- What is thinner than 2 cells breaks into drops. Half the cell takes more than ten times as long. The glass above has 280,000
+  cells and takes a minute or two, so try a film with large cells first.
+- `liquid.kept` works out the movement once and keeps it in a file, up to 100 megabytes or more for each second. It works it out
+  again when the tank changes. `liquid.run` does not write a file.
+- `liquid.clear(color)` is the material of water. For honey use `film.Material { ..liquid.clear(film.hex("f0a017")), index: 1.49 }`,
+  and for milk and paint `film.plastic(color, 0.15)`.
 
 ## Models
 

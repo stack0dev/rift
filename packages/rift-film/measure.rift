@@ -163,7 +163,7 @@ function shape_of(mesh: List<F64>) -> Shape {
     const q = film.minus(corner(t, welded.from[i], 1), m)
     const r = film.minus(corner(t, welded.from[i], 2), m)
     const first = root(joined, corners[i * 3])
-    holds = map_set(holds, first, map_get_or(holds, first, 0.0) + carve.dot(p, film.cross(q, r)) / 6.0)
+    holds = map_set(holds, first, map_get_or(holds, first, 0.0) + film.dot(p, film.cross(q, r)) / 6.0)
   }
   const volumes = map_values(holds)
   const sum = list_fold(volumes, 0.0, fn(all: F64, v: F64) -> F64 { return all + v })
@@ -221,7 +221,7 @@ function between(a: carve.Box, b: carve.Box) -> F64 {
 
 /// Whether a point of the plane of a triangle is in it. `n` is the direction out of the triangle.
 function in_triangle(a: film.Point, b: film.Point, c: film.Point, n: film.Point, p: film.Point) -> Bool {
-  const left = fn(from: film.Point, to: film.Point) -> Bool { return carve.dot(film.cross(film.minus(to, from), film.minus(p, from)), n) >= 0.0 }
+  const left = fn(from: film.Point, to: film.Point) -> Bool { return film.dot(film.cross(film.minus(to, from), film.minus(p, from)), n) >= 0.0 }
   return left(a, b) && left(b, c) && left(c, a)
 }
 
@@ -233,11 +233,11 @@ example line_distance(film.point(0.0, 0.0, 0.0), film.point(1.0, 0.0, 0.0), film
   const d = film.minus(p_end, p)
   const e = film.minus(q_end, q)
   const r = film.minus(p, q)
-  const dd = carve.dot(d, d)
-  const ee = carve.dot(e, e)
-  const de = carve.dot(d, e)
-  const dr = carve.dot(d, r)
-  const er = carve.dot(e, r)
+  const dd = film.dot(d, d)
+  const ee = film.dot(e, e)
+  const de = film.dot(d, e)
+  const dr = film.dot(d, r)
+  const er = film.dot(e, r)
   const held = fn(x: F64) -> F64 { return f64_max(0.0, f64_min(1.0, x)) }
   const part = fn(over: F64, under: F64) -> F64 { return if under > 0.0 { held(over / under) } else { 0.0 } }
   const flat = dd * ee - de * de
@@ -261,7 +261,7 @@ function to_face(p: List<film.Point>, q: List<film.Point>) -> F64 {
   const long = film.long(n)
   if long <= 0.0 { return none }
   var best = none
-  const over = list_map(p, fn(c: film.Point) -> F64 { return carve.dot(n, film.minus(c, q[0])) / long })
+  const over = list_map(p, fn(c: film.Point) -> F64 { return film.dot(n, film.minus(c, q[0])) / long })
   for i in list_range(0, 3) {
     if in_triangle(q[0], q[1], q[2], n, p[i]) { best = f64_min(best, f64_abs(over[i])) }
     const j = (i + 1) % 3
@@ -349,8 +349,8 @@ function is_inside(t: List<F64>, p: film.Point, size: F64) -> Bool {
     const b = corner(t, i, 1)
     const c = corner(t, i, 2)
     const n = film.cross(film.minus(b, a), film.minus(c, a))
-    const from = carve.dot(n, film.minus(p, a))
-    const to = from + carve.dot(n, away)
+    const from = film.dot(n, film.minus(p, a))
+    const to = from + film.dot(n, away)
     if (from < 0.0) != (to < 0.0) && in_triangle(a, b, c, n, film.plus(p, film.times(away, from / (from - to)))) { within = !within }
   }
   return within
@@ -402,13 +402,13 @@ function cover(c: film.Camera, corners: List<F64>, stage: film.Point) -> Option<
   var behind = false
   for i in list_range(0, list_length(corners) / 3) {
     const way = film.minus(film.point(corners[i * 3], corners[i * 3 + 1], corners[i * 3 + 2]), c.eye)
-    const far = carve.dot(way, forward)
+    const far = film.dot(way, forward)
     if far <= 0.0 {
       behind = true
       continue
     }
-    const x = carve.dot(way, right) * units / far
-    const y = carve.dot(way, up) * units / far
+    const x = film.dot(way, right) * units / far
+    const y = film.dot(way, up) * units / far
     out = Some(match out {
       Some(o) => Cover { left: f64_min(o.left, x), right: f64_max(o.right, x), low: f64_min(o.low, y), high: f64_max(o.high, y) }
       None => Cover { left: x, right: x, low: y, high: y }
@@ -491,7 +491,7 @@ function three(p: film.Point) -> Text {
 function volume_scale(p: film.Place) -> F64
 example volume_scale(film.scale(2.0, 3.0, 4.0)) == 24.0
 {
-  return f64_abs(carve.dot(film.point(p.xx, p.yx, p.zx), film.cross(film.point(p.xy, p.yy, p.zy), film.point(p.xz, p.yz, p.zz))))
+  return f64_abs(film.dot(film.point(p.xx, p.yx, p.zx), film.cross(film.point(p.xy, p.yy, p.zy), film.point(p.xz, p.yz, p.zz))))
 }
 
 /// The facts about the inside of a solid.

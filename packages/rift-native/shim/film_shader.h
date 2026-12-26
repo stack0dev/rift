@@ -833,6 +833,9 @@ static float3 thin_smoke_light(instance_acceleration_structure world, const devi
     return light;
 }
 
+// The clear surfaces that light goes through on top of the bounces of the look.
+constant uint MOST_CLEAR = 12;
+
 // Ends most paths that carry little light, after the first bounces, and one in five of the others after
 // ten. Those that go on carry the light of those that end.
 static bool goes_on(uint bounce, thread Random &random, thread float3 &left) {
@@ -1089,7 +1092,10 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
         bool counted = false;
         int channel = -1, holes = 0;
         float gone = 0; // through holes, before the first solid
-        for (uint bounce = 0; bounce <= most_bounces; bounce++) {
+        // A glass of water has six clear surfaces or more on the way through it, so the first of them do not
+        // count as bounces, or what is behind it would be black.
+        uint clear_ones = 0;
+        for (uint bounce = 0; bounce <= most_bounces + clear_ones; bounce++) {
             Finder find = finder();
             auto hit = find.intersect(ray(from, d, 1e-3, INFINITY), world);
             float far = hit.type == intersection_type::none ? INFINITY : hit.distance;
@@ -1257,6 +1263,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                     d = -above(-(basis * normalize(-eta * v + (eta * c - sqrt(k)) * h)), flat_normal);
                     from = p - flat_normal * 1e-3;
                     if (enters) left *= skin.color;
+                    clear_ones = min(clear_ones + 1, MOST_CLEAR);
                 }
                 sharp = true;
             } else {

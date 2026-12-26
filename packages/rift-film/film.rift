@@ -676,6 +676,10 @@ function times(a: Point, by: F64) -> Point {
   return point(a.x * by, a.y * by, a.z * by)
 }
 
+function dot(a: Point, b: Point) -> F64 {
+  return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
 function cross(a: Point, b: Point) -> Point {
   return point(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
@@ -1044,6 +1048,24 @@ function solid(body: Body, place: Place, material: Material) -> Solid {
 
 function lamp(at: Point, to: Point, width: F64, height: F64, color: Color) -> Lamp {
   return Lamp { at: at, to: to, width: width, height: height, color: color, seen: false }
+}
+
+/// The same picture of a world whose lengths are all `by` times as long. The studio cannot see gaps and
+/// walls under 0.003, so make a world of small things larger: at 10, a glass of 0.1 metres is 1 high.
+function larger(w: World, by: F64) -> World {
+  const far = fn(p: Point) -> Point { return point(p.x * by, p.y * by, p.z * by) }
+  const solids = list_map(w.solids, fn(s: Solid) -> Solid {
+    const body = match s.body {
+      Body.Smoke(k) => Body.Smoke(Smoke { ..k, density: k.density / by, swirl: k.swirl * by, drift: far(k.drift) })
+      _ => s.body
+    }
+    const m = s.material
+    const deep = Color { ..m.deep, r: m.deep.r * by, g: m.deep.g * by, b: m.deep.b * by }
+    return Solid { body: body, place: within(scale(by, by, by), s.place), material: Material { ..m, deep: deep } }
+  })
+  const lamps = list_map(w.lamps, fn(l: Lamp) -> Lamp { return Lamp { ..l, at: far(l.at), to: far(l.to), width: l.width * by, height: l.height * by } })
+  const camera = Camera { ..w.camera, eye: far(w.camera.eye), to: far(w.camera.to), lens: w.camera.lens * by }
+  return World { ..w, camera: camera, solids: solids, lamps: lamps }
 }
 
 // --- Frames ---

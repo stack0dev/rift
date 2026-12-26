@@ -59,6 +59,24 @@ type Thing = union {
   Form(fn(F64, film.Point) -> F64)
 }
 
+/// How far a point is from a thing at a time, less than 0 inside.
+function far_from(thing: Thing, time: F64, p: film.Point) -> F64 {
+  match thing {
+    Thing.Floor(y) => return p.y - y
+    Thing.Ball(at, r) => return film.long(film.minus(p, at(time))) - r
+    Thing.Rod(one, two) => {
+      const a = one(time)
+      const b = two(time)
+      const along = film.minus(b.at, a.at)
+      const off = film.minus(p, a.at)
+      const square = along.x * along.x + along.y * along.y + along.z * along.z
+      const u = if square > 0.0 { f64_max(0.0, f64_min(1.0, (off.x * along.x + off.y * along.y + off.z * along.z) / square)) } else { 0.0 }
+      return film.long(film.minus(off, film.times(along, u))) - (a.wide + (b.wide - a.wide) * u)
+    }
+    Thing.Form(far) => return far(time, p)
+  }
+}
+
 /// All that moves a cloth.
 type Stage = record {
   held: List<Held>

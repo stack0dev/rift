@@ -129,8 +129,8 @@ function fit(points: List<F64>, middle: film.Point, along: film.Point, back: fil
   var least = 1000000000000000000.0
   for i in list_range(0, list_length(points) / 3) {
     const p = film.minus(film.point(points[i * 3], points[i * 3 + 1], points[i * 3 + 2]), middle)
-    const x = carve.dot(p, along)
-    const z = carve.dot(p, back)
+    const x = film.dot(p, along)
+    const z = film.dot(p, back)
     most = f64_max(most, x + high * z)
     least = f64_min(least, x + low * z)
   }

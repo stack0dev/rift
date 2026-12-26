@@ -303,11 +303,11 @@ function seam(first: fn(F64, F64, F64) -> F64, second: fn(F64, F64, F64) -> F64,
     const q = ball
     const a = film.unit(rise(first, q, round * 0.01))
     const b = film.unit(rise(second, q, round * 0.01))
-    const c = f64_max(-0.999, f64_min(0.999, dot(a, b)))
+    const c = f64_max(-0.999, f64_min(0.999, film.dot(a, b)))
     const from = film.minus(q, p)
     // How far the middle has to be from the point, along the direction out of each surface.
-    const u = round + (if pass == 0 { one } else { first(q.x, q.y, q.z) }) - dot(a, from)
-    const v = round + (if pass == 0 { two } else { second(q.x, q.y, q.z) }) - dot(b, from)
+    const u = round + (if pass == 0 { one } else { first(q.x, q.y, q.z) }) - film.dot(a, from)
+    const v = round + (if pass == 0 { two } else { second(q.x, q.y, q.z) }) - film.dot(b, from)
     const by = 1.0 / (1.0 - c * c)
     const both = u > c * v && v > c * u
     // A ball that touches only one of the surfaces leaves no seam.
@@ -321,10 +321,6 @@ function seam(first: fn(F64, F64, F64) -> F64, second: fn(F64, F64, F64) -> F64,
     if film.long(film.minus(ball, q)) < round * 0.002 { break }
   }
   return rolled
-}
-
-function dot(a: film.Point, b: film.Point) -> F64 {
-  return a.x * b.x + a.y * b.y + a.z * b.z
 }
 
 /// A distance that a point has from a part at least, from the box around that part.

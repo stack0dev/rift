@@ -18,6 +18,7 @@ import flashes
 import form
 import human
 import letters
+import liquid
 import measure
 import model
 import mouth
@@ -504,7 +505,72 @@ effects { io }
   return Ok(())
 }
 
-/// Cloth that hangs, falls on things, and folds.
+/// Liquids that rest, fall, fill a glass, and move around things.
+function liquid_checks(inout s: studio.Stock, folder: Text) -> Result<Unit, Text>
+effects { ffi, fs, io }
+{
+  const point = film.point
+  const near = fn(x: F64, y: F64, off: F64) -> Bool { return f64_abs(x - y) <= off }
+  // The places of the corners of a surface.
+  const corners = fn(t: liquid.Take, moment: I64) -> List<film.Point> {
+    const x = liquid.numbers_of(t.moments[moment].corners)
+    return list_map(list_range(0, list_length(x) / 6), fn(i: I64) -> film.Point { return film.point(x[i * 6], x[i * 6 + 1], x[i * 6 + 2]) })
+  }
+  const top = fn(t: liquid.Take, moment: I64) -> F64 { return list_fold(corners(t, moment), -1.0, fn(most: F64, p: film.Point) -> F64 { return f64_max(most, p.y) }) }
+  const bowl = liquid.tank(liquid.water(), point(0.0, 0.0, 0.0), point(0.2, 0.2, 0.2), 0.01)
+  const pool = liquid.Tank { ..bowl, parts: [liquid.pool(point(0.0, 0.0, 0.0), point(0.2, 0.08, 0.2))] }
+  const still = liquid.run(pool, 0.5)
+  ok(list_length(still.moments) == 32, "a liquid has moments for its time")?
+  ok(near(liquid.volume(still, 0.0), 0.0032, 0.00015) && near(liquid.volume(still, 0.5), 0.0032, 0.00015), "water keeps its volume")?
+  ok(near(top(still, 30), 0.08, 0.004), "water at rest is level")?
+  ok(liquid.run(pool, 0.5) == still, "the same water moves in the same way again")?
+
+  const falls = liquid.run(liquid.Tank { ..bowl, parts: [liquid.drop(0.1, point(0.1, 0.14, 0.1), 0.04, point(0.0, 0.0, 0.0))] }, 0.2)
+  ok(list_length(corners(falls, 5)) == 0 && near(top(falls, 6), 0.18, 0.004), "a drop is there from its time on")?
+  ok(near(top(falls, 6) - top(falls, 12), 0.053, 0.006), "a drop falls as fast as all things")?
+
+  // A wall of liquid at the left that falls to the right.
+  const wall = [liquid.pool(point(0.0, 0.0, 0.0), point(0.06, 0.12, 0.2))]
+  const reach = fn(fluid: liquid.Fluid) -> F64 {
+    const t = liquid.run(liquid.Tank { ..bowl, fluid: fluid, parts: wall }, 0.15)
+    return list_fold(corners(t, 9), 0.0, fn(most: F64, p: film.Point) -> F64 { return f64_max(most, p.x) })
+  }
+  ok(reach(liquid.water()) > 0.19 && reach(liquid.honey()) < 0.16, "honey is slower than water")?
+
+  const cup = liquid.glass(point(0.1, 0.0, 0.1), 0.08, 0.14, 0.025)
+  const pours = liquid.Tank { ..bowl, walls: false, things: [cup], spouts: [liquid.spout(point(0.1, 0.185, 0.1), point(0.0, -0.6, 0.0), 0.02, 0.0, 0.3)] }
+  const full = liquid.run(pours, 1.0)
+  ok(near(liquid.volume(full, 1.0), 0.000226, 0.00005), "a glass holds what is poured into it")?
+  ok(list_all(corners(full, 60), fn(p: film.Point) -> Bool { return cloth.far_from(cup, 0.0, p) > -0.004 }), "water does not go into the glass")?
+  const flows = liquid.run(liquid.Tank { ..pool, walls: false }, 0.6)
+  ok(list_length(liquid.solids(flows, 0.0, liquid.clear(film.gray(1.0)))) == 1 && list_length(corners(flows, 36)) == 0 && list_length(liquid.solids(flows, 0.6, liquid.clear(film.gray(1.0)))) == 0, "water with no walls flows away")?
+
+  // A ball that goes into the water and stays there.
+  const sinks = cloth.Thing.Ball(fn(t: F64) -> film.Point { return film.point(0.1, f64_max(0.05, 0.15 - t * 0.5), 0.1) }, 0.05)
+  const pushed = liquid.run(liquid.Tank { ..pool, things: [sinks] }, 1.0)
+  ok(top(pushed, 60) > 0.085 && list_all(corners(pushed, 60), fn(p: film.Point) -> Bool { return film.long(film.minus(p, film.point(0.1, 0.05, 0.1))) > 0.046 }), "a ball pushes water up and to its sides")?
+
+  const path = f"{folder}/liquid.bin"
+  const first = liquid.kept(path, pool, 0.5)?
+  const written = file_read_bytes(path)?
+  ok(first == still && liquid.kept(path, pool, 0.5)? == still, "a movement comes back from its file")?
+  file_write_bytes(path, bytes_slice(written, 0, bytes_length(written) - 5))?
+  ok(liquid.kept(path, pool, 0.5)? == still && file_read_bytes(path)? == written, "a file that is not whole is written again")?
+  const other = liquid.Tank { ..pool, parts: [liquid.pool(point(0.0, 0.0, 0.0), point(0.2, 0.04, 0.2))] }
+  ok(near(liquid.volume(liquid.kept(path, other, 0.5)?, 0.5), 0.0016, 0.00015), "another tank is worked out again")?
+  file_remove(path)?
+
+  const world = fn(t: F64) -> film.World {
+    const camera = film.Camera { eye: point(0.1, 0.05, 1.0), to: point(0.1, 0.05, 0.0), angle: 20.0, lens: 0.0 }
+    return film.World { camera: camera, solids: liquid.solids(still, t, film.lit(film.rgb(0, 0, 255))), lamps: [], sky: film.gray(0.0), horizon: film.gray(0.0), ground: film.gray(0.0), backdrop: false }
+  }
+  const view = film_of(192, 108, fn(t: F64) -> film.Frame { return film.Frame { ..plain_frame([film.world_layer(1.0)]), world: Some(world(t)) } })
+  const p = pixels(inout s, view, 0.25, studio.good())?
+  const blue = fn(x: I64, y: I64) -> Bool { return int_of_u8(p[(y * 192 + x) * 4 + 2]) > 128 }
+  ok(blue(96, 60) && !blue(96, 20) && !blue(20, 60), "water is in the picture")?
+  return Ok(())
+}
+
 function cloth_checks(inout s: studio.Stock) -> Result<Unit, Text>
 effects { ffi, io }
 {
@@ -935,6 +1001,7 @@ effects { ffi, fs, io, env, process }
   face_checks(inout s)?
   music_checks()?
   cloth_checks(inout s)?
+  liquid_checks(inout s, folder)?
   script_checks(folder, faces[0])?
   photo_checks(s, faces)?
 
@@ -1029,6 +1096,22 @@ effects { ffi, fs, io, env, process }
   const free = pixels(inout s, seen_from([], [beacon], []), 0.0, studio.good())?
   const fogged = pixels(inout s, seen_from([], [beacon, dark_fog], []), 0.0, studio.good())?
   ok(green_of(free, 96, 54) > 240 && green_of(fogged, 96, 54) > 40 && green_of(fogged, 96, 54) < 220, "fog hides a part of what is behind it")?
+  const panes = list_map(list_range(0, 5), fn(i: I64) -> film.Solid {
+    return film.solid(film.Body.Block(1.0, 1.0, 0.05, 0.0), film.move(0.0, 0.0, f64_of_int(i) * 0.3), film.glass(film.gray(1.0), 0.0, 0.0))
+  })
+  ok(green_of(pixels(inout s, seen_from([], list_push(panes, beacon), []), 0.0, studio.draft())?, 96, 54) > 100, "light goes through five panes of glass")?
+  const close_up = seen_from([], [film.solid(film.Body.Ball, sized(-0.8, 0.0, 0.0, 0.5), film.wax(film.gray(0.9), 0.5, 0.05)), film.smoke(film.cloud(8.0, 0.1), sized(0.8, 0.0, 0.0, 0.5), film.gray(0.0)), beacon], [film.lamp(film.point(2.0, 2.0, 3.0), film.point(0.0, 0.0, 0.0), 0.5, 0.5, film.gray(20.0))])
+  const huge = film.Film { ..close_up, draw: fn(t: F64) -> film.Frame {
+    const f = close_up.draw(t)
+    return film.Frame { ..f, world: match f.world {
+      Some(w) => Some(film.larger(w, 10.0))
+      None => None
+    } }
+  } }
+  const in_tiny = pixels(inout s, close_up, 0.0, studio.good())?
+  const in_huge = pixels(inout s, huge, 0.0, studio.good())?
+  const apart = list_fold(list_range(0, 192 * 108), 0, fn(sum: I64, i: I64) -> I64 { return sum + int_abs(green_of(in_tiny, i % 192, i / 192) - green_of(in_huge, i % 192, i / 192)) })
+  ok(f64_of_int(apart) / (192.0 * 108.0) < 2.0, "a larger world gives the same picture")?
   const white = [film.box(0.0, 0.0, 1920.0, 1080.0, 0.0, film.gray(1.0))]
   const puff = film.smoke(film.Smoke { ..film.cloud(60.0, 0.0), gaps: 0.0 }, sized(-0.6, 0.3, 0.0, 0.4), film.gray(0.0))
   const puffed = pixels(inout s, seen_from(white, [puff], []), 0.0, studio.good())?
