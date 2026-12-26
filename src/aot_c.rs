@@ -1913,8 +1913,8 @@ static int64_t rift_map_find(RiftMap *m, RiftVal key, uint64_t h) {
 
 /* The key slot can hold the source text until the lookup. On a hit the
    subsequent write keeps the existing key. Only a miss needs a copy. */
-static inline int64_t rift_map_span_key(RiftVal mv, RiftSpan text, RiftVal *key) {
-  int64_t idx = rift_map_probe(mv.data.p, rift_val_unit(), rift_hash_text(text), &text);
+static inline int64_t rift_map_span_key(RiftVal mv, RiftSpan text, uint64_t h, RiftVal *key) {
+  int64_t idx = rift_map_probe(mv.data.p, rift_val_unit(), h, &text);
   RiftVal owned = idx < 0 ? rift_text_new(text.data, text.len) : rift_val_unit();
   rift_drop(*key);
   *key = owned;
@@ -1926,16 +1926,17 @@ static inline int64_t rift_map_size(RiftVal mv) {
   return m ? m->len : 0;
 }
 
-static bool rift_map_has(RiftVal mv, RiftVal key) {
+/* In the functions below `h` is the hash of `key`. */
+static bool rift_map_has(RiftVal mv, RiftVal key, uint64_t h) {
   RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
   if (!m || m->len == 0) return false;
-  return rift_map_find(m, key, rift_hash_val(key)) >= 0;
+  return rift_map_find(m, key, h) >= 0;
 }
 
-static RiftVal rift_map_get(RiftVal mv, RiftVal key) {
+static RiftVal rift_map_get(RiftVal mv, RiftVal key, uint64_t h) {
   RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
   if (!m || m->len == 0) return rift_val_variant_unit(1);
-  int64_t idx = rift_map_find(m, key, rift_hash_val(key));
+  int64_t idx = rift_map_find(m, key, h);
   if (idx < 0) return rift_val_variant_unit(1);
   return rift_val_some(rift_dup(m->entries[idx].val));
 }
@@ -1946,15 +1947,14 @@ static inline RiftVal rift_map_lookup(RiftVal mv, int64_t idx, RiftVal def) {
   return rift_dup(((RiftMap *)mv.data.p)->entries[idx].val);
 }
 
-static RiftVal rift_map_get_or(RiftVal mv, RiftVal key, RiftVal def) {
+static RiftVal rift_map_get_or(RiftVal mv, RiftVal key, uint64_t h, RiftVal def) {
   RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
   if (!m || !m->len) return def;
-  return rift_map_lookup(mv, rift_map_find(m, key, rift_hash_val(key)), def);
+  return rift_map_lookup(mv, rift_map_find(m, key, h), def);
 }
 
-static RiftVal rift_map_set_in(RiftRegion **pool, RiftVal mv, RiftVal key, RiftVal val) {
+static RiftVal rift_map_set_in(RiftRegion **pool, RiftVal mv, RiftVal key, uint64_t h, RiftVal val) {
   RiftMap *m = rift_map_unique((mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL);
-  uint64_t h = rift_hash_val(key);
   int64_t at = rift_map_find(m, key, h);
   if (at >= 0) {
     if (!pool) { rift_drop(key); rift_drop(m->entries[at].val); }
@@ -1969,12 +1969,12 @@ static RiftVal rift_map_set_in(RiftRegion **pool, RiftVal mv, RiftVal key, RiftV
   return rift_val_map(m);
 }
 
-static RiftVal rift_map_set(RiftVal mv, RiftVal key, RiftVal val) {
-  return rift_map_set_in(NULL, mv, key, val);
+static RiftVal rift_map_set(RiftVal mv, RiftVal key, uint64_t h, RiftVal val) {
+  return rift_map_set_in(NULL, mv, key, h, val);
 }
 
-static inline RiftVal rift_map_replace(RiftVal mv, RiftVal key, RiftVal val, int64_t idx) {
-  if (idx < 0) return rift_map_set(mv, key, val);
+static inline RiftVal rift_map_replace(RiftVal mv, RiftVal key, uint64_t h, RiftVal val, int64_t idx) {
+  if (idx < 0) return rift_map_set(mv, key, h, val);
   /* rift_map_unique copies entries in order and preserves their indices. */
   RiftMap *m = rift_map_unique(mv.data.p);
   rift_drop(key);
@@ -1991,7 +1991,7 @@ static inline const RiftVal *rift_map_read_fields(RiftVal mv, int64_t idx, const
   return ((RiftRecord *)m->entries[idx].val.data.p)->fields;
 }
 
-static inline RiftVal rift_map_set_fields(RiftVal mv, RiftVal key, int64_t idx, const RiftVal *fields, size_t n) {
+static inline RiftVal rift_map_set_fields(RiftVal mv, RiftVal key, uint64_t h, int64_t idx, const RiftVal *fields, size_t n) {
   RiftMap *m = mv.data.p;
   if (idx >= 0 && rift_count(m) == 1) {
     RiftRecord *old = m->entries[idx].val.data.p;
@@ -2007,15 +2007,14 @@ static inline RiftVal rift_map_set_fields(RiftVal mv, RiftVal key, int64_t idx, 
   fresh->len = n;
   memcpy(fresh->fields, fields, n * sizeof(RiftVal));
   RiftVal value = { .tag = RK_RECORD, .vtag = 0, .data.p = fresh };
-  return rift_map_replace(mv, key, value, idx);
+  return rift_map_replace(mv, key, h, value, idx);
 }
 
-static RiftVal rift_map_remove(RiftVal mv, RiftVal key) {
+static RiftVal rift_map_remove(RiftVal mv, RiftVal key, uint64_t h) {
   RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
   if (!m || m->len == 0) {
     return mv;
   }
-  uint64_t h = rift_hash_val(key);
   int64_t at = rift_map_find(m, key, h);
   if (at < 0) return mv;
   m = rift_map_unique(m);
@@ -2056,10 +2055,9 @@ static RiftVal rift_map_values(RiftVal mv) {
   return out;
 }
 
-static RiftVal rift_map_take_at(RiftVal *map_slot, RiftVal key, RiftVal def) {
+static RiftVal rift_map_take_at(RiftVal *map_slot, RiftVal key, uint64_t h, RiftVal def) {
   RiftMap *m = (map_slot->tag == RK_MAP) ? (RiftMap *)map_slot->data.p : NULL;
   if (!m || m->len == 0) return def;
-  uint64_t h = rift_hash_val(key);
   int64_t idx = rift_map_find(m, key, h);
   if (idx < 0) return def;
   m = rift_map_unique(m);
@@ -3541,7 +3539,7 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
       p->pos++;
       RiftVal val = rift_jp_value(p, depth + 1);
       if (p->err) { if (!p->pool) { rift_drop(k); rift_drop(m); } return rift_val_unit(); }
-      m = rift_map_set_in(p->pool, m, k, val);
+      m = rift_map_set_in(p->pool, m, k, rift_hash_val(k), val);
       rift_jp_ws(p);
       if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
       if (p->pos < p->len && p->s[p->pos] == '}') { p->pos++; break; }
@@ -8628,6 +8626,68 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     })
 }
 
+/// An operation of a map on one key.
+struct MapOp {
+    dst: Val,
+    /// The C function that runs it.
+    name: &'static str,
+    map: Val,
+    key: Val,
+    /// The value to store, or to give for a key that is not in the map.
+    value: Option<Val>,
+}
+
+impl MapOp {
+    fn of(inst: &tir::Inst) -> Option<Self> {
+        use vm::Builtin as B;
+        let (name, map, key, value) = match &inst.op {
+            &Op::MapTakeAt { map, key, default } => ("rift_map_take_at", map, key, Some(default)),
+            &Op::MapPutAt { map, key, value } => ("rift_map_set", map, key, Some(value)),
+            Op::CallExtern {
+                builtin: Some(builtin),
+                args,
+                ..
+            } => {
+                let name = match builtin {
+                    B::MapHas => "rift_map_has",
+                    B::MapGet => "rift_map_get",
+                    B::MapGetOr => "rift_map_get_or",
+                    B::MapSet => "rift_map_set",
+                    B::MapRemove => "rift_map_remove",
+                    _ => return None,
+                };
+                (name, args[0], args[1], args.get(2).copied())
+            }
+            _ => return None,
+        };
+        Some(Self {
+            dst: inst.dst?,
+            name,
+            map,
+            key,
+            value,
+        })
+    }
+
+    /// The statement that runs the operation, where `hash` is the hash of the key.
+    fn code(&self, f: &Func, hash: &str) -> String {
+        let boxed = |v: Val| box_expr(f.kind(v), v);
+        let Self { dst, name, map, .. } = self;
+        // A take leaves `Unit` in the map, which it copies first when it is shared.
+        let slot = if *name == "rift_map_take_at" { "&" } else { "" };
+        let mut call = format!("{name}({slot}{map}, {}, {hash}", boxed(self.key));
+        if let Some(v) = self.value {
+            let _ = write!(call, ", {}", boxed(v));
+        }
+        call.push(')');
+        // `map_has` gives a C `bool`.
+        if *name != "rift_map_has" {
+            call = unbox_expr(f.kind(*dst), &call);
+        }
+        format!("{dst} = {call};")
+    }
+}
+
 fn emit_inst(
     out: &mut String,
     ws: &Workspace,
@@ -8638,7 +8698,13 @@ fn emit_inst(
     pooled: bool,
 ) -> Result<(), String> {
     let dst = inst.dst;
+    if let Some(op) = MapOp::of(inst) {
+        let hash = format!("rift_hash_val({})", box_expr(f.kind(op.key), op.key));
+        let _ = writeln!(out, "  {}", op.code(f, &hash));
+        return Ok(());
+    }
     match &inst.op {
+        Op::MapTakeAt { .. } | Op::MapPutAt { .. } => unreachable!("`MapOp` writes them"),
         Op::Step | Op::Enter(_) | Op::Leave(_) | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}
         Op::Const(c) => {
             let d = vname(dst.expect("const has dst"));
@@ -9239,26 +9305,6 @@ fn emit_inst(
                 box_expr(f.kind(*value), *value)
             );
         }
-        Op::MapTakeAt { map, key, default } => {
-            let d = dst.unwrap();
-            let raw = format!(
-                "rift_map_take_at(&{}, {}, {})",
-                vname(*map),
-                box_expr(f.kind(*key), *key),
-                box_expr(f.kind(*default), *default)
-            );
-            let _ = writeln!(out, "  {} = {};", vname(d), unbox_expr(f.kind(d), &raw));
-        }
-        Op::MapPutAt { map, key, value } => {
-            let _ = writeln!(
-                out,
-                "  {} = rift_map_set({}, {}, {});",
-                vname(dst.unwrap()),
-                vname(*map),
-                box_expr(f.kind(*key), *key),
-                box_expr(f.kind(*value), *value)
-            );
-        }
         Op::BytesGet { bytes, index } => {
             let _ = writeln!(
                 out,
@@ -9702,53 +9748,6 @@ fn emit_extern(
                 "  {} = rift_map_size({});",
                 vname(dst.unwrap()),
                 vname(args[0])
-            );
-        }
-        "map_has" => {
-            let _ = writeln!(
-                out,
-                "  {} = rift_map_has({}, {});",
-                vname(dst.unwrap()),
-                vname(args[0]),
-                box_expr(f.kind(args[1]), args[1])
-            );
-        }
-        "map_get" => {
-            let _ = writeln!(
-                out,
-                "  {} = rift_map_get({}, {});",
-                vname(dst.unwrap()),
-                vname(args[0]),
-                box_expr(f.kind(args[1]), args[1])
-            );
-        }
-        "map_get_or" => {
-            let d = dst.unwrap();
-            let raw = format!(
-                "rift_map_get_or({}, {}, {})",
-                vname(args[0]),
-                box_expr(f.kind(args[1]), args[1]),
-                box_expr(f.kind(args[2]), args[2])
-            );
-            let _ = writeln!(out, "  {} = {};", vname(d), unbox_expr(f.kind(d), &raw));
-        }
-        "map_set" => {
-            let _ = writeln!(
-                out,
-                "  {} = rift_map_set({}, {}, {});",
-                vname(dst.unwrap()),
-                vname(args[0]),
-                box_expr(f.kind(args[1]), args[1]),
-                box_expr(f.kind(args[2]), args[2])
-            );
-        }
-        "map_remove" => {
-            let _ = writeln!(
-                out,
-                "  {} = rift_map_remove({}, {});",
-                vname(dst.unwrap()),
-                vname(args[0]),
-                box_expr(f.kind(args[1]), args[1])
             );
         }
         "map_keys" => {

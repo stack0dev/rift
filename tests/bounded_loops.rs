@@ -2,50 +2,13 @@
 //! before the loop settles (`src/aot_c/opt/bounded.rs`). Each result and each stop
 //! must be that of the bytecode interpreter.
 mod common;
+#[path = "common/compiled.rs"]
+mod compiled;
 
+use compiled::{RIFT, Random, compile, has_cc, output};
 use std::fmt::Write as _;
 use std::path::Path;
-use std::process::{Command, Output};
-
-const RIFT: &str = env!("CARGO_BIN_EXE_rift");
-
-fn output(cmd: &mut Command) -> Output {
-    common::bounded("a command of the loop tests", || cmd.output().unwrap())
-}
-
-fn succeed(cmd: &mut Command) {
-    let out = output(cmd);
-    let errors = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{cmd:?}: {errors}");
-}
-
-fn has_cc() -> bool {
-    Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
-/// Writes the C of a program and compiles it with the sanitizer for signed
-/// overflow, which reports arithmetic whose check the copy left out by mistake.
-fn compile(dir: &Path, source: &str) -> String {
-    std::fs::write(dir.join("t.rift"), source).unwrap();
-    succeed(
-        Command::new(RIFT)
-            .args(["build", "--emit-c", "t.c", "t.rift"])
-            .current_dir(dir),
-    );
-    let mut cc = Command::new("cc");
-    cc.args(["-O1", "-w"]);
-    if cfg!(unix) {
-        cc.args([
-            "-fsanitize=address,signed-integer-overflow",
-            "-fno-sanitize-recover=all",
-        ]);
-    }
-    succeed(cc.args(["t.c", "-o", "t", "-lm"]).current_dir(dir));
-    std::fs::read_to_string(dir.join("t.c")).unwrap()
-}
+use std::process::Command;
 
 /// Runs the cases of a program from the first to the last. A case that stops ends
 /// its process, and the next process starts after it. Returns the number of stops.
@@ -103,21 +66,6 @@ fn agree(dir: &Path, source: &str, cases: usize) -> usize {
         stops += 1;
     }
     stops
-}
-
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 11) as usize % n
-    }
-
-    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
-        from[self.below(from.len())]
-    }
 }
 
 const NUMBERS: [&str; 14] = [

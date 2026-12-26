@@ -47,6 +47,10 @@ pub(super) struct Plan {
     /// The end in bytes of the text that a loop over `text_codes` reads, by the length
     /// of the list that is not made.
     text_ends: BTreeMap<Val, String>,
+    /// The C local with the hash of the key, by the map operation that uses it.
+    hashes: BTreeMap<Val, String>,
+    /// The statement that writes such a local, by the map operation it comes before.
+    hash_code: BTreeMap<Val, String>,
     /// The second copy of a loop, by its header.
     bounded: BTreeMap<usize, Bounded>,
 }
@@ -67,6 +71,7 @@ impl Plan {
         plan.private_values(f, &facts);
         plan.ranges(f, &facts);
         plan.read_only_json(f);
+        plan.shared_hashes(f, &facts);
         for (bi, block) in f.blocks.iter().enumerate() {
             plan.code_points(f, &facts, bi);
             plan.counted_loop(f, &facts, bi, funcs);
@@ -268,6 +273,7 @@ impl Plan {
         }
         plan.pushes(f, &facts);
         plan.arrays(f, &facts);
+        plan.use_shared_hashes(f);
         if !audit {
             plan.bounded(f, &facts);
         }
@@ -292,6 +298,9 @@ impl Plan {
                 out,
                 "  if (_search.source == &{v}) rift_search_reset(&_search);"
             );
+        }
+        if let Some(code) = inst.dst.and_then(|d| self.hash_code.get(&d)) {
+            let _ = writeln!(out, "  {code}");
         }
         if let Some(d) = inst.dst
             && let Some(code) = self.code.get(&d)

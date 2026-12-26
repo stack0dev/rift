@@ -1,7 +1,65 @@
-//! Reuse the lookup when a map update reads and writes the same key.
+//! Hash a key once for all the map operations on it, and reuse the lookup when a map
+//! update reads and writes the same key.
 use super::*;
+use tir::dominance::Dominance;
+
+/// The value whose contents `v` has: a copy and a boxed number hash as their source.
+fn source(facts: &Facts, mut v: Val) -> Val {
+    while let Some(&(Op::Dup { a } | Op::Box { a })) = facts.def(v) {
+        v = a;
+    }
+    v
+}
 
 impl Plan {
+    /// Finds the operations that use the hash of another. The first operation on a key
+    /// writes the hash to a C local, and every operation it dominates reads the local. A
+    /// value never changes, and a new pass of a loop defines its key again before the
+    /// first operation, so the local always holds the hash of the key.
+    pub(super) fn shared_hashes(&mut self, f: &Func, facts: &Facts) {
+        let mut ops = Vec::new();
+        for (bi, block) in f.blocks.iter().enumerate() {
+            ops.extend(block.insts.iter().filter_map(|i| Some((bi, MapOp::of(i)?))));
+        }
+        if ops.len() < 2 {
+            return;
+        }
+        let jumps_to = |from: &Vec<(usize, _)>| from.iter().map(|&(b, _)| b).collect();
+        let preds: Vec<Vec<usize>> = facts.incoming.iter().map(jumps_to).collect();
+        let Ok(dominance) = Dominance::new(f, &preds) else {
+            return;
+        };
+        ops.sort_by_key(|&(bi, _)| dominance.rank(bi));
+        // The operations that write a hash, by the source of the key.
+        let mut writers: BTreeMap<Val, Vec<(usize, MapOp)>> = BTreeMap::new();
+        for (bi, op) in ops {
+            let key = source(facts, op.key);
+            let writers = writers.entry(key).or_default();
+            let Some((_, writer)) = writers.iter().find(|w| dominance.dominates(w.0, bi)) else {
+                writers.push((bi, op));
+                continue;
+            };
+            let hash = format!("_hash_{}", writer.dst);
+            if !self.hashes.contains_key(&writer.dst) {
+                let _ = writeln!(self.declarations, "  uint64_t {hash} = 0;");
+                let boxed = box_expr(f.kind(writer.key), writer.key);
+                self.hash_code
+                    .insert(writer.dst, format!("{hash} = rift_hash_val({boxed});"));
+                self.hashes.insert(writer.dst, hash.clone());
+            }
+            self.hashes.insert(op.dst, hash);
+        }
+    }
+
+    /// Writes the operations that share a hash and have no other code.
+    pub(super) fn use_shared_hashes(&mut self, f: &Func) {
+        for op in f.blocks.iter().flat_map(|b| &b.insts).filter_map(MapOp::of) {
+            if let Some(hash) = self.hashes.get(&op.dst) {
+                self.code.entry(op.dst).or_insert_with(|| op.code(f, hash));
+            }
+        }
+    }
+
     pub(super) fn map_update(
         &mut self,
         f: &Func,
@@ -15,10 +73,12 @@ impl Plan {
         let d = block[i].dst?;
         let mv = args[0];
         let boxed = |v| box_expr(f.kind(v), v);
-        let key = boxed(args[1]);
-        // Delay copying an indexed split key only inside a single block.
-        let mut find = format!("rift_map_find({mv}.data.p, {key}, rift_hash_val({key}))");
         let k = args[1];
+        let key = boxed(k);
+        // The write to the same key below shares the hash of this read.
+        let hash = self.hashes.get(&d)?.clone();
+        // Delay copying an indexed split key only inside a single block.
+        let mut find = format!("rift_map_find({mv}.data.p, {key}, {hash})");
         let mut deferred = None;
         if facts.uses[k.0 as usize] == 2
             && let Some(&Op::Index { list, index }) = facts.def(k)
@@ -35,9 +95,9 @@ impl Plan {
                 "rift_val_unit()".into()
             };
             deferred = Some(format!(
-                "RiftSpan _part_{k} = rift_split_at(&_split_{list}, {index}); {k} = {owner};"
+                "RiftSpan _part_{k} = rift_split_at(&_split_{list}, {index}); {hash} = rift_hash_text(_part_{k}); {k} = {owner};"
             ));
-            find = format!("rift_map_span_key({mv}, _part_{k}, &{k})");
+            find = format!("rift_map_span_key({mv}, _part_{k}, {hash}, &{k})");
         }
         let tail = &block[i + 1..];
         // No intervening operation can change the map. A call receives
@@ -94,7 +154,7 @@ impl Plan {
                             let expr = unbox_expr(f.kind(v), &format!("_fields_{d}[{index}]"));
                             self.code.insert(v, format!("{v} = {expr};"));
                         }
-                        self.code.insert(dest, format!("{dest} = rift_map_set_fields({mv}, {key}, _idx_{d}, {updated}, {n});"));
+                        self.code.insert(dest, format!("{dest} = rift_map_set_fields({mv}, {key}, {hash}, _idx_{d}, {updated}, {n});"));
                     } else {
                         let lookup = format!("rift_map_lookup({mv}, _idx_{d}, {})", boxed(args[2]));
                         let read = unbox_expr(f.kind(d), &lookup);
@@ -103,12 +163,14 @@ impl Plan {
                         self.code.insert(
                             dest,
                             format!(
-                                "{dest} = rift_map_replace({mv}, {key}, {}, _idx_{d});",
+                                "{dest} = rift_map_replace({mv}, {key}, {hash}, {}, _idx_{d});",
                                 boxed(write[2])
                             ),
                         );
                     }
                     if let Some(code) = deferred {
+                        // The text of the key is made only after the lookup.
+                        self.hash_code.remove(&d);
                         self.code.insert(k, code);
                     }
                     return Some(());

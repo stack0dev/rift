@@ -1,6 +1,7 @@
 //! Checks that a function in the typed form is well formed. Lowering runs it on every
 //! function it builds; a failure is a bug in the compiler, not in the program.
 
+use super::dominance::Dominance;
 use super::{
     Block, Builtin, Const, End, Func, Kind, Op, Part, SelectArm, SelectLast, Target, Use, Val,
 };
@@ -85,8 +86,7 @@ pub fn verify(func: &Func, audited: bool) -> Result<(), String> {
     if !preds[0].is_empty() {
         return Err("a jump goes to the entry block".into());
     }
-    let order = reverse_postorder(func);
-    let idom = dominators(func, &preds, &order)?;
+    let dominance = Dominance::new(func, &preds)?;
     if let Some(i) = (0..64).find(|&i| {
         func.borrows.has(i)
             && func
@@ -113,14 +113,14 @@ pub fn verify(func: &Func, audited: bool) -> Result<(), String> {
             check_inst(func, inst.dst, &inst.op).map_err(at)?;
             check_call_roots(func, &roots, &operands).map_err(at)?;
             for &(v, _) in &operands {
-                check_reached(&defs, &idom, v, bi, ii + 1).map_err(at)?;
+                check_reached(&defs, &dominance, v, bi, ii + 1).map_err(at)?;
             }
         }
         check_received(b).map_err(here)?;
         operands.clear();
         b.end.each_operand(|v, how| operands.push((v, how)));
         for &(v, _) in &operands {
-            check_reached(&defs, &idom, v, bi, b.insts.len() + 1).map_err(here)?;
+            check_reached(&defs, &dominance, v, bi, b.insts.len() + 1).map_err(here)?;
         }
         match &b.end {
             End::Return(v) if func.kind(*v) != func.ret => {
@@ -160,8 +160,8 @@ pub fn verify(func: &Func, audited: bool) -> Result<(), String> {
         }
     }
     proved_checks(func, audited)?;
-    ownership(func, &order)?;
-    borrows(func, &order)
+    ownership(func, &dominance.order)?;
+    borrows(func, &dominance.order)
 }
 
 /// Checks the flag of each `Check` (plan 097). A `proved` check is one the modes may
@@ -703,31 +703,6 @@ fn path(came_from: &[Option<usize>], mut b: usize) -> String {
     names.join(" -> ")
 }
 
-/// The blocks reached from the entry in reverse postorder: each block after every block
-/// that jumps to it, except along a loop's jump back.
-fn reverse_postorder(func: &Func) -> Vec<usize> {
-    let n = func.blocks.len();
-    let mut order = Vec::with_capacity(n);
-    let mut seen = vec![false; n];
-    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
-    seen[0] = true;
-    while let Some((b, next)) = stack.pop() {
-        let target = func.blocks[b].end.each_target().nth(next);
-        if let Some(t) = target {
-            stack.push((b, next + 1));
-            let to = t.block.0 as usize;
-            if !seen[to] {
-                seen[to] = true;
-                stack.push((to, 0));
-            }
-        } else {
-            order.push(b);
-        }
-    }
-    order.reverse();
-    order
-}
-
 /// Where each value is defined. Fails when a value is defined twice, is out of range,
 /// or is never defined.
 fn definitions(func: &Func) -> Result<Vec<Def>, String> {
@@ -785,7 +760,6 @@ fn predecessors(func: &Func) -> Result<Vec<Vec<usize>>, String> {
     Ok(preds)
 }
 
-/// The immediate dominator of each block, by the method of Cooper, Harvey, and Kennedy.
 /// Fails when a block names a body that `Func::inlined` does not hold, when a body is
 /// inside one that is not earlier, when an `Enter` or a `Leave` is not at an edge of the
 /// body it names, when a jump goes to a block that starts in another body than the one the
@@ -839,77 +813,11 @@ fn check_inlined(func: &Func) -> Result<(), String> {
     Ok(())
 }
 
-/// Fails when a block is not reached from the entry.
-fn dominators(func: &Func, preds: &[Vec<usize>], order: &[usize]) -> Result<Vec<usize>, String> {
-    let n = func.blocks.len();
-    let mut seen = vec![false; n];
-    for &b in order {
-        seen[b] = true;
-    }
-    if let Some(b) = seen.iter().position(|s| !s) {
-        return Err(format!("b{b} is not reached from the entry"));
-    }
-    let mut rank = vec![0; n];
-    for (i, &b) in order.iter().enumerate() {
-        rank[b] = i;
-    }
-    let mut idom: Vec<Option<usize>> = vec![None; n];
-    idom[0] = Some(0);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in order.iter().skip(1) {
-            let mut new: Option<usize> = None;
-            for &p in &preds[b] {
-                if idom[p].is_none() {
-                    continue;
-                }
-                new = Some(match new {
-                    None => p,
-                    Some(mut x) => {
-                        let mut y = p;
-                        while x != y {
-                            while rank[x] > rank[y] {
-                                x = idom[x].expect("set for every processed block");
-                            }
-                            while rank[y] > rank[x] {
-                                y = idom[y].expect("set for every processed block");
-                            }
-                        }
-                        x
-                    }
-                });
-            }
-            if new.is_some() && idom[b] != new {
-                idom[b] = new;
-                changed = true;
-            }
-        }
-    }
-    Ok(idom
-        .into_iter()
-        .map(|d| d.expect("every block is reached"))
-        .collect())
-}
-
-/// Whether block `a` dominates block `b`.
-fn dominates(idom: &[usize], a: usize, mut b: usize) -> bool {
-    loop {
-        if a == b {
-            return true;
-        }
-        if b == 0 {
-            return false;
-        }
-        b = idom[b];
-    }
-}
-
 /// Checks that the use of `v` at position `at` of block `block` is reached only through
 /// its definition.
 fn check_reached(
     defs: &[Def],
-    idom: &[usize],
+    dominance: &Dominance,
     v: Val,
     block: usize,
     at: usize,
@@ -920,7 +828,7 @@ fn check_reached(
     let ok = if def.block == block {
         def.at < at
     } else {
-        dominates(idom, def.block, block)
+        dominance.dominates(def.block, block)
     };
     if !ok {
         return Err(format!(
