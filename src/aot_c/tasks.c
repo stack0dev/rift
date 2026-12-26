@@ -4,18 +4,6 @@
    later. One lock guards all of the state of tasks, channels, and sockets. */
 static pthread_mutex_t rift_task_lock = PTHREAD_MUTEX_INITIALIZER;
 
-#ifdef __has_feature
-#define RIFT_HAS(feature) __has_feature(feature)
-#else
-#define RIFT_HAS(feature) 0
-#endif
-#if defined(__SANITIZE_ADDRESS__) || RIFT_HAS(address_sanitizer)
-#define RIFT_ASAN
-#endif
-#if defined(__SANITIZE_THREAD__) || RIFT_HAS(thread_sanitizer)
-#define RIFT_TSAN
-#endif
-
 /* Without stacks to switch between, a task that waits blocks its thread. */
 #if (defined(__aarch64__) || (defined(__x86_64__) && !defined(__ILP32__))) && \
     (defined(__APPLE__) || defined(__linux__)) && !defined(RIFT_ASAN)
