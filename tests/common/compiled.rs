@@ -1,5 +1,7 @@
 //! What the tests of compiled programs share: a program is written as C, compiled with
 //! the sanitizers, and compared with the bytecode interpreter.
+#![allow(dead_code)]
+
 use super::common::bounded;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -59,4 +61,19 @@ impl Random {
     pub fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
         from[self.below(from.len())]
     }
+}
+
+/// Fails unless the program that `compile` made in `dir` prints what bytecode prints.
+pub fn agree_with_bytecode(dir: &Path, source: &str) {
+    let mut bytecode = Command::new(RIFT);
+    bytecode.env("RIFT_NATIVE", "off").args(["run", "t.rift"]);
+    let mut compiled = Command::new(dir.join("t"));
+    compiled.env("ASAN_OPTIONS", "detect_leaks=0");
+    let [expected, printed] = [bytecode, compiled].map(|mut cmd| {
+        let out = output(cmd.current_dir(dir));
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{cmd:?}: {errors}\n{source}");
+        String::from_utf8(out.stdout).unwrap()
+    });
+    assert_eq!(printed, expected, "{source}");
 }

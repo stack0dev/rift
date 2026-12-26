@@ -4,6 +4,7 @@ use super::*;
 use tir::Inst;
 mod arrays;
 mod bounded;
+mod buffers;
 mod exit;
 mod fusion;
 mod lists;
@@ -56,6 +57,9 @@ pub(super) struct Plan {
     /// For each block of a function that ends the program, the index of the instruction
     /// from which nothing is given up. Empty for any other function.
     tails: Vec<Option<usize>>,
+    /// The code of a `Drop` of a list whose memory goes to an empty list, by the block and
+    /// the index of the `Drop`.
+    emptied: BTreeMap<(usize, usize), String>,
     /// The second copy of a loop, by its header.
     bounded: BTreeMap<usize, Bounded>,
 }
@@ -279,6 +283,7 @@ impl Plan {
         plan.pushes(f, &facts);
         plan.arrays(f, &facts);
         plan.use_shared_hashes(f);
+        plan.buffers(f, &facts);
         if !audit {
             plan.bounded(f, &facts);
         }
