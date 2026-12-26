@@ -98,7 +98,7 @@ static NSMutableArray<FilmStep *> *g_film_steps;
 // The textures of one frame size.
 static NSUInteger g_film_wide, g_film_high;
 static id<MTLTexture> g_film_samples, g_film_marks, g_film_step, g_film_sum, g_film_picture;
-static id<MTLTexture> g_film_light[2], g_film_guide, g_film_paint;
+static id<MTLTexture> g_film_light[2], g_film_guide, g_film_paint, g_film_spread;
 // For glass: the part of the light that comes from the layers behind, where that light comes from, and
 // a copy of those layers.
 static id<MTLTexture> g_film_tint[2], g_film_bend[2], g_film_behind;
@@ -223,7 +223,8 @@ static bool size_film(NSUInteger wide, NSUInteger high) {
     g_film_light[1] = film_texture(MTLPixelFormatRGBA32Float, wide, high, 1, both);
     g_film_guide = film_texture(MTLPixelFormatRGBA32Float, wide, high, 1, both);
     g_film_paint = film_texture(MTLPixelFormatRGBA32Float, wide, high, 1, both);
-    bool made = g_film_samples && g_film_marks && g_film_step && g_film_sum && g_film_picture && g_film_light[0] && g_film_light[1] && g_film_guide && g_film_paint;
+    g_film_spread = film_texture(MTLPixelFormatRGBA32Float, wide, high, 1, both);
+    bool made = g_film_samples && g_film_marks && g_film_step && g_film_sum && g_film_picture && g_film_light[0] && g_film_light[1] && g_film_guide && g_film_paint && g_film_spread;
     for (NSUInteger i = 0; i < FILM_GLOWS; i++) {
         g_film_glows[i] = film_texture(MTLPixelFormatRGBA16Float, MAX(wide >> (i + 1), 1), MAX(high >> (i + 1), 1), 1, both);
         made = made && g_film_glows[i];
@@ -1161,6 +1162,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
             [e setTexture:g_film_has_glass ? g_film_tint[0] : g_film_paint atIndex:3];
             [e setTexture:g_film_has_glass ? g_film_bend[0] : g_film_paint atIndex:4];
             if (smoke || hair) [e setTexture:g_film_cover atIndex:5];
+            [e setTexture:g_film_spread atIndex:6];
             run_kernel(e, trace, g_film_wide, MIN(rows, g_film_high - pass.top));
             [e endEncoding];
             if (!send_part(commands)) return false;
@@ -1181,6 +1183,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
         [e setTexture:g_film_light[1] atIndex:1];
         [e setTexture:g_film_guide atIndex:2];
         [e setTexture:g_film_paint atIndex:3];
+        [e setTexture:g_film_spread atIndex:4];
         run_kernel(e, g_film_smooth, g_film_wide, g_film_high);
         [e endEncoding];
         swap_textures(g_film_light);

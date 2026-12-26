@@ -321,7 +321,7 @@ function shaped(p: film.Point, f: Face) -> film.Point {
   const around = bell(over / 0.028) * bell(p.x / 0.036)
   const jaw_soft = 1.0 - motion.soft((over + 0.028) / 0.05)
   const held = middle * bell(away / 0.02)
-  const jaw = (jaw_soft * (1.0 - held) + (if over < 0.0 { held } else { 0.0 })) * motion.soft((p.z - 0.018) / 0.045)
+  const jaw = (jaw_soft * (1.0 - held) + (if over < 0.0 { held } else { 0.0 })) * motion.soft((p.z - 0.01) / 0.075)
   if f.jaw > 0.0 { out = with_jaw(out, f.jaw * jaw) }
   const upper = if over >= 0.0 { 1.0 } else { 0.0 }
   const lower = 1.0 - upper
@@ -373,7 +373,7 @@ type Paint = record {
   bones: List<Text>
   /// Over which length one bone goes over into the next.
   soft: F64
-  /// Whether it is a part of the face, with its forms.
+  /// Whether it is a part of the face, with its forms. Then it has the bones of `neck_weights`.
   face: Bool
 }
 
@@ -433,6 +433,17 @@ function weights(p: film.Point, all: List<Limb>, soft: F64) -> List<F64> {
   return list_concat(ids, list_map(parts, fn(x: F64) -> F64 { return x / sum }))
 }
 
+/// The bones of the skin of the head and the neck. All of the face goes with the head, as the eyes and the teeth in it do.
+/// Only the neck bends.
+function neck_weights(p: film.Point, all: List<Bone>) -> List<F64> {
+  // The chin is in front of the neck, and goes with the head although it is low.
+  const high = p.y + 0.6 * f64_max(0.0, p.z - 0.03)
+  const head = motion.soft((high - 1.475) / 0.075)
+  const chest = 1.0 - motion.soft((p.y - 1.425) / 0.05)
+  const ids = list_map(["Head", "Neck", "Spine2", "Spine2"], fn(name: Text) -> F64 { return f64_of_int(number_of(all, name)) })
+  return list_concat(ids, [head * (1.0 - chest), (1.0 - head) * (1.0 - chest), chest, 0.0])
+}
+
 /// The mesh of a surface. The numbers of its bones are those of the joints.
 function mesh(s: carve.Surface, paint: Paint, all: List<Bone>) -> film.Mesh {
   const own = limbs(all, paint.bones)
@@ -441,7 +452,10 @@ function mesh(s: carve.Surface, paint: Paint, all: List<Bone>) -> film.Mesh {
     const color = paint.color(c)
     return [0.0, 0.0, color.r, color.g, color.b]
   })
-  const moves = list_map(s.corners, fn(c: form.Front) -> List<F64> { return weights(film.point(c.x, c.y, c.z), own, paint.soft) })
+  const moves = list_map(s.corners, fn(c: form.Front) -> List<F64> {
+    const p = film.point(c.x, c.y, c.z)
+    return if paint.face { neck_weights(p, all) } else { weights(p, own, paint.soft) }
+  })
   // The corners in a face, from the middle of the head.
   const faced = fn(f: Face) -> List<form.Front> {
     return list_map(s.corners, fn(c: form.Front) -> form.Front {
@@ -723,7 +737,7 @@ function person(l: Look) -> model.Model {
     return model.Drawn { joint: if paint.face { head } else { 0 }, mesh: mesh(s, paint, all), material: material, skin: 0 }
   }
   const in_head = fn(far: fn(film.Point) -> F64) -> fn(film.Point) -> F64 { return fn(p: film.Point) -> F64 { return far(film.minus(p, middle)) } }
-  const face = Paint { color: face_color, bones: ["Head", "Neck", "Spine2"], soft: 0.02, face: true }
+  const face = Paint { color: face_color, bones: [], soft: 1.0, face: true }
   parts = list_push(parts, add(made(in_head(head_far), film.point(-0.1, 1.44, -0.12), film.point(0.1, 1.79, 0.13), 0.0032), face, skin))
   const of_head = Paint { ..face, color: flat(l.hair), bones: ["Head"] }
   parts = list_push(parts, add(made(in_head(brow_far), film.point(-0.06, 1.655, 0.06), film.point(0.06, 1.695, 0.115), 0.0009), of_head, matt(0.6)))

@@ -864,6 +864,14 @@ static bool lands(constant Step &step, constant Look &look, float3 from, float3 
 // The colour of a solid for the filter, which works on the light without it.
 static float4 paint_of(const device Solid &solid, float3 color) { return float4(solid.clear > 0.5 ? float3(1) : max(color, 0.04), 1); }
 
+// Notes what a path meets first, for the filter: `spreads` has the squares of the distance and of the colour.
+static void note_first(thread float4 &guides, thread float4 &paints, thread float4 &spreads, float3 n, float far, float4 paint) {
+    float bright = dot(paint.rgb, float3(1));
+    guides += float4(n, far);
+    paints += paint;
+    spreads.xy += float2(far * far, bright * bright);
+}
+
 // --- The finish of solids ---
 
 // The patterns, the RF_ numbers of rift_film.h.
@@ -1048,7 +1056,8 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                   const device uchar *tiles [[buffer(7)]], const device Smoke *smokes [[buffer(8)]], texture2d<float, access::read_write> sum [[texture(0)]], texture2d<float, access::read_write> guide [[texture(1)]],
                   texture2d<float, access::read_write> paint [[texture(2)]], texture2d<float, access::read_write> tint [[texture(3)]],
                   texture2d<float, access::read_write> bend [[texture(4)]],
-                  texture2d<float, access::read_write> cover [[texture(5), function_constant(HAS_COVER)]]) {
+                  texture2d<float, access::read_write> cover [[texture(5), function_constant(HAS_COVER)]],
+                  texture2d<float, access::read_write> spread [[texture(6)]]) {
     uint2 pixel = place + uint2(0, pass.top);
     if (any(pixel >= uint2(look.size))) return;
     if (!is_seen(tiles, pixel, uint(look.size.x))) {
@@ -1056,6 +1065,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
         sum.write(float4(0), pixel);
         guide.write(float4(0), pixel);
         paint.write(float4(1, 1, 1, 0), pixel);
+        spread.write(float4(0), pixel);
         if (pass.glass) {
             tint.write(float4(0), pixel);
             bend.write(float4(0), pixel);
@@ -1069,7 +1079,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
     // Where the samples of the pixel start in thin smoke.
     Random first(pixel, uint(look.seed), 0x5eed);
     float2 first_low = first.two(), first_high = first.two();
-    float4 total = 0, guides = 0, paints = 0, bends = 0;
+    float4 total = 0, guides = 0, paints = 0, bends = 0, spreads = 0;
     float3 tints = 0;
     float covered = 0; // the samples that met smoke first, less those that met hair first
     for (uint s = 0; s < samples; s++) {
@@ -1115,8 +1125,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                         const device Solid &solid = solids[hit.instance_id];
                         float3 side, n = normal_of(shapes[hit.instance_id], solid, hit.primitive_id, hit.triangle_barycentric_coord, side);
                         Skin skin = HAS_FINISH ? skin_at(shapes[hit.instance_id], solid, hit.primitive_id, hit.triangle_barycentric_coord) : plain_skin(solid);
-                        guides += float4(dot(side, d) < 0 ? n : -n, hit.distance);
-                        paints += paint_of(solid, skin.color);
+                        note_first(guides, paints, spreads, dot(side, d) < 0 ? n : -n, hit.distance, paint_of(solid, skin.color));
                     }
                     seen = true;
                     if (bounce == 0) covered += 1;
@@ -1176,8 +1185,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                     seen = true;
                     if (bounce == 0) covered -= 1;
                     // The normals of thin hairs differ too much for the filter, which takes their direction.
-                    guides += float4(hair.axes[0], hit.distance);
-                    paints += paint_of(solid, solid.color.rgb);
+                    note_first(guides, paints, spreads, hair.axes[0], hit.distance, paint_of(solid, solid.color.rgb));
                 }
                 through = sharp = false;
                 counted = pass.lamps > 0;
@@ -1220,8 +1228,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
             }
             if (!seen) {
                 seen = true;
-                guides += float4(n, gone + hit.distance);
-                paints += paint_of(solid, skin.color);
+                note_first(guides, paints, spreads, n, gone + hit.distance, paint_of(solid, skin.color));
             }
             if (HAS_FINISH && any(skin.lines != 0)) {
                 // The sides of one of the lines, which spread light across them.
@@ -1327,12 +1334,18 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
         total += sum.read(pixel);
         guides += guide.read(pixel);
         paints += paint.read(pixel);
+        spreads += spread.read(pixel);
         if (HAS_COVER) covered += cover.read(pixel).x;
     }
     if (HAS_COVER) cover.write(float4(covered), pixel);
     if (pass.number + 1 == pass.count) {
         total /= samples * pass.count;
-        guides /= max(paints.w, 1.0);
+        // How far the means of the normals, the distances, and the colours are from what more samples would give.
+        float met = max(paints.w, 1.0);
+        guides /= met;
+        float bright = dot(paints.rgb, float3(1)) / met;
+        spreads.xy = max(spreads.xy / met - float2(guides.w * guides.w, bright * bright), 0.0);
+        spreads = sqrt(float4(spreads.xy, max(1 - dot(guides.xyz, guides.xyz), 0.0), 0) / met);
         paints = paints.w > 0 ? paints / paints.w : float4(1, 1, 1, 0);
         if (HAS_COVER) {
             // What is behind dense smoke does not show, so the filter goes over its edges. Hair is below 0.
@@ -1358,22 +1371,24 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
     sum.write(total, pixel);
     guide.write(guides, pixel);
     paint.write(paints, pixel);
+    spread.write(spreads, pixel);
 }
 
-// Removes noise with wider and wider steps (Dammertz 2010), but not across edges.
+// Removes noise with wider and wider steps (Dammertz 2010), but not across edges. Where something moves fast, the normals, the
+// distances, and the colours are means with noise of their own, so they may differ by what `spread` says before it is an edge.
 // `least` is the noise to expect, as a part of the light. The wide noise of smoke is not in the pixels around.
 // `covers` is 1 when the paint has how much smoke or hair hides.
 struct Wave { int apart; int last; float strength, least; int covers; };
 kernel void smooth_light(uint2 pixel [[thread_position_in_grid]], constant Wave &wave [[buffer(0)]], const device uchar *tiles [[buffer(1)]],
                          texture2d<float> from [[texture(0)]], texture2d<float, access::write> to [[texture(1)]],
-                         texture2d<float> guide [[texture(2)]], texture2d<float> paint [[texture(3)]]) {
+                         texture2d<float> guide [[texture(2)]], texture2d<float> paint [[texture(3)]], texture2d<float> spread [[texture(4)]]) {
     int2 size = int2(from.get_width(), from.get_height()), at = int2(pixel);
     if (any(at >= size)) return;
     if (!is_seen(tiles, pixel, uint(size.x))) {
         to.write(float4(0), pixel);
         return;
     }
-    float4 here = from.read(pixel), g = guide.read(pixel), p = paint.read(pixel);
+    float4 here = from.read(pixel), g = guide.read(pixel), p = paint.read(pixel), s = spread.read(pixel);
     float4 mean = here;
     // What differs from hair to hair is detail, so the filter reaches only the hairs next to a pixel.
     bool hair = wave.covers != 0 && p.w < -0.3;
@@ -1395,11 +1410,13 @@ kernel void smooth_light(uint2 pixel [[thread_position_in_grid]], constant Wave 
             int2 q = at + int2(x, y) * wave.apart;
             if (any(q < 0) || any(q >= size)) continue;
             float4 c = x == 0 && y == 0 ? here : from.read(uint2(q)), gq = guide.read(uint2(q)), pq = paint.read(uint2(q));
+            float4 may = 2 * (s + spread.read(uint2(q)));
             float w = kernel_weights[abs(x)] * kernel_weights[abs(y)];
-            float same = pow(saturate(dot(g.xyz, gq.xyz)), 64.0) + (g.w == 0 && gq.w == 0 ? 1 : 0);
-            same *= exp(-abs(g.w - gq.w) / (0.02 * max(g.w, 1e-3) * wave.apart + 1e-4));
+            float bent = max(distance(g.xyz, gq.xyz) - may.z, 0.0);
+            float same = (g.w == 0) == (gq.w == 0) ? exp(-32 * bent * bent) : 0;
+            same *= exp(-max(abs(g.w - gq.w) - may.x, 0.0) / (0.02 * max(g.w, 1e-3) * wave.apart + 1e-4));
             w *= wave.covers != 0 ? mix(same, 1.0, saturate(min(p.w, pq.w))) : same;
-            w *= exp(-dot(abs(p.rgb - pq.rgb), float3(1)) * 12);
+            w *= exp(-max(dot(abs(p.rgb - pq.rgb), float3(1)) - may.y, 0.0) * 12);
             w *= exp(-abs(light_of(c.rgb) - light_of(here.rgb)) / noise);
             w *= exp(-abs(c.a - here.a) * 16);
             sum += c * w;

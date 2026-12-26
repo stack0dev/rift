@@ -328,7 +328,7 @@ effects { ffi, fs, io }
   const straight = pixels(inout s, shows(m.rest), 0.0, studio.good())?
   ok(red(straight, 88, 40) && red(straight, 88, 80) && blue(straight, 104, 40) && blue(straight, 104, 80) && blue(straight, 70, 40), "a model shows its picture, and what is behind its holes")?
   const bent = pixels(inout s, shows(model.held(m, bend, 1.0)), 0.0, studio.good())?
-  ok(red(bent, 88, 80) && red(bent, 78, 60) && blue(bent, 88, 25), "a pose bends a model in the picture")?
+  ok(red(bent, 88, 80) && red(bent, 68, 61) && blue(bent, 88, 25), "a pose bends a model in the picture")?
 
   file_write_bytes(path, bytes_slice(whole, 0, bytes_length(whole) - 300))?
   ok(model.open(path) == Err(f"{path}: the file ends too early"), "a model that is cut off is an error")?
@@ -715,6 +715,39 @@ effects { ffi, io }
   return Ok(())
 }
 
+/// Things that move fast have little noise.
+function speed_checks(inout s: studio.Stock) -> Result<Unit, Text>
+effects { ffi, io }
+{
+  // A bumpy body in front of a wall, with small bumps so that the normals differ in each pixel over the time of a frame.
+  const balls = fn(by: F64) -> film.Film {
+    return film_of(192, 108, fn(t: F64) -> film.Frame {
+      const skin = film.skin(film.hex("e2b090"), 0.5, 0.02)
+      const all = list_map(list_range(0, 60), fn(i: I64) -> film.Solid {
+        const x = f64_of_int(i % 10) * 0.16 - 0.72 + by * (t - 0.5)
+        return film.solid(film.Body.Ball, film.within(film.move(x, f64_of_int(i / 10) * 0.16 - 0.4, 0.0), film.scale(0.1, 0.1, 0.1)), skin)
+      })
+      const wall = film.solid(film.Body.Block(4.0, 4.0, 0.1, 0.0), film.move(0.0, 0.0, -2.0), film.plastic(film.hex("f0b53c"), 0.8))
+      const camera = film.Camera { eye: film.point(0.0, 0.0, 4.0), to: film.point(0.0, 0.0, 0.0), angle: 20.0, lens: 0.0 }
+      const lamp = film.lamp(film.point(-1.5, 2.0, 3.0), film.point(0.0, 0.0, 0.0), 1.0, 1.0, film.gray(8.0))
+      return film.Frame { ..plain_frame([film.world_layer(1.0)]), world: Some(film.World { camera: camera, solids: list_push(all, wall), lamps: [lamp], sky: film.gray(0.4), horizon: film.gray(0.4), ground: film.gray(0.4), backdrop: false }) }
+    })
+  }
+  // How much a pixel differs from the mean of the ones at its left and at its right, along the way they go.
+  const rough = fn(p: Bytes) -> F64 {
+    const light = fn(x: I64, y: I64) -> F64 { return f64_of_int(int_of_u8(p[(y * 192 + x) * 4]) + int_of_u8(p[(y * 192 + x) * 4 + 1])) }
+    return list_fold(list_range(0, 40 * 40), 0.0, fn(sum: F64, i: I64) -> F64 {
+      const x = 76 + i % 40
+      const y = 34 + i / 40
+      return sum + f64_abs(light(x, y) * 2.0 - light(x - 1, y) - light(x + 1, y)) / 1600.0
+    })
+  }
+  const fast = rough(pixels(inout s, balls(9.6), 0.5, studio.good())?)
+  // It is about 3, and about 25 when the filter takes the noise of the normals for edges.
+  ok(fast < 5.0, f"what moves fast has little noise ({text_of_f64_fixed(fast, 2)})")?
+  return Ok(())
+}
+
 /// The person of `figure.rift`, and the mouth of somebody who speaks.
 function face_checks(inout s: studio.Stock) -> Result<Unit, Text>
 effects { ffi, io }
@@ -739,12 +772,13 @@ effects { ffi, io }
   ok(blinks > 15 && blinks < 90, "eyes are closed for a moment every few seconds")?
 
   // The face from the front, with 360 pixels for a length of 1.
-  const seen = fn(p: model.Pose) -> film.Film {
+  const seen_from = fn(p: model.Pose, place: film.Place) -> film.Film {
     const at = film.point(0.0, 1.62, 0.0)
     const camera = film.Camera { eye: film.point(0.0, 1.62, 2.0), to: at, angle: 8.6, lens: 0.0 }
-    const world = film.World { camera: camera, solids: model.solids(m, p, film.move(0.0, 0.0, 0.0)), lamps: [], sky: film.gray(1.0), horizon: film.gray(1.0), ground: film.gray(1.0), backdrop: false }
+    const world = film.World { camera: camera, solids: model.solids(m, p, place), lamps: [], sky: film.gray(1.0), horizon: film.gray(1.0), ground: film.gray(1.0), backdrop: false }
     return film_of(192, 108, fn(t: F64) -> film.Frame { return film.Frame { ..plain_frame([film.world_layer(1.0)]), world: Some(world) } })
   }
+  const seen = fn(p: model.Pose) -> film.Film { return seen_from(p, film.move(0.0, 0.0, 0.0)) }
   // How much light an eye and the mouth give.
   const light = fn(p: Bytes, x0: I64, x1: I64, y0: I64, y1: I64) -> I64 {
     return list_fold(list_range(y0, y1), 0, fn(sum: I64, y: I64) -> I64 {
@@ -758,6 +792,19 @@ effects { ffi, io }
   const eyes_of = fn(p: Bytes) -> I64 { return light(p, 76, 116, 40, 48) }
   ok(mouth_of(open) * 10 < mouth_of(calm) * 8 && f64_abs(f64_of_int(eyes_of(open) - eyes_of(calm))) < f64_of_int(eyes_of(calm)) * 0.05, "a jaw opens the mouth, and leaves the eyes")?
   ok(eyes_of(shut) != eyes_of(calm) && mouth_of(shut) == mouth_of(calm), "lids close the eyes")?
+
+  // The head turns to the side, and the camera goes around it as far, so the face must look the same.
+  const joint = human.where(body, m.rest, "head")
+  for degrees in [-60.0, 60.0] {
+    const turned = human.turned(body, m.rest, "head", bones.around(film.point(0.0, 1.0, 0.0), degrees))
+    const around = film.places([film.move(joint.x, 0.0, joint.z), film.turn_y(0.0 - degrees), film.move(0.0 - joint.x, 0.0, 0.0 - joint.z)])
+    const face = pixels(inout s, seen_from(turned, around), 0.0, studio.good())?
+    const other = list_length(list_filter(list_range(0, 40 * 50), fn(i: I64) -> Bool {
+      const at = ((30 + i / 40) * 192 + 76 + i % 40) * 4
+      return int_abs(int_of_u8(face[at + 1]) - int_of_u8(calm[at + 1])) > 24
+    }))
+    ok(other < 40, f"the skin, the eyes, and the teeth turn together ({degrees} degrees, {other} pixels)")?
+  }
   return Ok(())
 }
 
@@ -1081,6 +1128,7 @@ effects { ffi, fs, io, env, process }
   flash_checks(inout s)?
   file_checks(inout s, folder)?
   people_checks()?
+  speed_checks(inout s)?
   face_checks(inout s)?
   music_checks()?
   cloth_checks(inout s)?
