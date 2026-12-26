@@ -841,6 +841,21 @@ static inline uint64_t rift_list_get_word(RiftVal v, int64_t idx) {
   return rift_list_get_word_slow(v, idx);
 }
 
+/* The elements of a flat list and their number, or -1 for a list of another kind. */
+static inline int64_t rift_list_word_span(RiftVal v, const uint64_t **at) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || (l->kind != LK_INT && l->kind != LK_F64)) return -1;
+  *at = (const uint64_t *)l->data;
+  return l->len;
+}
+
+static inline int64_t rift_list_byte_span(RiftVal v, const uint8_t **at) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || (l->kind != LK_BOOL && l->kind != LK_U8)) return -1;
+  *at = (const uint8_t *)l->data;
+  return l->len;
+}
+
 static __attribute__((noinline)) uint8_t rift_list_get_byte_slow(RiftVal v, int64_t idx) {
   RiftList *l = (RiftList *)v.data.p;
   if (v.tag != RK_LIST || !l || (uint64_t)idx >= (uint64_t)l->len) rift_trap("list index out of range");
@@ -1400,6 +1415,11 @@ static inline const uint8_t *rift_bytes_ptr(RiftVal v) {
   static const uint8_t empty = 0;
   RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
   return (b && b->data) ? b->data : &empty;
+}
+
+static inline int64_t rift_bytes_span(RiftVal v, const uint8_t **at) {
+  *at = rift_bytes_ptr(v);
+  return rift_bytes_len(v);
 }
 
 static inline uint8_t rift_bytes_get(RiftVal v, int64_t idx) {
@@ -6501,10 +6521,12 @@ fn emit_int_arith(
     }
 }
 
+/// `copy` is the second copy of a loop that the jump is in.
 fn emit_jump(
     out: &mut String,
     func: &Func,
     plan: Option<&opt::Plan>,
+    copy: Option<&opt::Bounded>,
     from: usize,
     target: &Target,
     indent: &str,
@@ -6532,7 +6554,21 @@ fn emit_jump(
     if let Some(edge) = edge.filter(|e| !e.after.is_empty()) {
         let _ = writeln!(out, "{indent}{}", edge.after.trim_end());
     }
-    let _ = writeln!(out, "{indent}goto bb_{};", target.block.0);
+    let to = target.block.0 as usize;
+    if copy.is_some_and(|c| c.blocks.contains(&to)) {
+        let _ = writeln!(out, "{indent}goto bb_{to}_bounded;");
+        return;
+    }
+    if let Some(next) = plan.and_then(|p| p.copy_of(to))
+        && !next.blocks.contains(&from)
+    {
+        let _ = writeln!(
+            out,
+            "{indent}{{ {} if ({}) goto bb_{to}_bounded; }}",
+            next.setup, next.test
+        );
+    }
+    let _ = writeln!(out, "{indent}goto bb_{to};");
 }
 
 /// The call of the runtime that appends to a list of the value's kind.
@@ -8155,8 +8191,14 @@ fn emit_func_def(
         };
         let _ = writeln!(out, "    return {zero};\n  }}");
     };
-    for (bi, block) in f.blocks.iter().enumerate() {
-        let _ = writeln!(out, "bb_{bi}:;");
+    let copies = (0..f.blocks.len()).filter_map(|bi| plan?.copy_of(bi));
+    let blocks = (0..f.blocks.len())
+        .map(|bi| (bi, None))
+        .chain(copies.flat_map(|copy| copy.blocks.iter().map(move |&bi| (bi, Some(copy)))));
+    for (bi, copy) in blocks {
+        let block = &f.blocks[bi];
+        let suffix = if copy.is_some() { "_bounded" } else { "" };
+        let _ = writeln!(out, "bb_{bi}{suffix}:;");
         let mut owned = BTreeSet::new();
         if let Some((live, borrowed)) = &live {
             owned.extend(
@@ -8168,7 +8210,9 @@ fn emit_func_def(
             check_cancel(out, &owned);
         }
         for inst in &block.insts {
-            if !plan.is_some_and(|p| p.emit(out, inst)) {
+            if let Some(code) = copy.and_then(|c| c.code.get(&inst.dst?)) {
+                out.push_str(code);
+            } else if !plan.is_some_and(|p| p.emit(out, inst)) {
                 emit_inst(out, ws, owner, f, inst, funcs, pooled)?;
             }
             if let Some((_, borrowed)) = &live {
@@ -8201,17 +8245,17 @@ fn emit_func_def(
         match &block.end {
             End::Entry { checked, proved } => {
                 let _ = writeln!(out, "  if (_proved) {{");
-                emit_jump(out, f, plan, bi, proved, "    ");
+                emit_jump(out, f, plan, copy, bi, proved, "    ");
                 let _ = writeln!(out, "  }} else {{");
-                emit_jump(out, f, plan, bi, checked, "    ");
+                emit_jump(out, f, plan, copy, bi, checked, "    ");
                 let _ = writeln!(out, "  }}");
             }
-            End::Jump(t) => emit_jump(out, f, plan, bi, t, "  "),
+            End::Jump(t) => emit_jump(out, f, plan, copy, bi, t, "  "),
             End::Branch { cond, then, els } => {
                 let _ = writeln!(out, "  if ({}) {{", vname(*cond));
-                emit_jump(out, f, plan, bi, then, "    ");
+                emit_jump(out, f, plan, copy, bi, then, "    ");
                 let _ = writeln!(out, "  }} else {{");
-                emit_jump(out, f, plan, bi, els, "    ");
+                emit_jump(out, f, plan, copy, bi, els, "    ");
                 let _ = writeln!(out, "  }}");
             }
             End::Return(v) => {
@@ -8489,7 +8533,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
             tir::sums::defer(f)
         };
         let f = sums.as_ref().unwrap_or(f);
-        let plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs));
+        let plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs, ws.audits_proofs()));
         if let Some(plan) = &plan {
             fixed_rows |= plan.fixed_rows;
             for &tree in &plan.trees {

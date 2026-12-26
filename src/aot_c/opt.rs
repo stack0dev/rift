@@ -3,6 +3,7 @@
 use super::*;
 use tir::Inst;
 mod arrays;
+mod bounded;
 mod fusion;
 mod lists;
 mod maps;
@@ -13,6 +14,7 @@ mod skip;
 mod split;
 mod stream;
 mod trees;
+pub(super) use bounded::Bounded;
 
 /// Code for a jump from one block to another, before and after its moves.
 #[derive(Default)]
@@ -31,6 +33,8 @@ pub(super) struct Plan {
     pub(super) fixed_rows: bool,
     pub(super) searches: BTreeSet<Val>,
     omit_drop: BTreeSet<Val>,
+    /// The reads with code of their own that still read an element of an ordinary flat list.
+    plain_reads: BTreeSet<Val>,
     packed: BTreeSet<Val>,
     splits: BTreeSet<Val>,
     /// Each record kept in C locals, with its number of fields.
@@ -39,12 +43,23 @@ pub(super) struct Plan {
     /// The number of lists that a loop appends to through a pointer.
     appended: usize,
     pub(super) declarations: String,
+    /// The end in bytes of the text that a loop over `text_codes` reads, by the length
+    /// of the list that is not made.
+    text_ends: BTreeMap<Val, String>,
+    /// The second copy of a loop, by its header.
+    bounded: BTreeMap<usize, Bounded>,
 }
 
 use tir::loops::{Facts, Loop, upper};
 
 impl Plan {
-    pub(super) fn new(f: &Func, owner: SymbolId, funcs: &BTreeMap<SymbolId, &Func>) -> Self {
+    /// With `audit` no loop gets a copy without checks.
+    pub(super) fn new(
+        f: &Func,
+        owner: SymbolId,
+        funcs: &BTreeMap<SymbolId, &Func>,
+        audit: bool,
+    ) -> Self {
         let facts = Facts::collect(f);
         let mut plan = Self::default();
         plan.splits_and_numbers(f, &facts);
@@ -252,7 +267,15 @@ impl Plan {
         }
         plan.pushes(f, &facts);
         plan.arrays(f, &facts);
+        if !audit {
+            plan.bounded(f, &facts);
+        }
         plan
+    }
+
+    /// The second copy of the loop with this header.
+    pub(super) fn copy_of(&self, header: usize) -> Option<&Bounded> {
+        self.bounded.get(&header)
     }
 
     pub(super) fn emit(&self, out: &mut String, inst: &Inst) -> bool {
