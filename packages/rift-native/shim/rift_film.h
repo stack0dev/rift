@@ -95,6 +95,7 @@ enum {
     RF_BRUSHED = 3,  // lines along `along`, `size` wide
     RF_SPUN = 4,     // lines around `along`, `size` wide
     RF_PRINT = 5,    // a picture from -1 to 1 across, seen from the front. What is light in it is up to `size` higher
+    RF_MAPS = 6,     // the pictures of a model, by the places in them that its shape has
 };
 
 typedef struct {
@@ -107,8 +108,12 @@ typedef struct {
     float mesh;
     float deep[4];      // how far red, green, and blue light goes inside it, 0 for a surface, and how rough what is under a worn surface is
     // The finish. Its lengths are those of the mesh.
-    float second[4];    // the other colour of the pattern, r, g, b, and an RF_ pattern. For RF_PRINT: the picture, 0, 0, and the pattern
-    float along[4];     // the direction of the pattern, x, y, z, and its size
+    float second[4];    // the other colour of the pattern, r, g, b, and an RF_ pattern. For RF_PRINT: the picture, 0, 0, and
+                        // the pattern. For RF_MAPS: the pictures of the colour, of how rough (green) and how much a metal
+                        // (blue) it is, and of its normals, 0 for none
+    float along[4];     // the direction of the pattern, x, y, z, and its size. For RF_MAPS: the picture of its light, or 0; what
+                        // its alpha does: 0 nothing, above 0 the least alpha that shows, below 0 the part of the light that it
+                        // stops; and how strong the normals are
     float under[4];     // the colour where the surface is worn off, r, g, b, and how much that is a metal
     float marks[4];     // how much is worn, how much is smudged, 0 to 1, the size of both, and a number that moves them all
 } RFSolid;
@@ -140,11 +145,21 @@ int64_t rn_film_mesh(const uint8_t *points, int64_t length);
 // Keeps a shape of hairs for solids: smooth curves with `each` rows of 4 floats, x, y, z and the radius.
 // A hair goes from its second row to the one before its last. 0 is an error.
 int64_t rn_film_hairs(const uint8_t *points, int64_t length, int64_t each);
+// Keeps the triangles of a model. The rows of all `corners` as for rn_film_mesh, then for each part in
+// `parts` (the bits of RF_PART_): for each corner a place in the pictures and a colour, u, v, r, g, b;
+// for each corner the numbers of 4 bones, then how much each one moves it; and `forms` times a row for
+// each corner, how far its place and its normal move in a form. 0 is an error.
+enum { RF_PART_MAPS = 1, RF_PART_BONES = 2 };
+int64_t rn_film_model(const uint8_t *points, int64_t length, int64_t corners, int64_t parts, int64_t forms);
+// A model in a pose: three rows of 4 floats for each bone, then how much of each form it has. 0 is an error.
+int64_t rn_film_pose(int64_t model, const uint8_t *numbers, int64_t length);
 // Lets go of all shapes, but not between rn_film_begin and rn_film_end.
 void rn_film_forget(void);
 // Opens a picture or a video, turned as its camera noted it. rn_film_media_width and rn_film_media_height give the size of the
 // last one, and rn_film_media_seconds its length, 0 for a picture.
 int64_t rn_film_media(const char *path);
+// Opens a picture that is a part of a file, for RF_MAPS. With `plain` its numbers are no colours.
+int64_t rn_film_media_part(const char *path, int64_t from, int64_t length, bool plain);
 double rn_film_media_width(void);
 double rn_film_media_height(void);
 double rn_film_media_seconds(void);

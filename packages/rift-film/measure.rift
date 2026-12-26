@@ -473,6 +473,8 @@ function kind(body: film.Body) -> Text {
     }
     film.Body.Fur(_) => "fur"
     film.Body.Smoke(_) => "smoke"
+    film.Body.Mesh(_) => "mesh"
+    film.Body.Posed(_) => "mesh in a pose"
   }
 }
 
@@ -608,7 +610,8 @@ function wrong(stock: studio.Stock, f: film.Film) -> Result<List<Text>, Text> {
   var broken: Map<Text, Bool> = map_empty()
   for moment in moments(f) {
     const time = moment.time
-    const world = moment.world
+    // The parts of a model go into each other, and have another form in each pose.
+    const world = film.World { ..moment.world, solids: list_filter(moment.world.solids, fn(o: film.Solid) -> Bool { return !is_mesh(o.body) }) }
     if map_size(shapes.known) > most_bodies() {
       out = list_push(out, f"{number(time)} s: the film has more than {most_bodies()} bodies, so the solids after this time were not measured")
       break
@@ -661,6 +664,14 @@ function wrong(stock: studio.Stock, f: film.Film) -> Result<List<Text>, Text> {
 function is_mix(body: film.Body) -> Bool {
   return match body {
     film.Body.Mix(_) => true
+    _ => false
+  }
+}
+
+function is_mesh(body: film.Body) -> Bool {
+  return match body {
+    film.Body.Mesh(_) => true
+    film.Body.Posed(_) => true
     _ => false
   }
 }

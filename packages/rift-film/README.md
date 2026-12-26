@@ -78,6 +78,8 @@ scene of three. The folder can be removed at any time.
   side of the stage is 1080 units, its middle is at 0, 0, and y goes up.
 - `solids.rift` puts solid letters and things over the layers of a frame, in the lengths of the stage.
 - `photo.rift` puts things in a photo studio: paper, lamps, and a camera that has them in its view.
+- `model.rift` reads GLB and glTF files: meshes, pictures, bones, forms, and movements. `bones.rift` has the
+  joints of a skeleton, and puts a hand or a foot at a place.
 - `pen.rift` makes paths: lines, arcs, curves, letters, and the `d` of an SVG path. `svg.rift` reads
   whole SVG files, such as icons.
 - `fall.rift` works out how things fall, bounce, and push each other.

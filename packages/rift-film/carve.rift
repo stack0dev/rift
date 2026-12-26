@@ -454,6 +454,8 @@ function form_of(body: film.Body, least: F64, letter: fn(I64, I64) -> Result<Lis
     film.Body.Paper(_) => return Err("paper cannot be cut or joined")
     film.Body.Fur(_) => return Err("fur cannot be cut or joined. Put it on the body that you made")
     film.Body.Smoke(_) => return Err("smoke cannot be cut or joined")
+    film.Body.Mesh(_) => return Err("a mesh cannot be cut or joined")
+    film.Body.Posed(_) => return Err("a mesh cannot be cut or joined")
   }
 }
 

@@ -315,6 +315,35 @@ scene and fade the footage in it.
 Glass shows the layers below `film.world_layer`: bent through a ball or a bottle, and straight through
 a thin `film.Body.Block`. Rough glass, such as 0.3, shows them blurred.
 
+## Models
+
+A model from Blender, Meshy, Mixamo, or a library of models, with its pictures, bones, and movements.
+Save it as a GLB file.
+
+```rift
+const fox = model.open("fox.glb")?                                 // in `main`, before the film
+const walk = model.clip(fox, "Walk")?                              // an error has the names of the movements
+const run = model.clip(fox, "Run")?
+
+cut.scene(4.0, fn(t: F64) -> film.Frame {
+  // From the walk to the run in the third second.
+  const pose = model.mixed(model.posed(fox, walk, t), model.posed(fox, run, t), motion.part(t, 2.0, 1.0))
+  const at = film.places([film.move(0.0, 0.0, 0.0), film.turn_y(40.0), model.standing(fox, 1.0)]) // 1 high, on y = 0
+  return photo.frame(shot, model.solids(fox, pose, at))            // `shot` is from `photo.shot`
+})
+```
+
+- `model.posed(m, clip, time)` starts the movement again when it is over, and `model.held` keeps its
+  last pose. `m.rest` is the pose in the file, and `m.clips` has all movements.
+- `model.formed(m, pose, "smile", 0.6)` sets a form of the model, such as a smile. `m.forms` has their
+  names.
+- `bones.turned_in_whole(m.skeleton, pose.joints, bones.find(m.skeleton, "head")?, turn)` turns a joint, and
+  `bones.reach` puts a hand or a foot at a place.
+- With `solids.world`, put `solids.place(x, y, 0.0, high)` before `model.standing(m, 1.0)`.
+- The file can have glTF 2.0 with colours, roughness, metal, normals, light, glass, and holes, as
+  pictures in PNG, JPEG, or WebP. Compressed meshes (Draco, meshopt) and KTX2 pictures are an error that says so.
+- `check` does not look for gaps in models, because their parts go into each other.
+
 ## Sound
 
 ```rift

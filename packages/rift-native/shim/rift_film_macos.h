@@ -2,6 +2,7 @@
 // rift_native_apple.h, whose device, queue, picture, and pixels it uses.
 #pragma once
 #import <AVFoundation/AVFoundation.h>
+#import <Accelerate/Accelerate.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreVideo/CoreVideo.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
@@ -32,6 +33,9 @@ typedef struct {
 @property id<MTLAccelerationStructure> tree; // nil until a solid needs it
 @property NSData *content; // a hash of the numbers
 @property simd_float3 low, high; // the corners of the box around it, once it has a tree
+@property NSUInteger parts, forms, bones; // of a model: its RF_PART_ bits, its forms, and the bones that a pose needs
+@property FilmShape *model; // of a pose, whose corners are worked out when a frame draws it
+@property NSData *pose;
 @end
 @implementation FilmShape
 @end
@@ -85,6 +89,7 @@ static id<MTLComputePipelineState> g_film_smooth, g_film_smooth_glass, g_film_ad
 static NSMutableDictionary<NSNumber *, FilmShape *> *g_film_shapes;
 static NSMutableDictionary<NSNumber *, FilmMedia *> *g_film_media;
 static int64_t g_film_last_id;
+static NSMutableArray<FilmShape *> *g_film_posed; // the poses that have their corners now
 static CGSize g_film_media_size;
 static double g_film_media_seconds, g_film_media_rate;
 static RFLook g_film_look;
@@ -314,12 +319,127 @@ int64_t rn_film_hairs(const uint8_t *points, int64_t length, int64_t each) {
     return keep_shape(points, length, (NSUInteger)each);
 }
 
+int64_t rn_film_model(const uint8_t *points, int64_t length, int64_t corners, int64_t parts, int64_t forms) {
+    int64_t each = 24 + (parts & RF_PART_MAPS ? 20 : 0) + (parts & RF_PART_BONES ? 32 : 0) + 24 * forms;
+    if (!points || corners < 3 || corners % 3 != 0 || forms < 0 || forms > 512 || parts < 0 || parts > 3 || length > MAX_BYTES || corners > MAX_BYTES || length != corners * each) {
+        fail(@"a model has three corners for each triangle, with all of their parts, and is at most 256 MB");
+        return 0;
+    }
+    float most = -1;
+    if (parts & RF_PART_BONES) {
+        const float *bone = (const float *)(points + corners * (parts & RF_PART_MAPS ? 44 : 24));
+        for (int64_t i = 0; i < corners; i++)
+            for (int k = 0; k < 4; k++) {
+                float number = bone[i * 8 + k];
+                if (!(number >= 0 && number < 65536)) {
+                    fail(@"a corner of a model has a bone that does not exist");
+                    return 0;
+                }
+                most = MAX(most, number);
+            }
+    }
+    int64_t id = keep_shape(points, length, 0);
+    FilmShape *shape = g_film_shapes[@(id)];
+    if (!shape) return 0;
+    shape.length = (NSUInteger)corners * 24; // the rows, after which the other parts come
+    shape.parts = (NSUInteger)parts;
+    shape.forms = (NSUInteger)forms;
+    shape.bones = (NSUInteger)(most + 1);
+    NSMutableData *all = [shape.content mutableCopy];
+    [all appendBytes:&parts length:sizeof parts];
+    [all appendBytes:&forms length:sizeof forms];
+    shape.content = hash_of(all);
+    return id;
+}
+
+int64_t rn_film_pose(int64_t model, const uint8_t *numbers, int64_t length) {
+    @autoreleasepool {
+        FilmShape *shape = g_film_shapes[@(model)];
+        NSUInteger forms = shape.forms * 4;
+        if (!shape || shape.model || !numbers || length < (int64_t)(shape.bones * 48 + forms) || ((NSUInteger)length - forms) % 48 != 0 || g_film_last_id == 1 << 24) {
+            fail(@"a pose has 12 numbers for each bone of its model, and one for each form");
+            return 0;
+        }
+        FilmShape *posed = [FilmShape new];
+        posed.model = shape;
+        posed.pose = [NSData dataWithBytes:numbers length:(NSUInteger)length];
+        posed.length = shape.length;
+        NSMutableData *all = [shape.content mutableCopy];
+        [all appendData:posed.pose];
+        posed.content = hash_of(all);
+        g_film_shapes[@(++g_film_last_id)] = posed;
+        return g_film_last_id;
+    }
+}
+
+// The rows, the parts, or the forms of a model.
+static const float *model_part(FilmShape *model, NSUInteger parts) {
+    NSUInteger each = 24 + (parts > 0 && model.parts & RF_PART_MAPS ? 20 : 0) + (parts > 1 && model.parts & RF_PART_BONES ? 32 : 0);
+    return (const float *)((const uint8_t *)model.corners.contents + model.offset + (parts == 0 ? 0 : model.length / 24 * each));
+}
+
+// Works out where the corners of a pose are.
+static bool pose_shape(FilmShape *shape) {
+    FilmShape *model = shape.model;
+    NSUInteger corners = model.length / 24, forms = model.forms;
+    const float *rows = model_part(model, 0), *bone = model_part(model, 1), *form = model_part(model, 2);
+    const float *place = shape.pose.bytes, *much = place + (shape.pose.length / 4 - forms);
+    bool has_bones = model.parts & RF_PART_BONES;
+    id<MTLBuffer> made = [g_device newBufferWithLength:model.length options:MTLResourceStorageModeShared];
+    float *out = made.contents;
+    if (!out) return fail(@"cannot allocate a pose");
+    const NSUInteger part = 4096;
+    dispatch_apply((corners + part - 1) / part, DISPATCH_APPLY_AUTO, ^(size_t number) {
+        for (NSUInteger i = number * part; i < MIN(corners, (number + 1) * part); i++) {
+            const float *row = rows + i * 6;
+            simd_float3 at = simd_make_float3(row[0], row[1], row[2]), normal = simd_make_float3(row[3], row[4], row[5]);
+            for (NSUInteger k = 0; k < forms; k++) {
+                if (much[k] == 0) continue;
+                const float *moved = form + (k * corners + i) * 6;
+                at += much[k] * simd_make_float3(moved[0], moved[1], moved[2]);
+                normal += much[k] * simd_make_float3(moved[3], moved[4], moved[5]);
+            }
+            if (has_bones) {
+                const float *b = bone + i * 8;
+                simd_float4 x = 0, y = 0, z = 0;
+                for (int k = 0; k < 4; k++) {
+                    if (b[4 + k] == 0) continue;
+                    const float *m = place + (NSUInteger)b[k] * 12;
+                    x += b[4 + k] * simd_make_float4(m[0], m[1], m[2], m[3]);
+                    y += b[4 + k] * simd_make_float4(m[4], m[5], m[6], m[7]);
+                    z += b[4 + k] * simd_make_float4(m[8], m[9], m[10], m[11]);
+                }
+                simd_float4 p = simd_make_float4(at, 1);
+                at = simd_make_float3(simd_dot(x, p), simd_dot(y, p), simd_dot(z, p));
+                normal = simd_make_float3(simd_dot(x.xyz, normal), simd_dot(y.xyz, normal), simd_dot(z.xyz, normal));
+            }
+            float length = simd_length(normal);
+            if (length > 0) normal /= length;
+            float *to = out + i * 6;
+            to[0] = at.x, to[1] = at.y, to[2] = at.z, to[3] = normal.x, to[4] = normal.y, to[5] = normal.z;
+        }
+    });
+    shape.corners = made;
+    if (!g_film_posed) g_film_posed = [NSMutableArray array];
+    [g_film_posed addObject:shape];
+    return true;
+}
+
+// Lets go of the corners of the poses of a frame. Each step of a frame has another pose.
+static void drop_poses(void) {
+    for (FilmShape *shape in g_film_posed) {
+        shape.corners = nil;
+        shape.tree = nil;
+    }
+    [g_film_posed removeAllObjects];
+}
+
 void rn_film_forget(void) {
     if (!g_film_steps && g_film_held.count == 0) [g_film_shapes removeAllObjects];
 }
 
-static id<MTLTexture> media_texture(NSUInteger wide, NSUInteger high) {
-    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB width:wide height:high mipmapped:YES];
+static id<MTLTexture> media_texture(NSUInteger wide, NSUInteger high, bool plain) {
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:plain ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatBGRA8Unorm_sRGB width:wide height:high mipmapped:YES];
     d.usage = MTLTextureUsageShaderRead;
     d.storageMode = cpu_storage();
     return [g_device newTextureWithDescriptor:d];
@@ -443,7 +563,7 @@ static bool use_media(FilmMedia *media, double time) {
     }
     if (!best) {
         best = [FilmView new];
-        best.texture = media_texture(media.views[0].texture.width, media.views[0].texture.height);
+        best.texture = media_texture(media.views[0].texture.width, media.views[0].texture.height, false);
         if (!best.texture) return fail(@"cannot allocate the picture of a video");
         [media.views addObject:best];
     }
@@ -544,7 +664,7 @@ int64_t rn_film_media(const char *path) {
             if (context) CGContextDrawImage(context, CGRectMake(0, 0, wide, high), image);
             CGContextRelease(context);
             CGImageRelease(image);
-            view.texture = context && wide <= 16384 && high <= 16384 ? media_texture(wide, high) : nil;
+            view.texture = context && wide <= 16384 && high <= 16384 ? media_texture(wide, high, false) : nil;
             if (!view.texture) {
                 fail([NSString stringWithFormat:@"cannot read the picture %@", url.path]);
                 return 0;
@@ -558,7 +678,7 @@ int64_t rn_film_media(const char *path) {
             media.turns = turns_of(media.video);
             if (!seek_view(media.video, view, 0)) return 0;
             CVPixelBufferRef first = view.next ? CMSampleBufferGetImageBuffer(view.next) : NULL;
-            view.texture = first ? media_texture(CVPixelBufferGetWidth(first), CVPixelBufferGetHeight(first)) : nil;
+            view.texture = first ? media_texture(CVPixelBufferGetWidth(first), CVPixelBufferGetHeight(first), false) : nil;
             if (!view.texture) {
                 fail([NSString stringWithFormat:@"%@ is not a picture or a video", url.path]);
                 return 0;
@@ -566,6 +686,47 @@ int64_t rn_film_media(const char *path) {
         }
         CGSize size = CGSizeMake(view.texture.width, view.texture.height);
         g_film_media_size = media.turns & 1 ? CGSizeMake(size.height, size.width) : size;
+        g_film_media[@(++g_film_last_id)] = media;
+        return g_film_last_id;
+    }
+}
+
+int64_t rn_film_media_part(const char *path, int64_t from, int64_t length, bool plain) {
+    @autoreleasepool {
+        if (!start_film()) return 0;
+        NSData *file = [NSData dataWithContentsOfFile:@(path) options:NSDataReadingMappedIfSafe error:nil];
+        if (!file || from < 0 || length < 1 || from > (int64_t)file.length || length > (int64_t)file.length - from) {
+            fail([NSString stringWithFormat:@"%s does not have the picture", path]);
+            return 0;
+        }
+        NSData *bytes = [file subdataWithRange:NSMakeRange((NSUInteger)from, (NSUInteger)length)];
+        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)bytes, NULL);
+        CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+        if (source) CFRelease(source);
+        // The numbers of the file as they are: the alpha does not change the colour, and the colour space of the
+        // file does not count, by the rules of glTF.
+        vImage_CGImageFormat format = {8, 32, NULL, (CGBitmapInfo)kCGImageAlphaFirst | kCGBitmapByteOrder32Little, 0, NULL, kCGRenderingIntentDefault};
+        CGColorSpaceRef own = image ? CGImageGetColorSpace(image) : NULL;
+        if (own && CGColorSpaceGetModel(own) == kCGColorSpaceModelRGB) format.colorSpace = own;
+        vImage_Buffer pixels = {0};
+        bool read = image && vImageBuffer_InitWithCGImage(&pixels, &format, NULL, image, kvImageNoFlags) == kvImageNoError;
+        CGImageRelease(image);
+        FilmMedia *media = [FilmMedia new];
+        FilmView *view = [FilmView new];
+        view.used = NAN;
+        media.views = [NSMutableArray arrayWithObject:view];
+        view.texture = read && pixels.width <= 16384 && pixels.height <= 16384 ? media_texture(pixels.width, pixels.height, plain) : nil;
+        bool filled = view.texture && fill_media(view.texture, pixels.data, pixels.rowBytes);
+        free(pixels.data);
+        if (!filled) {
+            fail([NSString stringWithFormat:@"%s has a picture that cannot be read", path]);
+            return 0;
+        }
+        NSMutableData *all = [hash_of(bytes) mutableCopy];
+        [all appendBytes:&plain length:sizeof plain];
+        media.content = hash_of(all);
+        g_film_media_seconds = g_film_media_rate = 0;
+        g_film_media_size = CGSizeMake(view.texture.width, view.texture.height);
         g_film_media[@(++g_film_last_id)] = media;
         return g_film_last_id;
     }
@@ -837,21 +998,39 @@ static MTLAccelerationStructureGeometryDescriptor *curves_of(FilmShape *shape) {
 }
 
 static bool is_deep(const RFSolid *solid) { return solid->deep[0] > 0 || solid->deep[1] > 0 || solid->deep[2] > 0; }
-static bool has_print(const RFSolid *solid) { return solid->second[3] == RF_PRINT; }
+static bool has_maps(const RFSolid *solid) { return solid->second[3] == RF_MAPS; }
 
-// The picture on a solid, or nil.
-static id<MTLTexture> print_of(const RFSolid *solid) {
-    FilmMedia *media = has_print(solid) ? g_film_media[@(solid->second[0])] : nil;
-    return media.video ? nil : media.views[0].texture;
+enum { FILM_PICTURES = 4 };
+
+// Where a solid has the number of a picture, or NULL when it cannot have that many. 0 is for none, but
+// a solid with RF_PRINT must have its picture.
+static float *picture_number(RFSolid *solid, int i) {
+    if (solid->second[3] == RF_PRINT) return i == 0 ? &solid->second[0] : NULL;
+    if (!has_maps(solid)) return NULL;
+    return i < 3 ? &solid->second[i] : i == 3 ? &solid->along[0] : NULL;
+}
+
+// Finds the pictures on a solid. It is false when one does not exist, or is a video.
+static bool pictures_of(const RFSolid *solid, FilmMedia *__strong found[FILM_PICTURES]) {
+    RFSolid copy = *solid;
+    for (int i = 0; i < FILM_PICTURES; i++) {
+        const float *number = picture_number(&copy, i);
+        found[i] = nil;
+        if (!number || (*number == 0 && has_maps(solid))) continue;
+        found[i] = g_film_media[@(*number)];
+        if (!found[i] || found[i].video) return false;
+    }
+    return true;
 }
 
 static bool has_finish(const RFSolid *solid) { return solid->second[3] > 0 || solid->marks[0] > 0 || solid->marks[1] > 0; }
 
-// Where the rows of a shape are, the curves in each of its hairs, and the picture on it.
+// Where the rows of a shape are, the curves in each of its hairs, its places in pictures or 0, and the pictures on it.
 typedef struct {
     uint64_t address;
+    uint64_t maps;
     uint32_t pieces, unused;
-    MTLResourceID picture;
+    MTLResourceID pictures[FILM_PICTURES];
 } FilmRows;
 
 // Traces the solids of every step into g_film_light[0], and for glass into g_film_tint[0] and
@@ -873,7 +1052,10 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
         for (NSUInteger k = 0; k < s.solids.length / sizeof(RFSolid); k++) {
             FilmShape *shape = g_film_shapes[@(all[k].mesh)];
             if (!shape || (!shape.each && shape.length % 72 != 0)) return fail(@"a solid has a shape that does not exist");
-            if (has_print(&all[k]) && !print_of(&all[k])) return fail(@"a solid has a picture that does not exist, or a video");
+            FilmMedia *pictures[FILM_PICTURES];
+            if (!pictures_of(&all[k], pictures)) return fail(@"a solid has a picture that does not exist, or a video");
+            if (has_maps(&all[k]) && !((shape.model ?: shape).parts & RF_PART_MAPS)) return fail(@"a solid with the pictures of a model has a shape without places in them");
+            if (shape.model && !shape.corners && !pose_shape(shape)) return false;
             hair = hair || shape.each;
             deep = deep || (!shape.each && is_deep(&all[k]));
             finish = finish || (!shape.each && has_finish(&all[k]));
@@ -902,6 +1084,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
         const RFSolid *all = s.solids.bytes;
         NSMutableArray<id<MTLAccelerationStructure>> *trees = [NSMutableArray array];
         NSMutableArray<id<MTLBuffer>> *corners = [NSMutableArray array];
+        NSMutableSet<id<MTLBuffer>> *parts = [NSMutableSet set]; // of the models that the poses are from
         NSMutableSet<id<MTLTexture>> *pictures = [NSMutableSet set];
         NSMutableDictionary<NSNumber *, NSNumber *> *places = [NSMutableDictionary dictionary];
         id<MTLBuffer> instances = [g_device newBufferWithLength:MAX(solids, 1) * sizeof(MTLAccelerationStructureInstanceDescriptor)
@@ -931,12 +1114,21 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
                     MTLPackedFloat3Make(all[k].place[0][column], all[k].place[1][column], all[k].place[2][column]);
             instance[k].options = MTLAccelerationStructureInstanceOptionDisableTriangleCulling | MTLAccelerationStructureInstanceOptionOpaque;
             // The bits STOPS, DEEP, and CLEAR of film_shader.h.
-            instance[k].mask = (all[k].clear > 0 && !shape.each ? 4 : 1) | (!shape.each && is_deep(&all[k]) ? 2 : 0);
+            instance[k].mask = ((all[k].clear > 0 || (has_maps(&all[k]) && all[k].along[1] != 0)) && !shape.each ? 4 : 1) | (!shape.each && is_deep(&all[k]) ? 2 : 0);
             instance[k].intersectionFunctionTableOffset = 0;
             instance[k].accelerationStructureIndex = place.unsignedIntValue;
-            id<MTLTexture> picture = print_of(&all[k]);
-            if (picture) [pictures addObject:picture];
-            rows_of[k] = (FilmRows){shape.corners.gpuAddress + shape.offset, shape.each ? (uint32_t)shape.each - 3 : 0, 0, picture ? picture.gpuResourceID : (MTLResourceID){0}};
+            FilmShape *model = shape.model ?: shape;
+            bool maps = model.parts & RF_PART_MAPS;
+            if (maps && shape.model) [parts addObject:model.corners];
+            rows_of[k] = (FilmRows){shape.corners.gpuAddress + shape.offset, maps ? model.corners.gpuAddress + model.offset + model.length : 0, shape.each ? (uint32_t)shape.each - 3 : 0, 0, {{0}}};
+            FilmMedia *on_solid[FILM_PICTURES];
+            pictures_of(&all[k], on_solid);
+            for (int p = 0; p < FILM_PICTURES; p++) {
+                id<MTLTexture> picture = on_solid[p].views[0].texture;
+                if (!picture) continue;
+                [pictures addObject:picture];
+                rows_of[k].pictures[p] = picture.gpuResourceID;
+            }
         }
         MTLInstanceAccelerationStructureDescriptor *d = [MTLInstanceAccelerationStructureDescriptor descriptor];
         d.instancedAccelerationStructures = trees;
@@ -959,6 +1151,7 @@ static bool trace_steps(id<MTLCommandBuffer> __strong *commands) {
             [e setBuffer:smokes offset:0 atIndex:8];
             for (id<MTLAccelerationStructure> tree in trees) [e useResource:tree usage:MTLResourceUsageRead];
             for (id<MTLBuffer> buffer in corners) [e useResource:buffer usage:MTLResourceUsageRead];
+            for (id<MTLBuffer> buffer in parts) [e useResource:buffer usage:MTLResourceUsageRead];
             for (id<MTLTexture> picture in pictures) [e useResource:picture usage:MTLResourceUsageRead];
             [e setTexture:g_film_light[0] atIndex:0];
             [e setTexture:g_film_guide atIndex:1];
@@ -1299,7 +1492,9 @@ bool rn_film_end(void) {
             if (!draw_step(commands, i) || !send_part(&commands)) return false;
         finish_film(commands);
         g_film_steps = nil;
-        return end_parts(commands);
+        bool drawn = end_parts(commands);
+        drop_poses();
+        return drawn;
     }
 }
 
@@ -1371,11 +1566,14 @@ bool rn_film_hold(void) {
                 if (!hash) return fail(@"a solid has a shape that does not exist");
                 solid[k].mesh = 0;
                 [content appendData:hash];
-                if (!has_print(&solid[k])) continue;
-                hash = g_film_media[@(solid[k].second[0])].content;
-                if (!hash) return fail(@"a solid has a picture that does not exist");
-                solid[k].second[0] = 0;
-                [content appendData:hash];
+                FilmMedia *pictures[FILM_PICTURES];
+                if (!pictures_of(&solid[k], pictures)) return fail(@"a solid has a picture that does not exist, or a video");
+                for (int p = 0; p < FILM_PICTURES; p++) {
+                    if (!pictures[p]) continue;
+                    // 1 stands for a picture, whose content is in the key.
+                    *picture_number(&solid[k], p) = 1;
+                    [content appendData:pictures[p].content];
+                }
             }
             for (NSData *part in @[ s.step, flats, solids, s.lamps, s.smokes, content ]) add_to_key(part.bytes, part.length);
         }

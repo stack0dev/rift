@@ -14,8 +14,10 @@ struct Solid { float4 place[3]; float4 color, light; float clear, index, spread,
 struct Lamp { float4 center, u, v, color; };
 struct Corner { packed_float3 at, normal; };
 // The rows of a shape. A shape of hairs has rows of a place and a radius, and `pieces` curves in each hair.
-// `picture` is what a finish of PRINT shows.
-struct Shape { const device Corner *corners; uint pieces, unused; texture2d<float> picture; };
+// `picture` is what a finish of PRINT shows. A finish of MAPS has the places of the corners in its pictures in
+// `maps`, and the other pictures too.
+struct Map { packed_float2 at; packed_float3 color; };
+struct Shape { const device Corner *corners; const device Map *maps; uint pieces, unused; texture2d<float> picture, rough, normal, glow; };
 // `to` goes from the world to a box or a ball with a half side or a radius of 1.
 struct Smoke { float4 to[3]; float4 center, color, light, drift; float round, gaps, soft, unused; };
 struct Pass { uint number, count, lamps, solids; float2 jitter; uint top, glass, smokes; };
@@ -436,18 +438,43 @@ static Finder finder() {
 // those that light goes through.
 constant uint STOPS = 1, DEEP = 2, CLEAR = 4;
 
+constant float MAPS = 6;
+constexpr sampler map_sampler(filter::linear, address::repeat);
+
+static Map map_at(const device Shape &shape, uint triangle, float2 bary) {
+    const device Map *m = shape.maps + triangle * 3;
+    float3 part = float3(1 - bary.x - bary.y, bary);
+    return Map{part.x * float2(m[0].at) + part.y * float2(m[1].at) + part.z * float2(m[2].at),
+               part.x * float3(m[0].color) + part.y * float3(m[1].color) + part.z * float3(m[2].color)};
+}
+
+// Whether a solid has holes that its picture makes, such as leaves and hair on cards.
+static bool has_holes(const device Solid &solid) { return HAS_FINISH && solid.second.w == MAPS && solid.along.y != 0; }
+
+// How much of the light a place of such a solid stops, 0 to 1.
+static float stops(const device Shape &shape, const device Solid &solid, uint triangle, float2 bary) {
+    float alpha = solid.second.x > 0 ? shape.picture.sample(map_sampler, float2(map_at(shape, triangle, bary).at), level(0)).a : 1;
+    return solid.along.y > 0 ? float(alpha >= solid.along.y) : saturate(-solid.along.y * alpha);
+}
+
 // How much light passes from a point to a lamp. Clear solids tint it, and other solids stop it.
-static float3 passes(instance_acceleration_structure world, const device Solid *solids, float3 from, float3 d, float most) {
+static float3 passes(instance_acceleration_structure world, const device Solid *solids, const device Shape *shapes, float3 from, float3 d, float most) {
     Finder any = finder();
     any.accept_any_intersection(true);
     if (any.intersect(ray(from, d, 1e-3, most), world, STOPS).type != intersection_type::none) return 0;
     float3 left = 1;
     Finder find = finder();
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 24; i++) {
         auto hit = find.intersect(ray(from, d, 1e-3, most), world, CLEAR);
         if (hit.type == intersection_type::none) return left;
         const device Solid &s = solids[hit.instance_id];
-        left *= s.clear * mix(float3(1), s.color.rgb, 0.5) * 0.92;
+        if (has_holes(s)) {
+            float part = 1 - stops(shapes[hit.instance_id], s, hit.primitive_id, hit.triangle_barycentric_coord);
+            if (part <= 0 && s.clear <= 0) return 0;
+            left *= part + (1 - part) * s.clear * mix(float3(1), s.color.rgb, 0.5) * 0.92;
+        } else {
+            left *= s.clear * mix(float3(1), s.color.rgb, 0.5) * 0.92;
+        }
         from += d * hit.distance;
         most -= hit.distance;
         if (most <= 2e-3) return left;
@@ -778,7 +805,7 @@ static bool is_thin(const device Smoke &s, float start, float end) { return s.co
 // The light of the lamps that thin smoke sends back along a ray. More places are close to the lamp, where
 // smoke is brightest (Kulla and Fajardo 2012), so fog around a lamp has little noise. `even` is a place
 // that the samples of a pixel spread evenly.
-static float3 thin_smoke_light(instance_acceleration_structure world, const device Solid *solids, const device Lamp *lamps, uint lamp_count,
+static float3 thin_smoke_light(instance_acceleration_structure world, const device Solid *solids, const device Shape *shapes, const device Lamp *lamps, uint lamp_count,
                                const device Smoke *smokes, uint count, float3 from, float3 d, float most, float4 even, thread Random &random) {
     float3 light = 0;
     for (uint i = 0; i < count; i++) {
@@ -799,7 +826,7 @@ static float3 thin_smoke_light(instance_acceleration_structure world, const devi
         if (here <= 0) continue;
         float likely = side / ((high - low) * (side * side + off * off));
         float3 lit = s.color.rgb * l.color.rgb * (here * phase(dot(d, to), s.light.w) * facing * 4 * length(ln) * lamp_count / (far * far * likely));
-        light += lit * passes(world, solids, p, to, far - 2e-3) * through_smoke(smokes, count, from, d, at, random) * through_smoke(smokes, count, p, to, far, random);
+        light += lit * passes(world, solids, shapes, p, to, far - 2e-3) * through_smoke(smokes, count, from, d, at, random) * through_smoke(smokes, count, p, to, far, random);
     }
     return light;
 }
@@ -851,9 +878,9 @@ static float layers(float3 p, int count) {
 
 // The colour of a surface at a place, how rough it is, and how much it is a metal. `lines` is the
 // direction of the lines of brushed metal in the body, or 0. `slope` is how far the normal leans in the body.
-struct Skin { float3 color; float rough, metal; float3 lines, slope; };
+struct Skin { float3 color; float rough, metal; float3 lines, slope, light; };
 
-static Skin plain_skin(const device Solid &solid) { return Skin{solid.color.rgb, solid.color.w, solid.light.w, float3(0), float3(0)}; }
+static Skin plain_skin(const device Solid &solid) { return Skin{solid.color.rgb, solid.color.w, solid.light.w, float3(0), float3(0), solid.light.rgb}; }
 
 // Boards are cut next to the middle of the tree and not quite along it, so the rings make long arches.
 static void add_wood(const device Solid &solid, float3 p, thread Skin &skin) {
@@ -928,6 +955,35 @@ static void add_print(const device Solid &solid, texture2d<float> picture, float
     skin.slope = float3(left - right, below - above, 0) * solid.along.w * size.x * 0.25;
 }
 
+// The pictures of a model. Its normals lie along the way in which the picture goes over the triangle.
+static void add_maps(const device Solid &solid, const device Shape &shape, uint triangle, float2 bary, float3 n, thread Skin &skin) {
+    Map map = map_at(shape, triangle, bary);
+    float2 uv = map.at;
+    skin.color *= float3(map.color);
+    if (solid.second.x > 0) skin.color *= shape.picture.sample(map_sampler, uv, level(0)).rgb;
+    if (solid.second.y > 0) {
+        float2 more = shape.rough.sample(map_sampler, uv, level(0)).gb;
+        skin.rough = saturate(skin.rough * more.x);
+        skin.metal *= more.y;
+    }
+    if (solid.along.x > 0) skin.light *= shape.glow.sample(map_sampler, uv, level(0)).rgb;
+    if (solid.second.z <= 0) return;
+    const device Corner *c = shape.corners + triangle * 3;
+    const device Map *m = shape.maps + triangle * 3;
+    float3 a = float3(c[1].at) - float3(c[0].at), b = float3(c[2].at) - float3(c[0].at);
+    float2 s = float2(m[1].at) - float2(m[0].at), t = float2(m[2].at) - float2(m[0].at);
+    float turn = s.x * t.y - t.x * s.y;
+    if (abs(turn) < 1e-12) return;
+    float3 right = (a * t.y - b * s.y) / turn, down = (b * s.x - a * t.x) / turn;
+    right -= dot(right, n) * n;
+    if (dot(right, right) < 1e-20) return;
+    right = normalize(right);
+    float3 up = cross(n, right);
+    if (dot(up, down) > 0) up = -up;
+    float3 lean = shape.normal.sample(map_sampler, uv, level(0)).rgb * 2 - 1;
+    skin.slope = (right * lean.x + up * lean.y) * solid.along.z / max(lean.z, 0.05);
+}
+
 // How round a triangle is to the outside: 1 / the radius of its form, less than 0 in a corner that goes in.
 static float roundness(const device Corner *c) {
     float3 a = float3(c[1].at) - float3(c[0].at), b = float3(c[2].at) - float3(c[0].at);
@@ -946,7 +1002,10 @@ static Skin skin_at(const device Shape &shape, const device Solid &solid, uint t
     float3 p = (1 - bary.x - bary.y) * float3(c[0].at) + bary.x * float3(c[1].at) + bary.y * float3(c[2].at);
     float3 n = normalize(float3(c[0].normal) + float3(c[1].normal) + float3(c[2].normal));
     float3 there = p + solid.marks.w * float3(3.137, 5.771, 1.933) * solid.along.w;
-    if (solid.second.w == PRINT) add_print(solid, shape.picture, p, skin);
+    if (solid.second.w == MAPS) {
+        float3 smooth = (1 - bary.x - bary.y) * float3(c[0].normal) + bary.x * float3(c[1].normal) + bary.y * float3(c[2].normal);
+        add_maps(solid, shape, triangle, bary, normalize(smooth), skin);
+    } else if (solid.second.w == PRINT) add_print(solid, shape.picture, p, skin);
     else if (solid.second.w == WOOD) add_wood(solid, there, skin);
     else if (solid.second.w == MARBLE) add_marble(solid, there, skin);
     else if (solid.second.w > MARBLE) add_brushed(solid, p, n, skin);
@@ -1026,7 +1085,8 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
         bool sharp = true, seen = false;
         // The lamps already lit the last matt surface, also through glass (`passes`).
         bool counted = false;
-        int channel = -1;
+        int channel = -1, holes = 0;
+        float gone = 0; // through holes, before the first solid
         for (uint bounce = 0; bounce <= most_bounces; bounce++) {
             Finder find = finder();
             auto hit = find.intersect(ray(from, d, 1e-3, INFINITY), world);
@@ -1038,7 +1098,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                 if (t > 1e-3 && t < far) { far = t; lamp = int(i); }
             }
             if (HAS_SMOKE) {
-                if (bounce == 0 && pass.lamps > 0) light += thin_smoke_light(world, solids, lamps, pass.lamps, smokes, pass.smokes, from, d, far, even, random);
+                if (bounce == 0 && pass.lamps > 0) light += thin_smoke_light(world, solids, shapes, lamps, pass.lamps, smokes, pass.smokes, from, d, far, even, random);
                 uint which;
                 float t = meets_smoke(smokes, pass.smokes, from, d, far, random, which);
                 if (t >= 0) {
@@ -1064,7 +1124,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                     Aim aim;
                     if (!lit && pass.lamps > 0 && aims(lamps, pass.lamps, from, random, aim)) {
                         float3 more = left * lamp_light(aim, float4(phase(dot(d, aim.to), smoke.light.w)))
-                            * passes(world, solids, from, aim.to, aim.distance - 2e-3) * through_smoke(smokes, pass.smokes, from, aim.to, aim.distance, random);
+                            * passes(world, solids, shapes, from, aim.to, aim.distance - 2e-3) * through_smoke(smokes, pass.smokes, from, aim.to, aim.distance, random);
                         // The few paths that bounce again next to a lamp would show as grain.
                         light += bounce == 0 ? more : more * min(1.0, 2 / max(light_of(more), 1e-6));
                     }
@@ -1116,7 +1176,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                 Aim aim;
                 if (pass.lamps > 0 && aims(lamps, pass.lamps, hair.p, random, aim)) {
                     from = out_of_hair(hair, aim.to);
-                    float3 lit = lamp_light(aim, from_hair(hair, aim.to)) * passes(world, solids, from, aim.to, aim.distance - distance(from, hair.p) - 2e-3);
+                    float3 lit = lamp_light(aim, from_hair(hair, aim.to)) * passes(world, solids, shapes, from, aim.to, aim.distance - distance(from, hair.p) - 2e-3);
                     if (HAS_SMOKE) lit *= through_smoke(smokes, pass.smokes, from, aim.to, aim.distance, random);
                     light += left * lit;
                 }
@@ -1129,6 +1189,14 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                 if (!goes_on(bounce, random, left)) break;
                 continue;
             }
+            if (has_holes(solid) && holes < 64 && random.one() >= stops(shapes[hit.instance_id], solid, hit.primitive_id, hit.triangle_barycentric_coord)) {
+                // The light goes on through the hole, which is no bounce.
+                from += d * hit.distance;
+                if (!seen) gone += hit.distance;
+                holes++;
+                bounce--;
+                continue;
+            }
             float3 flat_normal;
             float3 n = normal_of(shapes[hit.instance_id], solid, hit.primitive_id, hit.triangle_barycentric_coord, flat_normal);
             bool enters = dot(flat_normal, d) < 0;
@@ -1136,7 +1204,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
             if (dot(n, d) > -1e-3) n = normalize(n - (dot(n, d) + 1e-3) * d);
             float3 p = from + d * hit.distance;
             Skin skin = HAS_FINISH ? skin_at(shapes[hit.instance_id], solid, hit.primitive_id, hit.triangle_barycentric_coord) : plain_skin(solid);
-            light += left * solid.light.rgb;
+            light += left * skin.light;
             if (HAS_FINISH && any(skin.slope != 0)) {
                 n = normalize(n + length(skin.slope) * normalize(to_world(solid, skin.slope, 0)));
                 if (dot(n, flat_normal) < 0.05) n = normalize(n + (0.05 - dot(n, flat_normal)) * flat_normal);
@@ -1144,7 +1212,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
             }
             if (!seen) {
                 seen = true;
-                guides += float4(n, hit.distance);
+                guides += float4(n, gone + hit.distance);
                 paints += paint_of(solid, skin.color);
             }
             if (HAS_FINISH && any(skin.lines != 0)) {
@@ -1205,7 +1273,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                 if (pass.lamps > 0 && aims(lamps, pass.lamps, from, random, aim) && dot(aim.to, flat_normal) > 0) {
                     float4 f = reflected(surface, v, aim.to * basis);
                     if (any(f.rgb > 0)) {
-                        float3 lit = lamp_light(aim, f) * passes(world, solids, from, aim.to, aim.distance - 2e-3);
+                        float3 lit = lamp_light(aim, f) * passes(world, solids, shapes, from, aim.to, aim.distance - 2e-3);
                         if (HAS_SMOKE) lit *= through_smoke(smokes, pass.smokes, from, aim.to, aim.distance, random);
                         light += left * lit;
                     }
@@ -1223,7 +1291,7 @@ kernel void trace(uint2 place [[thread_position_in_grid]], constant Look &look [
                         basis = frame_of(n);
                         from = p + flat_normal * 1e-3;
                         if (pass.lamps > 0 && aims(lamps, pass.lamps, from, random, aim) && dot(aim.to, flat_normal) > 0) {
-                            float3 lit = lamp_light(aim, reflected(surface, v, aim.to * basis)) * passes(world, solids, from, aim.to, aim.distance - 2e-3);
+                            float3 lit = lamp_light(aim, reflected(surface, v, aim.to * basis)) * passes(world, solids, shapes, from, aim.to, aim.distance - 2e-3);
                             if (HAS_SMOKE) lit *= through_smoke(smokes, pass.smokes, from, aim.to, aim.distance, random);
                             light += left * lit;
                         }

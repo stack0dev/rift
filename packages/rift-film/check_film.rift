@@ -11,6 +11,7 @@ import flashes
 import form
 import letters
 import measure
+import model
 import pen
 import photo
 import reel
@@ -240,6 +241,89 @@ effects { io }
   })
   const quick = measure.nearest(p, some, measure.box_around(p, some), q, others, measure.box_around(q, others), 100.0, 0.0)
   ok(plain > 0.0 && quick >= plain && quick <= plain * 1.053, "the nearest triangles are found")?
+  return Ok(())
+}
+
+/// A GLB file with a strip that two bones bend, a form, two movements, and a picture that is red at the
+/// left and has a hole at the right.
+function strip_file() -> Bytes {
+  var data = bytes_pack_f32_le(list_concat([-0.5, 0.0, 0.0, 0.5, 0.0, 0.0, -0.5, 1.0, 0.0, 0.5, 1.0, 0.0, -0.5, 2.0, 0.0, 0.5, 2.0, 0.0], [0.0, 1.0, 1.0, 1.0, 0.0, 0.5, 1.0, 0.5, 0.0, 0.0, 1.0, 0.0]))
+  // The bones and their weights.
+  for bone in [0, 0, 0, 0, 1, 1] { data = bytes_push_u32_le(data, u32_wrap(bone)) }
+  for _ in list_range(0, 6) { data = bytes_concat(data, bytes_pack_f32_le([1.0, 0.0, 0.0, 0.0])) }
+  // Where the bones are in the strip, column after column.
+  data = bytes_concat(data, bytes_pack_f32_le([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0]))
+  // The form moves the last two corners, which only they are in the file for.
+  data = bytes_push_u32_le(data, u32_wrap(4 + 256 * 5))
+  data = bytes_concat(data, bytes_pack_f32_le([0.0, 0.0, 1.0, 0.0, 0.0, 1.0]))
+  // The times, a quarter turn, and how much of the form.
+  data = bytes_concat(data, bytes_pack_f32_le([0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.70710678, 0.70710678, 0.0, 1.0]))
+  const picture = option_unwrap_or(base64_decode("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAHUlEQVR42mP4z8DwHx8GQgZCeNSAUQNGDRgWBgAAXc9+kPcApz8AAAAASUVORK5CYII="), bytes_empty())
+  data = bytes_concat(data, picture)
+  while bytes_length(data) % 4 != 0 { data = bytes_push(data, u8_wrap(0)) }
+  var json = text_replace("{'asset':{'version':'2.0'},'scene':0,'scenes':[{'nodes':[0,3]}],'nodes':[{'name':'low','children':[1]},{'name':'high','translation':[0,1,0]},{'name':'not in the scene','mesh':0},{'name':'strip','mesh':0,'skin':0,'translation':[9,9,9]}],'skins':[{'joints':[0,1],'inverseBindMatrices':4}],'meshes':[{'extras':{'targetNames':['Smile']},'primitives':[{'mode':5,'material':0,'attributes':{'POSITION':0,'TEXCOORD_0':1,'JOINTS_0':2,'WEIGHTS_0':3},'targets':[{'POSITION':5}]}]}],'materials':[{'alphaMode':'MASK','extensions':{'KHR_materials_unlit':{}},'pbrMetallicRoughness':{'baseColorTexture':{'index':0}}}],'textures':[{'source':0}],'images':[{'mimeType':'image/png','bufferView':8}],'animations':[{'name':'bend','samplers':[{'input':6,'output':7}],'channels':[{'sampler':0,'target':{'node':1,'path':'rotation'}}]},{'name':'smile','samplers':[{'input':6,'output':8,'interpolation':'STEP'}],'channels':[{'sampler':0,'target':{'node':3,'path':'weights'}}]}],'accessors':[{'bufferView':0,'componentType':5126,'count':6,'type':'VEC3'},{'bufferView':1,'componentType':5126,'count':6,'type':'VEC2'},{'bufferView':2,'componentType':5121,'count':6,'type':'VEC4'},{'bufferView':3,'componentType':5126,'count':6,'type':'VEC4'},{'bufferView':4,'componentType':5126,'count':2,'type':'MAT4'},{'componentType':5126,'count':6,'type':'VEC3','sparse':{'count':2,'indices':{'bufferView':5,'componentType':5121},'values':{'bufferView':6}}},{'bufferView':7,'componentType':5126,'count':2,'type':'SCALAR'},{'bufferView':7,'byteOffset':8,'componentType':5126,'count':2,'type':'VEC4'},{'bufferView':7,'byteOffset':40,'componentType':5126,'count':2,'type':'SCALAR'}],'bufferViews':[", "'", "\"")
+  var at = 0
+  for long in [72, 48, 24, 96, 128, 4, 24, 48, bytes_length(picture)] {
+    json = json + (if at == 0 { "" } else { "," }) + "{\"buffer\":0,\"byteOffset\":" + text_of_int(at) + ",\"byteLength\":" + text_of_int(long) + "}"
+    at += long
+  }
+  json = json + "],\"buffers\":[{\"byteLength\":" + text_of_int(bytes_length(data)) + "}]}"
+  while bytes_length(bytes_of_text(json)) % 4 != 0 { json = json + " " }
+  const words = bytes_of_text(json)
+  var file = bytes_push_u32_le(bytes_push_u32_le(b"glTF", u32_wrap(2)), u32_wrap(28 + bytes_length(words) + bytes_length(data)))
+  file = bytes_concat(bytes_concat(bytes_push_u32_le(file, u32_wrap(bytes_length(words))), b"JSON"), words)
+  return bytes_concat(bytes_concat(bytes_push_u32_le(file, u32_wrap(bytes_length(data))), b"BIN\x00"), data)
+}
+
+/// Models from files, and the poses that bend them.
+function file_checks(inout s: studio.Stock, folder: Text) -> Result<Unit, Text>
+effects { ffi, fs, io }
+{
+  const path = f"{folder}/strip.glb"
+  const whole = strip_file()
+  file_write_bytes(path, whole)?
+  const m = model.open(path)?
+  ok(list_length(m.parts) == 1 && list_map(m.clips, fn(c: model.Clip) -> Text { return c.name }) == ["bend", "smile"], "a model has what is in its scene, and its movements")?
+  ok(m.low == film.point(-0.5, 0.0, 0.0) && m.high == film.point(0.5, 2.0, 0.0), "the bones say where a mesh is, and not its own joint")?
+  const corner = fn(p: model.Pose, i: I64) -> Result<film.Point, Text> {
+    match model.solids(m, p, film.move(0.0, 0.0, 0.0))[0].body {
+      film.Body.Posed(posed) => {
+        const rows = studio.posed_rows(posed)?
+        return Ok(film.point(rows[i * 6], rows[i * 6 + 1], rows[i * 6 + 2]))
+      }
+      _ => return Err("the strip has no pose")
+    }
+  }
+  const at = fn(p: model.Pose, i: I64, x: F64, y: F64, z: F64) -> Result<Bool, Text> { return Ok(film.long(film.minus(corner(p, i)?, film.point(x, y, z))) < 0.0001) }
+  const bend = model.clip(m, "bend")?
+  const half = 0.70710678
+  // The fourth triangle of the strip has the corners 4, 3, and 5 of the file.
+  const last = 11
+  ok(at(m.rest, last, 0.5, 2.0, 0.0)?, "the last corner of a strip is where the file says")?
+  ok(at(model.held(m, bend, 1.0), last, -1.0, 1.5, 0.0)?, "a bone turns what hangs on it")?
+  ok(at(model.held(m, bend, 0.5), last, 0.5 * half - half, 1.0 + 0.5 * half + half, 0.0)?, "a turn has the same speed all the way")?
+  ok(at(model.held(m, bend, 7.0), last, -1.0, 1.5, 0.0)? && at(model.posed(m, bend, 6.0), last, 0.5, 2.0, 0.0)?, "a movement holds its end, or starts again")?
+  ok(at(model.mixed(m.rest, model.held(m, bend, 1.0), 0.5), last, 0.5 * half - half, 1.0 + 0.5 * half + half, 0.0)?, "a pose is between two others")?
+  ok(at(model.formed(m, m.rest, "smile", 0.5), last, 0.5, 2.0, 0.5)? && at(model.held(m, model.clip(m, "smile")?, 0.9), last, 0.5, 2.0, 0.0)?, "a form moves the corners that it has")?
+  ok(model.clip(m, "walk") == Err(f"{path} has no movement \"walk\". It has bend, smile"), "a movement that is not there is an error with the names of the others")?
+
+  // The strip fills the picture from its middle: red at the left, and a hole at the right.
+  const shows = fn(p: model.Pose) -> film.Film {
+    const world = film.World { camera: film.Camera { eye: film.point(0.0, 1.0, 10.0), to: film.point(0.0, 1.0, 0.0), angle: 20.0, lens: 0.0 }, solids: model.solids(m, p, film.move(0.0, 0.0, 0.0)), lamps: [], sky: film.gray(0.0), horizon: film.gray(0.0), ground: film.gray(0.0), backdrop: false }
+    return film_of(192, 108, fn(t: F64) -> film.Frame { return film.Frame { ..plain_frame([film.box(0.0, 0.0, 1920.0, 1080.0, 0.0, film.rgb(0, 0, 255)), film.world_layer(1.0)]), world: Some(world) } })
+  }
+  const red = fn(p: Bytes, x: I64, y: I64) -> Bool { return has(p, 192, x, y, 255, 0, 0) }
+  const blue = fn(p: Bytes, x: I64, y: I64) -> Bool { return has(p, 192, x, y, 0, 0, 255) }
+  const straight = pixels(inout s, shows(m.rest), 0.0, studio.good())?
+  ok(red(straight, 88, 40) && red(straight, 88, 80) && blue(straight, 104, 40) && blue(straight, 104, 80) && blue(straight, 70, 40), "a model shows its picture, and what is behind its holes")?
+  const bent = pixels(inout s, shows(model.held(m, bend, 1.0)), 0.0, studio.good())?
+  ok(red(bent, 88, 80) && red(bent, 78, 60) && blue(bent, 88, 25), "a pose bends a model in the picture")?
+
+  file_write_bytes(path, bytes_slice(whole, 0, bytes_length(whole) - 300))?
+  ok(model.open(path) == Err(f"{path}: the file ends too early"), "a model that is cut off is an error")?
+  file_write_bytes(path, b"a picture")?
+  ok(refused(model.open(path)), "a file that is no model is an error")?
+  file_remove(path)?
   return Ok(())
 }
 
@@ -561,6 +645,7 @@ effects { ffi, fs, io, env, process }
   finish_checks(s)?
   setting_checks(folder)?
   flash_checks(inout s)?
+  file_checks(inout s, folder)?
   script_checks(folder, faces[0])?
   photo_checks(s, faces)?
 

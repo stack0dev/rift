@@ -213,6 +213,25 @@ type Tube = record {
   round: F64
 }
 
+/// Triangles from a file, or from a program such as `figure.rift`. `mesh` makes one.
+type Mesh = record {
+  name: Text
+  /// 32-bit floats in the layout of `rn_film_model` in rift_film.h.
+  points: Bytes
+  corners: I64
+  /// Whether the corners have places in pictures with colours, and whether they have bones.
+  maps: Bool
+  bones: Bool
+  /// How many forms it can go to, such as a smile or closed eyes.
+  forms: I64
+}
+
+/// A mesh in a pose: 12 numbers for each bone, as in a `Place`, and then how much of each form it has.
+type Posed = record {
+  mesh: Mesh
+  numbers: List<F64>
+}
+
 /// The form of a solid.
 type Body = union {
   /// The face, the glyph, the depth, and how round the edges are, for a letter with a size of 1.
@@ -232,6 +251,8 @@ type Body = union {
   Mix(Mix)
   Fur(Fur)
   Smoke(Smoke)
+  Mesh(Mesh)
+  Posed(Posed)
 }
 
 /// Paper in a photo studio: a floor at a `y` of 0 that curves up to a wall. `photo.rift` makes it.
@@ -373,6 +394,29 @@ type Pattern = union {
   Spun
   /// A picture at a path.
   Print(Text)
+  /// The pictures of a model. The corners of its mesh say where they go.
+  Maps(Maps)
+}
+
+/// A picture that is a part of a file.
+type Sheet = record {
+  path: Text
+  from: I64
+  length: I64
+}
+
+/// What the pictures of a model change: its colour, how rough it is (green) and how much a metal (blue), its
+/// normals, and the light that it gives.
+type Maps = record {
+  color: Option<Sheet>
+  rough: Option<Sheet>
+  normal: Option<Sheet>
+  light: Option<Sheet>
+  /// What the alpha of the colour does: 0 for nothing, above 0 for the least one that shows, as for leaves,
+  /// and below 0 for a surface that is clear in part.
+  alpha: F64
+  /// How strong the normals are.
+  lean: F64
 }
 
 type Solid = record {
@@ -945,6 +989,21 @@ function body_name(body: film.Body) -> Text {
     Body.Mix(mix) => mix.name
     Body.Fur(fur) => f"fur {fur.hairs} {fur.long} {fur.thick} {fur.lean.x} {fur.lean.y} {fur.lean.z} {fur.wild} {fur.curl} on {body_name(fur.on)}"
     Body.Smoke(_) => "smoke"
+    Body.Mesh(mesh) => mesh.name
+    Body.Posed(p) => f"{p.mesh.name} {hex_of_bytes(sha256(bytes_pack_f32_le(p.numbers)))}"
+  }
+}
+
+/// Triangles, three corners for each. `rows` has 6 numbers for each corner: its place and its normal.
+/// `maps` has 5, or is empty: a place in the pictures from the left and the top, and a colour. `bones`
+/// has 8, or is empty: the numbers of 4 bones, and how much each one moves it. Each of the `forms` has 6:
+/// how far the place and the normal of a corner move.
+function mesh(rows: List<F64>, maps: List<F64>, bones: List<F64>, forms: List<List<F64>>) -> Mesh {
+  const all = list_fold(forms, list_concat(list_concat(rows, maps), bones), fn(sum: List<F64>, f: List<F64>) -> List<F64> { return list_concat(sum, f) })
+  const points = bytes_pack_f32_le(all)
+  return Mesh {
+    name: f"mesh {list_length(forms)} {maps != []} {bones != []} " + hex_of_bytes(sha256(points)),
+    points: points, corners: list_length(rows) / 6, maps: maps != [], bones: bones != [], forms: list_length(forms),
   }
 }
 

@@ -1,0 +1,215 @@
+module bones
+
+import film
+
+// Turns, and the joints of a skeleton. A joint has a place, a turn, and a size in the joint above it.
+
+/// A turn as a quaternion with a length of 1.
+type Turn = record {
+  x: F64
+  y: F64
+  z: F64
+  w: F64
+}
+
+type Joint = record {
+  at: film.Point
+  turn: Turn
+  size: film.Point
+}
+
+/// The names of some joints, and the number of the one above each, or -1. A joint comes after the one above it.
+type Skeleton = record {
+  names: List<Text>
+  above: List<I64>
+}
+
+function pi() -> F64 {
+  return 3.141592653589793
+}
+
+function no_turn() -> Turn {
+  return Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+}
+
+function joint(at: film.Point) -> Joint {
+  return Joint { at: at, turn: no_turn(), size: film.point(1.0, 1.0, 1.0) }
+}
+
+/// A turn around an axis, in degrees. Seen with the axis towards you, it goes against the clock.
+function around(axis: film.Point, degrees: F64) -> Turn {
+  const a = film.unit(axis)
+  const half = degrees * pi() / 360.0
+  const s = f64_sin(half)
+  return Turn { x: a.x * s, y: a.y * s, z: a.z * s, w: f64_cos(half) }
+}
+
+/// Turns around x, y, and z, in degrees. The turn around x comes first.
+function turned(x: F64, y: F64, z: F64) -> Turn {
+  return then(around(film.point(0.0, 0.0, 1.0), z), then(around(film.point(0.0, 1.0, 0.0), y), around(film.point(1.0, 0.0, 0.0), x)))
+}
+
+/// The turn that does `inner` first and then `outer`.
+function then(outer: Turn, inner: Turn) -> Turn {
+  const a = outer
+  const b = inner
+  return Turn {
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  }
+}
+
+/// The turn that takes another one back.
+function back(t: Turn) -> Turn {
+  return Turn { x: 0.0 - t.x, y: 0.0 - t.y, z: 0.0 - t.z, w: t.w }
+}
+
+function apply(t: Turn, p: film.Point) -> film.Point {
+  const v = film.point(t.x, t.y, t.z)
+  const once = film.times(film.cross(v, p), 2.0)
+  return film.plus(film.plus(p, film.times(once, t.w)), film.cross(v, once))
+}
+
+function dot(a: Turn, b: Turn) -> F64 {
+  return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+function even(t: Turn) -> Turn {
+  const long = f64_sqrt(dot(t, t))
+  if long < 0.000000001 { return no_turn() }
+  return Turn { x: t.x / long, y: t.y / long, z: t.z / long, w: t.w / long }
+}
+
+/// A turn on the short way from one to another, 0 to 1.
+function between(a: Turn, b: Turn, part: F64) -> Turn {
+  const c = dot(a, b)
+  const sign = if c < 0.0 { -1.0 } else { 1.0 }
+  const cos = f64_min(1.0, f64_abs(c))
+  const angle = f64_atan2(f64_sqrt(1.0 - cos * cos), cos)
+  const s = f64_sin(angle)
+  const p = if s < 0.0001 { 1.0 - part } else { f64_sin((1.0 - part) * angle) / s }
+  const q = sign * (if s < 0.0001 { part } else { f64_sin(part * angle) / s })
+  return even(Turn { x: a.x * p + b.x * q, y: a.y * p + b.y * q, z: a.z * p + b.z * q, w: a.w * p + b.w * q })
+}
+
+/// The shortest turn that takes one direction to another.
+function towards(from: film.Point, to: film.Point) -> Turn {
+  const a = film.unit(from)
+  const b = film.unit(to)
+  const c = a.x * b.x + a.y * b.y + a.z * b.z
+  if c < -0.999999 {
+    const side = if f64_abs(a.x) < 0.9 { film.point(1.0, 0.0, 0.0) } else { film.point(0.0, 1.0, 0.0) }
+    return around(film.cross(a, side), 180.0)
+  }
+  const v = film.cross(a, b)
+  return even(Turn { x: v.x, y: v.y, z: v.z, w: 1.0 + c })
+}
+
+function mixed(a: film.Point, b: film.Point, part: F64) -> film.Point {
+  return film.plus(film.times(a, 1.0 - part), film.times(b, part))
+}
+
+function joint_between(a: Joint, b: Joint, part: F64) -> Joint {
+  return Joint { at: mixed(a.at, b.at, part), turn: between(a.turn, b.turn, part), size: mixed(a.size, b.size, part) }
+}
+
+function place(j: Joint) -> film.Place {
+  const t = j.turn
+  const s = j.size
+  return film.Place {
+    xx: (1.0 - 2.0 * (t.y * t.y + t.z * t.z)) * s.x, xy: 2.0 * (t.x * t.y - t.z * t.w) * s.y, xz: 2.0 * (t.x * t.z + t.y * t.w) * s.z, x: j.at.x,
+    yx: 2.0 * (t.x * t.y + t.z * t.w) * s.x, yy: (1.0 - 2.0 * (t.x * t.x + t.z * t.z)) * s.y, yz: 2.0 * (t.y * t.z - t.x * t.w) * s.z, y: j.at.y,
+    zx: 2.0 * (t.x * t.z - t.y * t.w) * s.x, zy: 2.0 * (t.y * t.z + t.x * t.w) * s.y, zz: (1.0 - 2.0 * (t.x * t.x + t.y * t.y)) * s.z, z: j.at.z,
+  }
+}
+
+/// The joint of a place that only moves, turns, and changes sizes.
+function joint_of(p: film.Place) -> Joint {
+  const x = film.point(p.xx, p.yx, p.zx)
+  const y = film.point(p.xy, p.yy, p.zy)
+  const z = film.point(p.xz, p.yz, p.zz)
+  const c = film.cross(x, y)
+  const flips = c.x * z.x + c.y * z.y + c.z * z.z < 0.0
+  const size = film.point(if flips { 0.0 - film.long(x) } else { film.long(x) }, film.long(y), film.long(z))
+  const a = film.times(x, 1.0 / (if size.x == 0.0 { 1.0 } else { size.x }))
+  const b = film.unit(y)
+  const d = film.unit(z)
+  const sum = a.x + b.y + d.z
+  const turn = if sum > 0.0 {
+    Turn { w: 1.0 + sum, x: b.z - d.y, y: d.x - a.z, z: a.y - b.x }
+  } else if a.x > b.y && a.x > d.z {
+    Turn { w: b.z - d.y, x: 1.0 + a.x - b.y - d.z, y: b.x + a.y, z: d.x + a.z }
+  } else if b.y > d.z {
+    Turn { w: d.x - a.z, x: b.x + a.y, y: 1.0 + b.y - a.x - d.z, z: d.y + b.z }
+  } else {
+    Turn { w: a.y - b.x, x: d.x + a.z, y: d.y + b.z, z: 1.0 + d.z - a.x - b.y }
+  }
+  return Joint { at: film.point(p.x, p.y, p.z), turn: even(turn), size: size }
+}
+
+/// Where each joint is in the whole.
+function places(s: Skeleton, joints: List<Joint>) -> List<film.Place> {
+  var out: List<film.Place> = []
+  for i in list_range(0, list_length(joints)) {
+    const own = place(joints[i])
+    out = list_push(out, if s.above[i] < 0 { own } else { film.within(out[s.above[i]], own) })
+  }
+  return out
+}
+
+/// How each joint is turned in the whole, for a skeleton whose sizes are above 0.
+function turns(s: Skeleton, joints: List<Joint>) -> List<Turn> {
+  var out: List<Turn> = []
+  for i in list_range(0, list_length(joints)) {
+    out = list_push(out, if s.above[i] < 0 { joints[i].turn } else { then(out[s.above[i]], joints[i].turn) })
+  }
+  return out
+}
+
+function point_of(p: film.Place) -> film.Point {
+  return film.point(p.x, p.y, p.z)
+}
+
+/// Turns a joint in the whole, before its own turn: the joints below it go with it.
+function turned_in_whole(s: Skeleton, joints: List<Joint>, i: I64, by: Turn) -> List<Joint> {
+  const above = if s.above[i] < 0 { no_turn() } else { turns(s, joints)[s.above[i]] }
+  return list_set(joints, i, Joint { ..joints[i], turn: even(then(then(back(above), then(by, above)), joints[i].turn)) })
+}
+
+/// Bends a limb of two bones, such as a leg, so that its end `low` comes to a point of the whole. `top`
+/// and `middle` are the joints above it. The knee goes to the side of `pole`, a direction. A point that is
+/// too far away gets a straight limb. The end keeps its turn in the whole.
+function reach(s: Skeleton, joints: List<Joint>, top: I64, middle: I64, low: I64, to: film.Point, pole: film.Point) -> List<Joint> {
+  const now = places(s, joints)
+  const kept = turns(s, joints)[low]
+  const a = point_of(now[top])
+  const b = point_of(now[middle])
+  const c = point_of(now[low])
+  const upper = film.long(film.minus(b, a))
+  const lower = film.long(film.minus(c, b))
+  const way = film.minus(to, a)
+  const far = f64_max(f64_abs(upper - lower) + 0.0001, f64_min(film.long(way), (upper + lower) * 0.9999))
+  const ahead = film.unit(way)
+  // The side of the pole, square to the way.
+  const along = pole.x * ahead.x + pole.y * ahead.y + pole.z * ahead.z
+  const side = film.unit(film.minus(pole, film.times(ahead, along)))
+  const cos = (upper * upper + far * far - lower * lower) / (2.0 * upper * far)
+  const knee = film.plus(a, film.plus(film.times(ahead, upper * cos), film.times(side, upper * f64_sqrt(f64_max(0.0, 1.0 - cos * cos)))))
+  var out = turned_in_whole(s, joints, top, towards(film.minus(b, a), film.minus(knee, a)))
+  const then_places = places(s, out)
+  const middle_now = point_of(then_places[middle])
+  const goal = film.plus(a, film.times(ahead, far))
+  out = turned_in_whole(s, out, middle, towards(film.minus(point_of(then_places[low]), middle_now), film.minus(goal, middle_now)))
+  const above = turns(s, out)[middle]
+  return list_set(out, low, Joint { ..out[low], turn: even(then(back(above), kept)) })
+}
+
+/// The number of a joint.
+function find(s: Skeleton, name: Text) -> Result<I64, Text> {
+  match list_index_of(s.names, name) {
+    Some(i) => return Ok(i)
+    None => return Err(f"there is no joint \"{name}\". There are {text_join(list_filter(s.names, fn(n: Text) -> Bool { return n != "" }), ", ")}")
+  }
+}
