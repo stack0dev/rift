@@ -143,6 +143,7 @@ impl Plan {
             if ok.is_some() {
                 self.code.extend(local.code);
                 self.omit_drop.extend(local.omit_drop);
+                self.plain_reads.extend(local.plain_reads);
                 self.fixed_rows |= local.fixed_rows;
             }
         }
@@ -182,6 +183,7 @@ impl Plan {
     // at every access. Parameters must retain their original storage.
     fn words(&mut self, f: &Func, graph: &[Flow], start: Val, private: bool) -> Option<()> {
         let mut writes = false;
+        let mut reads = BTreeSet::new();
         let mut code = BTreeMap::new();
         let word = |v| matches!(f.kind(v), Kind::Int(k) if k != IntKind::U8);
         walk(graph, start, Moves::CanReturn, |v, i| match i.op {
@@ -194,6 +196,7 @@ impl Plan {
                     format!("rift_words_get(_words_{start}, {v}, {index})")
                 };
                 code.insert(d, format!("{d} = {};", list_word_out(f.kind(d), &raw)));
+                reads.insert(d);
                 Some(None)
             }
             Op::ListSet { list, index, value } if list == v && word(value) => {
@@ -229,6 +232,7 @@ impl Plan {
             );
         }
         self.code.extend(code);
+        self.plain_reads.extend(reads);
         Some(())
     }
 
@@ -249,6 +253,7 @@ impl Plan {
                 }
                 Op::ListGet { list, index } if f.kind(i.dst?) == Kind::Bool => {
                     let d = i.dst?;
+                    self.plain_reads.insert(d);
                     self.code.insert(d,format!("{{ RiftList *_l = (RiftList *){list}.data.p; if ((uint64_t){index} >= (uint64_t)_l->len) rift_trap(\"list index out of range\"); {d} = ((bool *)_l->data)[{index}] != 0; }}"));
                 }
                 _ => return None,

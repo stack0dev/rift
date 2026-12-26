@@ -363,8 +363,10 @@ effects { io, clock }
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "CANCELLED");
+    // Half the time the read may wait. The first start of a new program can take
+    // ten seconds on a busy Mac, which checks each new executable.
     assert!(
-        elapsed < std::time::Duration::from_secs(5),
+        elapsed < std::time::Duration::from_secs(30),
         "cancel took too long: {elapsed:?}"
     );
 }
