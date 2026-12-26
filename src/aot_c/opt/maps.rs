@@ -17,17 +17,25 @@ impl Plan {
         let boxed = |v| box_expr(f.kind(v), v);
         let key = boxed(args[1]);
         // Delay copying an indexed split key only inside a single block.
-        // Its slot owns the input text until the lookup consumes it.
         let mut find = format!("rift_map_find({mv}.data.p, {key}, rift_hash_val({key}))");
         let k = args[1];
         let mut deferred = None;
         if facts.uses[k.0 as usize] == 2
             && let Some(&Op::Index { list, index }) = facts.def(k)
             && self.splits.contains(&list)
-            && block[..i].iter().any(|inst| inst.dst == Some(k))
+            && let Some(at) = block[..i].iter().position(|inst| inst.dst == Some(k))
         {
+            // The split holds the text, unless it is given up before the lookup.
+            let given_up = block[at..i]
+                .iter()
+                .any(|inst| matches!(inst.op, Op::Drop { a } if a == list));
+            let owner = if given_up {
+                format!("rift_dup({list})")
+            } else {
+                "rift_val_unit()".into()
+            };
             deferred = Some(format!(
-                "RiftSpan _part_{k} = rift_split_at(&_split_{list}, {index}); {k} = rift_dup({list});"
+                "RiftSpan _part_{k} = rift_split_at(&_split_{list}, {index}); {k} = {owner};"
             ));
             find = format!("rift_map_span_key({mv}, _part_{k}, &{k})");
         }

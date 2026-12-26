@@ -888,7 +888,7 @@ fn rift_trace_shows_the_counts_and_adds_of_the_two_transfers_that_broke_a_counte
     // operation, so the messages are found by their values.
     let around = trace_events(
         &trace,
-        &["--around", &seq, "--context", "400", "--to", &seq],
+        &["--around", &seq, "--context", "4000", "--to", &seq],
     );
     let count = format!("Op.Count(\"{name}\")");
     let take = format!("Op.Add(\"{name}\", -");
