@@ -865,6 +865,7 @@ pub enum Builtin {
     SplitSecond,
     SplitGetOr,
     SplitSet,
+    SplitFind,
     IntRemoving,
     RangeLength,
     ListFill,
@@ -1074,6 +1075,7 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("split.end", B::SplitEnd, &[R, I, I], INT, OK),
         rust("split.get_or", B::SplitGetOr, &[R, R, I, I, T], VALUE, OK),
         rust("split.set", B::SplitSet, &[T, R, I, I, T], VALUE, OK),
+        rust("split.find", B::SplitFind, &[R, R, I, I], INT, OK),
         rust("split.second", B::SplitSecond, &[R, I, I], VALUE, FAILS),
         rust("split.field", B::SplitField, &[R, I, I], VALUE, OK),
         rust("map.find", B::MapFind, &[R, R], INT, OK),
@@ -2003,6 +2005,12 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
             let v = args.take(4);
             stream::set(map, args.read(1), int(args, 2), int(args, 3), v, drop)
         }
+        Builtin::SplitFind => Value::Int(stream::find(
+            args.read(0),
+            args.read(1),
+            int(args, 2),
+            int(args, 3),
+        )),
         Builtin::SplitSecond => {
             let (field, ascii) = stream::split_second(args.read(0), int(args, 1), int(args, 2))?;
             text::part(field, ascii)
@@ -3234,12 +3242,14 @@ pub(crate) fn map_get(map: &Value, key: &Value) -> Value {
 
 /// The address of the value of `key` in `map`, or 0 when the map does not have the key.
 /// Machine code reads the value there while it holds the map and nothing writes it
-/// (`Part::Entry`).
+/// (`Part::Entry`), and writes numbers there when the map has one reference
+/// (`Op::EntrySet`).
 pub(crate) fn map_find(map: &Value, key: &Value) -> i64 {
-    match map.as_map().value_of(key) {
-        Some(v) => std::ptr::from_ref(v) as i64,
-        None => 0,
-    }
+    entry_address(map.as_map().value_of(key))
+}
+
+fn entry_address(value: Option<&Value>) -> i64 {
+    value.map_or(0, |v| std::ptr::from_ref(v) as i64)
 }
 
 pub(crate) fn map_has(map: &Value, key: &Value) -> bool {

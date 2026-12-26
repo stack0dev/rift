@@ -426,12 +426,24 @@ impl MapData {
     /// Borrow a text key directly from a split field.
     #[inline]
     pub(crate) fn text_value_noting(&self, key: &str) -> Option<&Value> {
+        let i = self.find_text(key)?;
+        self.note(i);
+        Some(&self.entries[i].value)
+    }
+
+    /// `text_value_noting`, which notes nothing.
+    #[inline]
+    pub(crate) fn text_value(&self, key: &str) -> Option<&Value> {
+        Some(&self.entries[self.find_text(key)?].value)
+    }
+
+    #[inline]
+    fn find_text(&self, key: &str) -> Option<usize> {
         let (i, _) = self.find_by(
             hash::bytes(key.as_bytes()),
             |k| matches!(k, Value::Text(t) if t.as_str() == key),
         )?;
-        self.note(i);
-        Some(&self.entries[i].value)
+        Some(i)
     }
 
     #[inline]
