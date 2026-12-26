@@ -88,7 +88,7 @@ impl Dominance {
 
 /// The blocks reached from the entry in reverse postorder: each block after every block
 /// that jumps to it, except along a loop's jump back.
-fn reverse_postorder(func: &Func) -> Vec<usize> {
+pub(crate) fn reverse_postorder(func: &Func) -> Vec<usize> {
     let n = func.blocks.len();
     let mut order = Vec::with_capacity(n);
     let mut seen = vec![false; n];

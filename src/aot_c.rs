@@ -8228,7 +8228,10 @@ fn emit_func_def(
             );
             check_cancel(out, &owned);
         }
-        for inst in &block.insts {
+        for (at, inst) in block.insts.iter().enumerate() {
+            if plan.is_some_and(|p| p.leaves(bi, at, &inst.op)) {
+                continue;
+            }
             if let Some(code) = copy.and_then(|c| c.code.get(&inst.dst?)) {
                 out.push_str(code);
             } else if !plan.is_some_and(|p| p.emit(out, inst)) {
@@ -8547,6 +8550,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     // Emit each private tree layout once, before its first caller.
     let mut trees = BTreeSet::new();
     let mut fixed_rows = false;
+    let last = opt::last_functions(ws, &funcs, &func_refs, entry);
     let mut emit = |out: &mut String, id, name: &str, f: &Func| -> Result<(), String> {
         let sums = if can_cancel || ws.audits_proofs() {
             None
@@ -8554,7 +8558,13 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
             tir::sums::defer(f)
         };
         let f = sums.as_ref().unwrap_or(f);
-        let plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs, ws.audits_proofs()));
+        let mut plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs, ws.audits_proofs()));
+        if let Some(plan) = &mut plan
+            && last.contains(&id)
+            && name == fn_cname(id)
+        {
+            plan.end_of_program(ws, f);
+        }
         if let Some(plan) = &plan {
             fixed_rows |= plan.fixed_rows;
             for &tree in &plan.trees {

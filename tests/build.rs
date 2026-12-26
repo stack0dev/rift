@@ -5894,3 +5894,73 @@ effects { io }
 "#,
     );
 }
+
+/// The C function that holds a constant text.
+fn c_function_with<'a>(c: &'a str, constant: &str) -> &'a str {
+    let at = c.find(constant).expect("the program has the constant");
+    let start = c[..at].rfind("\nstatic ").unwrap();
+    &c[start..at + c[at..].find("\n}\n").unwrap()]
+}
+
+#[test]
+fn a_compiled_program_gives_up_nothing_right_before_it_ends() {
+    let dir = common::TestDir::new("aot_c_exit");
+    let emit = |main: &str| {
+        let source = format!(
+            "module t
+
+function make(n: I64) -> List<Text> {{
+  var out: List<Text> = []
+  for i in list_range(0, n) {{ out = list_push(out, text_of_int(i)) }}
+  return out
+}}
+
+function busy(n: I64) -> I64 {{
+  if n < 2 {{ return n }}
+  return busy(n - 1) + busy(n - 2)
+}}
+
+{main}"
+        );
+        std::fs::write(dir.join("t.rift"), source).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["build", "--emit-c", "t.c", "t.rift"])
+            .current_dir(&*dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::read_to_string(dir.join("t.c")).unwrap()
+    };
+    // Each call that prints gives up its text itself.
+    let drops = |main: &str| {
+        let c = emit(main);
+        let f = c_function_with(&c, "the mark");
+        f.matches("rift_drop(").count() - f.matches("rift_write_line(").count()
+    };
+    // The list lives to the end of the entry, or of a function the entry calls last.
+    let body = "  const xs = make(argument())\n  print(\"the mark\")\n  print(xs[0])\n";
+    let argument = "function argument() -> I64 => 5\n\n";
+    let entry =
+        |body: &str| format!("{argument}function main() -> Unit effects {{ io }} {{\n{body}}}\n");
+    let called = |calls: &str| {
+        format!(
+            "{argument}function run(n: I64) -> I64 effects {{ io }} {{\n{body}  return n\n}}\n\nfunction main() -> Unit effects {{ io }} {{\n{calls}}}\n"
+        )
+    };
+    assert_eq!(drops(&entry(body)), 0);
+    assert_eq!(drops(&called("  print(text_of_int(run(1)))\n")), 0);
+    // Work that takes time follows, so the memory is given back first.
+    assert!(drops(&entry(&format!("{body}  print(text_of_int(busy(9)))\n"))) > 0);
+    assert!(drops(&called("  print(text_of_int(busy(run(9))))\n")) > 0);
+    // The function runs more than once.
+    assert!(drops(&called("  print(text_of_int(run(1) + run(2)))\n")) > 0);
+    assert!(
+        drops(&called(
+            "  for i in list_range(0, 3) { print(text_of_int(run(i))) }\n"
+        )) > 0
+    );
+}
