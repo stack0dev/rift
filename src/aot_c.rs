@@ -770,6 +770,16 @@ static RiftList *rift_list_alloc(uint8_t kind, int64_t cap) {
 
 static __attribute__((noinline)) RiftList *rift_list_unique_slow(RiftList *l, uint8_t want_kind) {
   if (!l || l == &rift_empty_list) return rift_list_alloc(want_kind, 4);
+  if (l->kind == LK_EMPTY) {
+    /* From rift_list_emptied: the capacity is in words of 8 bytes. */
+    if (rift_count(l) == 1) {
+      l->cap = l->cap * 8 / (int64_t)rift_list_elem_size(want_kind);
+      l->kind = want_kind;
+      return l;
+    }
+    rift_drop(rift_val_list(l));
+    return rift_list_alloc(want_kind, 4);
+  }
   RiftList *n = rift_list_alloc(l->kind, l->cap > l->len ? l->cap : l->len);
   n->len = l->len;
   if (l->len > 0) {
@@ -801,6 +811,19 @@ static __attribute__((noinline)) void rift_list_grow_slow(RiftList *l, RiftRegio
 static inline void rift_list_grow(RiftList *l) {
   if (__builtin_expect(l->len < l->cap, 1)) return;
   rift_list_grow_slow(l, NULL);
+}
+
+/* Gives a list up and returns an empty one, which has the memory of the old one
+   when that is small and nothing else holds it. */
+static inline RiftVal rift_list_emptied(RiftVal v) {
+  RiftList *l = (v.tag == RK_LIST) ? (RiftList *)v.data.p : NULL;
+  if (l && (l->kind == LK_INT || l->kind == LK_F64) && l->cap <= 64 && rift_count(l) == 1) {
+    l->kind = LK_EMPTY;
+    l->len = 0;
+    return v;
+  }
+  rift_drop(v);
+  return rift_val_list(&rift_empty_list);
 }
 
 static inline int64_t rift_list_len(RiftVal v) {
@@ -976,7 +999,7 @@ static inline uint64_t *rift_private_at(RiftVal v, int64_t i) {
 
 static inline RiftVal rift_private_push(RiftVal v, uint64_t x) {
   RiftList *l = (RiftList *)v.data.p;
-  if (l == &rift_empty_list) { l = rift_list_alloc(LK_INT, 4); v.data.p = l; }
+  if (l->kind == LK_EMPTY) { l = rift_list_unique(l, LK_INT); v.data.p = l; }
   rift_list_grow(l);
   ((uint64_t *)l->data)[l->len++] = x;
   return v;
@@ -8229,7 +8252,12 @@ fn emit_func_def(
             check_cancel(out, &owned);
         }
         for (at, inst) in block.insts.iter().enumerate() {
-            if plan.is_some_and(|p| p.leaves(bi, at, &inst.op)) {
+            if let Op::Drop { .. } = inst.op
+                && let Some(code) = plan.and_then(|p| p.code_of_drop(bi, at))
+            {
+                if !code.is_empty() {
+                    let _ = writeln!(out, "  {code}");
+                }
                 continue;
             }
             if let Some(code) = copy.and_then(|c| c.code.get(&inst.dst?)) {

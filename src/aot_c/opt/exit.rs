@@ -132,12 +132,12 @@ impl Plan {
         self.tails = tails(ws, f);
     }
 
-    /// Whether the program ends soon after this instruction, which only gives a value up.
-    pub(in crate::aot_c) fn leaves(&self, block: usize, at: usize, op: &Op) -> bool {
-        matches!(op, Op::Drop { .. })
-            && self
-                .tails
-                .get(block)
-                .is_some_and(|tail| tail.is_some_and(|from| at >= from))
+    /// The code of a `Drop` whose place decides what it does: none where the program ends
+    /// soon after it.
+    pub(in crate::aot_c) fn code_of_drop(&self, block: usize, at: usize) -> Option<&str> {
+        match self.tails.get(block) {
+            Some(&Some(from)) if at >= from => Some(""),
+            _ => self.emptied.get(&(block, at)).map(String::as_str),
+        }
     }
 }

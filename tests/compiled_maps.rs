@@ -4,9 +4,8 @@ mod common;
 #[path = "common/compiled.rs"]
 mod compiled;
 
-use compiled::{RIFT, Random, compile, has_cc, output};
+use compiled::{Random, agree_with_bytecode, compile, has_cc};
 use std::fmt::Write as _;
-use std::process::Command;
 
 /// A type of key, and the expression that makes one from the integer `n`.
 const KEYS: [(&str, &str); 5] = [
@@ -111,21 +110,7 @@ fn fuzz(seeds: std::ops::Range<u64>) {
         let c = compile(&dir, &source);
         shared += c.matches(", _hash_v").count();
         own += c.matches("), rift_hash_val(").count() + c.matches(", rift_hash_val(v").count();
-        let bytecode = output(
-            Command::new(RIFT)
-                .env("RIFT_NATIVE", "off")
-                .args(["run", "t.rift"])
-                .current_dir(&*dir),
-        );
-        assert!(bytecode.status.success(), "seed {seed}\n{source}");
-        let run = output(Command::new(dir.join("t")).env("ASAN_OPTIONS", "detect_leaks=0"));
-        let errors = String::from_utf8_lossy(&run.stderr);
-        assert!(run.status.success(), "seed {seed}: {errors}\n{source}");
-        assert_eq!(
-            String::from_utf8(run.stdout).unwrap(),
-            String::from_utf8(bytecode.stdout).unwrap(),
-            "seed {seed}\n{source}"
-        );
+        agree_with_bytecode(&dir, &source);
     }
     println!("{shared} operations use a shared hash, {own} hash their key");
     assert!(
