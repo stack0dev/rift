@@ -509,6 +509,7 @@ impl Plan {
         );
         self.code.insert(list, format!("{list} = rift_dup({text}); _pos_{list} = 0; _end_{list} = rift_text_byte_len({list}); _text_{list} = (const uint8_t *)rift_text_str({list});"));
         self.code.insert(len, String::new());
+        self.text_ends.insert(len, format!("_end_{list}"));
         self.code
             .insert(*cond, format!("{cond} = _pos_{list} < _end_{list};"));
         self.code.insert(

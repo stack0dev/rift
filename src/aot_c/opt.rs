@@ -3,6 +3,8 @@
 use super::*;
 use tir::Inst;
 mod arrays;
+mod bounded;
+mod exit;
 mod fusion;
 mod lists;
 mod maps;
@@ -13,6 +15,8 @@ mod skip;
 mod split;
 mod stream;
 mod trees;
+pub(super) use bounded::Bounded;
+pub(super) use exit::last_functions;
 
 /// Code for a jump from one block to another, before and after its moves.
 #[derive(Default)]
@@ -31,6 +35,9 @@ pub(super) struct Plan {
     pub(super) fixed_rows: bool,
     pub(super) searches: BTreeSet<Val>,
     omit_drop: BTreeSet<Val>,
+    /// The reads and sets of an element with code of their own that still work on an
+    /// ordinary flat list.
+    plain: BTreeSet<Val>,
     packed: BTreeSet<Val>,
     splits: BTreeSet<Val>,
     /// Each record kept in C locals, with its number of fields.
@@ -39,18 +46,37 @@ pub(super) struct Plan {
     /// The number of lists that a loop appends to through a pointer.
     appended: usize,
     pub(super) declarations: String,
+    /// The end in bytes of the text that a loop over `text_codes` reads, by the length
+    /// of the list that is not made.
+    text_ends: BTreeMap<Val, String>,
+    /// The C local with the hash of the key, by the map operation that uses it.
+    hashes: BTreeMap<Val, String>,
+    /// The statement that writes such a local, by the map operation it comes before.
+    hash_code: BTreeMap<Val, String>,
+    /// For each block of a function that ends the program, the index of the instruction
+    /// from which nothing is given up. Empty for any other function.
+    tails: Vec<Option<usize>>,
+    /// The second copy of a loop, by its header.
+    bounded: BTreeMap<usize, Bounded>,
 }
 
 use tir::loops::{Facts, Loop, upper};
 
 impl Plan {
-    pub(super) fn new(f: &Func, owner: SymbolId, funcs: &BTreeMap<SymbolId, &Func>) -> Self {
+    /// With `audit` no loop gets a copy without checks.
+    pub(super) fn new(
+        f: &Func,
+        owner: SymbolId,
+        funcs: &BTreeMap<SymbolId, &Func>,
+        audit: bool,
+    ) -> Self {
         let facts = Facts::collect(f);
         let mut plan = Self::default();
         plan.splits_and_numbers(f, &facts);
         plan.private_values(f, &facts);
         plan.ranges(f, &facts);
         plan.read_only_json(f);
+        plan.shared_hashes(f, &facts);
         for (bi, block) in f.blocks.iter().enumerate() {
             plan.code_points(f, &facts, bi);
             plan.counted_loop(f, &facts, bi, funcs);
@@ -252,7 +278,16 @@ impl Plan {
         }
         plan.pushes(f, &facts);
         plan.arrays(f, &facts);
+        plan.use_shared_hashes(f);
+        if !audit {
+            plan.bounded(f, &facts);
+        }
         plan
+    }
+
+    /// The second copy of the loop with this header.
+    pub(super) fn copy_of(&self, header: usize) -> Option<&Bounded> {
+        self.bounded.get(&header)
     }
 
     pub(super) fn emit(&self, out: &mut String, inst: &Inst) -> bool {
@@ -268,6 +303,9 @@ impl Plan {
                 out,
                 "  if (_search.source == &{v}) rift_search_reset(&_search);"
             );
+        }
+        if let Some(code) = inst.dst.and_then(|d| self.hash_code.get(&d)) {
+            let _ = writeln!(out, "  {code}");
         }
         if let Some(d) = inst.dst
             && let Some(code) = self.code.get(&d)

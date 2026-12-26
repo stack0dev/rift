@@ -74,6 +74,7 @@ impl Plan {
         if cheap(f, other, skip) {
             return None;
         }
+        self.plain.remove(&read);
         let code = self
             .code
             .remove(&read)

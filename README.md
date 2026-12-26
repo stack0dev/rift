@@ -105,7 +105,8 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
   channels, `select`, TCP (`net_*`), UDP (`udp_*`), Unix domain sockets (`unix_*`), and
   TLS 1.2/1.3 (`tls_*` via dynamic OpenSSL 4/3.x, or the system TLS on macOS and iOS) with
   automatic hybrid post-quantum key exchange (`X25519MLKEM768`) and `tls_protocol` /
-  `tls_group` inspection.
+  `tls_group` inspection. Tasks run on a few threads and switch stacks when they wait, in
+  `rift run` and in `--aot-c` programs.
 - **Standalone AOT & WebAssembly**: full-runtime bundles, specialized TIR → C99 (`--aot-c`),
   pure-Rust WebAssembly 1.0 + WASI preview1 + RC-driven power-of-2 free-list allocator +
   zero-dependency ESM/TypeScript bindings (`--wasm --js`), and zero-libc / zero-heap
@@ -180,8 +181,11 @@ stops the daemon; it also stops after an hour without a client.
 
 The [scorecard](docs/scorecard.md) compares agent tasks, run times, and memory.
 It separates ahead-of-time builds from `rift run`. It also shows the effect of
-tuning the Rust and Go implementations. See the [method and requirements](bench/lang/README.md)
-to reproduce the results on macOS or Linux.
+tuning the Rust and Go implementations. On 2026-12-26, programs built with `--aot-c`
+used less CPU time than Rust on 9 of the 10 core programs, and about the same on the
+other one (`loop`). Eight of the Rust programs are tuned versions. The Rift programs
+used less memory on 4 and more on 6. See the
+[method and requirements](bench/lang/README.md) to reproduce the results on macOS or Linux.
 
 ```sh
 python3 -B bench/lang/run_suite.py --output target/benchmarks
@@ -218,7 +222,8 @@ three runs on 2026-12-25 at `ef9aba9`.
 Edit times are for the in-process store: re-parse, re-check, and dependency update. The
 transaction time also covers revision checking, scanning for outside changes, comparing
 errors, the write-ahead log record (`F_FULLFSYNC` on macOS, ~5–7 ms), writing the file,
-and the journal entry.
+and the journal entry. It includes the impact report of `rift_edit`, which raised the p99
+on disk from 14.2 to 17.1 ms when it was added.
 
 ## Execution Modes
 
