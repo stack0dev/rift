@@ -429,6 +429,57 @@ such as a fade at the end.
 For a voice that is already a file, cut on its words: `script.Speaker.Recording` finds their times
 (see A film from a script).
 
+### Music with real instruments
+
+`band.rift` plays the recordings of a SoundFont file (`.sf2`): pianos, strings, horns, guitars, drums, and the other
+instruments of General MIDI. The file is not in this repository.
+[MuseScore_General.sf2](https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/) is free (MIT licence, 215 MB).
+Set `RIFT_FILM_SOUNDFONT` to its path.
+
+```rift
+const font = band.ready()?                               // or band.open("/path/of/a.sf2")?
+const music = band.theme(font, cut.seconds(scenes), 112.0, cut.cuts(scenes))?
+const sound = film.Sound { ..film.silence(), music: fn() -> List<F64> { return music } }
+```
+
+`band.theme` starts with a piano, and more instruments come in with each cut. For music of your own, write the parts:
+
+```rift
+const music = band.song(font, 96.0, [
+  band.at_beat(band.part("Grand Piano", "[D3 F#4 A4]:2 [C#3 E4 A4]:2 [B2 D4 F#4]:2 [G2 D4 G4]:2", 0.6), 0.0, 4),
+  band.at_beat(band.part("Cello", "D3:4 A2:4", 0.7), 8.0, 3),
+  band.at_beat(band.drum("Standard", "kick", "X.....x.X.......", 0.8), 16.0, 4),
+  band.at_beat(band.drum("Standard", "hat", "x.o.x.o.x.o.x.o.", 0.5), 16.0, 4),
+], 20.0)?
+```
+
+- In a tune, `C4` is the middle C for one beat, `F#3:0.5` is half a beat, keys in brackets sound together, and `-` is
+  a rest. `|` can stand between bars.
+- In a drum pattern each mark is a quarter of a beat: `X` strong, `x` normal, `o` soft, `.` nothing.
+- The last number of a part is how hard it is played, 0 to 1. A soft note has another tone too. `band.at_beat(part,
+  from, times)` says at which beat it starts and how many times it plays.
+- A name can be a part of the name in the file. A wrong one is an error that lists all names.
+- Work the music out once in `main`, as above, and not in the function of the sound.
+
+### Cuts on the beats of a track
+
+`beats.rift` finds the beats of finished music, and moves the cuts to them.
+
+```rift
+const track = "/Users/me/ad/music.mp3"
+const heard = beats.hear(studio.sound(track)?)?          // hear_at(sound, 128.0) when you know the tempo
+const scenes = beats.onto(planned, heard.bars)           // or heard.beats, for fast films
+const sound = film.Sound { ..film.silence(), tracks: [film.track(track, 0.0, 1.0)] }
+```
+
+- `heard.bars` has the first beat of each bar. It is a guess from the low sounds. When the cuts feel late or early by
+  a beat, use `heard.beats`.
+- A quiet start without a rhythm has no beats.
+- `beats.level(heard.low, t)` goes from 0 to 1 with the bass at a time, for a picture that moves with it. `middle` and
+  `high` are for voices and cymbals.
+- Scenes made by `script.scene` are as long as their lines. A scene that is moved to an earlier beat can cut its line
+  off, so give them some seconds more first.
+
 ## A film from a script
 
 Write what is said. The voice, the lengths of the scenes, and the captions follow from it. `told.rift`

@@ -90,6 +90,8 @@ scene of three. The folder can be removed at any time.
 - `synth.rift` makes music with the synthesizers and drums of the 1980s. A list says how much plays
   from which time on.
 - `neon.rift` draws chrome letters, a neon grid, a striped sun, and the faults of a video tape.
+- `band.rift` makes music with recordings of real instruments, from a SoundFont file that you have. Tunes, chords, and
+  drums are short texts. `beats.rift` finds the tempo and the beats of finished music, and moves cuts to them.
 - `score.rift` makes the music from the times of the cuts. A `film.Track` is music or another sound
   from a file, or the sound of a video, with a level that can change. A `film.Voice` is a sound file
   with a start time, and the rest is less loud under it. The film gets a loudness of -14 LUFS by

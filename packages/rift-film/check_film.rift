@@ -1,6 +1,8 @@
 module check_film
 
 import act
+import band
+import beats
 import bones
 import captions
 import capture
@@ -400,6 +402,107 @@ effects { io }
   return Ok(())
 }
 
+/// A part of a RIFF file.
+function riff(name: Text, data: Bytes) -> Bytes {
+  const padded = if bytes_length(data) % 2 == 1 { bytes_push(data, b'\0') } else { data }
+  return bytes_concat(bytes_concat(bytes_of_text(name), bytes_push_u32_le(b"", option_unwrap_or(u32_of_int(bytes_length(data)), u32_wrap(0)))), padded)
+}
+
+/// A text of 20 bytes, and then numbers of 2 bytes.
+function named_row(name: Text, numbers: List<I64>) -> Bytes {
+  var row = bytes_of_text(name)
+  while bytes_length(row) < 20 { row = bytes_push(row, b'\0') }
+  return bytes_concat(row, number_row(numbers))
+}
+
+function number_row(numbers: List<I64>) -> Bytes {
+  return list_fold(numbers, b"", fn(b: Bytes, x: I64) -> Bytes { return bytes_push_u16_le(b, if x < 0 { x + 65536 } else { x }) })
+}
+
+/// A SoundFont file with one recording, a tone of 480 hertz for key 69, in two instruments: "Tone", and "Half"
+/// with 12 keys lower, 20 decibels less for a soft note, and a second zone for the keys from 100 on.
+function font_file() -> Bytes {
+  const joined = fn(parts: List<Bytes>) -> Bytes { return list_fold(parts, b"", bytes_concat) }
+  var tone = b""
+  for i in list_range(0, 1000) {
+    const x = int_of_f64(f64_round(16000.0 * f64_sin(f64_of_int(i) / 100.0 * score.tau())))
+    tone = bytes_push_u16_le(tone, if x < 0 { x + 65536 } else { x })
+  }
+  // The places and the rate as pairs of 2 bytes: from, to, the loop from 200 to 900, 48000 a second, and key 69.
+  const take = named_row("tone", [0, 0, 1000, 0, 200, 0, 900, 0, 48000, 0, 69, 0, 1])
+  const tables = joined([
+    bytes_of_text("pdta"),
+    riff("phdr", joined([named_row("Tone", [0, 0, 0, 0, 0, 0, 0, 0, 0]), named_row("Half", [1, 0, 1, 0, 0, 0, 0, 0, 0]), named_row("EOP", [0, 0, 2, 0, 0, 0, 0, 0, 0])])),
+    riff("pbag", number_row([0, 0, 1, 0, 3, 0])), riff("pmod", number_row([0, 0, 0, 0, 0])),
+    riff("pgen", number_row([41, 0, 51, -12, 41, 1, 0, 0])),
+    riff("inst", joined([named_row("one", [0]), named_row("two", [1]), named_row("EOI", [3])])),
+    riff("ibag", number_row([0, 0, 2, 0, 4, 1, 6, 1])),
+    riff("imod", number_row([1282, 48, 200, 0, 0, 0, 0, 0, 0, 0])),
+    riff("igen", number_row([54, 1, 53, 0, 43, 99 * 256, 53, 0, 43, 127 * 256 + 100, 53, 0, 0, 0])),
+    riff("shdr", joined([take, named_row("EOS", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])])),
+  ])
+  return riff("RIFF", joined([bytes_of_text("sfbk"), riff("LIST", joined([bytes_of_text("sdta"), riff("smpl", tone)])), riff("LIST", tables)]))
+}
+
+/// How often a sound with two channels goes up through 0 in a second between two times.
+function pitch(sound: List<F64>, from: F64, to: F64) -> F64 {
+  const ups = list_filter(list_range(score.place(from), score.place(to)), fn(i: I64) -> Bool { return sound[i * 2] < 0.0 && sound[i * 2 + 2] >= 0.0 })
+  return f64_of_int(list_length(ups)) / (to - from)
+}
+
+function loudest(sound: List<F64>, from: F64, to: F64) -> F64 {
+  return list_fold(list_slice(sound, score.place(from) * 2, score.place(to) * 2), 0.0, fn(most: F64, x: F64) -> F64 { return f64_max(most, f64_abs(x)) })
+}
+
+function error_of<T>(r: Result<T, Text>) -> Text {
+  return match r {
+    Ok(_) => ""
+    Err(e) => e
+  }
+}
+
+/// Music by the recordings of a file, and the beats of music.
+function music_checks() -> Result<Unit, Text>
+effects { io }
+{
+  const near = fn(x: F64, y: F64, off: F64) -> Bool { return f64_abs(x - y) <= off }
+  const f = band.parse("test.sf2", font_file())?
+  ok(list_map(f.instruments, fn(i: band.Instrument) -> Text { return i.name }) == ["Tone", "Half"] && list_length(f.takes) == 1, "a SoundFont file has its instruments")?
+  ok(error_of(band.find(f, "Harp")) == "test.sf2 has no instrument \"Harp\". It has Tone, Half", "an instrument that is not in the file is an error")?
+  ok(error_of(band.parse("x.sf2", b"RIFF")) == "x.sf2 is not a SoundFont file", "another file is not a SoundFont")?
+  ok(error_of(band.parse("x.sf2", bytes_slice(font_file(), 0, 2000))) == "x.sf2: the file ends too early", "a file that is cut off is an error")?
+  const play = fn(by: I64, key: I64, hard: F64) -> List<F64> { return band.played(f, [band.Note { by: by, at: 0.1, seconds: 1.0, key: key, hard: hard }], 1.5) }
+  const tone = play(0, 69, 1.0)
+  ok(near(pitch(tone, 0.2, 1.0), 480.0, 2.0) && near(pitch(play(0, 81, 1.0), 0.2, 1.0), 960.0, 3.0), "a note has the pitch of its key, for longer than its recording")?
+  ok(loudest(tone, 0.0, 0.09) == 0.0 && loudest(tone, 0.2, 1.0) > 0.1 && loudest(tone, 1.2, 1.5) < 0.0001, "a note starts and ends in time")?
+  ok(near(score.decibels(loudest(play(0, 69, 0.5), 0.2, 1.0) / loudest(tone, 0.2, 1.0)), -12.0, 0.2), "a note at half the strength has 12 decibels less")?
+  // The recording of "Half" does not loop.
+  const half = play(1, 81, 1.0)
+  ok(near(pitch(half, 0.1, 0.119), 480.0, 60.0) && loudest(half, 0.13, 1.0) == 0.0, "an instrument can change the key, and plays a recording once")?
+  ok(near(score.decibels(loudest(play(1, 81, 0.5), 0.1, 0.12) / loudest(half, 0.1, 0.12)), -2.5, 0.2), "the rules of a file say how much a soft note loses")?
+
+  const steps = band.tune("[C4 Eb4]:2 | -:0.5 F#3")?
+  ok(steps == [band.Step { keys: [60, 63], at: 0.0, beats: 2.0, hard: 1.0 }, band.Step { keys: [54], at: 2.5, beats: 1.0, hard: 1.0 }], "a tune has its keys and its times")?
+  ok(error_of(band.tune("C4 H3")) == "\"H3\" is not a key. Write one such as C4, F#3, or Bb2", "a wrong key is an error")?
+  ok(error_of(band.tune("[C4 E4")) == "a [ has no ]", "a chord with no end is an error")?
+  const notes = band.notes_of(f, 120.0, [band.at_beat(band.part("Tone", "A4 -", 0.5), 4.0, 2), band.drum("Half", "kick", "X..o", 1.0)])?
+  ok(list_map(notes, fn(n: band.Note) -> F64 { return n.at }) == [2.0, 3.0, 0.0, 0.375] && notes[2].key == 36 && notes[3].hard == 0.4, "the parts of a song play in time")?
+
+  var clicks = score.silence(score.place(12.0) * 2)
+  for i in list_range(0, 22) { score.kick(inout clicks, 0.5 + f64_of_int(i) * 0.5, if i % 4 == 2 { 0.7 } else { 0.35 }) }
+  const heard = beats.hear(clicks)?
+  ok(near(heard.tempo, 120.0, 0.5) && list_length(heard.beats) == 22 && list_all(list_range(0, 22), fn(i: I64) -> Bool { return near(heard.beats[i], 0.5 + f64_of_int(i) * 0.5, 0.015) }), "the beats of music are found")?
+  ok(near(heard.bars[0], 1.5, 0.015) && near(heard.bars[1], 3.5, 0.015), "the strong beats start a bar")?
+  ok(near(beats.hear_at(clicks, 60.0)?.tempo, 60.0, 0.5), "a tempo that is known counts")?
+  ok(beats.level(heard.low, 1.55) > 0.5 && beats.level(heard.low, 1.95) < 0.1, "a level goes with the beats")?
+  ok(error_of(beats.hear(score.silence(score.place(4.0) * 2))) == "the music has no sound", "silence has no beats")?
+  const plain = fn(seconds: F64) -> cut.Scene { return cut.entering(cut.scene(seconds, fn(t: F64) -> film.Frame { return plain_frame([]) }), cut.Enter.Cut) }
+  const scenes = beats.onto([plain(1.9), cut.entering(plain(2.3), cut.Enter.Fade(0.4)), plain(0.3), plain(2.0)], [2.0, 4.0, 6.0])
+  const cuts = cut.cuts(scenes)
+  ok(near(cuts[0], 2.0, 0.0001) && near(cuts[1], 4.0, 0.0001) && near(cuts[2], 4.3, 0.0001), "cuts land on the beats, and a short scene keeps its length")?
+  return Ok(())
+}
+
 /// The person of `figure.rift`, and the mouth of somebody who speaks.
 function face_checks(inout s: studio.Stock) -> Result<Unit, Text>
 effects { ffi, io }
@@ -767,6 +870,7 @@ effects { ffi, fs, io, env, process }
   file_checks(inout s, folder)?
   people_checks()?
   face_checks(inout s)?
+  music_checks()?
   script_checks(folder, faces[0])?
   photo_checks(s, faces)?
 

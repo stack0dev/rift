@@ -1,0 +1,769 @@
+module band
+
+import score
+
+// Music with real instruments: each note is a recording from a SoundFont file (.sf2), such as
+// MuseScore_General.sf2. It has envelopes, loops, filters, and vibrato by the SoundFont 2.04 specification.
+// How hard a note is played, and its key, change its numbers by the modulators of the file. The other
+// controllers of MIDI stay where they are at the start of a piece.
+
+/// A recording in the file. The places count its samples.
+type Take = record {
+  name: Text
+  from: I64
+  to: I64
+  loop_from: I64
+  loop_to: I64
+  rate: F64
+  /// The key that it has, and how far it is from it, in hundredths of a key.
+  key: I64
+  off: F64
+}
+
+/// A rule of the file that changes a number by a controller, such as how hard a note is played.
+type Change = record {
+  by: I64
+  number: I64
+  amount: I64
+  /// A second controller that the first one is multiplied by.
+  times: I64
+  /// 2 for a rule that counts a value under 0 as over 0.
+  form: I64
+}
+
+/// What plays for some keys and some strengths: its numbers by the generators of the specification.
+type Zone = record {
+  numbers: Map<I64, I64>
+  changes: List<Change>
+  key_low: I64
+  key_high: I64
+  hard_low: I64
+  hard_high: I64
+}
+
+type Instrument = record {
+  name: Text
+  /// 0 for most of them, and 128 for drums.
+  bank: I64
+  /// The number in General MIDI, from 0.
+  number: I64
+  zones: List<Zone>
+}
+
+type Font = record {
+  path: Text
+  data: Bytes
+  /// Where the samples start in the data.
+  sound: I64
+  takes: List<Take>
+  instruments: List<Instrument>
+  /// The zones of the instruments that those above are made of.
+  inner: List<List<Zone>>
+}
+
+// --- The file ---
+
+function u16(b: Bytes, at: I64) -> I64 {
+  return int_of_u8(b[at]) + int_of_u8(b[at + 1]) * 256
+}
+
+function i16(b: Bytes, at: I64) -> I64 {
+  const x = u16(b, at)
+  return if x >= 32768 { x - 65536 } else { x }
+}
+
+function u32(b: Bytes, at: I64) -> I64 {
+  return u16(b, at) + u16(b, at + 2) * 65536
+}
+
+function word(b: Bytes, at: I64, length: I64) -> Text {
+  const part = bytes_slice(b, at, at + length)
+  const end = option_unwrap_or(bytes_find_byte(part, b'\0', 0), length)
+  return option_unwrap_or(text_of_bytes(bytes_slice(part, 0, end)), "?")
+}
+
+/// A part of the file: where it starts, and how long it is.
+type Chunk = record {
+  at: I64
+  length: I64
+}
+
+/// The parts between two places, by their names.
+function chunks(b: Bytes, from: I64, to: I64) -> Map<Text, Chunk> {
+  var all: Map<Text, Chunk> = map_empty()
+  var at = from
+  while at + 8 <= to {
+    const length = u32(b, at + 4)
+    const name = word(b, at, 4)
+    // The parts of a list have the name of the list.
+    all = map_set(all, if name == "LIST" { word(b, at + 8, 4) } else { name }, if name == "LIST" { Chunk { at: at + 12, length: length - 4 } } else { Chunk { at: at + 8, length: length } })
+    at += 8 + length + length % 2
+  }
+  return all
+}
+
+/// The rules with one more. It takes the place of the same rule, or adds to it.
+function with_change(all: List<Change>, c: Change, adds: Bool) -> List<Change> {
+  const same = fn(o: Change) -> Bool { return o.by == c.by && o.number == c.number && o.times == c.times && o.form == c.form }
+  if !list_any(all, same) { return list_push(all, c) }
+  return list_map(all, fn(o: Change) -> Change { return if same(o) { Change { ..c, amount: if adds { o.amount + c.amount } else { c.amount } } } else { o } })
+}
+
+/// Reads a SoundFont file.
+function open(path: Text) -> Result<Font, Text>
+effects { fs }
+{
+  return parse(path, file_read_bytes(path)?)
+}
+
+/// The SoundFont file that the environment names in RIFT_FILM_SOUNDFONT.
+function ready() -> Result<Font, Text>
+effects { env, fs }
+{
+  return match env_get("RIFT_FILM_SOUNDFONT") {
+    Some(path) => open(path)
+    None => Err("set RIFT_FILM_SOUNDFONT to a SoundFont file (.sf2) with the instruments. MuseScore_General.sf2 is free: https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/")
+  }
+}
+
+function parse(path: Text, b: Bytes) -> Result<Font, Text> {
+  const size = bytes_length(b)
+  if size < 12 || word(b, 0, 4) != "RIFF" || word(b, 8, 4) != "sfbk" { return Err(f"{path} is not a SoundFont file") }
+  const top = chunks(b, 12, size)
+  const part = fn(all: Map<Text, Chunk>, name: Text) -> Result<Chunk, Text> {
+    return match map_get(all, name) {
+      Some(c) => if c.at + c.length <= size { Ok(c) } else { Err(f"{path}: the file ends too early") }
+      None => Err(f"{path} has no part \"{name}\"")
+    }
+  }
+  const inside = fn(name: Text) -> Result<Map<Text, Chunk>, Text> {
+    const c = part(top, name)?
+    return Ok(chunks(b, c.at, c.at + c.length))
+  }
+  const sound = part(inside("sdta")?, "smpl")?
+  const tables = inside("pdta")?
+  const heads = part(tables, "shdr")?
+  var takes: List<Take> = []
+  for i in list_range(0, heads.length / 46 - 1) {
+    const at = heads.at + i * 46
+    if u16(b, at + 44) & 16 != 0 { return Err(f"{path} has compressed recordings (SF3). Use its SF2 file") }
+    const off = int_of_u8(b[at + 41])
+    const take = Take {
+      name: word(b, at, 20), from: u32(b, at + 20), to: u32(b, at + 24), loop_from: u32(b, at + 28), loop_to: u32(b, at + 32),
+      rate: f64_of_int(u32(b, at + 36)), key: int_of_u8(b[at + 40]), off: f64_of_int(if off > 127 { off - 256 } else { off }),
+    }
+    if take.from > take.to || take.to * 2 > sound.length { return Err(f"{path}: the recording \"{take.name}\" is not complete") }
+    takes = list_push(takes, take)
+  }
+  // The zones from one row of a table of names to the next. The last number of a zone tells what it plays.
+  const zones = fn(bags: Chunk, numbers: Chunk, rules: Chunk, first: I64, end: I64, last: I64) -> List<Zone> {
+    var out: List<Zone> = []
+    var common: List<Change> = []
+    var shared: Map<I64, I64> = map_empty()
+    for z in list_range(first, end) {
+      var own = shared
+      for g in list_range(u16(b, bags.at + z * 4), u16(b, bags.at + z * 4 + 4)) {
+        const at = numbers.at + g * 4
+        const what = u16(b, at)
+        own = map_set(own, what, if what == 43 || what == 44 || what == last { u16(b, at + 2) } else { i16(b, at + 2) })
+      }
+      var changes = common
+      for m in list_range(u16(b, bags.at + z * 4 + 2), u16(b, bags.at + z * 4 + 6)) {
+        const at = rules.at + m * 10
+        changes = with_change(changes, Change { by: u16(b, at), number: u16(b, at + 2), amount: i16(b, at + 4), times: u16(b, at + 6), form: u16(b, at + 8) }, false)
+      }
+      if !map_has(own, last) {
+        // The first zone can have numbers for all others.
+        if z == first {
+          shared = own
+          common = changes
+        }
+        continue
+      }
+      const keys = map_get_or(own, 43, 127 << 8)
+      const hard = map_get_or(own, 44, 127 << 8)
+      out = list_push(out, Zone { numbers: own, changes: changes, key_low: keys & 255, key_high: keys >> 8, hard_low: hard & 255, hard_high: hard >> 8 })
+    }
+    return out
+  }
+  const rows = part(tables, "inst")?
+  const inner_bags = part(tables, "ibag")?
+  const inner_numbers = part(tables, "igen")?
+  const inner_rules = part(tables, "imod")?
+  const inner = list_map(list_range(0, rows.length / 22 - 1), fn(i: I64) -> List<Zone> {
+    const at = rows.at + i * 22
+    return zones(inner_bags, inner_numbers, inner_rules, u16(b, at + 20), u16(b, at + 42), 53)
+  })
+  const names = part(tables, "phdr")?
+  const bags = part(tables, "pbag")?
+  const numbers = part(tables, "pgen")?
+  const rules = part(tables, "pmod")?
+  const instruments = list_map(list_range(0, names.length / 38 - 1), fn(i: I64) -> Instrument {
+    const at = names.at + i * 38
+    return Instrument { name: word(b, at, 20), number: u16(b, at + 20), bank: u16(b, at + 22), zones: zones(bags, numbers, rules, u16(b, at + 24), u16(b, at + 62), 41) }
+  })
+  return Ok(Font { path: path, data: b, sound: sound.at, takes: takes, instruments: instruments, inner: inner })
+}
+
+/// The number of an instrument in the file, by its name or a part of it, in any case. A name of General MIDI
+/// that the file writes in another way is an error with the names of the file.
+function find(f: Font, name: Text) -> Result<I64, Text> {
+  const wanted = text_lower_ascii(name)
+  var near = -1
+  for i in list_range(0, list_length(f.instruments)) {
+    const own = text_lower_ascii(f.instruments[i].name)
+    if own == wanted { return Ok(i) }
+    if near < 0 && text_contains(own, wanted) { near = i }
+  }
+  if near >= 0 { return Ok(near) }
+  return Err(f"{f.path} has no instrument \"{name}\". It has {text_join(list_map(f.instruments, fn(i: Instrument) -> Text { return i.name }), ", ")}")
+}
+
+// --- Notes ---
+
+/// A note: which instrument plays it, when, for how long, its key (60 is the middle C), and how hard, 0 to 1.
+type Note = record {
+  by: I64
+  at: F64
+  seconds: F64
+  key: I64
+  hard: F64
+}
+
+/// The keys that sound together at a time of a tune, in beats.
+type Step = record {
+  keys: List<I64>
+  at: F64
+  beats: F64
+  hard: F64
+}
+
+/// The number of a key such as `C4`, `F#3`, or `Bb2`. C4 is the middle C.
+function key(name: Text) -> Result<I64, Text>
+example key("C4") == Ok(60)
+example key("Bb2") == Ok(46)
+example key("F#3") == Ok(54)
+{
+  const all = text_chars(name)
+  const wrong: Result<I64, Text> = Err(f"\"{name}\" is not a key. Write one such as C4, F#3, or Bb2")
+  if list_length(all) < 2 { return wrong }
+  const white = match all[0] {
+    "C" => 0
+    "D" => 2
+    "E" => 4
+    "F" => 5
+    "G" => 7
+    "A" => 9
+    "B" => 11
+    _ => { return wrong }
+  }
+  const half = match all[1] {
+    "#" => 1
+    "b" => -1
+    _ => 0
+  }
+  return match int_of_text(text_join(list_slice(all, if half == 0 { 1 } else { 2 }, list_length(all)), "")) {
+    Some(octave) => Ok(white + half + 12 * (octave + 1))
+    None => wrong
+  }
+}
+
+/// A tune from a text: keys with spaces between them, each for one beat or for the beats after a `:`. Keys in
+/// brackets sound together, and `-` is a rest.
+function tune(text: Text) -> Result<List<Step>, Text>
+example tune("C4 -:2 [E4 G4]:0.5") == Ok([Step { keys: [60], at: 0.0, beats: 1.0, hard: 1.0 }, Step { keys: [64, 67], at: 3.0, beats: 0.5, hard: 1.0 }])
+{
+  var out: List<Step> = []
+  var at = 0.0
+  var held: List<I64> = []
+  var open = false
+  for word in list_filter(text_split(text_replace(text_replace(text, "\n", " "), "|", " "), " "), fn(w: Text) -> Bool { return w != "" }) {
+    const parts = text_split(word, ":")
+    var beats = 1.0
+    if list_length(parts) > 1 {
+      beats = match f64_of_text(parts[1]) {
+        Some(x) => x
+        None => { return Err(f"\"{word}\": there is no number of beats after the :") }
+      }
+    }
+    if text_starts_with(parts[0], "[") { open = true }
+    const ends = text_ends_with(parts[0], "]")
+    const name = text_replace(text_replace(parts[0], "[", ""), "]", "")
+    if name != "-" && name != "" { held = list_push(held, key(name)?) }
+    if open && !ends { continue }
+    open = false
+    if held != [] { out = list_push(out, Step { keys: held, at: at, beats: beats, hard: 1.0 }) }
+    held = []
+    at += beats
+  }
+  if open { return Err("a [ has no ]") }
+  return Ok(out)
+}
+
+function marks(pattern: Text) -> List<Text> {
+  return list_filter(text_chars(pattern), fn(c: Text) -> Bool { return c != " " && c != "|" })
+}
+
+/// The hits of one drum, each a part of a beat: `X` is strong, `x` is normal, `o` is soft, and `.` is none.
+function hits(pattern: Text, drum: Text, beats: F64) -> Result<List<Step>, Text> {
+  const at = key(drum)?
+  const all = marks(pattern)
+  var out: List<Step> = []
+  for i in list_range(0, list_length(all)) {
+    const hard = match all[i] {
+      "X" => 1.0
+      "x" => 0.72
+      "o" => 0.4
+      "." => 0.0
+      _ => { return Err(f"\"{pattern}\" has \"{all[i]}\". Use X, x, o, and .") }
+    }
+    if hard > 0.0 { out = list_push(out, Step { keys: [at], at: f64_of_int(i) * beats, beats: beats, hard: hard }) }
+  }
+  return Ok(out)
+}
+
+/// A tune that an instrument plays from a time on. `beat` is the seconds of a beat, and `hard` how hard, 0 to 1.
+function play(by: I64, steps: List<Step>, from: F64, beat: F64, hard: F64) -> List<Note> {
+  return list_flat_map(steps, fn(s: Step) -> List<Note> {
+    return list_map(s.keys, fn(k: I64) -> Note { return Note { by: by, at: from + s.at * beat, seconds: s.beats * beat, key: k, hard: hard * s.hard } })
+  })
+}
+
+// --- Sound ---
+
+/// A recording that plays for a note, with all that changes it.
+type Voice = record {
+  note: Note
+  take: I64
+  numbers: Map<I64, I64>
+  /// Where it ends at once because another one of its kind starts, as when a hat closes.
+  ends: F64
+}
+
+/// How far up a controller is for a note, by the curves of the specification: from 0 to 1, or from -1 to 1.
+function turned(by: I64, n: Note) -> F64 {
+  const which = by & 127
+  var at = 0.0
+  if by & 128 == 0 {
+    if which == 0 { return 1.0 }
+    // How hard, and the key. The wheel for the pitch is in the middle.
+    at = match which {
+      2 => n.hard
+      3 => f64_of_int(n.key) / 127.0
+      14 => 0.5
+      16 => 2.0 / 127.0
+      _ => 0.0
+    }
+  } else {
+    // Breath follows how hard a note is, the volume is at 100, the side in the middle, and expression is full.
+    at = match which {
+      2 => n.hard
+      7 => 100.0 / 127.0
+      8 | 10 => 0.5
+      11 => 1.0
+      _ => 0.0
+    }
+  }
+  if by & 256 != 0 { at = 1.0 - at }
+  const curve = fn(x: F64) -> F64 {
+    const falls = fn(y: F64) -> F64 { return if y <= 0.0 { 1.0 } else { f64_min(1.0, 0.0 - 40.0 / 96.0 * f64_log(y) / f64_log(10.0)) } }
+    return match (by >> 10) & 63 {
+      0 => x
+      1 => falls(1.0 - x)
+      2 => 1.0 - falls(x)
+      _ => if x >= 0.5 { 1.0 } else { 0.0 }
+    }
+  }
+  if by & 512 == 0 { return curve(at) }
+  const x = at * 2.0 - 1.0
+  return if x < 0.0 { 0.0 - curve(0.0 - x) } else { curve(x) }
+}
+
+/// The number under which a voice keeps what the rules take off its loudness, in tenths of a decibel. What the
+/// generator 48 takes off counts for less.
+function quieter() -> I64 {
+  return 1000
+}
+
+/// The recordings of a note. A number of the outer zone comes on top of that of the inner one.
+function voices_of(f: Font, n: Note) -> List<Voice> {
+  const hard = int_max(1, int_min(127, int_of_f64(n.hard * 127.0)))
+  const fits = fn(z: Zone) -> Bool { return n.key >= z.key_low && n.key <= z.key_high && hard >= z.hard_low && hard <= z.hard_high }
+  var out: List<Voice> = []
+  for outer in list_filter(f.instruments[n.by].zones, fits) {
+    const which = map_get_or(outer.numbers, 41, 0)
+    if which >= list_length(f.inner) { continue }
+    for zone in list_filter(f.inner[which], fits) {
+      var numbers = zone.numbers
+      for k in map_keys(outer.numbers) {
+        if k != 41 && k != 43 && k != 44 { numbers = map_set(numbers, k, map_get_or(numbers, k, usual(k)) + map_get_or(outer.numbers, k, 0)) }
+      }
+      var changes = [Change { by: 1282, number: 48, amount: 960, times: 0, form: 0 }]
+      for c in zone.changes { changes = with_change(changes, c, false) }
+      for c in outer.changes { changes = with_change(changes, c, true) }
+      for c in changes {
+        const amount = f64_of_int(c.amount) * turned(c.by, n) * turned(c.times, n)
+        const which_one = if c.number == 48 { quieter() } else { c.number }
+        numbers = map_set(numbers, which_one, map_get_or(numbers, which_one, usual(which_one)) + int_of_f64(f64_round(if c.form == 2 { f64_abs(amount) } else { amount })))
+      }
+      const take = map_get_or(numbers, 53, 0)
+      if take < list_length(f.takes) { out = list_push(out, Voice { note: n, take: take, numbers: numbers, ends: 1000000.0 }) }
+    }
+  }
+  return out
+}
+
+/// What a number is when a file does not have it.
+function usual(number: I64) -> I64 {
+  return match number {
+    8 => 13500
+    21 | 23 | 25 | 26 | 27 | 28 | 30 | 33 | 34 | 35 | 36 | 38 => -12000
+    46 | 47 | 58 => -1
+    56 => 100
+    _ => 0
+  }
+}
+
+function number(v: Voice, which: I64) -> F64 {
+  return f64_of_int(map_get_or(v.numbers, which, usual(which)))
+}
+
+/// The seconds of a number of the file, which counts in 1200 parts of a doubling.
+function seconds_of(x: F64) -> F64 {
+  return if x <= -11999.0 { 0.0 } else { f64_pow(2.0, x / 1200.0) }
+}
+
+/// The parts of an envelope: when it is all up, starts to fall, how fast it falls, and where it stays.
+type Rise = record {
+  delay: F64
+  attack: F64
+  hold: F64
+  decay: F64
+  sustain: F64
+  release: F64
+}
+
+/// An envelope of the numbers from `first` on. The hold and the decay can be shorter for higher keys.
+function rise(v: Voice, first: I64) -> Rise {
+  const key = 60.0 - f64_of_int(v.note.key)
+  const at = fn(k: I64) -> F64 { return number(v, first + k) }
+  return Rise {
+    delay: seconds_of(at(0)), attack: seconds_of(at(1)), hold: seconds_of(at(2) + at(6) * key),
+    decay: f64_max(0.001, seconds_of(at(3) + at(7) * key)), sustain: at(4), release: f64_max(0.006, seconds_of(at(5))),
+  }
+}
+
+/// How many decibels an envelope is under its top at a time after its attack.
+function fall(r: Rise, time: F64) -> F64 {
+  return f64_min(f64_min(100.0, r.sustain * 0.1), 100.0 * f64_max(0.0, time - r.delay - r.attack - r.hold) / r.decay)
+}
+
+/// How far an envelope is up in its attack, 0 to 1.
+function up(r: Rise, time: F64) -> F64 {
+  return f64_max(0.0, f64_min(1.0, (time - r.delay) / f64_max(r.attack, 0.0005)))
+}
+
+/// How loud a voice is at a time when its key goes up at `off`.
+function loudness(r: Rise, time: F64, off: F64) -> F64 {
+  return up(r, time) * f64_pow(10.0, 0.0 - (fall(r, time) + f64_max(0.0, time - off) * 100.0 / r.release) / 20.0)
+}
+
+/// How far up the second envelope is, 0 to 1. It changes the pitch and the filter.
+function opened(r: Rise, time: F64, off: F64) -> F64 {
+  const down = f64_max(0.0, time - r.delay - r.attack - r.hold) / r.decay
+  return f64_max(0.0, up(r, time) * f64_max(1.0 - r.sustain * 0.001, 1.0 - down) - f64_max(0.0, time - off) / r.release)
+}
+
+/// How far a voice goes on in its recording with each sample.
+function speed(v: Voice, t: Take) -> F64 {
+  const own = map_get_or(v.numbers, 58, -1)
+  const root = if own >= 0 { own } else { t.key }
+  const played = map_get_or(v.numbers, 46, -1)
+  const key = if played >= 0 { played } else { v.note.key }
+  const cents = f64_of_int(key - root) * number(v, 56) + number(v, 51) * 100.0 + number(v, 52) + t.off
+  return t.rate / score.rate() * f64_pow(2.0, cents / 1200.0)
+}
+
+/// The recording as numbers from -1 to 1.
+function samples(f: Font, t: Take) -> List<F64> {
+  return list_map(list_range(t.from, t.to), fn(i: I64) -> F64 { return f64_of_int(i16(f.data, f.sound + i * 2)) / 32768.0 })
+}
+
+/// Adds a voice to a sound with two channels.
+function sing(inout out: List<F64>, v: Voice, t: Take, sound: List<F64>) -> Unit {
+  const long = list_length(sound)
+  const loops = map_get_or(v.numbers, 54, 0) & 3
+  const loop_from = t.loop_from - t.from + map_get_or(v.numbers, 2, 0) + 32768 * map_get_or(v.numbers, 45, 0)
+  const loop_to = t.loop_to - t.from + map_get_or(v.numbers, 3, 0) + 32768 * map_get_or(v.numbers, 50, 0)
+  const can_loop = loops != 0 && loops != 2 && loop_from >= 0 && loop_to > loop_from + 1 && loop_to <= long
+  const step = speed(v, t)
+  const second = rise(v, 25)
+  const bends = number(v, 7)
+  const sways = number(v, 6)
+  const sway_after = seconds_of(number(v, 23))
+  const sway_fast = 8.176 * f64_pow(2.0, number(v, 24) / 1200.0)
+  const opens = number(v, 11)
+  const dark = number(v, 8)
+  const filtered = dark < 13400.0 || opens != 0.0
+  const damp = f64_pow(10.0, 0.0 - f64_max(0.0, number(v, 9)) / 200.0) * 0.70710678
+  // Files count on 0.4 of what they write for the loudness, as the sound cards of the time did it.
+  const level = f64_pow(10.0, 0.0 - (number(v, 48) * 0.4 + number(v, quieter())) / 200.0) * 0.35
+  const side = f64_max(-1.0, f64_min(1.0, number(v, 17) / 500.0))
+  const left = level * f64_cos((side + 1.0) * score.tau() / 8.0)
+  const right = level * f64_sin((side + 1.0) * score.tau() / 8.0)
+  const start = score.place(v.note.at)
+  const length = list_length(out) / 2
+  const off = f64_min(v.note.seconds, v.ends)
+  const whole = rise(v, 33)
+  const volume = if v.ends < v.note.seconds + whole.release { Rise { ..whole, release: 0.02 } } else { whole }
+  // The envelopes move on in small parts of 32 samples.
+  const each = 32
+  const block = f64_of_int(each) / score.rate()
+  var at = f64_of_int(map_get_or(v.numbers, 0, 0) + 32768 * map_get_or(v.numbers, 4, 0))
+  var x1 = 0.0
+  var x2 = 0.0
+  var y1 = 0.0
+  var y2 = 0.0
+  var now = loudness(volume, 0.0, off)
+  var k = 0
+  while start + k * each < length {
+    const time = f64_of_int(k) * block
+    const next = loudness(volume, time + block, off)
+    if time > off && next < 0.0001 { return }
+    const more = if bends != 0.0 || opens != 0.0 { opened(second, time, off) } else { 0.0 }
+    const swings = if time > sway_after { sways * f64_sin((time - sway_after) * sway_fast * score.tau()) } else { 0.0 }
+    const goes = if bends == 0.0 && swings == 0.0 { step } else { step * f64_pow(2.0, (bends * more + swings) / 1200.0) }
+    // The filter lets low sound through (Bristow-Johnson).
+    const turn = f64_min(0.45, 8.176 * f64_pow(2.0, (dark + opens * more) / 1200.0) / score.rate()) * score.tau()
+    const alpha = if filtered { f64_sin(turn) * damp } else { 0.0 }
+    const c = if filtered { f64_cos(turn) } else { 0.0 }
+    const by = 1.0 / (1.0 + alpha)
+    const b0 = (1.0 - c) * 0.5 * by
+    const looped = can_loop && (loops == 1 || time < off)
+    const rises = (next - now) / f64_of_int(each)
+    for j in list_range(0, each) {
+      const i = int_of_f64(at)
+      if i + 2 >= long && !looped { return }
+      const part = at - f64_of_int(i)
+      // The samples around the place, across the end of the loop.
+      const wrap = fn(q: I64) -> F64 { return sound[if looped && q >= loop_to { q - loop_to + loop_from } else { int_max(0, int_min(long - 1, q)) }] }
+      const p0 = wrap(i - 1)
+      const p1 = wrap(i)
+      const p2 = wrap(i + 1)
+      const p3 = wrap(i + 2)
+      var x = p1 + 0.5 * part * (p2 - p0 + part * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + part * (3.0 * (p1 - p2) + p3 - p0)))
+      if filtered {
+        const y = b0 * (x + 2.0 * x1 + x2) + (2.0 * c * y1 - (1.0 - alpha) * y2) * by
+        x2 = x1
+        x1 = x
+        y2 = y1
+        y1 = y
+        x = y
+      }
+      const place = (start + k * each + j) * 2
+      if place >= 0 && place + 1 < list_length(out) {
+        const loud = now + rises * f64_of_int(j)
+        out = list_set(out, place, out[place] + x * loud * left)
+        out = list_set(out, place + 1, out[place + 1] + x * loud * right)
+      }
+      at += goes
+      if looped && at >= f64_of_int(loop_to) { at -= f64_of_int(loop_to - loop_from) }
+    }
+    now = next
+    k += 1
+  }
+}
+
+/// The sound of some notes: two channels, 48000 a second, as long as `seconds`.
+function played(f: Font, notes: List<Note>, seconds: F64) -> List<F64> {
+  const all = list_flat_map(list_sort_by(notes, fn(a: Note, b: Note) -> Bool { return a.at < b.at }), fn(n: Note) -> List<Voice> { return voices_of(f, n) })
+  var out = score.silence(score.place(seconds) * 2)
+  var known: Map<I64, List<F64>> = map_empty()
+  for i in list_range(0, list_length(all)) {
+    const v = all[i]
+    const t = f.takes[v.take]
+    if !map_has(known, v.take) { known = map_set(known, v.take, samples(f, t)) }
+    const kind = map_get_or(v.numbers, 57, 0)
+    var ends = v.ends
+    if kind != 0 {
+      for w in list_slice(all, i + 1, list_length(all)) {
+        if w.note.by == v.note.by && w.note.at > v.note.at && map_get_or(w.numbers, 57, 0) == kind {
+          ends = w.note.at - v.note.at
+          break
+        }
+      }
+    }
+    sing(inout out, Voice { ..v, ends: ends }, t, map_get_or(known, v.take, []))
+  }
+  return out
+}
+
+// --- Songs ---
+
+/// What a part plays: a tune, or the hits of a drum with their length in beats.
+type Line = union {
+  Tune(Text)
+  Hits(Text, Text, F64)
+}
+
+type Part = record {
+  /// The name of the instrument in the file. Drums are kits, such as "Standard" or "Orchestra Kit".
+  instrument: Text
+  line: Line
+  /// The beat at which it starts, how many times it plays, and how hard, 0 to 1.
+  from: F64
+  times: I64
+  hard: F64
+}
+
+/// A part that plays a tune once from the start.
+function part(instrument: Text, notes: Text, hard: F64) -> Part {
+  return Part { instrument: instrument, line: Line.Tune(notes), from: 0.0, times: 1, hard: hard }
+}
+
+/// The hits of one drum of a kit, each a quarter of a beat: `drum("Standard", "kick", "X...x...", 0.8)`.
+function drum(kit: Text, name: Text, pattern: Text, hard: F64) -> Part {
+  return Part { instrument: kit, line: Line.Hits(pattern, name, 0.25), from: 0.0, times: 1, hard: hard }
+}
+
+/// A part that starts at a beat and plays some times, one after the other.
+function at_beat(p: Part, from: F64, times: I64) -> Part {
+  return Part { ..p, from: from, times: times }
+}
+
+/// The key of a drum in General MIDI. A drum with another name can be a key, such as `F#2`.
+function drum_key(name: Text) -> Text {
+  return match name {
+    "kick" => "C2"
+    "stick" => "C#2"
+    "snare" => "D2"
+    "clap" => "D#2"
+    "hat" => "F#2"
+    "open hat" => "A#2"
+    "low tom" => "A2"
+    "tom" => "B2"
+    "high tom" => "D3"
+    "crash" => "C#3"
+    "ride" => "D#3"
+    "shaker" => "A#4"
+    _ => name
+  }
+}
+
+/// How many beats a line has, with the rests at its end.
+function beats_of(text: Text) -> Result<F64, Text>
+example beats_of("C4 -:2 [E4 G4]:0.5 -") == Ok(4.5)
+{
+  // A key at the end is where the line is over.
+  const steps = tune(text + " C4")?
+  return Ok(steps[list_length(steps) - 1].at)
+}
+
+/// The notes of some parts. `tempo` is in beats a minute.
+function notes_of(f: Font, tempo: F64, parts: List<Part>) -> Result<List<Note>, Text> {
+  const beat = 60.0 / tempo
+  var all: List<Note> = []
+  for p in parts {
+    const by = find(f, p.instrument)?
+    var steps: List<Step> = []
+    var long = 0.0
+    match p.line {
+      Line.Tune(text) => {
+        steps = tune(text)?
+        long = beats_of(text)?
+      }
+      Line.Hits(pattern, name, each) => {
+        steps = hits(pattern, drum_key(name), each)?
+        long = f64_of_int(list_length(marks(pattern))) * each
+      }
+    }
+    for i in list_range(0, p.times) {
+      for n in play(by, steps, (p.from + f64_of_int(i) * long) * beat, beat, p.hard) { all = list_push(all, n) }
+    }
+  }
+  return Ok(all)
+}
+
+/// The sound of a song, in a room. It gets quiet at the end.
+function song(f: Font, tempo: F64, parts: List<Part>, seconds: F64) -> Result<List<F64>, Text> {
+  return Ok(ended(score.room(played(f, notes_of(f, tempo, parts)?, seconds), 0.3), f64_min(1.5, seconds * 0.2)))
+}
+
+/// A sound that gets quiet in its last seconds.
+function ended(sound: List<F64>, long: F64) -> List<F64> {
+  var out = sound
+  const count = list_length(sound) / 2
+  const last = score.place(long)
+  for i in list_range(int_max(0, count - last), count) {
+    const left = f64_of_int(count - i) / f64_of_int(last)
+    out = list_set(out, i * 2, out[i * 2] * left)
+    out = list_set(out, i * 2 + 1, out[i * 2 + 1] * left)
+  }
+  return out
+}
+
+/// Music for a film by a piano, strings, a bass, drums, and horns. It starts with the piano. More instruments
+/// come in with each cut, a cymbal marks it, and a long chord starts at the last one. `tempo` is in beats a
+/// minute, and `cuts` has the times at which scenes change.
+function theme(f: Font, seconds: F64, tempo: F64, cuts: List<F64>) -> Result<List<F64>, Text> {
+  const beat = 60.0 / tempo
+  const count = list_length(cuts)
+  const last = if count > 0 { cuts[count - 1] } else { f64_max(0.0, seconds - beat * 4.0) }
+  const piano = find(f, "Grand Piano")?
+  const strings = find(f, "Strings")?
+  const short = find(f, "Pizzicato")?
+  const low = find(f, "Fingered Bass")?
+  const horns = find(f, "French Horn")?
+  const kit = find(f, "Standard")?
+  // D, A, B minor, and G, each for a bar.
+  const chords = [[50, 57, 62, 66], [49, 57, 61, 64], [47, 54, 59, 62], [43, 55, 59, 62]]
+  const roots = [38, 33, 35, 31]
+  const melody = [[78, 76, 74], [76, 73, 69], [74, 78, 81], [83, 81, 78]]
+  // How many cuts are over, from 0 to 4 at the end.
+  const level = fn(time: F64) -> F64 {
+    const over = list_length(list_filter(cuts, fn(c: F64) -> Bool { return c <= time + 0.01 }))
+    return if count < 2 { 2.0 } else { 4.0 * f64_of_int(over) / f64_of_int(count - 1) }
+  }
+  var notes: List<Note> = []
+  const bars = int_of_f64(f64_ceil(last / beat / 4.0))
+  for b in list_range(0, bars) {
+    const bar = f64_of_int(b) * beat * 4.0
+    const chord = chords[b % 4]
+    for i in list_range(0, 16) {
+      const at = bar + f64_of_int(i) * beat * 0.25
+      if at > last - 0.05 { break }
+      const more = level(at)
+      const lift = f64_min(1.0, more / 4.0)
+      const add = fn(all: List<Note>, by: I64, beats: F64, key: I64, hard: F64) -> List<Note> {
+        return list_push(all, Note { by: by, at: at, seconds: f64_min(beats * beat, last - at), key: key, hard: hard })
+      }
+      if i % 2 == 0 { notes = add(notes, piano, 0.9, chord[[1, 3, 2, 3, 1, 3, 2, 0][i / 2]] + 12, 0.42 + 0.18 * lift + (if i % 8 == 0 { 0.08 } else { 0.0 })) }
+      if i == 0 {
+        notes = add(notes, piano, 3.9, chord[0], 0.5 + 0.15 * lift)
+        if more >= 0.9 {
+          for k in chord { notes = add(notes, strings, 4.1, k + 12, 0.4 + 0.3 * lift) }
+        }
+      }
+      if more >= 1.9 {
+        if i % 4 == 2 { notes = add(notes, short, 0.25, chord[2] + 12, 0.6) }
+        if i % 8 == 0 || i == 6 || i == 14 { notes = add(notes, low, if i % 8 == 0 { 1.2 } else { 0.45 }, roots[b % 4], 0.75) }
+        if i % 8 == 0 || i == 10 { notes = add(notes, kit, 0.25, 36, 0.8) }
+        if i % 8 == 4 { notes = add(notes, kit, 0.25, 38, 0.66) }
+        if i % 2 == 0 { notes = add(notes, kit, 0.25, 42, if i % 4 == 0 { 0.5 } else { 0.34 }) }
+      }
+      if more >= 2.9 && (i == 0 || i == 8 || i == 12) {
+        const tone = melody[b % 4][i / 6]
+        notes = add(notes, strings, if i == 0 { 2.0 } else { 1.0 }, tone, 0.85)
+        notes = add(notes, horns, if i == 0 { 2.0 } else { 1.0 }, tone - 12, 0.62)
+      }
+    }
+  }
+  for c in cuts { notes = list_push(notes, Note { by: kit, at: c, seconds: 2.0, key: 49, hard: 0.35 + 0.1 * level(c - 0.1) }) }
+  // The last chord.
+  const long = f64_max(0.1, seconds - last)
+  for k in [26, 38, 50, 57, 62, 66, 69, 74] { notes = list_push(notes, Note { by: piano, at: last, seconds: long, key: k, hard: 0.78 }) }
+  for k in [38, 50, 57, 62, 66, 69] { notes = list_push(notes, Note { by: strings, at: last, seconds: long, key: k, hard: 0.7 }) }
+  for k in [50, 57, 62] { notes = list_push(notes, Note { by: horns, at: last, seconds: long * 0.7, key: k, hard: 0.6 }) }
+  notes = list_push(notes, Note { by: kit, at: last, seconds: 0.5, key: 36, hard: 0.9 })
+  return Ok(ended(score.room(played(f, notes, seconds), 0.35), f64_min(2.0, long * 0.8)))
+}
