@@ -21,10 +21,10 @@ fn succeed(cmd: &mut Command) {
 }
 
 pub fn has_cc() -> bool {
-    Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
+    bounded("cc --version", || {
+        Command::new("cc").arg("--version").output()
+    })
+    .is_ok_and(|o| o.status.success())
 }
 
 /// Writes the C of a program and compiles it with the sanitizer for signed

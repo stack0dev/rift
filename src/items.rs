@@ -1098,18 +1098,32 @@ impl Bytes {
         if extra == 0 {
             return;
         }
-        self.reserve(extra);
+        // One slice alone (`N` is 0) keeps the calls of `reserve` and `memcpy`: `json_text`
+        // writes many of them and got slower with the tests in place.
+        if N == 0 || !self.0.is_unique() || extra > self.0.cap() - self.0.len() {
+            self.reserve(extra);
+        }
         let mut len = self.0.len();
-        // SAFETY: reserve made this allocation unique and left room for the
-        // checked sum of all lengths. A slice from a shared handle still
-        // reads the old allocation. Each copy starts after the previous one.
-        // Publish the new length only after every byte has been written.
+        // SAFETY: this allocation is unique, or reserve made it so, and it has
+        // room for the checked sum of all lengths. A slice from a shared handle
+        // still reads the old allocation. Each copy starts after the previous
+        // one. Publish the new length only after every byte has been written.
         unsafe {
             let data = self.0.data();
-            for part in parts.into_iter().chain([separator]) {
-                ptr::copy_nonoverlapping(part.as_ptr(), data.add(len), part.len());
+            let mut put = |part: &[u8]| {
+                // Joined parts are mostly short words.
+                if N > 0 {
+                    crate::thin::copy(part.as_ptr(), data.add(len), part.len());
+                } else {
+                    ptr::copy_nonoverlapping(part.as_ptr(), data.add(len), part.len());
+                }
                 len += part.len();
+            };
+            // Not one loop over all of them, which the compiler does not unroll.
+            for part in parts {
+                put(part);
             }
+            put(separator);
             self.0.set_len(len);
         }
     }
@@ -2453,6 +2467,19 @@ pub(crate) mod tests {
         assert_eq!(filled.as_slice(), b"abcd");
         filled.extend_parts([b"", b"ef", b""], b"");
         assert_eq!(filled.as_slice(), b"abcdef");
+    }
+
+    #[test]
+    fn byte_parts_of_every_short_length_are_copied_whole() {
+        let source: Vec<u8> = (1..=40).collect();
+        for len in 0..=source.len() {
+            let part = &source[source.len() - len..];
+            let mut bytes = Bytes::new();
+            bytes.extend_parts([part, b"-", part], part);
+            assert_eq!(bytes.as_slice(), [part, b"-", part, part].concat());
+            bytes.extend_from_slice(part);
+            assert_eq!(bytes.as_slice(), [part, b"-", part, part, part].concat());
+        }
     }
 
     /// Every operation of `Bytes`, against a `Vec<u8>`, with copies kept and dropped
