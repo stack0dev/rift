@@ -10,7 +10,7 @@ export DYLD_LIBRARY_PATH="$PWD/target/rift-native"
 "$rift" check $packages
 folder=$(mktemp -d "$PWD/target/rift-native/film.XXXXXXXX")
 clean() {
-  for f in "$folder"/*.mp4 "$folder"/*.png "$folder"/*.wav "$folder"/*.pieces/*.mp4 "$folder"/voices/*/*; do test ! -f "$f" || unlink "$f"; done
+  for f in "$folder"/*.mp4 "$folder"/*.png "$folder"/*.wav "$folder"/look "$folder"/*.pieces/*.mp4 "$folder"/voices/*/*; do test ! -f "$f" || unlink "$f"; done
   for d in "$folder"/*.pieces "$folder"/voices/* "$folder"/voices "$folder"; do test ! -d "$d" || rmdir "$d"; done
 }
 trap clean EXIT
@@ -29,10 +29,21 @@ sh packages/rift-film/film.sh packages/rift-film/spot.rift sheet "$folder/launch
 sh packages/rift-film/film.sh packages/rift-film/spot.rift check
 echo "ok: the ad of the guide draws"
 sh packages/rift-film/film.sh packages/rift-film/spot.rift still 4.8 "$folder/launch.png" --set accent=2f7cff --set "button=Get it.png"
-! sh packages/rift-film/film.sh packages/rift-film/spot.rift check --set color=2f7cff 2>&1 | grep -v "It has button=Try it today, accent=ff5a36" | grep -q .
+if said=$(sh packages/rift-film/film.sh packages/rift-film/spot.rift check --set color=2f7cff 2>&1); then echo "failed: a setting that the ad does not have is an error"; exit 1; fi
+case $said in
+  *'the film has no setting "color". It has button=Try it today, accent=ff5a36'*) ;;
+  *) echo "failed: the error lists the settings of the ad"; echo "$said"; exit 1 ;;
+esac
+# The paths start in the folder of the caller, whatever the name of the file.
+echo '{"button": ""}' > "$folder/look"
+(cd "$folder" && sh "$OLDPWD/packages/rift-film/film.sh" "$OLDPWD/packages/rift-film/spot.rift" still 4.8 look.png --settings look)
+test -s "$folder/look.png" || { echo "failed: a picture is in the folder of the caller"; exit 1; }
 echo "ok: the command line changes the ad"
 export RIFT_FILM_VOICES="$folder/voices"
 mkdir -p "$RIFT_FILM_VOICES"
-sh packages/rift-film/film.sh packages/rift-film/told.rift sheet "$folder/launch.png" 6 | grep -q "^reading 3 lines"
-sh packages/rift-film/film.sh packages/rift-film/told.rift sheet "$folder/launch.png" 6 | { ! grep -q "^reading"; }
+said=$(sh packages/rift-film/film.sh packages/rift-film/told.rift sheet "$folder/told.png" 6)
+case $said in "reading 3 lines"*) ;; *) echo "failed: a script is read"; echo "$said"; exit 1 ;; esac
+said=$(sh packages/rift-film/film.sh packages/rift-film/told.rift sheet "$folder/told2.png" 6)
+case $said in *reading*) echo "failed: a script is read once"; echo "$said"; exit 1 ;; esac
+test -s "$folder/told.png" && test -s "$folder/told2.png" || { echo "failed: a script makes a picture"; exit 1; }
 echo "ok: a script makes a film, and is read once"

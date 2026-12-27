@@ -43,8 +43,9 @@ A name or a value that the film does not take is an error, and the message lists
 ## Flashes
 
 `check` finds more than 3 flashes in a second over a large part of the picture, by WCAG 2.3.1. They
-can cause a seizure. Make them fewer, smaller, or weaker: a flash is a change of the light by a tenth
-or more.
+can cause a seizure. A flash is a change of the light by a tenth or more and back, or a change to a
+saturated red and back. Parts of the picture that flash one after the other count together. Make the
+flashes fewer, smaller, or weaker.
 
 ## The form of a film
 
@@ -457,7 +458,9 @@ cut.scene(4.0, fn(t: F64) -> film.Frame {
   `bones.reach` puts a hand or a foot at a place.
 - With `solids.world`, put `solids.place(x, y, 0.0, high)` before `model.standing(m, 1.0)`.
 - The file can have glTF 2.0 with colours, roughness, metal, normals, light, glass, and holes, as
-  pictures in PNG, JPEG, or WebP. Compressed meshes (Draco, meshopt) and KTX2 pictures are an error that says so.
+  pictures in PNG, JPEG, or WebP. The colours of its corners count too, with their alpha. Compressed meshes (Draco,
+  meshopt), KTX2 pictures, and any other extension that the file requires and `model.rift` does not read are an error
+  that says so.
 - `check` does not look for gaps in models, because their parts go into each other.
 
 ## People
@@ -591,6 +594,7 @@ const sound = film.Sound { ..film.silence(), tracks: [film.track(track, 0.0, 1.0
 - `heard.bars` has the first beat of each bar. It is a guess from the low sounds. When the cuts feel late or early by
   a beat, use `heard.beats`.
 - A quiet start without a rhythm has no beats.
+- `beats.onto` leaves the length of a scene that would get shorter than half of it, or than its two changes.
 - `beats.level(heard.low, t)` goes from 0 to 1 with the bass at a time, for a picture that moves with it. `middle` and
   `high` are for voices and cymbals.
 - Scenes made by `script.scene` are as long as their lines. A scene that is moved to an earlier beat can cut its line
@@ -624,8 +628,9 @@ const first = script.scene(price, 0.2, 0.3, fn(t: F64) -> film.Frame {
   makes other readings.
 - `Speaker.Recording(script.Recording { program, path })` listens to a recording of the lines in
   their order.
-- A reading is kept in its folder until the words, the voice, or the style change. A change of
-  `shown` or of `*` needs no new reading.
+- A reading is kept in its folder until the words, the voice, the style, or the models in
+  `RIFT_SPEAKER_VOICE` and `RIFT_SPEAKER_EARS` change. A change of `shown` or of `*` needs no new
+  reading, but other words together, such as `a {BC|b c}` in place of `{AB|a b} c`, do.
 - `told.doubts` lists the lines in which a word was heard as another one. Listen to those.
 
 ## Rift

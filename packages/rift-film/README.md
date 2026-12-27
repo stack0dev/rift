@@ -65,7 +65,7 @@ scene of three. The folder can be removed at any time.
   repeats, and `clips.steady` holds a shot against a camera that shakes. `review.rift` is the `check`
   command.
 - `track.rift` follows a sign, a floor, or a face in a clip, and pins layers, labels, and solids to it.
-- `settings.rift` lets the command line change a film: `--set price=$9`. `flashes.rift` finds flashes
+- `settings.rift` lets the command line change a film: `--set 'price=$9'`. `flashes.rift` finds flashes
   that can cause a seizure, for the `check` command.
 - `cut.rift` puts scenes one after the other. A scene comes in with `Cut`, `Fade`, `Push`, `Lift`,
   or `Dive`.
