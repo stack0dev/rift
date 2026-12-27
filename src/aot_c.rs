@@ -1953,6 +1953,20 @@ static int64_t rift_map_find(RiftMap *m, RiftVal key, uint64_t h) {
   return rift_map_probe(m, key, h, NULL);
 }
 
+/* `position` when that entry has `key`, or -1. A loop over the keys of a map looks for
+   each key where it got it. */
+static inline int64_t rift_map_near(RiftVal mv, RiftVal key, int64_t position) {
+  RiftMap *m = mv.data.p;
+  if (!m || (uint64_t)position >= (uint64_t)m->entries_len) return -1;
+  const RiftMapEntry *e = &m->entries[position];
+  return e->used && rift_val_eq(e->key, key) ? position : -1;
+}
+
+static inline uint64_t rift_hash_near(RiftVal mv, RiftVal key, int64_t position) {
+  int64_t at = rift_map_near(mv, key, position);
+  return at >= 0 ? ((RiftMap *)mv.data.p)->entries[at].hash : rift_hash_val(key);
+}
+
 /* The key slot can hold the source text until the lookup. On a hit the
    subsequent write keeps the existing key. Only a miss needs a copy. */
 static inline int64_t rift_map_span_key(RiftVal mv, RiftSpan text, uint64_t h, RiftVal *key) {
@@ -1975,12 +1989,21 @@ static bool rift_map_has(RiftVal mv, RiftVal key, uint64_t h) {
   return rift_map_find(m, key, h) >= 0;
 }
 
+static inline RiftVal rift_map_found(RiftVal mv, int64_t idx) {
+  if (idx < 0) return rift_val_variant_unit(1);
+  return rift_val_some(rift_dup(((RiftMap *)mv.data.p)->entries[idx].val));
+}
+
+/* The entry of `key`, which can be entry `position`. */
+static inline int64_t rift_map_find_near(RiftVal mv, RiftVal key, uint64_t h, int64_t position) {
+  int64_t at = rift_map_near(mv, key, position);
+  return at >= 0 ? at : rift_map_find(mv.data.p, key, h);
+}
+
 static RiftVal rift_map_get(RiftVal mv, RiftVal key, uint64_t h) {
   RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
   if (!m || m->len == 0) return rift_val_variant_unit(1);
-  int64_t idx = rift_map_find(m, key, h);
-  if (idx < 0) return rift_val_variant_unit(1);
-  return rift_val_some(rift_dup(m->entries[idx].val));
+  return rift_map_found(mv, rift_map_find(m, key, h));
 }
 
 static inline RiftVal rift_map_lookup(RiftVal mv, int64_t idx, RiftVal def) {
@@ -11544,4 +11567,41 @@ fn link_c(emitted: &EmitResult, out_path: &Path, static_link: bool) -> Result<()
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `c` without its comments.
+    fn code(c: &str) -> String {
+        let mut parts = c.split("/*");
+        let first = parts.next().unwrap_or_default().to_string();
+        parts.fold(first, |code, part| {
+            code + " " + part.split_once("*/").map_or("", |(_, after)| after)
+        })
+    }
+
+    #[test]
+    fn the_runtime_has_no_name_that_the_headers_of_windows_define() {
+        for part in [
+            RUNTIME_HEADER,
+            BLOCK_RUNTIME,
+            CORE_RUNTIME,
+            CLOCK_RUNTIME,
+            MAIN_RUNTIME,
+            TASK_RUNTIME,
+            NET_RUNTIME,
+            STDIN_RUNTIME,
+        ] {
+            let code = code(part);
+            let words = code.split(|c: char| !c.is_alphanumeric() && c != '_');
+            for word in words {
+                assert!(
+                    !["near", "far", "small", "interface"].contains(&word),
+                    "{word}"
+                );
+            }
+        }
+    }
 }

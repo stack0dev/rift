@@ -124,9 +124,10 @@ pub(crate) fn lower(f: &Func, ws: &crate::store::Workspace) -> Option<Func> {
             borrows: Builtin::ListEmptied.row().reads(),
         };
     }
+    let moved: BTreeSet<Val> = found.iter().map(|e| e.new).collect();
     for block in &mut g.blocks {
         block.insts.retain(|i| {
-            !matches!(i.op, Op::MakeList { .. }) || !found.iter().any(|e| i.dst == Some(e.new))
+            !matches!(i.op, Op::MakeList { .. }) || !i.dst.is_some_and(|d| moved.contains(&d))
         });
     }
     super::verify(&g, ws.audits_proofs()).ok()?;

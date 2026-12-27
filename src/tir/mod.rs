@@ -85,6 +85,7 @@ pub(crate) mod loops;
 mod lower;
 pub(crate) mod moves;
 mod own;
+pub(crate) mod positions;
 mod print;
 pub(crate) mod prove;
 mod qualify;
