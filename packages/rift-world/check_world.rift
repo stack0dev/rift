@@ -4,12 +4,14 @@ import bones
 import dress
 import figure
 import film
+import hear
 import land
 import pack
 import place
 import render
 import shape
 import shore
+import sound
 import view
 import walk
 
@@ -171,7 +173,6 @@ function fails<T>(r: Result<T, Text>) -> Bool {
   }
 }
 
-/// Numbers come back at the nearest step, and indexes and other bytes as they were.
 /// A person of another build has the size and the head of the build, and the soles of their feet are on the ground.
 function a_small_person_stands_on_the_ground() -> Bool {
   const m = dress.skeleton()
@@ -183,6 +184,51 @@ function a_small_person_stands_on_the_ground() -> Bool {
   return f64_abs(sole) < 0.000001 && f64_abs(at("Head").yy - 0.8) < 0.000001 && at("Spine").yy == 0.5 && at("LeftEye").yy == at("Head").yy
 }
 
+/// The ears of a place that is all snow, with a fire at x 40 and z -60.
+function ears() -> hear.Ears {
+  const snow = hear.ground_byte(sound.on_snow(), 0.0)
+  var ground = b""
+  for _ in list_range(0, hear.ground_side() * hear.ground_side()) { ground = bytes_push(ground, snow) }
+  return hear.Ears { ground: ground, water: sound.sea(), reach: 9.0, birds: [1000.0, 2000.0, f64_of_int(sound.echo() - 1)], fixed: [f64_of_int(sound.fire()), 40.0, -60.0, 4.0, 1.0] }
+}
+
+/// The sea is at one side of a traveller that looks along the coast, and the other side after half a turn. Inland it is softer.
+function sounds_come_from_their_side(p: walk.Place, e: hear.Ears) -> Bool {
+  const z = shore.coast(0.0) - 3.0
+  // With a turn of a quarter, the camera looks along x, and z above 0 is at its right.
+  const one = hear.water(p, 9.0, 0.0, z, 1.5708)
+  const other = hear.water(p, 9.0, 0.0, z, -1.5708)
+  const inland = hear.water(p, 9.0, 0.0, z - 40.0, 1.5708)
+  const fire = fn(x: F64) -> List<F64> { return list_slice(hear.goals(p, e, walk.begin(p, x, -60.0, 0.0), 0.0), sound.fire() * 3, sound.fire() * 3 + 2) }
+  // A camera with a turn of 0 looks along z, and x above 0 is at its left.
+  return one[1] > 0.3 && other[1] < -0.3 && inland[0] < one[0] * 0.6 && one[0] <= 1.0 && fire(36.0)[1] < -0.3 && fire(44.0)[1] > 0.3 && fire(38.0)[0] > fire(30.0)[0] && fire(-20.0)[0] == 0.0
+}
+
+/// Each foot that comes down is heard once, on snow, on the boards of the pier, and in the water.
+function steps_sound_as_the_ground(p: walk.Place, e: hear.Ears) -> Bool {
+  const heard = fn(x: F64, z: F64, yaw: F64) -> List<I64> {
+    var s = hear.begin()
+    var before = walk.begin(p, x, z, yaw)
+    var out: List<I64> = []
+    for w in run(p, x, z, yaw, 90) {
+      s = hear.advance(s, p, e, before, w, 0.0, 1.0 / 60.0)
+      const events = s.heard.events
+      const steps = list_filter(list_range(0, list_length(events) / 5), fn(i: I64) -> Bool { return events[i * 5] < f64_of_int(sound.step(sound.grounds(), 0)) })
+      if list_length(steps) != w.feet - before.feet { return [] }
+      for i in steps { out = list_push(out, int_of_f64(events[i * 5])) }
+      before = w
+    }
+    return out
+  }
+  const all_on = fn(steps: List<I64>, ground: I64) -> Bool {
+    return list_length(steps) > 2 && list_all(steps, fn(n: I64) -> Bool { return n >= sound.step(ground, 0) && n < sound.step(ground + 1, 0) }) && list_all(list_range(1, list_length(steps)), fn(i: I64) -> Bool { return steps[i] != steps[i - 1] })
+  }
+  const pier = shore.box(shore.pier_site(), 0.0, 4.0, 0.0, 0.0)
+  const wet = hear.underfoot(p, e, 0.0, shore.coast(0.0) + 12.0)
+  return all_on(heard(0.0, -90.0, 1.5708), sound.on_snow()) && all_on(heard(pier.x, pier.z, pier.turn), sound.on_wood()) && wet == sound.in_water()
+}
+
+/// Numbers come back at the nearest step, and indexes and other bytes as they were.
 function a_packed_file_gives_its_parts_back() -> Bool {
   const values = [0.0, -1.5, 1000.25, 0.3, -0.0001, -523000.0, 523000.0, -7.125, 3.0]
   const indexes = list_fold([0, 70000, 3, 4294967295, 5, 65536, 1], b"", fn(b: Bytes, i: I64) -> Bytes { return bytes_push_u32_le(b, u32_wrap(i)) })
@@ -204,6 +250,7 @@ function main() -> Result<Unit, Text>
 effects { io }
 {
   const p = here()
+  const e = ears()
   const checks = [
     Check { name: "water stops the walker", ok: water_stops_the_walker(p) },
     Check { name: "a rock stops the walker", ok: a_rock_stops_the_walker(p) },
@@ -211,6 +258,8 @@ effects { io }
     Check { name: "the pier carries the walker", ok: the_pier_carries_the_walker(p) },
     Check { name: "prints change feet and have a limit", ok: prints_change_feet_and_have_a_limit(p) },
     Check { name: "the camera stays above the land and the water", ok: the_camera_stays_above_the_land_and_the_water(p) },
+    Check { name: "sounds come from their side", ok: sounds_come_from_their_side(p, e) },
+    Check { name: "steps sound as the ground", ok: steps_sound_as_the_ground(p, e) },
     Check { name: "tiles cover the land once", ok: tiles_cover_the_land_once(p) },
     Check { name: "plants are in their groups", ok: plants_are_in_their_groups(p) },
     Check { name: "a pose between movements is their mean", ok: a_pose_between_movements_is_their_mean() },

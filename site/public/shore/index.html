@@ -16,26 +16,36 @@
   #help.gone { opacity: 0; }
   #speed { position: fixed; bottom: calc(28px + env(safe-area-inset-bottom)); right: calc(16px + env(safe-area-inset-right)); margin: 0; padding: 6px 10px; border-radius: 8px; font: 13px/18px ui-monospace, monospace; color: #fff; background: rgb(20 20 28 / 0.55); pointer-events: none; }
   #stick { display: none; position: fixed; left: calc(24px + env(safe-area-inset-left)); bottom: calc(28px + env(safe-area-inset-bottom)); width: 132px; height: 132px; box-sizing: border-box; place-content: center; border-radius: 50%; background: rgb(255 255 255 / 0.1); border: 1px solid rgb(255 255 255 / 0.25); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #sound { position: fixed; top: calc(16px + env(safe-area-inset-top)); right: calc(16px + env(safe-area-inset-right)); width: 44px; height: 44px; display: grid; place-content: center; padding: 0; border: 0; border-radius: 12px; color: #fff; background: rgb(20 20 28 / 0.45); cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  #sound[hidden] { display: none; }
+  #sound:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  #sound svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #sound[aria-pressed="true"] .off, #sound[aria-pressed="false"] .on { display: none; }
+  @media (hover: hover) { #sound:hover { background: rgb(20 20 28 / 0.7); } }
   #thumb { width: 52px; height: 52px; border-radius: 50%; background: rgb(255 255 255 / 0.5); }
   @media (pointer: coarse) { #stick { display: grid; } #help { bottom: auto; top: calc(16px + env(safe-area-inset-top)); } }
 </style>
 </head>
 <body>
-<canvas id="world" tabindex="0" role="img" aria-label="A snowy shore at sunset. W, A, S, D or the arrow keys walk. Shift runs. Drag to look around."></canvas>
+<canvas id="world" tabindex="0" role="img" aria-label="A snowy shore at sunset. W, A, S, D or the arrow keys walk. Shift runs. Drag to look around. M turns the sound on or off."></canvas>
 <div id="stick" aria-label="Walk"><div id="thumb"></div></div>
+<button id="sound" type="button" aria-label="Sound" title="Sound (M)" aria-pressed="false" hidden>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path class="on" d="M15 9a4 4 0 0 1 0 6M18 6a8.5 8.5 0 0 1 0 12"/><path class="off" d="m16 9.5 5 5m0-5-5 5"/></svg>
+</button>
 <p id="help" hidden></p>
 <p id="speed" hidden></p>
 <div id="notice" role="status">Loading…</div>
 <script type="module">
-  import { hasWebGpu } from "./host.mjs?v=3973355387";
-  import { runWorld } from "./world.mjs?v=3973355387";
-  import { instantiate } from "./world-app.mjs?v=3973355387";
+  import { hasWebGpu } from "./host.mjs?v=2346918287";
+  import { runWorld } from "./world.mjs?v=2346918287";
+  import { instantiate } from "./world-app.mjs?v=2346918287";
 
   const el = (id) => document.getElementById(id);
   function show(text) {
     el("notice").textContent = text;
     el("notice").hidden = false;
     el("help").hidden = true;
+    el("sound").hidden = true;
   }
   if (!hasWebGpu()) {
     show("This browser does not have WebGPU. Use a current version of Chrome, Edge, or Safari.");
@@ -47,14 +57,17 @@
       window.world = await runWorld({
         canvas: el("world"), stick: el("stick"), thumb: el("thumb"), instantiate, small, measure: asked.has("measure"),
         scale: Number(asked.get("scale")) || Math.min(devicePixelRatio, small ? 1.25 : 1.5),
+        onSound: (on) => el("sound").setAttribute("aria-pressed", on),
         onFail(e) {
           console.error(e);
           show("Something went wrong. Load the page again.");
         },
       });
       el("notice").hidden = true;
-      el("help").textContent = finger ? "Use the stick to walk. Drag to look around." : "W, A, S, D to walk. Shift to run. Drag to look around.";
+      el("help").textContent = finger ? "Use the stick to walk. Drag to look around." : "W, A, S, D to walk. Shift to run. Drag to look around. M to turn the sound on or off.";
       el("help").hidden = asked.has("plain");
+      el("sound").hidden = asked.has("plain");
+      el("sound").addEventListener("click", () => window.world.turnSound());
       if (asked.has("speed")) {
         el("speed").hidden = false;
         setInterval(() => {
