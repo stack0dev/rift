@@ -1,0 +1,585 @@
+module hills_models
+
+import grow
+import land
+import shape
+
+// The models of the green hills: oaks, thorn trees, gorse, ferns, mushrooms, round houses, stones, a tower, and a boat, and
+// the picture of the leaves.
+// The numbers of the surfaces in `u`, after those of `grow.rift`: 6 thatch, 7 clay on a wall, 8 the cap of a mushroom, 9 the
+// light under it, 10 laid stones, 11 a carved stone.
+
+function pi() -> F64 { return 3.14159265 }
+
+function painted(r: F64, g: F64, b: F64, u: F64) -> shape.Paint { return shape.Paint { ..shape.paint(r, g, b), u: u } }
+
+// --- Leaves ---
+
+/// Which part of the picture a leaf card has: leaves in the left half, and a fern in the right one.
+function card_u(fern: Bool, s: F64) -> F64 { return if fern { 0.505 + 0.49 * s } else { 0.005 + 0.49 * s } }
+
+/// A card of leaves around a point: `out` is the way it looks, `turn` turns it around that way, and `size` is its side. The
+/// normal of its corners is `normal`, so that many cards look like one round crown.
+function card(inout m: shape.Mesh, at: shape.Point, out: shape.Point, turn: F64, size: F64, normal: shape.Point, tone: F64, sway: F64, bloom: F64, sky: F64) -> Unit {
+  const side = shape.unit(shape.cross(out, if f64_abs(out.y) < 0.9 { shape.point(0.0, 1.0, 0.0) } else { shape.point(1.0, 0.0, 0.0) }))
+  const other = shape.cross(side, out)
+  const u = shape.plus(shape.times(side, f64_cos(turn)), shape.times(other, f64_sin(turn)))
+  const v = shape.plus(shape.times(side, 0.0 - f64_sin(turn)), shape.times(other, f64_cos(turn)))
+  const first = shape.count(m)
+  for j in [0.0, 0.5, 1.0] {
+    for i in [0.0, 1.0] {
+      // The card is bent along its middle.
+      const p = shape.plus(at, shape.plus(shape.plus(shape.times(u, (i - 0.5) * size), shape.times(v, (j - 0.5) * size)), shape.times(out, if j == 0.5 { 0.14 * size } else { 0.0 })))
+      shape.corner(inout m, p, shape.unit(shape.plus(normal, shape.times(shape.minus(p, at), 0.5 / size))), shape.Paint { color: shape.point(tone, sway, bloom), sky: sky, u: card_u(false, j), v: i })
+    }
+  }
+  shape.grid(inout m, first, 2, 3)
+}
+
+/// A point on a ball by chance.
+function on_ball(inout d: grow.Dice) -> shape.Point {
+  const y = grow.roll(inout d, -0.75, 1.0)
+  const a = grow.roll(inout d, 0.0, 2.0 * pi())
+  const r = f64_sqrt(1.0 - y * y)
+  return shape.point(r * f64_cos(a), y, r * f64_sin(a))
+}
+
+/// A limb that bends up: points from `from` toward `to`.
+function limb(from: shape.Point, to: shape.Point, bend: F64, parts: I64) -> List<shape.Point> {
+  return list_map(list_range(0, parts + 1), fn(i: I64) -> shape.Point {
+    const t = f64_of_int(i) / f64_of_int(parts)
+    const p = shape.mixed(from, to, t)
+    return shape.plus(p, shape.point(0.0, 0.0 - bend * 4.0 * t * (1.0 - t), 0.0))
+  })
+}
+
+function thinner(from: F64, to: F64, parts: I64) -> List<F64> {
+  return list_map(list_range(0, parts + 1), fn(i: I64) -> F64 { return land.mix(from, to, f64_pow(f64_of_int(i) / f64_of_int(parts), 0.8)) })
+}
+
+/// A tree with a round crown. `blobs` are the balls of its leaves, each with its radius.
+type Blob = record {
+  at: shape.Point
+  r: F64
+}
+
+/// Cards of leaves on the balls of a crown whose middle is `middle`.
+function crown(inout d: grow.Dice, inout m: shape.Mesh, blobs: List<Blob>, middle: shape.Point, reach: F64, each: I64, size: F64, bloom: F64) -> Unit {
+  for b in blobs {
+    for _ in list_range(0, each) {
+      const out = on_ball(inout d)
+      const deep = grow.roll(inout d, 0.72, 1.02)
+      const p = shape.plus(b.at, shape.times(shape.point(out.x, out.y * 0.8, out.z), b.r * deep))
+      const from_middle = shape.minus(p, middle)
+      const normal = shape.unit(shape.plus(shape.times(out, 0.75), shape.plus(shape.times(shape.unit(from_middle), 0.6), shape.point(0.0, 0.25, 0.0))))
+      // Leaves inside the crown and under it get less light.
+      const outside = land.soft(0.25, 1.0, shape.long(from_middle) / reach)
+      const sky = (0.45 + 0.55 * outside) * (0.62 + 0.38 * land.soft(-0.6, 0.6, out.y))
+      const tilt = shape.unit(shape.plus(out, shape.times(on_ball(inout d), 0.75)))
+      card(inout m, p, tilt, grow.roll(inout d, 0.0, 6.28), size * grow.roll(inout d, 0.75, 1.2), normal, grow.roll(inout d, 0.0, 1.0), 0.5 + 0.5 * outside, bloom * (0.35 + 0.65 * grow.roll(inout d, 0.0, 1.0)), sky)
+    }
+  }
+}
+
+/// An old oak: a thick trunk, crooked limbs, and a wide crown. `detail` is 0 for a tree that is near, and 1 for one far away.
+function oak(seed: I64, high: F64, wide: F64, detail: I64) -> grow.Tree {
+  var d = grow.dice(seed)
+  var wood = shape.mesh()
+  var leaves = shape.mesh()
+  const fork = high * 0.27
+  const lean = shape.point(grow.roll(inout d, -0.4, 0.4), 0.0, grow.roll(inout d, -0.4, 0.4))
+  const top = shape.point(lean.x, fork, lean.z)
+  const brown = shape.paint(0.15, 0.125, 0.095)
+  const thick = high * 0.038
+  const sides = if detail == 0 { 12 } else { 6 }
+  const trunk = [shape.point(0.0, -0.5, 0.0), shape.point(0.0, 0.15, 0.0), shape.point(lean.x * 0.15, fork * 0.3, lean.z * 0.2), shape.point(lean.x * 0.7, fork * 0.7, lean.z * 0.5), top]
+  shape.rod(inout wood, trunk, [thick * 2.1, thick * 1.55, thick * 1.1, thick, thick * 1.12], sides, brown)
+  // The roots come out of the ground.
+  if detail == 0 {
+    for i in list_range(0, 6) {
+      const a = f64_of_int(i) * 1.047 + grow.roll(inout d, -0.3, 0.3)
+      const far = thick * grow.roll(inout d, 3.2, 4.8)
+      shape.rod(inout wood, [shape.point(0.4 * thick * f64_cos(a), 0.45, 0.4 * thick * f64_sin(a)), shape.point(1.7 * thick * f64_cos(a), 0.12, 1.7 * thick * f64_sin(a)), shape.point(far * f64_cos(a), -0.15, far * f64_sin(a))], [thick * 0.75, thick * 0.42, thick * 0.15], 7, brown)
+    }
+  }
+  const middle = shape.point(lean.x, high * 0.60, lean.z)
+  var blobs = [Blob { at: shape.point(lean.x * 1.3, high * 0.80, lean.z * 1.3), r: wide * 0.50 }]
+  const limbs = 8
+  for i in list_range(0, limbs) {
+    const a = f64_of_int(i) / f64_of_int(limbs) * 2.0 * pi() + grow.roll(inout d, -0.3, 0.3)
+    const low = i % 2 == 0
+    const far = wide * (if low { grow.roll(inout d, 0.60, 0.78) } else { grow.roll(inout d, 0.34, 0.5) })
+    const up = high * (if low { grow.roll(inout d, 0.44, 0.56) } else { grow.roll(inout d, 0.62, 0.74) })
+    const end = shape.point(top.x + far * f64_cos(a), up, top.z + far * f64_sin(a))
+    const from = shape.plus(top, shape.point(0.0, 0.0 - grow.roll(inout d, 0.0, 0.5), 0.0))
+    shape.rod(inout wood, limb(from, end, if low { 0.45 } else { 0.1 }, if detail == 0 { 6 } else { 2 }), thinner(thick * 0.62, thick * 0.12, if detail == 0 { 6 } else { 2 }), if detail == 0 { 8 } else { 4 }, brown)
+    if detail == 0 {
+      for _ in list_range(0, 3) {
+        const t = grow.roll(inout d, 0.45, 0.85)
+        const start = shape.plus(shape.mixed(from, end, t), shape.point(0.0, (if low { -0.45 } else { -0.1 }) * 4.0 * t * (1.0 - t), 0.0))
+        const twig = shape.plus(start, shape.times(on_ball(inout d), wide * 0.3))
+        shape.rod(inout wood, [start, shape.plus(shape.mixed(start, twig, 0.5), shape.point(0.0, 0.12, 0.0)), twig], [thick * 0.2, thick * 0.12, 0.012], 5, brown)
+      }
+    }
+    blobs = list_push(blobs, Blob { at: end, r: wide * grow.roll(inout d, 0.36, 0.47) })
+  }
+  crown(inout d, inout leaves, blobs, middle, wide * 0.95, if detail == 0 { 105 } else { 20 }, wide * (if detail == 0 { 0.235 } else { 0.44 }), 0.0)
+  return grow.Tree { wood: wood, branches: leaves }
+}
+
+/// A thorn tree in flower, bent by the wind.
+function thorn(seed: I64, detail: I64) -> grow.Tree {
+  var d = grow.dice(seed)
+  var wood = shape.mesh()
+  var leaves = shape.mesh()
+  const brown = shape.paint(0.13, 0.115, 0.10)
+  const parts = if detail == 0 { 6 } else { 2 }
+  const top = shape.point(0.55, 1.5, 0.2)
+  shape.rod(inout wood, [shape.point(0.0, -0.4, 0.0), shape.point(-0.06, 0.4, 0.03), shape.point(0.14, 0.95, -0.05), top], [0.21, 0.15, 0.125, 0.10], if detail == 0 { 10 } else { 5 }, brown)
+  shape.rod(inout wood, [shape.point(0.09, -0.4, 0.05), shape.point(0.12, 0.5, 0.09), shape.point(0.0, 1.1, 0.12), shape.point(-0.35, 1.7, 0.25)], [0.14, 0.1, 0.085, 0.06], if detail == 0 { 8 } else { 4 }, brown)
+  const ends = [[1.65, 2.55, 0.5, 0.95], [0.75, 3.35, -0.35, 1.0], [-0.75, 2.75, 0.55, 0.85], [0.35, 2.9, 1.1, 0.85], [0.5, 2.5, -1.15, 0.8], [2.05, 3.05, -0.35, 0.75], [-0.35, 3.25, -0.3, 0.75]]
+  var blobs: List<Blob> = []
+  for e in ends {
+    const end = shape.point(e[0], e[1], e[2])
+    shape.rod(inout wood, limb(if e[0] < 0.2 { shape.point(-0.35, 1.7, 0.25) } else { top }, end, 0.12, parts), thinner(0.07, 0.015, parts), if detail == 0 { 6 } else { 3 }, brown)
+    blobs = list_push(blobs, Blob { at: end, r: e[3] })
+  }
+  crown(inout d, inout leaves, blobs, shape.point(0.5, 2.6, 0.0), 1.9, if detail == 0 { 60 } else { 16 }, if detail == 0 { 0.52 } else { 0.95 }, 1.0)
+  return grow.Tree { wood: wood, branches: leaves }
+}
+
+/// A bush with yellow flowers. It has no wood that can be seen.
+function gorse(seed: I64, detail: I64) -> grow.Tree {
+  var d = grow.dice(seed)
+  var leaves = shape.mesh()
+  var blobs: List<Blob> = []
+  for i in list_range(0, 6) {
+    const a = f64_of_int(i) * 1.047
+    const far = if i == 0 { 0.0 } else { grow.roll(inout d, 0.4, 0.75) }
+    blobs = list_push(blobs, Blob { at: shape.point(far * f64_cos(a), grow.roll(inout d, 0.42, 0.8), far * f64_sin(a)), r: grow.roll(inout d, 0.42, 0.6) })
+  }
+  // A bloom of 2 is yellow.
+  crown(inout d, inout leaves, blobs, shape.point(0.0, 0.35, 0.0), 1.1, if detail == 0 { 34 } else { 10 }, if detail == 0 { 0.4 } else { 0.72 }, 2.0)
+  return grow.Tree { wood: shape.mesh(), branches: leaves }
+}
+
+/// A fern: long leaves that bend out from one point.
+function fern(seed: I64, detail: I64) -> grow.Tree {
+  var d = grow.dice(seed)
+  var leaves = shape.mesh()
+  const all = if detail == 0 { 11 } else { 6 }
+  const parts = if detail == 0 { 5 } else { 2 }
+  for i in list_range(0, all) {
+    const turn = f64_of_int(i) / f64_of_int(all) * 2.0 * pi() + grow.roll(inout d, -0.25, 0.25)
+    const long = grow.roll(inout d, 0.62, 0.95)
+    const rise = grow.roll(inout d, 0.75, 1.15)
+    const tone = grow.roll(inout d, 0.0, 1.0)
+    const first = shape.count(leaves)
+    for j in list_range(0, parts + 1) {
+      const s = f64_of_int(j) / f64_of_int(parts)
+      const middle = shape.point(long * s * (0.55 + 0.45 * s), long * rise * (s - 0.62 * s * s), 0.0)
+      for k in [-1.0, 1.0] {
+        const half = 0.19 * long * (if detail == 0 { 1.0 } else { 1.3 })
+        const p = shape.around(shape.plus(middle, shape.point(0.0, 0.0 - 0.10 * half, k * half)), turn)
+        const n = shape.unit(shape.around(shape.point(0.3 + 0.5 * s, 0.85, k * 0.25), turn))
+        shape.corner(inout leaves, p, n, shape.Paint { color: shape.point(tone, s, 0.0), sky: 0.35 + 0.65 * s, u: card_u(true, s), v: k * 0.5 + 0.5 })
+      }
+    }
+    shape.grid(inout leaves, first, 2, parts + 1)
+  }
+  return grow.Tree { wood: shape.mesh(), branches: leaves }
+}
+
+/// The picture of the leaves, `wide` times `high` pixels of 4 bytes: how light it is, how much of it is a flower, how much is
+/// wood, and how much it covers. The left half is a twig with leaves and flowers, and the right half is a fern.
+function leaves(wide: I64, high: I64) -> Bytes {
+  var light = list_map(list_range(0, wide * high), fn(_: I64) -> F64 { return 0.0 })
+  var flower = light
+  var wood = light
+  var cover = light
+  var d = grow.dice(91)
+  const h = f64_of_int(high)
+  const put = fn(x0: F64, y0: F64, x1: F64, y1: F64, r0: F64, r1: F64) -> List<F64> { return grow.line(wide, high, x0, y0, x1, y1, r0, r1) }
+  // Twigs from the left edge of the card to all of its sides.
+  var twigs: List<List<F64>> = []
+  for i in list_range(0, 15) {
+    const a = (f64_of_int(i) / 14.0 - 0.5) * 2.5
+    const reach = h * grow.roll(inout d, 0.62, 0.9) * (1.0 - 0.28 * f64_abs(a))
+    twigs = list_push(twigs, [h * 0.12, h * 0.5, h * 0.12 + reach * f64_cos(a), h * 0.5 + reach * 0.62 * f64_sin(a)])
+  }
+  for t in twigs {
+    const dots = put(t[0], t[1], t[2], t[3], 2.4, 1.0)
+    light = grow.lay(dots, light, 0.4)
+    wood = grow.lay(dots, wood, 1.0)
+    cover = grow.lay(dots, cover, 1.0)
+  }
+  for round in list_range(0, 12) {
+    for t in twigs {
+      const s = grow.roll(inout d, 0.22, 1.0)
+      const along = f64_atan2(t[3] - t[1], t[2] - t[0])
+      const angle = along + (if round % 2 == 0 { 1.0 } else { -1.0 }) * grow.roll(inout d, 0.2, 1.2)
+      const x = t[0] + (t[2] - t[0]) * s
+      const y = t[1] + (t[3] - t[1]) * s
+      const long = h * grow.roll(inout d, 0.055, 0.092)
+      const fat = long * 0.25
+      const tone = grow.roll(inout d, 0.35, 0.95)
+      const mx = x + f64_cos(angle) * long * 0.55
+      const my = y + f64_sin(angle) * long * 0.55
+      const ex = x + f64_cos(angle) * long
+      const ey = y + f64_sin(angle) * long
+      for dots in [put(x, y, mx, my, 1.2, fat), put(mx, my, ex, ey, fat, 0.8)] {
+        light = grow.lay(dots, light, tone)
+        flower = grow.lay(dots, flower, 0.0)
+        wood = grow.lay(dots, wood, 0.0)
+        cover = grow.lay(dots, cover, 1.0)
+      }
+      // The rib of the leaf is lighter.
+      light = grow.lay(put(x, y, ex, ey, 0.7, 0.3), light, f64_min(1.0, tone + 0.2))
+      // Flowers in small groups, for the plants that have them.
+      if round > 6 {
+        for _ in list_range(0, 3) {
+          const fx = mx + grow.roll(inout d, -14.0, 14.0)
+          const fy = my + grow.roll(inout d, -14.0, 14.0)
+          for k in list_range(0, 5) {
+            const a = f64_of_int(k) * 1.2566 + tone
+            const petal = put(fx + f64_cos(a) * 4.4, fy + f64_sin(a) * 4.4, fx + f64_cos(a) * 5.6, fy + f64_sin(a) * 5.6, 3.4, 3.2)
+            flower = grow.lay(petal, flower, 1.0)
+          }
+        }
+      }
+    }
+  }
+  // The fern.
+  const left = h * 1.03
+  const long = h * 0.93
+  const rib = put(left, h * 0.5, left + long, h * 0.5, 3.0, 0.8)
+  light = grow.lay(rib, light, 0.6)
+  wood = grow.lay(rib, wood, 0.5)
+  cover = grow.lay(rib, cover, 1.0)
+  for i in list_range(0, 23) {
+    const s = 0.08 + 0.9 * f64_of_int(i) / 23.0
+    const reach = h * 0.45 * f64_pow(1.0 - s, 0.75) * land.soft(-0.12, 0.2, s)
+    for side in [-1.0, 1.0] {
+      const x = left + long * s
+      const ex = x + reach * 0.38
+      const ey = h * 0.5 + side * reach
+      const count = int_max(3, int_of_f64(reach / 9.0))
+      for k in list_range(0, count) {
+        const t = (f64_of_int(k) + 0.5) / f64_of_int(count)
+        const px = x + (ex - x) * t
+        const py = h * 0.5 + (ey - h * 0.5) * t
+        const small = 7.0 * (1.0 - t * 0.7) * f64_pow(1.0 - s, 0.35) + 2.0
+        for way in [-1.0, 1.0] {
+          const dots = put(px, py, px + way * small * 0.85, py + side * small * 0.5, 2.3, 1.0)
+          light = grow.lay(dots, light, grow.roll(inout d, 0.45, 0.9))
+          cover = grow.lay(dots, cover, 1.0)
+        }
+      }
+      const stem = put(x, h * 0.5, ex, ey, 1.4, 0.7)
+      light = grow.lay(stem, light, 0.95)
+      cover = grow.lay(stem, cover, 1.0)
+    }
+  }
+  return grow.picture(light, flower, wood, cover)
+}
+
+// --- Things that are round ---
+
+/// A surface around the axis up. `line` has a radius and a height for each of its points, from the top down, and `move` puts
+/// a corner in its place.
+function turned(line: List<List<F64>>, sides: I64, move: fn(shape.Point) -> shape.Point, color: fn(shape.Point) -> shape.Paint) -> shape.Mesh {
+  var points: List<shape.Point> = []
+  for l in line {
+    for i in list_range(0, sides) {
+      const a = f64_of_int(i) / f64_of_int(sides) * 2.0 * pi()
+      points = list_push(points, move(shape.point(l[0] * f64_sin(a), l[1], l[0] * f64_cos(a))))
+    }
+  }
+  var index: List<I64> = []
+  for j in list_range(0, list_length(line) - 1) {
+    for i in list_range(0, sides) {
+      const a = j * sides + i
+      const b = j * sides + (i + 1) % sides
+      for n in [a, a + sides, b, b, a + sides, b + sides] { index = list_push(index, n) }
+    }
+  }
+  return shape.smoothed(points, index, color)
+}
+
+function same(p: shape.Point) -> shape.Point { return p }
+
+/// A mushroom that is taller than a person. `bell` is 0 for a flat cap and 1 for one like a bell.
+function mushroom(seed: I64, high: F64, wide: F64, bell: F64, detail: I64) -> shape.Mesh {
+  var m = shape.mesh()
+  const sides = if detail == 0 { 48 } else { 16 }
+  const bend = 0.16 * high
+  const stem = fn(t: F64) -> shape.Point { return shape.point(bend * t * t - bend * 0.5 * t, high * t, 0.1 * high * t * (1.0 - t)) }
+  const steps = if detail == 0 { 10 } else { 4 }
+  const all = list_map(list_range(0, steps + 1), fn(i: I64) -> F64 { return f64_of_int(i) / f64_of_int(steps) })
+  shape.rod(inout m, list_map(all, stem), list_map(all, fn(t: F64) -> F64 { return wide * (0.115 + 0.10 * f64_exp(0.0 - t * 7.0) + 0.03 * t) }), if detail == 0 { 16 } else { 8 }, painted(0.62, 0.57, 0.46, 12.0))
+  const top = stem(1.0)
+  const arch = high * (0.17 + 0.30 * bell)
+  // The cap from its middle to its rim, and back under it to the stem.
+  const rings = if detail == 0 { 14 } else { 5 }
+  const line = list_map(list_range(0, rings + 1), fn(i: I64) -> List<F64> {
+    const a = f64_of_int(i) / f64_of_int(rings) * 1.72
+    return [0.001 + wide * f64_sin(f64_min(a, 1.5708)) * (1.0 - 0.05 * f64_max(0.0, a - 1.5708)), arch * f64_cos(a)]
+  })
+  const move = fn(p: shape.Point) -> shape.Point {
+    const wave = 1.0 + 0.05 * f64_sin(f64_atan2(p.x, p.z) * 5.0 + f64_of_int(seed)) * land.soft(0.5, 1.0, f64_sqrt(p.x * p.x + p.z * p.z) / wide)
+    return shape.plus(top, shape.point(p.x * wave, p.y - 0.1 * p.x * (1.0 - bell), p.z * wave))
+  }
+  grow.join(inout m, turned(line, sides, move, fn(p: shape.Point) -> shape.Paint {
+    const out = f64_sqrt((p.x - top.x) * (p.x - top.x) + (p.z - top.z) * (p.z - top.z)) / wide
+    return shape.Paint { color: if bell > 0.5 { shape.point(0.10, 0.30, 0.36) } else { shape.point(0.42, 0.075, 0.055) }, sky: 1.0, u: 8.0, v: out }
+  }))
+  const under = [[wide * 0.985, arch * -0.14], [wide * 0.72, arch * -0.06], [wide * 0.4, arch * 0.02], [wide * 0.13, arch * 0.02]]
+  grow.join(inout m, turned(under, sides, move, fn(p: shape.Point) -> shape.Paint {
+    const out = f64_sqrt((p.x - top.x) * (p.x - top.x) + (p.z - top.z) * (p.z - top.z)) / wide
+    return shape.Paint { color: shape.point(0.25, 0.85, 0.75), sky: 0.4, u: 9.0, v: out }
+  }))
+  return m
+}
+
+/// A group of small mushrooms.
+function small_mushrooms(seed: I64, detail: I64) -> shape.Mesh {
+  var d = grow.dice(seed)
+  var m = shape.mesh()
+  for i in list_range(0, 6) {
+    const a = grow.roll(inout d, 0.0, 6.28)
+    const far = grow.roll(inout d, 0.02, 0.26)
+    const high = grow.roll(inout d, 0.10, 0.27)
+    const wide = high * grow.roll(inout d, 0.3, 0.55)
+    const at = shape.point(far * f64_cos(a), -0.02, far * f64_sin(a))
+    const top = shape.plus(at, shape.point(0.2 * high * f64_cos(a), high, 0.2 * high * f64_sin(a)))
+    shape.rod(inout m, [at, shape.mixed(at, top, 0.6), top], [wide * 0.2, wide * 0.14, wide * 0.13], if detail == 0 { 7 } else { 4 }, painted(0.7, 0.66, 0.55, 12.0))
+    const line = [[0.001, wide * 0.55], [wide * 0.6, wide * 0.42], [wide * 0.95, wide * 0.1], [wide, wide * -0.06], [wide * 0.5, wide * 0.02], [0.01, wide * 0.04]]
+    const tone = if i % 2 == 0 { shape.point(0.42, 0.20, 0.08) } else { shape.point(0.5, 0.36, 0.2) }
+    grow.join(inout m, turned(line, if detail == 0 { 14 } else { 6 }, fn(p: shape.Point) -> shape.Point { return shape.plus(top, p) }, fn(_: shape.Point) -> shape.Paint { return shape.Paint { color: tone, sky: 0.8, u: 12.0, v: 0.0 } }))
+  }
+  return m
+}
+
+// --- The house ---
+
+function roof_top() -> F64 { return 6.35 }
+
+/// A round house: a wall of clay on low stones, a door toward z, and a roof of thatch that comes down over the wall.
+function house(detail: I64) -> shape.Mesh {
+  var m = shape.mesh()
+  var d = grow.dice(19)
+  const wide = 3.6
+  const wall = 1.95
+  const sides = if detail == 0 { 72 } else { 24 }
+  const half = f64_asin_of(0.62 / wide)
+  // The wall goes from one side of the door around to the other. It has an outer and an inner side.
+  const ring = fn(r: F64, y: F64, i: I64) -> shape.Point {
+    const a = half + (2.0 * pi() - 2.0 * half) * f64_of_int(i) / f64_of_int(sides)
+    const bumps = 0.05 * land.noise(a * 4.0, y * 1.3, 301)
+    return shape.point((r + bumps) * f64_sin(a), y, (r + bumps) * f64_cos(a))
+  }
+  const levels = if detail == 0 { [-0.4, 0.05, 0.42, 0.5, 0.9, 1.4, wall] } else { [-0.4, 0.42, wall] }
+  for side in [0, 1] {
+    var points: List<shape.Point> = []
+    for y in levels {
+      const thick = if y < 0.45 { 0.16 } else { 0.0 }
+      for i in list_range(0, sides + 1) { points = list_push(points, ring(if side == 0 { wide + thick } else { wide - 0.22 }, y, i)) }
+    }
+    var g = shape.mesh()
+    shape.grid(inout g, 0, sides + 1, list_length(levels))
+    grow.join(inout m, shape.smoothed(points, if side == 0 { g.index } else { grow.turned_in(g.index) }, fn(p: shape.Point) -> shape.Paint {
+      const under = land.soft(2.1, 0.9, p.y)
+      return shape.Paint { color: shape.point(0.60, 0.52, 0.40), sky: 0.32 + 0.6 * under, u: if side == 1 { 13.0 } else if p.y < 0.47 { 1.0 } else { 7.0 }, v: 0.0 }
+    }))
+  }
+  // The frame of the door, and a threshold of stone.
+  const post = fn(x: F64) -> shape.Point { return shape.point(x, 0.0, f64_sqrt(wide * wide - x * x) + 0.02) }
+  for x in [-0.64, 0.64] {
+    const p = post(x)
+    shape.rod(inout m, [shape.plus(p, shape.point(0.0, -0.4, 0.0)), shape.plus(p, shape.point(0.02 * x, 1.0, 0.02)), shape.plus(p, shape.point(0.0, 2.12, 0.0))], [0.115, 0.1, 0.095], 9, grow.wood_paint(0.15))
+  }
+  shape.rod(inout m, [shape.plus(post(-0.64), shape.point(-0.28, 2.02, 0.04)), shape.plus(post(0.0), shape.point(0.0, 2.1, 0.03)), shape.plus(post(0.64), shape.point(0.28, 2.02, 0.04))], [0.1, 0.115, 0.1], 9, grow.wood_paint(0.3))
+  shape.block(inout m, shape.point(0.0, -0.06, wide + 0.25), shape.point(0.72, 0.0, 0.0), shape.point(0.0, 0.1, 0.0), shape.point(0.0, 0.0, 0.36), 0.03, painted(0.2, 0.2, 0.19, 1.0))
+  // A curtain of hide that is open.
+  shape.block(inout m, shape.point(-0.47, 1.05, wide - 0.12), shape.point(0.13, 0.0, 0.05), shape.point(0.0, 0.95, 0.0), shape.point(0.0, 0.0, 0.02), 0.01, shape.paint(0.12, 0.075, 0.045))
+  // The posts around the house, which carry the roof.
+  if detail == 0 {
+    for i in list_range(0, 14) {
+      const a = 0.36 + f64_of_int(i) / 13.0 * (2.0 * pi() - 0.72)
+      const lean = grow.roll(inout d, -0.05, 0.05)
+      shape.rod(inout m, [shape.point(4.18 * f64_sin(a), -0.4, 4.18 * f64_cos(a)), shape.point((4.1 + lean) * f64_sin(a + lean), 1.8, (4.1 + lean) * f64_cos(a + lean))], [0.085, 0.07], 7, grow.wood_paint(grow.roll(inout d, 0.0, 0.7)))
+    }
+  }
+  // The roof. Its rim goes up over the door.
+  const eaves = 4.85
+  const steps = if detail == 0 { 34 } else { 9 }
+  const lift = fn(p: shape.Point) -> F64 {
+    const a = f64_atan2(p.x, p.z)
+    const far = f64_sqrt(p.x * p.x + p.z * p.z) / eaves
+    return 0.62 * f64_exp(0.0 - a * a / 0.075) * land.soft(0.35, 1.0, far)
+  }
+  const thatch = fn(p: shape.Point) -> shape.Point {
+    const a = f64_atan2(p.x, p.z)
+    const rag = 0.045 * land.noise(a * 14.0, p.y * 1.7, 311) + 0.03 * land.noise(a * 40.0, p.y * 4.0, 312)
+    const sag = 0.10 * land.noise(a * 1.6 + 5.0, p.y * 0.6, 313)
+    const r = f64_sqrt(p.x * p.x + p.z * p.z)
+    const k = (r + rag + sag * land.soft(0.3, 2.0, r)) / f64_max(r, 0.001)
+    return shape.point(p.x * k, p.y + lift(p), p.z * k)
+  }
+  const line = list_map(list_range(0, steps + 1), fn(i: I64) -> List<F64> {
+    const t = f64_of_int(i) / f64_of_int(steps)
+    // The thatch lies in layers.
+    const layer = t * 6.0
+    const step = 0.075 * (layer - f64_floor(layer)) * land.soft(0.05, 0.2, t)
+    return [0.10 + (eaves - 0.10) * f64_pow(t, 0.93) + step, roof_top() - (roof_top() - 1.42) * t + 0.42 * f64_sin(t * pi()) * (if t < 0.5 { 0.5 } else { 0.35 })]
+  })
+  const straw = fn(p: shape.Point) -> shape.Paint { return shape.Paint { color: shape.point(0.36, 0.285, 0.165), sky: 1.0, u: 6.0, v: 0.0 } }
+  grow.join(inout m, turned(line, sides, thatch, straw))
+  // The thick rim, and the under side of the roof.
+  const rim = [[eaves + 0.07, 1.42], [eaves + 0.05, 1.27], [eaves - 0.12, 1.16], [eaves - 0.36, 1.2], [wide, 1.98], [0.3, 5.6]]
+  grow.join(inout m, turned(rim, sides, thatch, fn(p: shape.Point) -> shape.Paint {
+    const out = land.soft(4.2, 4.9, f64_sqrt(p.x * p.x + p.z * p.z))
+    return shape.Paint { color: shape.point(0.30, 0.23, 0.13), sky: 0.2 + 0.6 * out, u: 6.0, v: 0.0 }
+  }))
+  // The bound top, and ropes that hold the thatch.
+  shape.rod(inout m, [shape.point(0.0, roof_top() - 0.42, 0.0), shape.point(0.0, roof_top() + 0.1, 0.0), shape.point(0.0, roof_top() + 0.5, 0.0)], [0.3, 0.17, 0.27], if detail == 0 { 14 } else { 7 }, painted(0.33, 0.25, 0.14, 6.0))
+  if detail == 0 {
+    for t in [0.05, 0.2, 0.36, 0.53, 0.7, 0.87] {
+      const n = 60
+      const r = 0.10 + (eaves - 0.10) * f64_pow(t, 0.93)
+      const y = roof_top() - (roof_top() - 1.42) * t + 0.42 * f64_sin(t * pi()) * (if t < 0.5 { 0.5 } else { 0.35 })
+      const rope = list_map(list_range(0, n + 1), fn(i: I64) -> shape.Point {
+        const a = f64_of_int(i) / f64_of_int(n) * 2.0 * pi()
+        const p = thatch(shape.point((r + 0.07) * f64_sin(a), y, (r + 0.07) * f64_cos(a)))
+        return shape.plus(p, shape.point(0.0, 0.05, 0.0))
+      })
+      shape.rod(inout m, rope, list_map(rope, fn(_: shape.Point) -> F64 { return 0.02 }), 5, painted(0.22, 0.16, 0.09, 6.0))
+    }
+  }
+  return m
+}
+
+/// The angle whose sine is `x`, for a small `x`.
+function f64_asin_of(x: F64) -> F64 { return f64_atan2(x, f64_sqrt(1.0 - x * x)) }
+
+// --- Stones ---
+
+/// A stone that somebody put up long ago.
+function stone(seed: I64, detail: I64) -> shape.Mesh {
+  const base = grow.rock(seed, if detail == 0 { 5 } else { 3 }, 1.0)
+  return grow.moved(base, 0.0, shape.point(0.72, 1.7, 0.36), shape.point(0.0, 1.25, 0.0))
+}
+
+/// The stone in the middle of the ring. Its front, toward z, is flat, for the carved lines.
+function carved() -> shape.Mesh {
+  const move = fn(p: shape.Point) -> shape.Point {
+    const bumps = 0.10 * land.rough(p.x * 1.4 + 3.0, p.y * 1.4 + p.z, 4, 401)
+    const x = 0.92 * p.x * (1.0 + bumps) * (1.0 - 0.14 * p.y)
+    const y = 0.86 * p.y * (1.0 + bumps)
+    const z = 0.50 * p.z * (1.0 + bumps)
+    return shape.point(x, y + 0.72, f64_min(z, 0.27 + 0.012 * bumps - 0.07 * p.y))
+  }
+  return shape.ball(5, move, fn(p: shape.Point) -> shape.Paint { return shape.Paint { color: shape.point(0.2, 0.2, 0.195), sky: 0.5 + 0.5 * land.soft(-0.1, 0.8, p.y), u: 11.0, v: 0.0 } })
+}
+
+/// A tomb: three stones that stand, and a large one that lies on them.
+function tomb() -> shape.Mesh {
+  var m = shape.mesh()
+  const put = fn(own: shape.Mesh, seed: I64, turn: F64, size: shape.Point, at: shape.Point) -> shape.Mesh {
+    var out = own
+    grow.join(inout out, grow.moved(grow.rock(seed, 5, 1.0), turn, size, at))
+    return out
+  }
+  m = put(m, 411, 0.12, shape.point(0.4, 1.22, 0.62), shape.point(-0.98, 0.85, 0.5))
+  m = put(m, 412, -0.1, shape.point(0.38, 1.25, 0.6), shape.point(0.95, 0.88, 0.45))
+  m = put(m, 413, 0.05, shape.point(0.95, 1.05, 0.34), shape.point(0.0, 0.62, -1.15))
+  m = put(m, 414, 0.3, shape.point(2.05, 0.5, 2.3), shape.point(0.05, 2.1, -0.15))
+  return m
+}
+
+/// A round tower of laid stones with a roof like a cone.
+function tower() -> shape.Mesh {
+  var m = shape.mesh()
+  const high = 23.0
+  const line = list_map(list_range(0, 25), fn(i: I64) -> List<F64> {
+    const t = 1.0 - f64_of_int(i) / 24.0
+    return [2.62 - 0.62 * t + 0.25 * f64_exp(0.0 - t * 30.0), high * t]
+  })
+  const bumps = fn(p: shape.Point) -> shape.Point {
+    const k = 1.0 + 0.012 * land.noise(f64_atan2(p.x, p.z) * 5.0, p.y * 0.9, 421)
+    return shape.point(p.x * k, p.y, p.z * k)
+  }
+  const gray = fn(p: shape.Point) -> shape.Paint { return shape.Paint { color: shape.point(0.34, 0.325, 0.29), sky: 1.0, u: 10.0, v: 0.0 } }
+  grow.join(inout m, turned(line, 40, bumps, gray))
+  grow.join(inout m, turned([[0.02, high + 4.3], [1.2, high + 2.1], [2.28, high + 0.28], [2.28, high], [1.9, high - 0.02]], 40, same, gray))
+  // The door is high over the ground, and four windows are under the roof.
+  const hole = fn(a: F64, y: F64, wide: F64, tall: F64) -> shape.Mesh {
+    var own = shape.mesh()
+    const r = 2.62 - 0.62 * y / high
+    const out = shape.point(f64_sin(a), 0.0, f64_cos(a))
+    const side = shape.point(f64_cos(a), 0.0, 0.0 - f64_sin(a))
+    const at = shape.plus(shape.times(out, r - 0.03), shape.point(0.0, y, 0.0))
+    shape.block(inout own, at, shape.times(side, wide), shape.point(0.0, tall, 0.0), shape.times(out, 0.06), 0.01, painted(0.012, 0.012, 0.012, 4.0))
+    for s in [-1.0, 1.0] { shape.block(inout own, shape.plus(at, shape.times(side, s * (wide + 0.12))), shape.times(side, 0.13), shape.point(0.0, tall + 0.05, 0.0), shape.times(out, 0.12), 0.02, painted(0.36, 0.345, 0.31, 1.0)) }
+    shape.block(inout own, shape.plus(at, shape.point(0.0, tall + 0.14, 0.0)), shape.times(side, wide + 0.3), shape.point(0.0, 0.15, 0.0), shape.times(out, 0.13), 0.02, painted(0.36, 0.345, 0.31, 1.0))
+    return own
+  }
+  grow.join(inout m, hole(0.0, 4.2, 0.42, 0.95))
+  for i in list_range(0, 4) { grow.join(inout m, hole(f64_of_int(i) * 1.5708 + 0.4, 20.6, 0.27, 0.62)) }
+  return m
+}
+
+/// A piece of a wall of loose stones that goes along z.
+function wall(long: F64, detail: I64) -> shape.Mesh {
+  var m = shape.mesh()
+  var d = grow.dice(431)
+  if detail == 1 {
+    shape.block(inout m, shape.point(0.0, 0.35, 0.0), shape.point(0.25, 0.0, 0.0), shape.point(0.0, 0.62, 0.0), shape.point(0.0, 0.0, long * 0.52), 0.12, painted(0.26, 0.255, 0.24, 1.0))
+    return m
+  }
+  for row in list_range(0, 5) {
+    const y = -0.12 + 0.235 * f64_of_int(row)
+    const thick = 0.30 - 0.030 * f64_of_int(row)
+    for side in [-1.0, 1.0] {
+      var z = 0.0 - long * 0.52
+      while z < long * 0.5 {
+        const half = grow.roll(inout d, 0.13, 0.27)
+        const size = shape.point(grow.roll(inout d, 0.15, 0.2), 0.155, half * 1.12)
+        grow.join(inout m, grow.moved(grow.rock(440 + int_of_f64(grow.roll(inout d, 0.0, 5.99)), 2, 1.0), grow.roll(inout d, -0.2, 0.2), size, shape.point(side * thick * 0.52, y + grow.roll(inout d, -0.02, 0.02), z + half)))
+        z += half * 1.92
+      }
+    }
+  }
+  // The top stones lie across.
+  var z = 0.0 - long * 0.5
+  while z < long * 0.5 {
+    const half = grow.roll(inout d, 0.09, 0.16)
+    grow.join(inout m, grow.moved(grow.rock(440 + int_of_f64(grow.roll(inout d, 0.0, 5.99)), 2, 1.0), 0.0, shape.point(0.24, grow.roll(inout d, 0.12, 0.19), half * 1.15), shape.point(grow.roll(inout d, -0.03, 0.03), 1.04, z + half)))
+    z += half * 1.95
+  }
+  return m
+}
+
+/// A small boat of hides over a frame, which lies in the water.
+function boat() -> shape.Mesh {
+  var m = shape.mesh()
+  const long = 1.75
+  const hull = fn(s: F64, a: F64, r: F64) -> shape.Point {
+    const wide = 0.62 * f64_pow(f64_max(0.0, 1.0 - s * s * s * s), 0.6) * r
+    return shape.point(wide * f64_sin(a), 0.30 + 0.20 * s * s - 0.44 * f64_cos(a) * f64_pow(f64_max(0.0, 1.0 - s * s * s * s), 0.5) * r, long * s)
+  }
+  for side in [0, 1] {
+    var points: List<shape.Point> = []
+    for j in list_range(0, 25) { for i in list_range(0, 17) { points = list_push(points, hull(f64_of_int(j) / 12.0 - 1.0, (f64_of_int(i) / 16.0 - 0.5) * pi(), if side == 0 { 1.0 } else { 0.95 })) } }
+    var g = shape.mesh()
+    shape.grid(inout g, 0, 17, 25)
+    grow.join(inout m, shape.smoothed(points, if side == 0 { grow.turned_in(g.index) } else { g.index }, fn(p: shape.Point) -> shape.Paint { return shape.Paint { color: shape.point(0.085, 0.06, 0.045), sky: if side == 0 { 0.9 } else { 0.35 + 0.65 * land.soft(-0.1, 0.4, p.y) }, u: 4.0, v: 0.0 } }))
+  }
+  for side in [-0.5, 0.5] {
+    const rim = list_map(list_range(0, 25), fn(j: I64) -> shape.Point { return hull(f64_of_int(j) / 12.0 - 1.0, side * pi(), 1.0) })
+    shape.rod(inout m, rim, list_map(rim, fn(_: shape.Point) -> F64 { return 0.035 }), 6, grow.wood_paint(0.6))
+  }
+  for z in [-0.6, 0.35] { grow.plank(inout m, shape.point(0.0, 0.22, z), 0.56, 0.018, 0.11, grow.wood_paint(0.7)) }
+  shape.rod(inout m, [shape.point(-0.25, 0.28, -1.0), shape.point(0.3, 0.30, 0.9)], [0.022, 0.022], 6, grow.wood_paint(0.9))
+  return m
+}

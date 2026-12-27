@@ -3,9 +3,10 @@ module grow
 import land
 import shape
 
-// The trees, the rocks, the hut, and the fire place of the shore, and the picture of a branch that the trees use.
-// The numbers of the surfaces in `u`: 0 bark or wood, 1 stone, 2 a lit window, 3 snow, 4 metal, 5 coal. The corners of
-// a branch have their place in the picture in `u` and `v` instead.
+// What the models of all worlds are made of: chances, stones, boards, a fire place, and lines in the picture that the
+// leaves of the trees use. Each folder in `worlds` has models of its own.
+// The numbers of the surfaces in `u`: 0 bark or wood, 1 stone, 2 a lit window, 3 snow, 4 metal, 5 coal. The surfaces
+// from 6 on belong to a world. The corners of leaves have their place in the picture in `u` and `v` instead.
 
 /// A run of chances that go on from one to the next.
 type Dice = record {
@@ -20,182 +21,49 @@ function roll(inout d: Dice, low: F64, high: F64) -> F64 {
   return low + (high - low) * land.chance(d.at, d.seed, 9176)
 }
 
-/// A pine: the mesh of its wood and the one of its branches. `detail` is 0 for a tree that is near, and 1 for one far away.
+/// A plant: the mesh of its wood and the one of its leaves.
 type Tree = record {
   wood: shape.Mesh
   branches: shape.Mesh
 }
 
-function pine(seed: I64, high: F64, bare: F64, wide: F64, detail: I64) -> Tree {
-  var d = dice(seed)
-  const lean = shape.point(roll(inout d, -0.35, 0.35), 0.0, roll(inout d, -0.35, 0.35))
-  const bend = roll(inout d, 0.0, 6.28)
-  const trunk = fn(t: F64) -> shape.Point {
-    const sway = 0.16 * f64_sin(t * 5.0 + bend) * t
-    return shape.point(lean.x * t * t + sway * f64_cos(bend), high * t, lean.z * t * t + sway * f64_sin(bend))
-  }
-  const thick = high * 0.0155
-  const steps = if detail == 0 { 14 } else { 4 }
-  const levels = list_map(list_range(0, steps + 1), fn(i: I64) -> F64 { return f64_pow(f64_of_int(i) / f64_of_int(steps), 1.25) })
-  var wood = shape.mesh()
-  const radius = fn(t: F64) -> F64 { return thick * (f64_pow(1.0 - t, 0.8) + 0.65 * f64_exp(0.0 - t * high * 2.2)) + 0.008 }
-  shape.rod(inout wood, list_map(levels, fn(t: F64) -> shape.Point { return shape.plus(trunk(t), shape.point(0.0, if t == 0.0 { -0.5 } else { 0.0 }, 0.0)) }), list_map(levels, radius), if detail == 0 { 11 } else { 5 }, shape.paint(0.2, 0.135, 0.095))
-
-  var branches = shape.mesh()
-  const whorls = if detail == 0 { int_of_f64(high * 3.1) } else { int_of_f64(high * 1.35) }
-  for w in list_range(0, whorls) {
-    const t = bare + (0.985 - bare) * f64_pow((f64_of_int(w) + roll(inout d, 0.0, 0.7)) / f64_of_int(whorls), 0.88)
-    const up = (t - bare) / (1.0 - bare)
-    // The crown is widest a little above its lowest branches.
-    const reach = wide * f64_pow(1.0 - up, 0.72) * (0.62 + 0.38 * land.soft(0.0, 0.16, up)) + 0.22
-    const all = if up > 0.93 { 4 } else { 6 }
-    const start = roll(inout d, 0.0, 6.28)
-    for b in list_range(0, all) {
-      // Some branches broke off.
-      if roll(inout d, 0.0, 1.0) < 0.13 && up < 0.8 { continue }
-      const turn = start + f64_of_int(b) / f64_of_int(all) * 6.283185307 + roll(inout d, -0.4, 0.4)
-      const far = reach * roll(inout d, 0.68, 1.16)
-      const rises = roll(inout d, 0.02, 0.2) + 0.55 * up * up
-      const falls = roll(inout d, 0.24, 0.46) * (1.0 - 0.7 * up)
-      branch(inout branches, trunk(t), turn, far, rises, falls, up, if detail == 0 { 4 } else { 2 }, if detail == 0 { 1.0 } else { 1.45 }, roll(inout d, 0.0, 1.0))
-      // A thin twig of wood holds the needles near the trunk.
-      if detail == 0 && up < 0.75 {
-        const way = shape.around(shape.point(1.0, 0.0, 0.0), turn)
-        const to = shape.plus(trunk(t), shape.plus(shape.times(way, far * 0.55), shape.point(0.0, far * 0.55 * rises - falls * far * 0.2, 0.0)))
-        shape.rod(inout wood, [trunk(t), to], [0.012 + 0.013 * far, 0.006], 4, shape.paint(0.16, 0.115, 0.085))
+/// The pixels under a line that gets thinner, in a picture of `wide` times `high`: for each its number and how much of it
+/// the line covers.
+function line(wide: I64, high: I64, x0: F64, y0: F64, x1: F64, y1: F64, r0: F64, r1: F64) -> List<F64> {
+  var out: List<F64> = []
+  const steps = int_of_f64(f64_ceil(f64_max(f64_abs(x1 - x0), f64_abs(y1 - y0)) * 1.3)) + 1
+  for i in list_range(0, steps + 1) {
+    const t = f64_of_int(i) / f64_of_int(steps)
+    const x = x0 + (x1 - x0) * t
+    const y = y0 + (y1 - y0) * t
+    const r = r0 + (r1 - r0) * t
+    for py in list_range(int_of_f64(f64_floor(y - r - 1.0)), int_of_f64(f64_ceil(y + r + 1.0)) + 1) {
+      for px in list_range(int_of_f64(f64_floor(x - r - 1.0)), int_of_f64(f64_ceil(x + r + 1.0)) + 1) {
+        if px < 1 || py < 1 || px >= wide - 1 || py >= high - 1 { continue }
+        const dx = f64_of_int(px) - x
+        const dy = f64_of_int(py) - y
+        const a = f64_min(1.0, r + 0.5 - f64_sqrt(dx * dx + dy * dy))
+        if a > 0.0 { out = list_push(list_push(out, f64_of_int(py * wide + px)), a) }
       }
     }
   }
-  // Dead twigs under the crown.
-  if detail == 0 {
-    for _ in list_range(0, int_of_f64(bare * 34.0)) {
-      const t = roll(inout d, 0.1, bare)
-      const way = shape.around(shape.point(1.0, roll(inout d, -0.25, 0.25), 0.0), roll(inout d, 0.0, 6.28))
-      shape.rod(inout wood, [trunk(t), shape.plus(trunk(t), shape.times(way, roll(inout d, 0.3, 0.95)))], [0.013, 0.003], 4, shape.paint(0.17, 0.135, 0.11))
-    }
-  }
-  return Tree { wood: wood, branches: branches }
+  return out
 }
 
-/// A branch: a strip with a ridge along its middle, which carries the picture of the needles.
-function branch(inout m: shape.Mesh, from: shape.Point, turn: F64, far: F64, rises: F64, falls: F64, up: F64, parts: I64, wider: F64, tone: F64) -> Unit {
-  const first = shape.count(m)
-  const half = (0.24 * far + 0.12) * wider
-  for j in list_range(0, parts + 1) {
-    const s = f64_of_int(j) / f64_of_int(parts)
-    const y = far * (rises * s - falls * s * s)
-    for i in [-1.0, 0.0, 1.0] {
-      const down = f64_abs(i) * half * (0.42 + 0.35 * s)
-      const p = shape.plus(from, shape.around(shape.point(far * s, y - down, i * half), turn))
-      // The normals of a whole crown look like those of a round body, so that its light side and its dark side show.
-      const n = shape.unit(shape.around(shape.point(0.62 + 0.3 * s, 0.75 + 0.35 * up, i * 0.55), turn))
-      const sky = (0.24 + 0.76 * s) * (0.62 + 0.38 * up)
-      shape.corner(inout m, p, n, shape.Paint { color: shape.point(tone, s, 0.0), sky: sky, u: s, v: i * 0.5 + 0.5 })
-    }
+/// Lays a value over the pixels of `line`.
+function lay(dots: List<F64>, own: List<F64>, value: F64) -> List<F64> {
+  var out = own
+  for k in list_range(0, list_length(dots) / 2) {
+    const at = int_of_f64(dots[k * 2])
+    out = list_set(out, at, out[at] + (value - out[at]) * dots[k * 2 + 1])
   }
-  shape.grid(inout m, first, 3, parts + 1)
+  return out
 }
 
-/// The picture of a branch, `wide` times `high` pixels of 4 bytes: how light it is, how much of it is snow, how much is
-/// wood, and how much it covers.
-function needles(wide: I64, high: I64) -> Bytes {
-  var light = list_map(list_range(0, wide * high), fn(_: I64) -> F64 { return 0.0 })
-  var snow = light
-  var wood = light
-  var cover = light
-  var d = dice(77)
-  const w = f64_of_int(wide)
-  const h = f64_of_int(high)
-  // A line that gets thinner. The later lines are over the earlier ones.
-  const dab = fn(x0: F64, y0: F64, x1: F64, y1: F64, r0: F64, r1: F64) -> List<F64> {
-    var out: List<F64> = []
-    const steps = int_of_f64(f64_ceil(f64_max(f64_abs(x1 - x0), f64_abs(y1 - y0)) * 1.3)) + 1
-    for i in list_range(0, steps + 1) {
-      const t = f64_of_int(i) / f64_of_int(steps)
-      const x = x0 + (x1 - x0) * t
-      const y = y0 + (y1 - y0) * t
-      const r = r0 + (r1 - r0) * t
-      for py in list_range(int_of_f64(f64_floor(y - r - 1.0)), int_of_f64(f64_ceil(y + r + 1.0)) + 1) {
-        for px in list_range(int_of_f64(f64_floor(x - r - 1.0)), int_of_f64(f64_ceil(x + r + 1.0)) + 1) {
-          if px < 1 || py < 1 || px >= wide - 1 || py >= high - 1 { continue }
-          const dx = f64_of_int(px) - x
-          const dy = f64_of_int(py) - y
-          const a = f64_min(1.0, r + 0.5 - f64_sqrt(dx * dx + dy * dy))
-          if a > 0.0 { out = list_push(list_push(out, f64_of_int(py * wide + px)), a) }
-        }
-      }
-    }
-    return out
-  }
-  const lay = fn(dots: List<F64>, own: List<F64>, value: F64) -> List<F64> {
-    var out = own
-    for k in list_range(0, list_length(dots) / 2) {
-      const at = int_of_f64(dots[k * 2])
-      out = list_set(out, at, out[at] + (value - out[at]) * dots[k * 2 + 1])
-    }
-    return out
-  }
-  // The twigs: the one in the middle, those at its sides, and the small ones on them.
-  var twigs: List<List<F64>> = [[0.0, h * 0.5, w * 0.97, h * 0.5, 3.4, 1.0]]
-  for i in list_range(0, 30) {
-    const s = 0.05 + 0.9 * f64_of_int(i / 2) / 15.0 + roll(inout d, -0.02, 0.02)
-    const sign = if i % 2 == 0 { 1.0 } else { -1.0 }
-    const reach = h * 0.47 * f64_pow(1.0 - s, 0.42) * roll(inout d, 0.72, 1.05)
-    const x = w * s
-    const ahead = reach * roll(inout d, 0.75, 1.2)
-    const ex = f64_min(w * 0.985, x + ahead)
-    const ey = h * 0.5 + sign * reach
-    twigs = list_push(twigs, [x, h * 0.5, ex, ey, 2.0, 0.7])
-    for k in list_range(0, 4) {
-      const t = 0.25 + 0.19 * f64_of_int(k)
-      const small = reach * 0.42 * (1.0 - t * 0.6)
-      const side = if k % 2 == 0 { 1.0 } else { -1.0 }
-      const angle = f64_atan2(ey - h * 0.5, ex - x) + side * 0.75
-      const bx = x + (ex - x) * t
-      const by = h * 0.5 + (ey - h * 0.5) * t
-      twigs = list_push(twigs, [bx, by, bx + f64_cos(angle) * small, by + f64_sin(angle) * small, 1.3, 0.6])
-    }
-  }
-  for t in twigs {
-    const dots = dab(t[0], t[1], t[2], t[3], t[4], t[5])
-    light = lay(dots, light, 0.4)
-    wood = lay(dots, wood, 1.0)
-    cover = lay(dots, cover, 1.0)
-  }
-  for t in twigs {
-    const along = f64_atan2(t[3] - t[1], t[2] - t[0])
-    const size = f64_sqrt((t[2] - t[0]) * (t[2] - t[0]) + (t[3] - t[1]) * (t[3] - t[1]))
-    const start = if t[4] > 3.0 { 0.12 } else { 0.05 }
-    for i in list_range(0, int_of_f64(size * 0.85)) {
-      const s = start + (1.0 - start) * roll(inout d, 0.0, 1.0)
-      const angle = along + (if i % 2 == 0 { 1.0 } else { -1.0 }) * roll(inout d, 0.35, 0.95)
-      const needle = h * roll(inout d, 0.035, 0.066)
-      const x = t[0] + (t[2] - t[0]) * s
-      const y = t[1] + (t[3] - t[1]) * s
-      const dots = dab(x, y, x + f64_cos(angle) * needle, y + f64_sin(angle) * needle, 0.95, 0.35)
-      light = lay(dots, light, roll(inout d, 0.35, 1.0))
-      wood = lay(dots, wood, 0.0)
-      cover = lay(dots, cover, 1.0)
-      snow = lay(dots, snow, 0.0)
-    }
-  }
-  // Snow lies in lumps on the twigs.
-  for t in twigs {
-    for _ in list_range(0, int_of_f64(6.0 + t[4] * 3.0)) {
-      const s = roll(inout d, 0.15, 0.95)
-      if land.noise(t[0] / 38.0 + s * 3.0, t[1] / 38.0, 5) < -0.08 { continue }
-      const x = t[0] + (t[2] - t[0]) * s
-      const y = t[1] + (t[3] - t[1]) * s
-      const r = h * roll(inout d, 0.007, 0.024)
-      const angle = f64_atan2(t[3] - t[1], t[2] - t[0])
-      const dots = dab(x, y, x + f64_cos(angle) * r * 2.4, y + f64_sin(angle) * r * 2.4, r, r * 0.6)
-      snow = lay(dots, snow, 1.0)
-      light = lay(dots, light, 1.0)
-      cover = lay(dots, cover, 1.0)
-    }
-  }
+/// Four pictures of numbers from 0 to 1 as one of 4 bytes for each pixel.
+function picture(light: List<F64>, second: List<F64>, wood: List<F64>, cover: List<F64>) -> Bytes {
   var out = b""
-  for i in list_range(0, wide * high) { for part in [light[i], snow[i], wood[i], cover[i]] { out = bytes_push(out, u8_wrap(int_of_f64(f64_max(0.0, f64_min(1.0, part)) * 255.0 + 0.5))) } }
+  for i in list_range(0, list_length(light)) { for part in [light[i], second[i], wood[i], cover[i]] { out = bytes_push(out, u8_wrap(int_of_f64(f64_max(0.0, f64_min(1.0, part)) * 255.0 + 0.5))) } }
   return out
 }
 
@@ -244,8 +112,6 @@ function rock(seed: I64, parts: I64, flat: F64) -> shape.Mesh {
   })
 }
 
-// --- The hut ---
-
 function wood_paint(d: F64) -> shape.Paint {
   const t = 0.75 + 0.5 * d
   return shape.paint(0.185 * t, 0.125 * t, 0.085 * t)
@@ -253,91 +119,6 @@ function wood_paint(d: F64) -> shape.Paint {
 
 function plank(inout m: shape.Mesh, at: shape.Point, x: F64, y: F64, z: F64, c: shape.Paint) -> Unit {
   shape.block(inout m, at, shape.point(x, 0.0, 0.0), shape.point(0.0, y, 0.0), shape.point(0.0, 0.0, z), f64_min(0.012, f64_min(x, f64_min(y, z)) * 0.5), c)
-}
-
-/// A small hut on posts, with a lit window and a door toward z. It is 4.4 wide and 3.4 deep, and stands on y = 0.
-function hut() -> shape.Mesh {
-  var m = shape.mesh()
-  var d = dice(5)
-  const wide = 2.2
-  const deep = 1.7
-  const floor = 0.55
-  const wall = 2.35
-  const top = 1.25
-  for x in [-1.95, 0.0, 1.95] { for z in [-1.45, 1.45] { plank(inout m, shape.point(x, -0.35, z), 0.1, 0.95, 0.1, wood_paint(0.2)) } }
-  plank(inout m, shape.point(0.0, floor - 0.06, 0.35), wide + 0.1, 0.06, deep + 0.75, wood_paint(0.35))
-  // The walls are boards that stand next to each other. The door and the windows are holes between them.
-  const boards = 18
-  for side in [-1.0, 1.0] {
-    for i in list_range(0, boards) {
-      const x = 0.0 - wide + (f64_of_int(i) + 0.5) * 2.0 * wide / f64_of_int(boards)
-      const c = wood_paint(roll(inout d, 0.0, 1.0))
-      const half = wide / f64_of_int(boards) - 0.006
-      const z = side * deep + roll(inout d, -0.008, 0.008)
-      const door = side > 0.0 && x > -1.35 && x < -0.4
-      const window = side > 0.0 && x > 0.35 && x < 1.45
-      if door {
-        plank(inout m, shape.point(x, floor + 2.18, z), half, 0.17, 0.025, c)
-      } else if window {
-        plank(inout m, shape.point(x, floor + 0.45, z), half, 0.45, 0.025, c)
-        plank(inout m, shape.point(x, floor + 2.0, z), half, 0.35, 0.025, c)
-      } else {
-        plank(inout m, shape.point(x, floor + wall * 0.5, z), half, wall * 0.5, 0.025, c)
-      }
-    }
-  }
-  for side in [-1.0, 1.0] {
-    for i in list_range(0, 14) {
-      const z = 0.0 - deep + (f64_of_int(i) + 0.5) * 2.0 * deep / 14.0
-      const high = wall + top * (1.0 - f64_abs(z) / deep) - 0.05
-      plank(inout m, shape.point(side * wide, floor + high * 0.5, z), 0.025, high * 0.5, deep / 14.0 - 0.006, wood_paint(roll(inout d, 0.0, 1.0)))
-    }
-  }
-  for x in [0.0 - wide, wide] { for z in [0.0 - deep, deep] { plank(inout m, shape.point(x, floor + wall * 0.5, z), 0.07, wall * 0.5, 0.07, wood_paint(0.1)) } }
-  // The door, and the window with its frame.
-  plank(inout m, shape.point(-0.87, floor + 1.0, deep - 0.03), 0.5, 1.0, 0.03, wood_paint(0.75))
-  for y in [0.45, 1.55] { plank(inout m, shape.point(-0.87, floor + y, deep + 0.01), 0.42, 0.06, 0.018, wood_paint(0.4)) }
-  shape.rod(inout m, [shape.point(-0.5, floor + 1.0, deep + 0.03), shape.point(-0.5, floor + 1.14, deep + 0.03)], [0.012, 0.012], 6, shape.Paint { ..shape.paint(0.1, 0.1, 0.11), u: 4.0 })
-  plank(inout m, shape.point(0.92, floor + 1.27, deep - 0.02), 0.56, 0.38, 0.008, shape.Paint { ..shape.paint(1.0, 0.56, 0.2), u: 2.0 })
-  for x in [0.35, 0.92, 1.49] { plank(inout m, shape.point(x, floor + 1.27, deep + 0.02), if x == 0.92 { 0.018 } else { 0.04 }, 0.42, 0.025, wood_paint(0.15)) }
-  for y in [0.88, 1.27, 1.67] { plank(inout m, shape.point(0.92, floor + y, deep + 0.022), 0.6, if y == 1.27 { 0.016 } else { 0.04 }, 0.028, wood_paint(0.15)) }
-  // The roof, and the snow on it.
-  const pitch = f64_atan2(top, deep)
-  const slope = f64_sqrt(top * top + deep * deep) + 0.45
-  for side in [-1.0, 1.0] {
-    const down = shape.point(0.0, 0.0 - f64_sin(pitch), side * f64_cos(pitch))
-    const out = shape.point(0.0, f64_cos(pitch), side * f64_sin(pitch))
-    const middle = shape.plus(shape.point(0.0, floor + wall + top, 0.0), shape.times(down, slope * 0.5))
-    const along = shape.point(side * (wide + 0.35), 0.0, 0.0)
-    shape.block(inout m, middle, along, shape.times(out, 0.04), shape.times(down, slope * 0.5), 0.01, wood_paint(0.0))
-    snow_slab(inout m, middle, along, out, shape.times(down, slope * 0.5), side)
-  }
-  // The steps, and the chimney.
-  for i in [0, 1] { plank(inout m, shape.point(-0.87, floor - 0.2 - 0.2 * f64_of_int(i), deep + 1.0 + 0.28 * f64_of_int(i)), 0.55, 0.03, 0.15, wood_paint(0.6)) }
-  shape.rod(inout m, [shape.point(1.3, floor + wall + 0.4, -0.55), shape.point(1.3, floor + wall + top + 0.65, -0.55)], [0.11, 0.11], 14, shape.Paint { ..shape.paint(0.09, 0.09, 0.1), u: 4.0 })
-  shape.rod(inout m, [shape.point(1.3, floor + wall + top + 0.72, -0.55), shape.point(1.3, floor + wall + top + 0.86, -0.55)], [0.19, 0.03], 14, shape.Paint { ..shape.paint(0.09, 0.09, 0.1), u: 4.0 })
-  return m
-}
-
-/// Snow on one side of a roof, thick in the middle and round at its edges.
-function snow_slab(inout m: shape.Mesh, middle: shape.Point, along: shape.Point, out: shape.Point, down: shape.Point, side: F64) -> Unit {
-  const wide = 41
-  const high = 17
-  var points: List<shape.Point> = []
-  for j in list_range(0, high) {
-    for i in list_range(0, wide) {
-      const s = f64_of_int(i) / f64_of_int(wide - 1) * 2.0 - 1.0
-      const t = f64_of_int(j) / f64_of_int(high - 1) * 2.0 - 1.0
-      const wave = 0.03 * land.noise(s * 4.0, t * 2.0 + side * 9.0, 71)
-      const edge = f64_pow(f64_max(0.0, 1.0 - f64_pow(f64_abs(s), 14.0)), 0.4) * (if t > 0.0 { f64_pow(f64_max(0.0, 1.0 - f64_pow(t, 9.0)), 0.45) } else { 1.0 })
-      const p = shape.plus(shape.plus(middle, shape.times(along, s * (1.015 + wave * 0.3))), shape.times(down, t * (1.02 + wave)))
-      points = list_push(points, shape.plus(p, shape.times(out, 0.03 + (0.2 + wave) * edge)))
-    }
-  }
-  var g = shape.mesh()
-  shape.grid(inout g, 0, wide, high)
-  const slab = shape.smoothed(points, turned_in(g.index), fn(_: shape.Point) -> shape.Paint { return shape.Paint { ..shape.paint(0.86, 0.9, 0.96), u: 3.0 } })
-  join(inout m, slab)
 }
 
 /// The same triangles seen from the other side.
@@ -388,8 +169,8 @@ function hearth() -> shape.Mesh {
   return m
 }
 
-/// A pier of `long` metres that goes along z, with posts in the water.
-function pier(long: F64) -> shape.Mesh {
+/// A pier of `long` metres that goes along z, with posts in the water, which can have snow on them.
+function pier(long: F64, snowy: Bool) -> shape.Mesh {
   var m = shape.mesh()
   var d = dice(43)
   const count = int_of_f64(long / 0.21)
@@ -407,7 +188,7 @@ function pier(long: F64) -> shape.Mesh {
       const tilt = roll(inout d, -0.07, 0.07)
       const x = side * 1.24
       shape.rod(inout m, [shape.point(x + tilt, -3.2, z), shape.point(x, over, z + tilt)], [0.1, 0.085], 9, wood_paint(0.15))
-      join(inout m, moved(shape.ball(2, fn(p: shape.Point) -> shape.Point { return shape.point(p.x, f64_max(p.y, -0.15), p.z) }, fn(_: shape.Point) -> shape.Paint { return shape.Paint { ..shape.paint(0.86, 0.9, 0.96), u: 3.0 } }), 0.0, shape.point(0.1, 0.075, 0.1), shape.point(x, over + 0.01, z + tilt)))
+      if snowy { join(inout m, moved(shape.ball(2, fn(p: shape.Point) -> shape.Point { return shape.point(p.x, f64_max(p.y, -0.15), p.z) }, fn(_: shape.Point) -> shape.Paint { return shape.Paint { ..shape.paint(0.86, 0.9, 0.96), u: 3.0 } }), 0.0, shape.point(0.1, 0.075, 0.1), shape.point(x, over + 0.01, z + tilt))) }
     }
   }
   return m

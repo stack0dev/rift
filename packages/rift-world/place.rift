@@ -1,0 +1,84 @@
+module place
+
+import pack
+import shape
+
+// What a world says about itself in its file, besides its land and its meshes. `bake.rift` writes it, and the page reads
+// it.
+
+type Facts = record {
+  /// The way to the sun.
+  sun: shape.Point
+  /// Where the traveller starts, and how the camera is turned there.
+  x: F64
+  z: F64
+  yaw: F64
+  /// The middle of the fire, a second lamp with how strong it is, and where the smoke of a house begins.
+  fire: shape.Point
+  lamp: shape.Point
+  lamp_strong: F64
+  chimney: shape.Point
+  /// Metres that two steps of the walk and of the run take.
+  walk: F64
+  run: F64
+}
+
+/// The numbers of the facts. `facts_of` reads them in the same order.
+function numbers_of(f: Facts) -> List<F64> {
+  return [
+    f.sun.x, f.sun.y, f.sun.z, f.x, f.z, f.yaw, f.fire.x, f.fire.y, f.fire.z, f.lamp.x, f.lamp.y, f.lamp.z, f.lamp_strong,
+    f.chimney.x, f.chimney.y, f.chimney.z, f.walk, f.run,
+  ]
+}
+
+function facts_of(n: List<F64>) -> Result<Facts, Text> {
+  if list_length(n) != 18 { return Err(pack.damaged()) }
+  return Ok(Facts {
+    sun: shape.point(n[0], n[1], n[2]), x: n[3], z: n[4], yaw: n[5], fire: shape.point(n[6], n[7], n[8]),
+    lamp: shape.point(n[9], n[10], n[11]), lamp_strong: n[12], chimney: shape.point(n[13], n[14], n[15]), walk: n[16], run: n[17],
+  })
+}
+
+/// How a kind of thing that stands in many places is drawn.
+type Kind = record {
+  /// Its height and the radius of a ball around its middle, for a size of 1.
+  high: F64
+  radius: F64
+  /// Up to `near` it has its full mesh, and beyond `far` it is not drawn.
+  near: F64
+  far: F64
+  /// The surface of its solid mesh: 0 bark, 1 what somebody built, 2 rock.
+  surface: I64
+}
+
+function kind_numbers() -> I64 { return 5 }
+
+function numbers_of_kind(k: Kind) -> List<F64> { return [k.high, k.radius, k.near, k.far, f64_of_int(k.surface)] }
+
+function kind_of(n: List<F64>, i: I64) -> Kind {
+  const at = i * kind_numbers()
+  return Kind { high: n[at], radius: n[at + 1], near: n[at + 2], far: n[at + 3], surface: int_of_f64(n[at + 4]) }
+}
+
+/// Small things that the shaders put around the camera, on a square grid. They have no places in the file.
+type Cover = record {
+  /// Whether the pipeline is the one of loose things, or the one of grass.
+  grass: Bool
+  /// The corners of one thing, and how many cells the grid has on a side.
+  corners: I64
+  across: I64
+}
+
+/// A box that can be stood on or that is in the way: its middle, its turn, and half its sides.
+type Box = record {
+  x: F64
+  z: F64
+  turn: F64
+  wide: F64
+  deep: F64
+}
+
+/// The part of a box that the walker needs. `top` is the height of a floor.
+function numbers_of_box(b: Box, top: F64) -> List<F64> { return [b.x, b.z, b.turn, b.wide, b.deep, top] }
+
+function box_numbers() -> I64 { return 6 }

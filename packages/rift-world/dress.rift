@@ -1,0 +1,184 @@
+module dress
+
+import act
+import bones
+import carve
+import figure
+import film
+import form
+import human
+import model
+import motion
+import shape
+
+// A person for a world: meshes from the distances of clothes, and the movements. The bones, the head, and the distances of
+// the parts are those of `figure.rift` in rift-film. A corner has the 12 numbers of `shape.rift`, then the numbers of four
+// bones and how much each of them moves it. In `u` is what the surface is: 0 cloth, 1 skin, 2 leather, 3 glass,
+// 4 metal, 5 cloth that hangs free and moves in the wind. The fur has its length there.
+
+type Body = record {
+  cloth: shape.Mesh
+  fur: shape.Mesh
+}
+
+// --- Meshes ---
+
+/// How much of the sky a point on the body sees: less where other parts are close.
+function open(p: film.Point, n: film.Point, near: fn(film.Point) -> F64) -> F64 {
+  var much = 1.0
+  for far in [0.02, 0.05, 0.11, 0.2] {
+    const q = film.plus(p, film.times(n, far))
+    const d = near(q)
+    much = much - 0.34 * f64_max(0.0, 1.0 - f64_max(0.0, d) / far)
+  }
+  return f64_max(0.16, much)
+}
+
+/// A part of the body or of the clothes: its distances, the box it is in, how fine its mesh is, and the bones that move it.
+type Part = record {
+  far: fn(film.Point) -> F64
+  low: film.Point
+  high: film.Point
+  cell: F64
+  bones: List<Text>
+  soft: F64
+  color: fn(film.Point) -> film.Color
+  kind: F64
+}
+
+/// The bones of the person, and the distance to the large parts of the clothes, which take light from each other.
+type Wearer = record {
+  bones: List<figure.Bone>
+  near: fn(film.Point) -> F64
+}
+
+/// The corners of a surface as rows of 20 numbers.
+function rows(s: carve.Surface, bones: List<Text>, soft: F64, color: fn(film.Point) -> film.Color, kind: F64, w: Wearer) -> List<F64> {
+  const own = figure.limbs(w.bones, bones)
+  var out: List<F64> = []
+  for c in s.corners {
+    const p = film.point(c.x, c.y, c.z)
+    const tone = color(p)
+    const moves = figure.weights(p, own, soft)
+    for x in [c.x, c.y, c.z, c.nx, c.ny, c.nz, tone.r, tone.g, tone.b, open(p, film.point(c.nx, c.ny, c.nz), w.near), kind, 0.0] { out = list_push(out, x) }
+    for x in moves { out = list_push(out, x) }
+  }
+  return out
+}
+
+/// The mesh with one more surface.
+function with_surface(m: shape.Mesh, s: carve.Surface, p: Part, w: Wearer) -> shape.Mesh {
+  const first = list_length(m.corners) / 20
+  return shape.Mesh {
+    corners: list_concat(m.corners, rows(s, p.bones, p.soft, p.color, p.kind, w)),
+    index: list_concat(m.index, list_map(s.triangles, fn(i: I64) -> I64 { return i + first })),
+  }
+}
+
+function with_part(m: shape.Mesh, p: Part, w: Wearer) -> shape.Mesh {
+  return with_surface(m, figure.made(p.far, p.low, p.high, p.cell), p, w)
+}
+
+/// The mesh with a part of the left side, and the same at the right side.
+function with_sides(m: shape.Mesh, p: Part, w: Wearer) -> shape.Mesh {
+  const left = figure.made(p.far, p.low, p.high, p.cell)
+  const right = Part { ..p, bones: list_map(p.bones, fn(n: Text) -> Text { return text_replace(n, "Left", "Right") }) }
+  return with_surface(with_surface(m, left, p, w), figure.mirrored(left), right, w)
+}
+
+/// A list of parts as one mesh. The parts in `sides` are at the left, and come at the right side too.
+function dressed(m: shape.Mesh, whole: List<Part>, sides: List<Part>, w: Wearer) -> shape.Mesh {
+  var out = m
+  for part in whole { out = with_part(out, part, w) }
+  for part in sides { out = with_sides(out, part, w) }
+  return out
+}
+
+function bare() -> shape.Mesh { return shape.Mesh { corners: [], index: [] } }
+
+function flat(hex: Text) -> fn(film.Point) -> film.Color {
+  const c = film.hex(hex)
+  return fn(_: film.Point) -> film.Color { return c }
+}
+
+/// The mesh with the face, which has a closed mouth.
+function with_face(m: shape.Mesh, color: fn(film.Point) -> film.Color, cell: F64, w: Wearer) -> shape.Mesh {
+  const middle = figure.head_at()
+  const face = Part { far: fn(p: film.Point) -> F64 { return figure.head_far(film.minus(p, middle)) }, low: film.point(-0.1, 1.5, -0.12), high: film.point(0.1, 1.79, 0.13), cell: cell, bones: ["Head"], soft: 1.0, color: color, kind: 1.0 }
+  const head = figure.made(face.far, face.low, face.high, face.cell)
+  const calmed = fn(p: film.Point) -> film.Point { return figure.shaped(p, figure.calm()) }
+  const calm = carve.Surface { ..head, corners: list_map(head.corners, fn(c: form.Front) -> form.Front {
+    const p = film.minus(film.point(c.x, c.y, c.z), middle)
+    const at = film.plus(calmed(p), middle)
+    const n = figure.shaped_normal(p, film.point(c.nx, c.ny, c.nz), calmed)
+    return form.point(at.x, at.y, at.z, n.x, n.y, n.z)
+  }) }
+  return with_surface(m, calm, face, w)
+}
+
+/// The mesh with both eyes and their lids. `eyes` is the colour of the iris.
+function with_eyes(m: shape.Mesh, eyes: Text, lids: Text, w: Wearer) -> shape.Mesh {
+  var out = m
+  for side in ["Left", "Right"] {
+    const at = film.Point { ..figure.eye_at(), x: figure.eye_at().x * (if side == "Left" { 1.0 } else { -1.0 }) }
+    const r = figure.eye_size()
+    const part = Part { far: fn(p: film.Point) -> F64 { return figure.ball(p, at, r) }, low: at, high: at, cell: r, bones: [side + "Eye"], soft: 1.0, color: flat("d8d2c8"), kind: 3.0 }
+    out = with_surface(out, figure.spot(at, r, 0.0, 120.0), part, w)
+    out = with_surface(out, figure.spot(at, r * 1.01, 0.0, 28.5), Part { ..part, color: flat(eyes) }, w)
+    out = with_surface(out, figure.spot(at, r * 1.02, 0.0, 12.5), Part { ..part, color: flat("050505") }, w)
+    const lid = Part { ..part, bones: [side + "UpperLid"], color: flat(lids), kind: 1.0 }
+    out = with_surface(out, figure.patch(at, r * 1.085, 20.0, 120.0, 92.0), lid, w)
+    out = with_surface(out, figure.patch(at, r * 1.105, 18.0, 23.0, 78.0), Part { ..lid, color: flat("1a100c"), kind: 0.0 }, w)
+    out = with_surface(out, figure.patch(at, r * 1.075, -27.0, -120.0, 92.0), Part { ..lid, bones: [side + "LowerLid"] }, w)
+  }
+  return out
+}
+
+// --- Movements ---
+
+/// The skeleton of the figure as a model without meshes.
+function skeleton() -> model.Model {
+  const all = figure.skeleton()
+  const above = list_map(all, fn(b: figure.Bone) -> I64 { return figure.number_of(all, b.above) })
+  const joints = list_map(list_range(0, list_length(all)), fn(i: I64) -> bones.Joint {
+    return bones.joint(if above[i] < 0 { all[i].at } else { film.minus(all[i].at, all[above[i]].at) })
+  })
+  const none = list_map(all, fn(_: figure.Bone) -> List<Text> { return [] })
+  return model.Model {
+    path: "the traveller", skeleton: bones.Skeleton { names: list_map(all, fn(b: figure.Bone) -> Text { return b.name }), above: above },
+    rest: model.Pose { joints: joints, forms: list_map(all, fn(_: figure.Bone) -> List<F64> { return [] }) },
+    forms: none, parts: [], clips: [], low: film.point(-0.7, 0.0, -0.3), high: film.point(0.7, 1.9, 0.3), skins: [],
+  }
+}
+
+function frames() -> I64 { return 48 }
+
+/// The movements: for each of `frames` moments and each bone the 12 numbers that take a corner from the rest to the pose.
+/// The first is standing, for 8 seconds, then the walk and the run of `gaits`, of two steps each.
+function movements(m: model.Model, b: human.Body, stands: fn(F64) -> model.Pose, gaits: List<act.Gait>) -> List<F64> {
+  const all = figure.skeleton()
+  var out: List<F64> = []
+  const add = fn(so_far: List<F64>, p: model.Pose) -> List<F64> {
+    var next = so_far
+    const places = bones.places(m.skeleton, p.joints)
+    for i in list_range(0, list_length(all)) {
+      const at = all[i].at
+      const t = places[i]
+      const x = t.x - t.xx * at.x - t.xy * at.y - t.xz * at.z
+      const y = t.y - t.yx * at.x - t.yy * at.y - t.yz * at.z
+      const z = t.z - t.zx * at.x - t.zy * at.y - t.zz * at.z
+      for n in [t.xx, t.xy, t.xz, x, t.yx, t.yy, t.yz, y, t.zx, t.zy, t.zz, z] { next = list_push(next, n) }
+    }
+    return next
+  }
+  for i in list_range(0, frames()) {
+    const t = f64_of_int(i) / f64_of_int(frames())
+    // The end goes over into the start.
+    out = add(out, model.mixed(stands(t * 8.0 + 8.0), stands(t * 8.0), motion.soft((t - 0.7) / 0.3)))
+  }
+  for g in gaits {
+    const clip = act.going(b, g)
+    for i in list_range(0, frames()) { out = add(out, model.posed(m, clip, f64_of_int(i) / f64_of_int(frames()) * 2.0 / g.steps)) }
+  }
+  return out
+}

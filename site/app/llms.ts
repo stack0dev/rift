@@ -43,7 +43,7 @@ export default function llms(): LlmsTxt {
           { title: "rift-sheet", url: `${SITE}/packages/rift-sheet`, notes: "Spreadsheet app for macOS, iOS, and the browser" },
           { title: "rift-chat", url: `${SITE}/packages/rift-chat`, notes: "Chat app for Claude on macOS and iOS" },
           { title: "rift-film", url: `${SITE}/packages/rift-film`, notes: "Films as Rift programs, with music, checks, and MP4 output on macOS" },
-          { title: "rift-world", url: `${SITE}/packages/rift-world`, notes: `A snowy shore to walk on in a browser, drawn with WebGPU. See ${SITE}/shore` },
+          { title: "rift-world", url: `${SITE}/packages/rift-world`, notes: `A snowy shore and green hills to walk through in a browser, drawn with WebGPU. See ${SITE}/shore and ${SITE}/hills` },
           { title: "rift-tui", url: `${SITE}/packages/rift-tui`, notes: "Terminal UI framework with a headless driver and an MCP server that reads the screen and sends keys" },
           { title: "rift-agent", url: `${SITE}/packages/rift-agent`, notes: "Coding agent written in Rift for OpenAI, Anthropic and Ollama models" },
           { title: "rift-3d", url: `${SITE}/packages/rift-3d`, notes: "3D SDF and CSG modeling, roof mesh builder and validator, PNG renderer, and STL, OBJ and GLB export" },

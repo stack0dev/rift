@@ -1,0 +1,491 @@
+module hills
+
+import act
+import bake
+import dress
+import grow
+import hills_models
+import human
+import land
+import model
+import pack
+import place
+import shape
+import wanderer
+
+// Green hills on a bright morning: a village of round houses in a ring of earth, a lake with a house on an island, a ring
+// of standing stones, a tomb of large stones, a round tower, and a wood with tall mushrooms. `main` makes everything
+// that does not change while the page runs, and writes it into one file.
+
+// --- The land ---
+
+type Site = record {
+  x: F64
+  z: F64
+  turn: F64
+}
+
+function site(x: F64, z: F64, turn: F64) -> Site { return Site { x: x, z: z, turn: turn } }
+
+function village() -> Site { return site(-60.0, 8.0, 0.0) }
+
+function island() -> Site { return site(-6.0, 76.0, 3.3) }
+
+function ring() -> Site { return site(74.0, -56.0, 0.0) }
+
+function tomb() -> Site { return site(-22.0, -96.0, 0.5) }
+
+function grove() -> Site { return site(-122.0, -72.0, 0.0) }
+
+function tower() -> Site { return site(150.0, 60.0, -1.4) }
+
+function away(s: Site, x: F64, z: F64) -> F64 { return f64_sqrt((x - s.x) * (x - s.x) + (z - s.z) * (z - s.z)) }
+
+/// How far a point is from the edge of the lake. It is below 0 in the lake.
+function from_lake(x: F64, z: F64) -> F64 {
+  const u = (x - 14.0) / 76.0
+  const v = (z - 104.0) / 56.0
+  return (f64_sqrt(u * u + v * v) - 1.0) * 60.0 + 7.0 * land.noise(x / 26.0, z / 26.0, 211) + 2.2 * land.noise(x / 8.0, z / 8.0, 212)
+}
+
+/// The height of the land before the places of `height` are made flat.
+function wild(x: F64, z: F64) -> F64 {
+  const dry = from_lake(x, z)
+  const bed = 0.0 - 6.5 * (1.0 - f64_exp(f64_min(0.0, dry) * 0.07))
+  const up = land.soft(0.0, 60.0, dry)
+  const middle = f64_sqrt(x * x + z * z)
+  const open = land.soft(200.0, 900.0, middle)
+  const hills = up * (8.0 + (13.0 + 26.0 * open) * land.rough(x / 150.0, z / 150.0, 4, 221) + 2.6 * land.rough(x / 34.0, z / 34.0, 3, 231))
+  const beyond = land.soft(900.0, 2600.0, middle)
+  const mountains = beyond * (20.0 + 520.0 * land.ridges(x / 1500.0, z / 1500.0, 5, 241))
+  const beach = 0.10 * f64_min(6.0, f64_max(0.0, dry))
+  return bed + beach + hills + mountains + 0.1 * land.soft(2.0, 8.0, dry) * land.rough(x / 2.6, z / 2.6, 2, 251)
+}
+
+/// The height of the land.
+function height(x: F64, z: F64) -> F64 {
+  var h = wild(x, z)
+  // The hills of the stones and of the tower.
+  const stones = away(ring(), x, z)
+  h = land.mix(h, 15.5, 0.92 * f64_exp(0.0 - stones * stones / 1500.0))
+  const high = away(tower(), x, z)
+  h = land.mix(h, 21.0, 0.95 * f64_exp(0.0 - high * high / 1700.0))
+  const flat = fn(now: F64, s: Site, level: F64, most: F64, soft: F64) -> F64 { return land.mix(level, now, land.soft(most, most + soft, away(s, x, z))) }
+  h = flat(h, ring(), 15.6, 11.0, 12.0)
+  h = flat(h, tomb(), wild(tomb().x, tomb().z), 5.0, 9.0)
+  h = flat(h, tower(), 21.0, 4.5, 10.0)
+  h = flat(h, village(), 4.6, 22.0, 22.0)
+  // The bank around the village, with a way in at two sides.
+  const v = village()
+  const far = away(v, x, z)
+  if far > 17.0 && far < 31.0 {
+    const about = f64_atan2(x - v.x, z - v.z)
+    const gate = fn(at: F64) -> F64 {
+      const d = (about - at) / 6.283185307
+      return land.soft(2.0, 4.0, f64_abs(d - f64_floor(d + 0.5)) * 6.283185307 * far)
+    }
+    const bank = f64_exp(0.0 - (far - 24.0) * (far - 24.0) / 3.4)
+    h += 1.5 * bank * gate(gates()[0]) * gate(gates()[1]) * (1.0 + 0.15 * land.noise(x / 3.0, z / 3.0, 261))
+  }
+  // The island.
+  const i = away(island(), x, z) + 0.9 * land.noise(x / 4.0, z / 4.0, 262)
+  if i < 16.0 { h = f64_max(h, land.mix(-4.0, 1.1, land.soft(14.0, 7.4, i))) }
+  return h
+}
+
+/// The turns of the two ways into the village, seen from its middle.
+function gates() -> List<F64> { return [1.95, 0.75] }
+
+function gate_at(i: I64, far: F64) -> List<F64> {
+  const v = village()
+  return [v.x + far * f64_sin(gates()[i]), v.z + far * f64_cos(gates()[i])]
+}
+
+// --- Paths and marks ---
+
+function start_at() -> Site { return site(24.0, -28.0, -0.72) }
+
+/// Where the bridge to the island begins at the shore. It goes along the turn of the site.
+function bridge() -> Site { return site(-12.0, 49.5, 0.0) }
+
+function bridge_long() -> F64 { return 19.5 }
+
+function deck() -> F64 { return 0.95 }
+
+/// The paths, as points one after another: x, z, and so on.
+function paths() -> List<List<F64>> {
+  const s = start_at()
+  const east = gate_at(0, 24.0)
+  const south = gate_at(1, 24.0)
+  const v = village()
+  return [
+    [s.x + 20.0, s.z - 9.0, s.x, s.z + 2.0, 6.0, -20.0, -12.0, -8.0, east[0], east[1], v.x + 6.0, v.z - 2.0, v.x, v.z],
+    [v.x, v.z, v.x + 8.0, v.z + 7.0, south[0], south[1], -30.0, 34.0, -15.0, 44.0, bridge().x, bridge().z],
+    [s.x + 20.0, s.z - 9.0, 56.0, -46.0, ring().x - 11.0, ring().z + 4.0, ring().x, ring().z],
+    [6.0, -20.0, -8.0, -48.0, -16.0, -74.0, tomb().x + 2.0, tomb().z + 5.0],
+    [-8.0, -48.0, -48.0, -58.0, -84.0, -62.0, -104.0, -70.0, grove().x, grove().z],
+    [s.x + 20.0, s.z - 9.0, 70.0, -24.0, 104.0, 6.0, 132.0, 38.0, tower().x - 4.0, tower().z - 3.0],
+  ]
+}
+
+function from_line(x: F64, z: F64, line: List<F64>) -> F64 {
+  var best = 1000000.0
+  for i in list_range(0, list_length(line) / 2 - 1) {
+    const ax = line[i * 2]
+    const az = line[i * 2 + 1]
+    const dx = line[i * 2 + 2] - ax
+    const dz = line[i * 2 + 3] - az
+    const t = f64_max(0.0, f64_min(1.0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)))
+    const px = x - ax - dx * t
+    const pz = z - az - dz * t
+    best = f64_min(best, px * px + pz * pz)
+  }
+  return f64_sqrt(best)
+}
+
+/// How far a point is from the middle of the next path. The paths do not go straight.
+function from_path(x: F64, z: F64, lines: List<List<F64>>) -> F64 {
+  const u = x + 2.6 * land.noise(x / 13.0, z / 13.0, 271)
+  const v = z + 2.6 * land.noise(x / 13.0, z / 13.0, 272)
+  return list_fold(lines, 1000.0, fn(best: F64, l: List<F64>) -> F64 { return f64_min(best, from_line(u, v, l)) })
+}
+
+/// How much trees stand together at a point.
+function wood(x: F64, z: F64) -> F64 {
+  const g = away(grove(), x, z)
+  const groups = land.soft(0.16, 0.42, land.rough(x / 70.0, z / 70.0, 3, 281))
+  return f64_max(land.soft(44.0, 24.0, g), groups * land.soft(8.0, 26.0, from_lake(x, z)) * land.soft(34.0, 60.0, away(village(), x, z)) * land.soft(24.0, 46.0, away(ring(), x, z)) * land.soft(20.0, 44.0, away(start_at(), x, z)))
+}
+
+/// The marks of the ground at a point: path, wood, light of the mushrooms, and ground without grass. Each is 0 to 1.
+function marks(x: F64, z: F64, lines: List<List<F64>>, lights: List<F64>) -> List<F64> {
+  const edge = 0.35 * land.noise(x / 1.4, z / 1.4, 291)
+  const path = land.soft(1.35, 0.55, from_path(x, z, lines) + edge)
+  const v = away(village(), x, z)
+  const doors = list_fold(houses(), 0.0, fn(best: F64, h: Site) -> F64 { return f64_max(best, land.soft(6.4, 4.6, away(h, x, z) + edge)) })
+  const bare = f64_max(f64_max(land.soft(8.5, 3.0, v + 3.0 * edge), doors * 0.8), 0.55 * land.soft(5.0, 2.0, away(ring(), x, z) + edge))
+  var glow = 0.0
+  for i in list_range(0, list_length(lights) / 4) {
+    const dx = x - lights[i * 4]
+    const dz = z - lights[i * 4 + 1]
+    const r = lights[i * 4 + 2]
+    glow += lights[i * 4 + 3] * f64_exp(0.0 - (dx * dx + dz * dz) / (r * r))
+  }
+  return [path, wood(x, z), f64_min(1.0, glow), f64_min(1.0, bare)]
+}
+
+function marks_side() -> I64 { return 1024 }
+
+/// Some rows of the picture of the marks, whose pixels are half a metre wide.
+function marks_band(from: I64, to: I64, lights: List<F64>) -> Bytes {
+  const lines = paths()
+  const half = f64_of_int(marks_side()) * 0.5
+  var out = b""
+  for j in list_range(from, to) {
+    for i in list_range(0, marks_side()) {
+      for m in marks((f64_of_int(i) + 0.5 - half) * 0.5, (f64_of_int(j) + 0.5 - half) * 0.5, lines, lights) { out = bytes_push(out, u8_wrap(int_of_f64(m * 255.0 + 0.5))) }
+    }
+  }
+  return out
+}
+
+function marks_picture(lights: List<F64>) -> Bytes {
+  const parts = list_map(list_range(0, 16), fn(k: I64) -> Task<Bytes> { return spawn marks_band(marks_side() * k / 16, marks_side() * (k + 1) / 16, lights) })
+  return list_fold(parts, b"", fn(out: Bytes, t: Task<Bytes>) -> Bytes { return bytes_concat(out, wait(t)) })
+}
+
+// --- What stands on it ---
+
+/// The numbers of the kinds, in the order of `kinds`.
+type Names = record {
+  oak: I64
+  thorn: I64
+  gorse: I64
+  rock: I64
+  fern: I64
+  mushroom: I64
+  small: I64
+  house: I64
+  hearth: I64
+  bridge: I64
+  stone: I64
+  carved: I64
+  tomb: I64
+  tower: I64
+  wall: I64
+  boat: I64
+}
+
+function names() -> Names {
+  return Names { oak: 0, thorn: 3, gorse: 4, rock: 5, fern: 8, mushroom: 9, small: 11, house: 12, hearth: 13, bridge: 14, stone: 15, carved: 17, tomb: 18, tower: 19, wall: 20, boat: 21 }
+}
+
+/// The houses: three in the village, whose doors look at its fire, and the one on the island.
+function houses() -> List<Site> {
+  const v = village()
+  const facing = fn(x: F64, z: F64) -> Site { return site(v.x + x, v.z + z, f64_atan2(0.0 - x, 0.0 - z)) }
+  return [facing(-12.0, 3.5), facing(-3.0, -13.0), facing(1.5, 14.5), site(island().x + 0.6, island().z + 1.2, 3.35)]
+}
+
+/// Whether a plant can stand at a point, `space` metres from what was built.
+function free(x: F64, z: F64, space: F64, lines: List<List<F64>>) -> Bool {
+  if from_path(x, z, lines) < 0.9 + space { return false }
+  if away(ring(), x, z) < 12.0 + space || away(tomb(), x, z) < 4.0 + space || away(tower(), x, z) < 4.0 + space { return false }
+  if away(bridge(), x, z) < 3.0 + space || away(island(), x, z) < 12.0 { return false }
+  return away(village(), x, z) > 26.0 + space
+}
+
+function plants(near: land.Heights) -> List<F64> {
+  const n = names()
+  const lines = paths()
+  var out: List<F64> = []
+  const cell = 6.0
+  for j in list_range(-42, 42) {
+    for i in list_range(-42, 42) {
+      const x = (f64_of_int(i) + 0.15 + 0.7 * land.chance(i, j, 511)) * cell
+      const z = (f64_of_int(j) + 0.15 + 0.7 * land.chance(i, j, 512)) * cell
+      if from_lake(x, z) < 5.0 || !free(x, z, 2.2, lines) || away(start_at(), x, z) < 9.0 { continue }
+      const much = wood(x, z)
+      const lot = land.chance(i, j, 513)
+      const y = land.at(near, x, z)
+      const turn = land.chance(i, j, 514) * 6.283
+      const one = land.chance(i, j, 515)
+      const size = 0.72 + 0.5 * land.chance(i, j, 516)
+      if lot < 0.62 * much {
+        out = list_concat(out, bake.thing(x, y - 0.12, z, turn, size, n.oak + int_of_f64(land.chance(i, j, 517) * 2.999), one, much))
+      } else if lot > 0.978 - 0.02 * much {
+        out = list_concat(out, bake.thing(x, y - 0.08, z, turn, 0.8 + 0.4 * size, n.thorn, one, much))
+      }
+      // Gorse grows in groups on the slopes.
+      const yellow = land.soft(0.12, 0.4, land.rough(x / 42.0 + 9.0, z / 42.0, 2, 518)) * land.soft(16.0, 34.0, away(start_at(), x, z)) * (1.0 - much)
+      if land.chance(i, j, 519) < 0.5 * yellow {
+        const gx = x + 2.4 * (land.chance(i, j, 520) - 0.5)
+        const gz = z + 2.4 * (land.chance(i, j, 521) - 0.5)
+        if free(gx, gz, 1.0, lines) { out = list_concat(out, bake.thing(gx, land.at(near, gx, gz) - 0.05, gz, turn, 0.6 + 0.8 * land.chance(i, j, 522), n.gorse, one, 0.0)) }
+      }
+    }
+  }
+  // Two old thorn trees that stand alone, where the paths meet.
+  for t in [[9.0, -9.0, 1.45], [-34.0, -80.0, 1.3]] { out = list_concat(out, bake.thing(t[0], land.at(near, t[0], t[1]) - 0.08, t[1], 0.7, t[2], n.thorn, 0.5, 0.0)) }
+  const small = 2.6
+  for j in list_range(-96, 96) {
+    for i in list_range(-96, 96) {
+      const x = (f64_of_int(i) + land.chance(i, j, 611)) * small
+      const z = (f64_of_int(j) + land.chance(i, j, 612)) * small
+      const dry = from_lake(x, z)
+      const lot = land.chance(i, j, 613)
+      const big = land.chance(i, j, 614)
+      const turn = land.chance(i, j, 615) * 6.283
+      const much = wood(x, z)
+      const y = land.at(near, x, z)
+      const one = land.chance(i, j, 616)
+      if !free(x, z, 0.4, lines) { continue }
+      const at_lake = land.soft(-9.0, -2.0, dry) * land.soft(7.0, 1.0, dry)
+      if lot < 0.10 * at_lake + 0.012 {
+        const size = 0.2 + 0.5 * big * big + 0.9 * f64_pow(big, 9.0)
+        out = list_concat(out, bake.thing(x, y + size * 0.1, z, turn, size, n.rock + int_of_f64(land.chance(i, j, 617) * 2.999), one, 0.0))
+      } else if dry > 6.0 && lot < 0.03 + 0.55 * much {
+        out = list_concat(out, bake.thing(x, y - 0.03, z, turn, 0.55 + 0.6 * big, n.fern, one, much))
+      } else if dry > 6.0 && lot > 1.0 - 0.09 * much {
+        out = list_concat(out, bake.thing(x, y - 0.02, z, turn, 0.7 + 0.8 * big, n.small, one, much))
+      }
+    }
+  }
+  return out
+}
+
+/// The tall mushrooms of the grove: x, z, size, and kind for each.
+function mushrooms() -> List<List<F64>> {
+  const g = grove()
+  return list_map([
+    [2.6, 4.2, 1.25, 0.0], [-4.4, 3.0, 0.8, 1.0], [5.8, -3.6, 0.9, 1.0], [-2.0, -6.4, 1.05, 0.0], [-8.6, -2.6, 1.3, 0.0], [9.6, 4.0, 0.7, 1.0],
+    [-6.8, 9.6, 0.95, 1.0], [3.4, 11.8, 0.85, 0.0], [12.6, -8.6, 1.1, 0.0], [1.2, -13.6, 0.75, 1.0], [16.4, 1.8, 0.6, 1.0], [-14.0, 5.0, 0.9, 0.0],
+  ], fn(m: List<F64>) -> List<F64> { return [g.x + m[0], g.z + m[1], m[2], m[3]] })
+}
+
+/// The walls of loose stones beside the fields: lines of points, which `walls` lays stones along.
+function wall_lines() -> List<List<F64>> {
+  return [
+    [40.0, -8.0, 33.0, 8.0, 12.0, 16.0, -14.0, 14.0],
+    [44.0, -14.0, 66.0, -4.0, 92.0, 16.0, 118.0, 44.0],
+    [-2.0, -34.0, -30.0, -32.0, -54.0, -40.0, -80.0, -42.0],
+    [-58.0, -72.0, -44.0, -92.0, -46.0, -118.0],
+    [30.0, -48.0, 28.0, -76.0, 40.0, -104.0, 74.0, -112.0],
+  ]
+}
+
+function wall_long() -> F64 { return 2.2 }
+
+/// The pieces of the walls. Some are missing, and none stands on a path.
+function walls(near: land.Heights) -> List<F64> {
+  const lines = paths()
+  var out: List<F64> = []
+  for line in wall_lines() {
+    for i in list_range(0, list_length(line) / 2 - 1) {
+      const dx = line[i * 2 + 2] - line[i * 2]
+      const dz = line[i * 2 + 3] - line[i * 2 + 1]
+      const long = f64_sqrt(dx * dx + dz * dz)
+      const count = int_of_f64(f64_round(long / wall_long()))
+      for k in list_range(0, count) {
+        const t = (f64_of_int(k) + 0.5) / f64_of_int(count)
+        const bend = 1.6 * f64_sin(t * 9.0 + line[i * 2]) * t * (1.0 - t)
+        const x = line[i * 2] + dx * t - dz / long * bend
+        const z = line[i * 2 + 1] + dz * t + dx / long * bend
+        const number = list_length(out)
+        if from_path(x, z, lines) < 2.6 || land.chance(number, i, 711) < 0.07 { continue }
+        out = list_concat(out, bake.thing(x, land.at(near, x, z), z, f64_atan2(dx, dz) + (if land.chance(number, i, 712) < 0.5 { 3.1415926 } else { 0.0 }), 0.92 + 0.16 * land.chance(number, i, 713), names().wall, land.chance(number, i, 714), 0.0))
+      }
+    }
+  }
+  return out
+}
+
+function stones() -> List<Site> {
+  const c = ring()
+  return list_map(list_range(0, 11), fn(i: I64) -> Site {
+    const a = f64_of_int(i) / 11.0 * 6.283185307 + 0.12 * land.chance(i, 3, 721)
+    return site(c.x + 8.6 * f64_sin(a), c.z + 8.6 * f64_cos(a), a + 0.3 * (land.chance(i, 4, 721) - 0.5))
+  })
+}
+
+/// A box of a thing at a site, by its middle and half its sides there.
+function box(s: Site, x: F64, z: F64, wide: F64, deep: F64) -> place.Box {
+  const at = shape.around(shape.point(x, 0.0, z), s.turn)
+  return place.Box { x: s.x + at.x, z: s.z + at.z, turn: s.turn, wide: wide, deep: deep }
+}
+
+/// The bridge and the boat know where the island is.
+function crossing() -> Site {
+  const b = bridge()
+  const i = island()
+  return Site { ..b, turn: f64_atan2(i.x - b.x, i.z - b.z) }
+}
+
+function built(near: land.Heights) -> List<F64> {
+  const n = names()
+  const at = fn(s: Site, y: F64, kind: I64, size: F64, one: F64) -> List<F64> { return bake.thing(s.x, y, s.z, s.turn, size, kind, one, 0.0) }
+  const ground = fn(s: Site) -> F64 { return land.at(near, s.x, s.z) }
+  var out: List<F64> = []
+  const homes = houses()
+  for i in list_range(0, list_length(homes)) { out = list_concat(out, at(homes[i], ground(homes[i]) - 0.03, n.house, if i == 3 { 0.86 } else { [1.0, 1.08, 0.92][i] }, f64_of_int(i) * 0.3)) }
+  out = list_concat(out, at(village(), ground(village()), n.hearth, 1.0, 0.5))
+  out = list_concat(out, at(crossing(), deck(), n.bridge, 1.0, 0.5))
+  const all = stones()
+  for i in list_range(0, list_length(all)) {
+    // One of the stones has fallen, and is a rock in the grass now.
+    if i == 7 {
+      out = list_concat(out, at(all[i], ground(all[i]) + 0.1, n.rock, 1.1, 0.3))
+    } else {
+      out = list_concat(out, at(all[i], ground(all[i]) - 0.25, n.stone + i % 2, 0.85 + 0.35 * land.chance(i, 5, 721), land.chance(i, 6, 721)))
+    }
+  }
+  out = list_concat(out, at(Site { ..ring(), turn: -1.35 }, ground(ring()) - 0.12, n.carved, 1.0, 0.4))
+  out = list_concat(out, at(tomb(), ground(tomb()), n.tomb, 1.0, 0.2))
+  out = list_concat(out, at(tower(), ground(tower()) - 0.4, n.tower, 1.0, 0.7))
+  for m in mushrooms() { out = list_concat(out, bake.thing(m[0], land.at(near, m[0], m[1]) - 0.08, m[1], m[0] * 3.0, m[2], n.mushroom + int_of_f64(m[3]), land.chance(int_of_f64(m[0] * 10.0), 1, 731), 0.0)) }
+  const beside = box(crossing(), 2.7, 5.4, 0.0, 0.0)
+  return list_concat(out, at(site(beside.x, beside.z, crossing().turn + 0.35), 0.0, n.boat, 1.0, 0.5))
+}
+
+/// The round things that are in the way: x, z, and a radius for each.
+function round_things(things: List<F64>) -> List<F64> {
+  const n = names()
+  var out: List<F64> = []
+  for i in list_range(0, list_length(things) / 8) {
+    const size = things[i * 8 + 4]
+    const kind = int_of_f64(things[i * 8 + 5])
+    const r = if kind < n.thorn { 0.42 * size } else if kind == n.thorn { 0.2 * size } else if kind == n.gorse { 0.6 * size } else if kind < n.fern && size > 0.45 { 0.8 * size } else if kind == n.mushroom || kind == n.mushroom + 1 { 0.34 * size } else if kind == n.house { 3.85 * size } else if kind == n.hearth { 0.72 } else if kind == n.stone || kind == n.stone + 1 { 0.62 * size } else if kind == n.carved { 0.85 } else if kind == n.tower { 3.0 } else { 0.0 }
+    if r > 0.0 { out = list_concat(out, [things[i * 8], things[i * 8 + 2], r]) }
+  }
+  return out
+}
+
+/// The boxes that are in the way: the walls of loose stones and the tomb.
+function boxes(walls: List<F64>) -> List<F64> {
+  var out = place.numbers_of_box(box(tomb(), 0.0, -0.3, 1.25, 1.5), 0.0)
+  for i in list_range(0, list_length(walls) / 8) {
+    const w = i * 8
+    out = list_concat(out, place.numbers_of_box(place.Box { x: walls[w], z: walls[w + 2], turn: walls[w + 3], wide: 0.3, deep: wall_long() * 0.5 }, 0.0))
+  }
+  return out
+}
+
+function kinds() -> List<bake.Kind> {
+  const plant = fn(high: F64, radius: F64, near: F64, far: F64, made: List<grow.Tree>) -> bake.Kind {
+    const some = fn(all: List<shape.Mesh>) -> List<shape.Mesh> { return list_filter(all, fn(m: shape.Mesh) -> Bool { return list_length(m.index) > 0 }) }
+    return bake.Kind {
+      how: place.Kind { high: high, radius: radius, near: near, far: far, surface: 0 },
+      solid: some(list_map(made, fn(t: grow.Tree) -> shape.Mesh { return t.wood })), leaves: some(list_map(made, fn(t: grow.Tree) -> shape.Mesh { return t.branches })),
+    }
+  }
+  const solid = fn(high: F64, radius: F64, near: F64, far: F64, surface: I64, made: List<shape.Mesh>) -> bake.Kind {
+    return bake.Kind { how: place.Kind { high: high, radius: radius, near: near, far: far, surface: surface }, solid: made, leaves: [] }
+  }
+  const twice = fn(make: fn(I64) -> grow.Tree) -> List<grow.Tree> { return [make(0), make(1)] }
+  const once = 9000.0
+  return list_concat([
+    plant(11.0, 7.6, 40.0, 460.0, twice(fn(d: I64) -> grow.Tree { return hills_models.oak(3, 11.0, 5.2, d) })),
+    plant(9.0, 6.6, 40.0, 460.0, twice(fn(d: I64) -> grow.Tree { return hills_models.oak(17, 9.0, 4.6, d) })),
+    plant(12.5, 8.0, 40.0, 460.0, twice(fn(d: I64) -> grow.Tree { return hills_models.oak(29, 12.5, 4.4, d) })),
+    plant(4.6, 3.6, 32.0, 420.0, twice(fn(d: I64) -> grow.Tree { return hills_models.thorn(41, d) })),
+    plant(1.5, 1.4, 24.0, 260.0, twice(fn(d: I64) -> grow.Tree { return hills_models.gorse(47, d) })),
+  ], list_concat(list_map([0, 1, 2], fn(i: I64) -> bake.Kind {
+    return solid(1.6, 0.96, 24.0, 300.0, 2, list_map([4, 2], fn(parts: I64) -> shape.Mesh { return grow.rock(3 + i * 5, parts, 0.72) }))
+  }), [
+    plant(0.7, 0.8, 14.0, 62.0, twice(fn(d: I64) -> grow.Tree { return hills_models.fern(53, d) })),
+    solid(3.4, 2.6, 40.0, once, 1, [hills_models.mushroom(5, 2.9, 1.75, 0.0, 0), hills_models.mushroom(5, 2.9, 1.75, 0.0, 1)]),
+    solid(3.8, 2.6, 40.0, once, 1, [hills_models.mushroom(9, 3.5, 1.1, 1.0, 0), hills_models.mushroom(9, 3.5, 1.1, 1.0, 1)]),
+    solid(0.4, 0.4, 12.0, 46.0, 1, [hills_models.small_mushrooms(61, 0), hills_models.small_mushrooms(61, 1)]),
+    solid(0.0, 8.0, 60.0, once, 1, [hills_models.house(0), hills_models.house(1)]),
+    solid(0.0, 2.5, once, once, 1, [grow.hearth()]),
+    solid(0.0, 22.0, once, once, 1, [grow.pier(bridge_long(), false)]),
+    solid(2.6, 1.9, 40.0, once, 2, [hills_models.stone(71, 0), hills_models.stone(71, 1)]),
+    solid(2.6, 1.9, 40.0, once, 2, [hills_models.stone(83, 0), hills_models.stone(83, 1)]),
+    solid(1.6, 1.5, once, once, 2, [hills_models.carved()]),
+    solid(2.6, 3.4, once, once, 2, [hills_models.tomb()]),
+    solid(27.0, 15.0, once, once, 1, [hills_models.tower()]),
+    solid(1.1, 1.5, 26.0, 420.0, 1, [hills_models.wall(wall_long(), 0), hills_models.wall(wall_long(), 1)]),
+    solid(0.6, 2.2, once, 300.0, 1, [hills_models.boat()]),
+  ]))
+}
+
+function main() -> Result<Unit, Text>
+effects { fs, io, env }
+{
+  const near = bake.near_map(height)
+  const far = bake.far_map(height)
+  print("the land is made")
+  const all_walls = walls(near)
+  const things = list_concat(list_concat(plants(near), all_walls), built(near))
+  print(f"{list_length(things) / 8} things")
+  const all_kinds = kinds()
+  print(f"triangles of each kind: {text_join(list_map(bake.triangles(all_kinds), text_of_int), ", ")}")
+  const m = dress.skeleton()
+  const b = human.of(m, map_empty())?
+  const body = wanderer.body()
+  print(f"the traveller: {list_length(body.cloth.index) / 3} triangles, and {list_length(body.fur.index) / 3} for the fur")
+  const homes = houses()
+  const v = village()
+  const start = start_at()
+  const at_home = fn(i: I64, size: F64, p: shape.Point) -> shape.Point {
+    return shape.plus(shape.around(shape.times(p, size), homes[i].turn), shape.point(homes[i].x, land.at(near, homes[i].x, homes[i].z), homes[i].z))
+  }
+  const facts = place.Facts {
+    sun: shape.unit(shape.point(-0.80, 0.52, 0.42)), x: start.x, z: start.z, yaw: start.turn,
+    fire: shape.point(v.x, land.at(near, v.x, v.z) + 0.55, v.z), lamp: at_home(0, 1.0, shape.point(0.0, 1.0, 2.9)), lamp_strong: 0.6,
+    chimney: at_home(0, 1.0, shape.point(0.0, hills_models.roof_top(), 0.0)), walk: bake.stride(b, act.walk()), run: bake.stride(b, act.run()),
+  }
+  const cover = [
+    place.Cover { grass: false, corners: 48, across: 80 }, place.Cover { grass: true, corners: 81, across: 104 }, place.Cover { grass: true, corners: 63, across: 118 },
+  ]
+  var lights = [ring().x, ring().z, 2.6, 0.5]
+  for one in mushrooms() { lights = list_concat(lights, [one[0], one[1], 3.4 * one[2], 0.8]) }
+  var parts = list_concat(bake.land_parts(near, far), [
+    bake.floats("facts", place.numbers_of(facts)), bake.cover_part(cover), pack.numbers("things", 8, things), pack.raw("marks", marks_picture(lights)),
+    bake.floats("round", round_things(things)), bake.floats("walls", boxes(all_walls)),
+    bake.floats("floors", place.numbers_of_box(box(crossing(), 0.0, bridge_long() * 0.5 - 0.05, 0.95, bridge_long() * 0.5 + 0.05), deck() + 0.025)),
+  ])
+  parts = list_concat(parts, bake.kind_parts(all_kinds))
+  parts = list_concat(parts, bake.leaf_parts(hills_models.leaves(1024, 512), 1024, 512))
+  return bake.save(list_concat(parts, bake.traveller_parts(body, dress.movements(m, b, fn(time: F64) -> model.Pose { return act.pose(b, act.stands(time, 1.0)) }, [act.walk(), act.run()]))))
+}

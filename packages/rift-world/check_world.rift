@@ -2,20 +2,22 @@ module check_world
 
 import land
 import pack
+import place
 import render
 import shape
+import shore
 import view
 import walk
 
 // Checks of the walker, the camera, and the land, for `test.sh`. They need no GPU.
 
-/// The part of the land around the fire and the pier, with a rock and the three sites.
-function place() -> walk.Place {
+/// The part of the shore around the fire and the pier, with a rock, the pier, and a wall.
+function here() -> walk.Place {
   const count = 401
   const heights = list_map(list_range(0, count * count), fn(k: I64) -> F64 {
-    return land.height(f64_of_int(k % count - count / 2) * 0.5, f64_of_int(k / count - count / 2) * 0.5)
+    return shore.height(f64_of_int(k % count - count / 2) * 0.5, f64_of_int(k / count - count / 2) * 0.5)
   })
-  return walk.Place { near: land.Heights { count: count, step: 0.5, heights: heights }, round: [4.0, -14.0, 1.5], sites: [-58.0, land.height(-58.0, 27.0), 27.0, 0.6, 12.0, 1.0, 3.2, 0.0, -39.0, 0.0, 23.0, 0.4], strides: [1.2, 2.0] }
+  return walk.Place { near: land.Heights { count: count, step: 0.5, heights: heights }, round: [4.0, -14.0, 1.5], floors: place.numbers_of_box(shore.box(shore.pier_site(), 0.0, 8.5, 0.95, 8.5), 0.685), walls: place.numbers_of_box(place.Box { x: -30.0, z: -20.0, turn: 0.6, wide: 2.0, deep: 1.0 }, 0.0), strides: [1.2, 2.0] }
 }
 
 /// Runs forward from a place and gives every moment.
@@ -44,6 +46,25 @@ function a_rock_stops_the_walker(p: walk.Place) -> Bool {
     const dz = w.at.z + 14.0
     return f64_sqrt(dx * dx + dz * dz) > 1.75
   })
+}
+
+/// The walker goes around a wall, and never into it.
+function a_wall_stops_the_walker(p: walk.Place) -> Bool {
+  return list_all(list_range(0, 12), fn(k: I64) -> Bool {
+    const turn = f64_of_int(k) * 0.5236
+    const all = run(p, -30.0 - 5.0 * f64_sin(turn), -20.0 - 5.0 * f64_cos(turn), turn, 240)
+    return list_all(all, fn(w: walk.Walker) -> Bool {
+      const q = walk.inside(p.walls, 0, w.at.x, w.at.z)
+      return f64_abs(q.x) > 2.25 || f64_abs(q.z) > 1.25
+    })
+  })
+}
+
+/// On the pier the feet are on its boards, over the water, and beside it on the land.
+function the_pier_carries_the_walker(p: walk.Place) -> Bool {
+  const on = shore.box(shore.pier_site(), 0.0, 12.0, 0.0, 0.0)
+  const beside = shore.box(shore.pier_site(), 1.2, 12.0, 0.0, 0.0)
+  return walk.floor_at(p, on.x, on.z) == 0.685 && walk.floor_at(p, beside.x, beside.z) == land.at(p.near, beside.x, beside.z)
 }
 
 function prints_change_feet_and_have_a_limit(p: walk.Place) -> Bool {
@@ -92,7 +113,8 @@ function plants_are_in_their_groups(p: walk.Place) -> Bool {
   })
   // Something is in the buffer before them.
   var things = list_map(list_range(0, 24), fn(_: I64) -> F64 { return 9.0 })
-  const starts = render.placed(inout things, plants, c, c.at, 14.0, 34.0, 120.0, 0.7)
+  const kinds = list_map(list_range(0, 4), fn(_: I64) -> place.Kind { return place.Kind { high: 14.0, radius: 8.4, near: 34.0, far: 120.0, surface: 0 } })
+  const starts = render.placed(inout things, plants, kinds, c, c.at, 1.0, 9000.0, 0.7 * 8.4)
   var ok = list_length(starts) == 9 && starts[0] == 3 && starts[8] == list_length(things) / 8 && starts[8] > 40
   for group in list_range(0, 8) {
     for i in list_range(starts[group], starts[group + 1]) {
@@ -117,7 +139,7 @@ function plants_are_in_their_groups(p: walk.Place) -> Bool {
 function a_pose_between_movements_is_their_mean() -> Bool {
   // One bone number, four moments: standing is 0, the walk is 1, and the run is 2.
   const movements = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]
-  const w = walk.begin(walk.Place { near: walk.no_land(), round: [], sites: list_map(list_range(0, 12), fn(_: I64) -> F64 { return 500.0 }), strides: [1.2, 2.0] }, 0.0, 0.0, 0.0)
+  const w = walk.begin(walk.Place { near: walk.no_land(), round: [], floors: [], walls: [], strides: [1.2, 2.0] }, 0.0, 0.0, 0.0)
   const at = fn(speed: F64) -> F64 { return walk.pose(movements, 4, walk.Walker { ..w, speed: speed })[0] }
   return at(0.0) == 0.0 && f64_abs(at(1.6) - 1.0) < 0.000001 && f64_abs(at(4.0) - 2.0) < 0.000001 && at(0.7) > 0.0 && at(0.7) < 1.0
 }
@@ -150,10 +172,12 @@ type Check = record {
 function main() -> Result<Unit, Text>
 effects { io }
 {
-  const p = place()
+  const p = here()
   const checks = [
     Check { name: "water stops the walker", ok: water_stops_the_walker(p) },
     Check { name: "a rock stops the walker", ok: a_rock_stops_the_walker(p) },
+    Check { name: "a wall stops the walker", ok: a_wall_stops_the_walker(p) },
+    Check { name: "the pier carries the walker", ok: the_pier_carries_the_walker(p) },
     Check { name: "prints change feet and have a limit", ok: prints_change_feet_and_have_a_limit(p) },
     Check { name: "the camera stays above the land and the water", ok: the_camera_stays_above_the_land_and_the_water(p) },
     Check { name: "tiles cover the land once", ok: tiles_cover_the_land_once(p) },
@@ -162,5 +186,5 @@ effects { io }
     Check { name: "a packed file gives its parts back", ok: a_packed_file_gives_its_parts_back() },
   ]
   for c in checks { print(f"{if c.ok { "passed" } else { "FAILED" }}: {c.name}") }
-  return if list_all(checks, fn(c: Check) -> Bool { return c.ok }) { Ok(()) } else { Err("A check of the shore failed.") }
+  return if list_all(checks, fn(c: Check) -> Bool { return c.ok }) { Ok(()) } else { Err("A check of the world failed.") }
 }

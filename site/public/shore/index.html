@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="color-scheme" content="dark">
-<title>Rift Shore</title>
+<title>Snowy shore</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23f0a060'/%3E%3C/svg%3E">
 <style>
   html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: #1a1d28; }
@@ -21,15 +21,15 @@
 </style>
 </head>
 <body>
-<canvas id="shore" tabindex="0" role="img" aria-label="A snowy shore at sunset. W, A, S, D or the arrow keys walk. Shift runs. Drag to look around."></canvas>
+<canvas id="world" tabindex="0" role="img" aria-label="A snowy shore at sunset. W, A, S, D or the arrow keys walk. Shift runs. Drag to look around."></canvas>
 <div id="stick" aria-label="Walk"><div id="thumb"></div></div>
 <p id="help" hidden></p>
 <p id="speed" hidden></p>
-<div id="notice" role="status">The shore loads.</div>
+<div id="notice" role="status">Loading…</div>
 <script type="module">
   import { hasWebGpu } from "./host.mjs";
-  import { runShore } from "./shore.mjs";
-  import { instantiate } from "./shore-app.mjs";
+  import { runWorld } from "./world.mjs";
+  import { instantiate } from "./world-app.mjs";
 
   const el = (id) => document.getElementById(id);
   function show(text) {
@@ -44,12 +44,12 @@
     const finger = matchMedia("(pointer: coarse)").matches;
     const small = asked.has("small") || finger;
     try {
-      window.shore = await runShore({
-        canvas: el("shore"), stick: el("stick"), thumb: el("thumb"), instantiate, small, measure: asked.has("measure"),
+      window.world = await runWorld({
+        canvas: el("world"), stick: el("stick"), thumb: el("thumb"), instantiate, small, measure: asked.has("measure"),
         scale: Number(asked.get("scale")) || Math.min(devicePixelRatio, small ? 1.25 : 1.5),
         onFail(e) {
           console.error(e);
-          show("The shore stopped. Load the page again.");
+          show("Something went wrong. Load the page again.");
         },
       });
       el("notice").hidden = true;
@@ -58,13 +58,13 @@
       if (asked.has("speed")) {
         el("speed").hidden = false;
         setInterval(() => {
-          el("speed").textContent = `${Math.round(window.shore.rate())} frames/s, ${el("shore").width} × ${el("shore").height}`;
+          el("speed").textContent = `${Math.round(window.world.rate())} frames/s, ${el("world").width} × ${el("world").height}`;
         }, 1000);
       }
       setTimeout(() => el("help").classList.add("gone"), 7000);
     } catch (e) {
       console.error(e);
-      show(`The shore cannot start. ${e.message}`);
+      show(`This page cannot start. ${e.message}`);
     }
   }
 </script>

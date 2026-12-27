@@ -1,6 +1,6 @@
 module pack
 
-// The packed file of the shore. A part holds bytes as they are, 32-bit indexes, or numbers in steps of 1/4096.
+// The packed file of a world. A part holds bytes as they are, 32-bit indexes, or numbers in steps of 1/4096.
 // For indexes and numbers, the file has the difference between each value and the one `width` places before it: first the
 // lowest byte of every difference, then the second byte of every one, and so on. gzip makes that less than half as large.
 
@@ -30,7 +30,7 @@ function numbers(name: Text, width: I64, values: List<F64>) -> Part {
 
 function index(name: Text, bytes: Bytes) -> Part { return Part { name: name, kind: Kind.Index, width: 3, bytes: bytes } }
 
-function damaged() -> Text { return "The file of the shore is damaged." }
+function damaged() -> Text { return "The file of the world is damaged." }
 
 /// The difference of each value to the one `width` places before it, one byte place after the other.
 function split(values: List<I64>, width: I64) -> Bytes {

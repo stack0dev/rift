@@ -1,4 +1,5 @@
-// Walks on the shore in Node, with no GPU. The argument is the folder that build_web.sh wrote.
+// Walks in a world in Node, with no GPU. The arguments are the folder that build_web.sh wrote, and the x, the z, and the
+// turn of a place with open land before it.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -7,8 +8,10 @@ import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const folder = resolve(process.argv[2]);
-const { instantiate } = await import(pathToFileURL(`${folder}/shore-app.mjs`));
-const file = new Uint8Array(gunzipSync(readFileSync(`${folder}/shore.bin.gz`)));
+const open = process.argv.slice(3, 6).map(Number);
+assert.ok(open.length === 3 && open.every(Number.isFinite), "the place has three numbers");
+const { instantiate } = await import(pathToFileURL(`${folder}/world-app.mjs`));
+const file = new Uint8Array(gunzipSync(readFileSync(`${folder}/world.bin.gz`)));
 const shaders = Object.fromEntries(
   ["common", "paint", "land", "things", "water", "air", "after"].map((name) => [`${name}.wgsl`, readFileSync(`${folder}/shaders/${name}.wgsl`, "utf8")]),
 );
@@ -84,11 +87,11 @@ const librift_gpu = {
   gp_error: () => "the device is gone",
 };
 
-const app = await instantiate(readFileSync(`${folder}/shore.wasm`), { libraries: { librift_gpu } });
+const app = await instantiate(readFileSync(`${folder}/world.wasm`), { libraries: { librift_gpu } });
 
 // A file that is not whole gives an error.
 for (const part of [file.slice(0, 0), file.slice(0, 3), file.slice(0, 200), file.slice(0, file.length - 9), new Uint8Array([255, 255, 255, 255, 1]), new Uint8Array(4)]) {
-  assert.deepEqual(app.start(part, true), { ok: false, error: "The file of the shore is damaged." });
+  assert.deepEqual(app.start(part, true), { ok: false, error: "The file of the world is damaged." });
 }
 
 const started = app.start(file, true);
@@ -107,14 +110,14 @@ function play(count, wide = 1280n, high = 720n) {
 }
 
 play(2);
-// Three shadows, the shore, six steps of the glow down and five up, and the screen.
+// Three shadows, the world, six steps of the glow down and five up, and the screen.
 const last_frame = frames.at(-1);
 assert.equal(last_frame.passes, 16);
 assert.ok(last_frame.corners > 1e6);
 
 // W walks, and Shift runs further in the same time.
 function gone(run) {
-  call("go_to", 12, -8, 1.57);
+  call("go_to", ...open);
   const [x, , z] = app.where_now(s);
   call("steer", 0, 1, run);
   play(120);
@@ -141,4 +144,4 @@ assert.equal(app.memory.buffer.byteLength, memory);
 
 fails = true;
 assert.deepEqual(app.draw(app.$give(s), 1280n, 720n), { ok: false, error: "the device is gone" });
-console.log(`The shore passed: ${walked.toFixed(1)} m walked and ${ran.toFixed(1)} m run in two seconds, ${Math.round(last_frame.corners / 3000)} thousand triangles in a frame.`);
+console.log(`The world passed: ${walked.toFixed(1)} m walked and ${ran.toFixed(1)} m run in two seconds, ${Math.round(last_frame.corners / 3000)} thousand triangles in a frame.`);

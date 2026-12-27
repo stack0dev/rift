@@ -1,11 +1,13 @@
-module shore
+module world
 
 import land
 import pack
+import place
 import render
 import walk
 
-// The shore in a web page. `build_web.sh` builds this module, and `web/shore.mjs` calls its functions.
+// A world in a web page. `build_web.sh` builds this module, and `web/world.mjs` calls its functions. The file that
+// `start` gets says which world it is.
 
 /// A value that JavaScript keeps as a handle, because its type has a type parameter.
 type Kept<T> = record {
@@ -18,28 +20,18 @@ type Session = record {
   walker: walk.Walker
   wish: walk.Wish
   movements: List<F64>
-  /// The time of the last frame, and the time in the shore, which has no jumps. In seconds.
+  /// The time of the last frame, and the time in the world, which has no jumps. In seconds.
   last: Option<F64>
   time: F64
 }
 
-function place_of(parts: Map<Text, Bytes>) -> Result<walk.Place, Text> {
+function place_of(parts: Map<Text, Bytes>, facts: place.Facts) -> Result<walk.Place, Text> {
   const read = fn(name: Text) -> Result<List<F64>, Text> { return render.numbers(map_get_or(parts, name, b"")) }
-  const trees = read("trees")?
-  const rocks = read("rocks")?
-  const sites = read("sites")?
-  const speeds = read("speeds")?
   const near = read("near")?
-  if list_length(sites) < 12 || list_length(speeds) < 4 || list_length(near) != land.near_count() * land.near_count() { return Err(pack.damaged()) }
-  var round = [sites[4], sites[6], 0.72]
-  for i in list_range(0, list_length(trees) / 8) { round = list_concat(round, [trees[i * 8], trees[i * 8 + 2], 0.2 * trees[i * 8 + 4]]) }
-  for i in list_range(0, list_length(rocks) / 8) {
-    // Small stones do not stop the traveller.
-    if rocks[i * 8 + 4] > 0.3 { round = list_concat(round, [rocks[i * 8], rocks[i * 8 + 2], 0.85 * rocks[i * 8 + 4]]) }
-  }
+  if list_length(near) != land.near_count() * land.near_count() { return Err(pack.damaged()) }
   return Ok(walk.Place {
     near: land.Heights { count: land.near_count(), step: land.near_step(), heights: near },
-    round: round, sites: sites, strides: [2.0 * speeds[0] / speeds[2], 2.0 * speeds[1] / speeds[3]],
+    round: read("round")?, floors: read("floors")?, walls: read("walls")?, strides: [facts.walk, facts.run],
   })
 }
 
@@ -49,14 +41,14 @@ effects { ffi }
 {
   const parts = pack.parts_of(file)?
   const quality = if small {
-    render.Quality { skins: 512, shade: 1536, sky: 2048, fur: 12, flakes: 900 }
+    render.Quality { skins: 512, shade: 1536, sky: 2048, fur: 12, motes: 900, lush: 0.7 }
   } else {
-    render.Quality { skins: 1024, shade: 2048, sky: 4096, fur: 24, flakes: 2600 }
+    render.Quality { skins: 1024, shade: 2048, sky: 4096, fur: 24, motes: 2600, lush: 1.0 }
   }
-  const place = place_of(parts)?
-  const x = 27.0
+  const facts = place.facts_of(render.numbers(map_get_or(parts, "facts", b""))?)?
+  const own = place_of(parts, facts)?
   return Ok(Kept<Session> { value: Session {
-    renderer: render.start(parts, quality)?, place: place, walker: walk.begin(place, x, land.coast(x) - 11.0, -1.12),
+    renderer: render.start(parts, quality)?, place: own, walker: walk.begin(own, facts.x, facts.z, facts.yaw),
     wish: walk.Wish { right: 0.0, ahead: 0.0, run: false }, movements: render.numbers(map_get_or(parts, "movements", b""))?, last: None, time: 0.0,
   } })
 }

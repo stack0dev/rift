@@ -1,3 +1,5 @@
+import { HILLS } from "@/lib/worlds";
+
 // The packages in the Rift repository. Each one has a page at /packages/<slug>.
 // The text and examples come from the README of each package.
 
@@ -285,29 +287,30 @@ web_pg.pool_close(pool)`,
   {
     slug: "rift-world",
     name: "rift-world",
-    summary: "Walk on a snowy shore in a web page.",
+    summary: "Walk through green hills or on a snowy shore in a web page.",
     intro:
-      "A shore at sunset that you can walk on in a browser. Rift makes the land, the trees, the traveller and each movement. It also decides what each frame draws, and WebGPU draws it.",
+      "Two worlds that you can walk through in a browser: a snowy shore at sunset, and green hills with a village at a lake. Rift makes the land, the plants, the buildings, the traveller and each movement. It also decides what each frame draws, and WebGPU draws it.",
     path: "packages/rift-world",
     parts: [
-      ["land, grow", "Make the heights of the land, the trees, the rocks, the hut and the pier."],
-      ["traveller", "Make the clothes and the movements of the traveller. The figure comes from rift-film."],
+      ["land, grow", "Make the heights of the land, the rocks and the pier."],
+      ["dress, clothes", "Make the clothes and the movements of a traveller. The figure comes from rift-film."],
+      ["worlds", "Keep what only one world has: its places, plants, buildings, traveller, light and colors."],
       ["walk", "Move the traveller and the camera. Find what is in the way and leave footprints."],
-      ["render", "Draw the shadows, the shore, the glow and the final colors of a frame."],
-      ["gpu", "Call WebGPU from Rift. This module does not depend on the shore."],
+      ["render", "Draw the shadows, the world, the glow and the final colors of a frame."],
+      ["gpu", "Call WebGPU from Rift. This module does not depend on the worlds."],
       ["pack", "Write and read the file with the land, the plants and the traveller."],
     ],
     commands: [
-      ["Build the web page", "RIFT=target/release/rift sh packages/rift-world/build_web.sh target/shore-web"],
-      ["Build it and walk on the shore without a GPU", "RIFT=target/release/rift sh packages/rift-world/test.sh"],
+      ["Build the web page of the hills", "RIFT=target/release/rift sh packages/rift-world/build_web.sh hills target/hills-web"],
+      ["Build it and walk without a GPU", "RIFT=target/release/rift sh packages/rift-world/test.sh hills"],
     ],
     shot: {
-      src: "/showcases/shore.jpg", width: 1280, height: 720,
-      alt: "A traveller in a red coat stands on a pebble beach with snow. A pier, a hut and mountains are in front of a low sun.",
-      text: "One frame of the shore in Chrome.",
-      command: "RIFT=target/release/rift sh packages/rift-world/build_web.sh target/shore-web",
+      src: "/showcases/hills.jpg", width: 1280, height: 720,
+      alt: HILLS.alt,
+      text: "One frame of the hills in Chrome.",
+      command: "RIFT=target/release/rift sh packages/rift-world/build_web.sh hills target/hills-web",
     },
-    more: { href: "/shore", label: "Walk on the shore" },
+    more: { href: "/hills", label: "Walk through the hills" },
   },
   {
     slug: "rift-tui",

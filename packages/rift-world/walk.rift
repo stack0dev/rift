@@ -1,16 +1,18 @@
 module walk
 
 import land
+import place
 import shape
 
-// The traveller on the shore: how they walk, what is in their way, and the camera behind them.
+// The traveller: how they walk, what is in their way, and the camera behind them.
 
 /// What stands in the way: x, z, and a radius for each.
 type Place = record {
   near: land.Heights
   round: List<F64>
-  /// Place and turn of the hut, the fire, and the pier.
-  sites: List<F64>
+  /// The numbers of the boxes of `place.rift` that can be stood on, and of those that are walls.
+  floors: List<F64>
+  walls: List<F64>
   /// Metres that two steps take, and how fast the steps are made for: a walk, then a run.
   strides: List<F64>
 }
@@ -43,27 +45,23 @@ type Walker = record {
 /// Land that is flat, for when the heights are not needed.
 function no_land() -> land.Heights { return land.Heights { count: 2, step: 1.0, heights: [0.0, 0.0, 0.0, 0.0] } }
 
-function deck() -> F64 { return 0.66 }
-
-function pier_long() -> F64 { return 17.0 }
-
 function most_prints() -> I64 { return 40 }
 
-/// A point as one of the sites sees it.
-function inside(p: Place, site: I64, x: F64, z: F64) -> shape.Point {
-  return shape.around(shape.point(x - p.sites[site * 4], 0.0, z - p.sites[site * 4 + 2]), 0.0 - p.sites[site * 4 + 3])
+/// A point as the box `i` of a list has it.
+function inside(boxes: List<F64>, i: I64, x: F64, z: F64) -> shape.Point {
+  const at = i * place.box_numbers()
+  return shape.around(shape.point(x - boxes[at], 0.0, z - boxes[at + 1]), 0.0 - boxes[at + 2])
 }
 
-/// Where feet stand: on the land, on the pier, or on the floor before the hut.
+/// Where feet stand: on the land, or on a floor over it.
 function floor_at(p: Place, x: F64, z: F64) -> F64 {
-  const ground = land.at(p.near, x, z)
-  const pier = inside(p, 2, x, z)
-  if f64_abs(pier.x) < 0.95 && pier.z > -0.1 && pier.z < pier_long() { return f64_max(ground, deck() + 0.025) }
-  const hut = inside(p, 0, x, z)
-  const base = p.sites[1]
-  if f64_abs(hut.x) < 2.3 && hut.z > 1.6 && hut.z < 2.8 { return f64_max(ground, base + 0.55) }
-  if f64_abs(hut.x + 0.87) < 0.6 && hut.z >= 2.8 && hut.z < 3.15 { return f64_max(ground, base + (if hut.z < 2.97 { 0.38 } else { 0.18 })) }
-  return ground
+  var top = land.at(p.near, x, z)
+  for i in list_range(0, list_length(p.floors) / place.box_numbers()) {
+    const q = inside(p.floors, i, x, z)
+    const at = i * place.box_numbers()
+    if f64_abs(q.x) < p.floors[at + 3] && f64_abs(q.z) < p.floors[at + 4] { top = f64_max(top, p.floors[at + 5]) }
+  }
+  return top
 }
 
 /// Whether a point can be walked on: not in deep water, and not beyond the land that has trees.
@@ -85,15 +83,16 @@ function clear(p: Place, x: F64, z: F64) -> shape.Point {
       at = shape.point(p.round[i * 3] + dx * out, 0.0, p.round[i * 3 + 1] + dz * out)
     }
   }
-  // The walls of the hut.
-  const hut = inside(p, 0, at.x, at.z)
-  const wide = 2.25 + body
-  const deep = 1.75 + body
-  if f64_abs(hut.x) < wide && f64_abs(hut.z) < deep {
-    const side = f64_abs(hut.x) - wide > f64_abs(hut.z) - deep
-    const q = if side { shape.point(if hut.x < 0.0 { 0.0 - wide } else { wide }, 0.0, hut.z) } else { shape.point(hut.x, 0.0, if hut.z < 0.0 { 0.0 - deep } else { deep }) }
-    const back = shape.around(q, p.sites[3])
-    at = shape.point(back.x + p.sites[0], 0.0, back.z + p.sites[2])
+  for i in list_range(0, list_length(p.walls) / place.box_numbers()) {
+    const k = i * place.box_numbers()
+    const q = inside(p.walls, i, at.x, at.z)
+    const wide = p.walls[k + 3] + body
+    const deep = p.walls[k + 4] + body
+    if f64_abs(q.x) < wide && f64_abs(q.z) < deep {
+      const side = f64_abs(q.x) - wide > f64_abs(q.z) - deep
+      const out = if side { shape.point(if q.x < 0.0 { 0.0 - wide } else { wide }, 0.0, q.z) } else { shape.point(q.x, 0.0, if q.z < 0.0 { 0.0 - deep } else { deep }) }
+      at = shape.plus(shape.around(out, p.walls[k + 2]), shape.point(p.walls[k], 0.0, p.walls[k + 1]))
+    }
   }
   return at
 }
@@ -156,7 +155,7 @@ function advance(p: Place, w: Walker, wish: Wish, seconds: F64) -> Walker {
   const steep = rise[0] * way.x + rise[1] * way.z
   const goes = speed * (1.0 - 0.75 * land.soft(0.25, 1.1, steep)) * seconds
   var next = clear(p, w.at.x + way.x * goes, w.at.z + way.z * goes)
-  // At the water they go along the shore.
+  // At the water they go along its edge.
   if !open(p, next.x, next.z) {
     const along = [shape.point(next.x, 0.0, w.at.z), shape.point(w.at.x, 0.0, next.z), w.at]
     for i in [2, 1, 0] { if open(p, along[i].x, along[i].z) { next = along[i] } }

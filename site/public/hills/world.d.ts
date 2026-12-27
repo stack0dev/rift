@@ -6,10 +6,30 @@ export interface Heights {
   heights: Array<number>;
 }
 
+export interface Facts {
+  sun: Point;
+  x: number;
+  z: number;
+  yaw: number;
+  fire: Point;
+  lamp: Point;
+  lamp_strong: number;
+  chimney: Point;
+  walk: number;
+  run: number;
+}
+
+export interface Point {
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface Place {
   near: Heights;
   round: Array<number>;
-  sites: Array<number>;
+  floors: Array<number>;
+  walls: Array<number>;
   strides: Array<number>;
 }
 
@@ -47,7 +67,7 @@ export interface RiftWasmExports {
   $give(handle: number): { $given: number };
   /** Gives up a handle. */
   $release(handle: number): void;
-  "place_of"(parts: Map<string, Uint8Array>): { ok: true; value: Place } | { ok: false; error: string };
+  "place_of"(parts: Map<string, Uint8Array>, facts: Facts): { ok: true; value: Place } | { ok: false; error: string };
   "start"(file: Uint8Array, small: boolean): { ok: true; value: number } | { ok: false; error: string };
   "steer"(s: number | { $given: number }, right: number, ahead: number, run: boolean): number;
   "turn"(s: number | { $given: number }, right: number, down: number): number;
