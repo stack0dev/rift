@@ -240,7 +240,7 @@ effects { ffi }
   const frame = gpu.buffer("uniform", nothing(frame_bytes()))
   const facts = place.facts_of(numbers(part("facts"))?)?
   // The light of the land needs the sun.
-  const first = walk.begin(walk.Place { near: walk.no_land(), round: [], floors: [], walls: [], strides: [1.0, 1.0] }, 0.0, 0.0, 0.0)
+  const first = walk.begin(walk.Place { near: walk.no_land(), round: [], floors: [], walls: [], strides: [1.0, 1.0], tall: 1.0 }, 0.0, 0.0, 0.0)
   const c = view.camera(first, 1.0)
   gpu.write(frame, frame_of(c, [c, c, c], first, facts, 0.0, 1, 1, quality))
   lights(frame, near, far, near_facts, far_facts, heaven, quality.sky, 6)?
@@ -364,7 +364,7 @@ function frame_of(c: view.Camera, suns: List<view.Camera>, w: walk.Walker, f: pl
     f.fire.x, f.fire.y, f.fire.z, flicker,
     f.lamp.x, f.lamp.y, f.lamp.z, f.lamp_strong,
     f64_of_int(wide), f64_of_int(high), f64_of_int(q.fur), f64_of_int(list_length(w.prints) / 4),
-    q.lush, w.speed, 0.0, 0.0,
+    q.lush, w.speed, f.tall, 0.0,
   ])
   all = list_concat(all, w.prints)
   while list_length(all) < frame_bytes() / 4 { all = list_push(all, 0.0) }

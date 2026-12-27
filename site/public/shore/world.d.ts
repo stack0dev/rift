@@ -17,6 +17,7 @@ export interface Facts {
   chimney: Point;
   walk: number;
   run: number;
+  tall: number;
 }
 
 export interface Point {
@@ -31,6 +32,7 @@ export interface Place {
   floors: Array<number>;
   walls: Array<number>;
   strides: Array<number>;
+  tall: number;
 }
 
 export interface Libraries {

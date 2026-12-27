@@ -59,7 +59,7 @@ fn share_of(cover: f32, in: Solid) -> f32 {
 
 /// Leaves out the parts of a tree that are close to the camera, or stand between it and the traveller.
 fn clear_view(in: Solid) {
-  let way = frame.body.xyz + vec3f(0.0, 1.25, 0.0) - frame.eye.xyz;
+  let way = frame.body.xyz + vec3f(0.0, 1.25 * frame.more.z, 0.0) - frame.eye.xyz;
   let to = in.place - frame.eye.xyz;
   let along = dot(to, way) / dot(way, way);
   if (along > 0.88) { return; }

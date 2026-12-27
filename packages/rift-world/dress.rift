@@ -101,12 +101,16 @@ function flat(hex: Text) -> fn(film.Point) -> film.Color {
   return fn(_: film.Point) -> film.Color { return c }
 }
 
-/// The mesh with the face, which has a closed mouth.
-function with_face(m: shape.Mesh, color: fn(film.Point) -> film.Color, cell: F64, w: Wearer) -> shape.Mesh {
+/// The form of the head as the figure has it.
+function same(p: film.Point) -> film.Point { return p }
+
+/// The mesh with the face, which has a closed mouth. `own` gives the face a form of its own: it moves points, whose places
+/// are from the middle of the head.
+function with_face(m: shape.Mesh, own: fn(film.Point) -> film.Point, color: fn(film.Point) -> film.Color, cell: F64, w: Wearer) -> shape.Mesh {
   const middle = figure.head_at()
   const face = Part { far: fn(p: film.Point) -> F64 { return figure.head_far(film.minus(p, middle)) }, low: film.point(-0.1, 1.5, -0.12), high: film.point(0.1, 1.79, 0.13), cell: cell, bones: ["Head"], soft: 1.0, color: color, kind: 1.0 }
   const head = figure.made(face.far, face.low, face.high, face.cell)
-  const calmed = fn(p: film.Point) -> film.Point { return figure.shaped(p, figure.calm()) }
+  const calmed = fn(p: film.Point) -> film.Point { return own(figure.shaped(p, figure.calm())) }
   const calm = carve.Surface { ..head, corners: list_map(head.corners, fn(c: form.Front) -> form.Front {
     const p = film.minus(film.point(c.x, c.y, c.z), middle)
     const at = film.plus(calmed(p), middle)
@@ -136,6 +140,44 @@ function with_eyes(m: shape.Mesh, eyes: Text, lids: Text, w: Wearer) -> shape.Me
 
 // --- Movements ---
 
+/// How a person is built: how tall they are next to the figure, and how large their head, eyes, hands, and feet are for that.
+type Build = record {
+  tall: F64
+  head: F64
+  eyes: F64
+  hands: F64
+  feet: F64
+}
+
+/// The build of the figure itself.
+function grown() -> Build { return Build { tall: 1.0, head: 1.0, eyes: 1.0, hands: 1.0, feet: 1.0 } }
+
+/// How high the ankle of the figure is.
+function ankle() -> F64 {
+  const all = figure.skeleton()
+  return all[figure.number_of(all, "LeftFoot")].at.y
+}
+
+/// A pose of the figure for a person of another build. What a joint carries gets the size of the joint.
+function built(m: model.Model, p: model.Pose, b: Build) -> model.Pose {
+  const names = m.skeleton.names
+  const joints = list_map(list_range(0, list_length(names)), fn(i: I64) -> bones.Joint {
+    const j = p.joints[i]
+    const size = match names[i] {
+      "Hips" => b.tall
+      "Head" => b.head
+      "LeftEye" | "RightEye" | "LeftUpperLid" | "RightUpperLid" | "LeftLowerLid" | "RightLowerLid" => b.eyes
+      "LeftHand" | "RightHand" => b.hands
+      "LeftFoot" | "RightFoot" => b.feet
+      _ => 1.0
+    }
+    // Larger feet go farther down from the ankle, so the whole person stands higher.
+    const at = if names[i] == "Hips" { film.times(film.plus(j.at, film.point(0.0, ankle() * (b.feet - 1.0), 0.0)), b.tall) } else { j.at }
+    return bones.Joint { ..j, at: at, size: film.times(j.size, size) }
+  })
+  return model.Pose { ..p, joints: joints }
+}
+
 /// The skeleton of the figure as a model without meshes.
 function skeleton() -> model.Model {
   const all = figure.skeleton()
@@ -155,12 +197,12 @@ function frames() -> I64 { return 48 }
 
 /// The movements: for each of `frames` moments and each bone the 12 numbers that take a corner from the rest to the pose.
 /// The first is standing, for 8 seconds, then the walk and the run of `gaits`, of two steps each.
-function movements(m: model.Model, b: human.Body, stands: fn(F64) -> model.Pose, gaits: List<act.Gait>) -> List<F64> {
+function movements(m: model.Model, b: human.Body, build: Build, stands: fn(F64) -> model.Pose, gaits: List<act.Gait>) -> List<F64> {
   const all = figure.skeleton()
   var out: List<F64> = []
   const add = fn(so_far: List<F64>, p: model.Pose) -> List<F64> {
     var next = so_far
-    const places = bones.places(m.skeleton, p.joints)
+    const places = bones.places(m.skeleton, built(m, p, build).joints)
     for i in list_range(0, list_length(all)) {
       const at = all[i].at
       const t = places[i]

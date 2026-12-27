@@ -1,5 +1,9 @@
 module check_world
 
+import bones
+import dress
+import figure
+import film
 import land
 import pack
 import place
@@ -17,7 +21,7 @@ function here() -> walk.Place {
   const heights = list_map(list_range(0, count * count), fn(k: I64) -> F64 {
     return shore.height(f64_of_int(k % count - count / 2) * 0.5, f64_of_int(k / count - count / 2) * 0.5)
   })
-  return walk.Place { near: land.Heights { count: count, step: 0.5, heights: heights }, round: [4.0, -14.0, 1.5], floors: place.numbers_of_box(shore.box(shore.pier_site(), 0.0, 8.5, 0.95, 8.5), 0.685), walls: place.numbers_of_box(place.Box { x: -30.0, z: -20.0, turn: 0.6, wide: 2.0, deep: 1.0 }, 0.0), strides: [1.2, 2.0] }
+  return walk.Place { near: land.Heights { count: count, step: 0.5, heights: heights }, round: [4.0, -14.0, 1.5], floors: place.numbers_of_box(shore.box(shore.pier_site(), 0.0, 8.5, 0.95, 8.5), 0.685), walls: place.numbers_of_box(place.Box { x: -30.0, z: -20.0, turn: 0.6, wide: 2.0, deep: 1.0 }, 0.0), strides: [1.2, 2.0], tall: 1.0 }
 }
 
 /// Runs forward from a place and gives every moment.
@@ -154,8 +158,9 @@ function plants_are_in_their_groups(p: walk.Place) -> Bool {
 function a_pose_between_movements_is_their_mean() -> Bool {
   // One bone number, four moments: standing is 0, the walk is 1, and the run is 2.
   const movements = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]
-  const w = walk.begin(walk.Place { near: walk.no_land(), round: [], floors: [], walls: [], strides: [1.2, 2.0] }, 0.0, 0.0, 0.0)
-  const at = fn(speed: F64) -> F64 { return walk.pose(movements, 4, walk.Walker { ..w, speed: speed })[0] }
+  const p = walk.Place { near: walk.no_land(), round: [], floors: [], walls: [], strides: [1.2, 2.0], tall: 1.0 }
+  const w = walk.begin(p, 0.0, 0.0, 0.0)
+  const at = fn(speed: F64) -> F64 { return walk.pose(p, movements, 4, walk.Walker { ..w, speed: speed })[0] }
   return at(0.0) == 0.0 && f64_abs(at(1.6) - 1.0) < 0.000001 && f64_abs(at(4.0) - 2.0) < 0.000001 && at(0.7) > 0.0 && at(0.7) < 1.0
 }
 
@@ -167,6 +172,17 @@ function fails<T>(r: Result<T, Text>) -> Bool {
 }
 
 /// Numbers come back at the nearest step, and indexes and other bytes as they were.
+/// A person of another build has the size and the head of the build, and the soles of their feet are on the ground.
+function a_small_person_stands_on_the_ground() -> Bool {
+  const m = dress.skeleton()
+  const b = dress.Build { ..dress.grown(), tall: 0.5, head: 1.6, feet: 1.4 }
+  const at = fn(name: Text) -> film.Place {
+    return bones.places(m.skeleton, dress.built(m, m.rest, b).joints)[figure.number_of(figure.skeleton(), name)]
+  }
+  const sole = at("LeftFoot").y - at("LeftFoot").yy * dress.ankle()
+  return f64_abs(sole) < 0.000001 && f64_abs(at("Head").yy - 0.8) < 0.000001 && at("Spine").yy == 0.5 && at("LeftEye").yy == at("Head").yy
+}
+
 function a_packed_file_gives_its_parts_back() -> Bool {
   const values = [0.0, -1.5, 1000.25, 0.3, -0.0001, -523000.0, 523000.0, -7.125, 3.0]
   const indexes = list_fold([0, 70000, 3, 4294967295, 5, 65536, 1], b"", fn(b: Bytes, i: I64) -> Bytes { return bytes_push_u32_le(b, u32_wrap(i)) })
@@ -198,6 +214,7 @@ effects { io }
     Check { name: "tiles cover the land once", ok: tiles_cover_the_land_once(p) },
     Check { name: "plants are in their groups", ok: plants_are_in_their_groups(p) },
     Check { name: "a pose between movements is their mean", ok: a_pose_between_movements_is_their_mean() },
+    Check { name: "a small person stands on the ground", ok: a_small_person_stands_on_the_ground() },
     Check { name: "a packed file gives its parts back", ok: a_packed_file_gives_its_parts_back() },
   ]
   for c in checks { print(f"{if c.ok { "passed" } else { "FAILED" }}: {c.name}") }
