@@ -293,6 +293,30 @@ impl Func {
                 Part::Payload(index) => format!("borrow payload {holder}, {index}"),
                 Part::Entry(at) => format!("borrow entry {holder}, {at}"),
             },
+            Op::DivideBy {
+                a,
+                inverse,
+                shift,
+                adds,
+                remainder,
+            } => {
+                let adds = if *adds { " adds" } else { "" };
+                let of = remainder.map_or(String::new(), |d| format!(" remainder {d}"));
+                format!("divide {a} by inverse {inverse} >> {shift}{adds}{of}")
+            }
+            Op::EntryNumber { map, entry } => {
+                let kind = inst.dst.map_or("?", |d| self.kind(d).name());
+                format!("entry.{kind} {map}, {entry}")
+            }
+            Op::EntrySet {
+                map,
+                entry,
+                values,
+                record,
+            } => {
+                let what = if *record { "fields " } else { "" };
+                format!("entry_set {map}, {entry}, {what}[{}]", list(values))
+            }
             Op::PayloadNumber { a, index } => {
                 let kind = inst.dst.map_or("?", |d| self.kind(d).name());
                 format!("payload.{kind} {a}, {index}")

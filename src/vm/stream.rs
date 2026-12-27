@@ -177,6 +177,13 @@ pub(crate) fn split_field(s: &Value, start: i64, end: i64) -> (&str, bool) {
     (&text[start as usize..end as usize], ascii)
 }
 
+/// `vm::map_find` with the field from `start` to `end` of `s` as the key.
+#[inline]
+pub(crate) fn find(map: &Value, s: &Value, start: i64, end: i64) -> i64 {
+    let (key, _) = split_field(s, start, end);
+    super::entry_address(map.as_map().text_value(key))
+}
+
 #[inline]
 pub(crate) fn get_or(
     map: &Value,

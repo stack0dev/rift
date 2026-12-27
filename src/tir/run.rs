@@ -1855,6 +1855,12 @@ fn translate<'f>(
                     d: word_of(d()),
                     a: owned_of(*a),
                 },
+                Op::DivideBy { .. } => {
+                    unreachable!("only machine code divides by an inverse")
+                }
+                Op::EntryNumber { .. } | Op::EntrySet { .. } => {
+                    unreachable!("only machine code reads and writes an entry")
+                }
                 Op::Borrow { holder, part } => {
                     let view = owned_of(d()) & !VIEW;
                     code.views[view as usize] = Borrowed {
