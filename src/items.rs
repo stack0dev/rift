@@ -1107,7 +1107,12 @@ impl Bytes {
         unsafe {
             let data = self.0.data();
             for part in parts.into_iter().chain([separator]) {
-                ptr::copy_nonoverlapping(part.as_ptr(), data.add(len), part.len());
+                // The words that a program joins are short.
+                if N > 0 {
+                    crate::thin::copy(part.as_ptr(), data.add(len), part.len());
+                } else {
+                    ptr::copy_nonoverlapping(part.as_ptr(), data.add(len), part.len());
+                }
                 len += part.len();
             }
             self.0.set_len(len);
@@ -2453,6 +2458,19 @@ pub(crate) mod tests {
         assert_eq!(filled.as_slice(), b"abcd");
         filled.extend_parts([b"", b"ef", b""], b"");
         assert_eq!(filled.as_slice(), b"abcdef");
+    }
+
+    #[test]
+    fn byte_parts_of_every_short_length_are_copied_whole() {
+        let source: Vec<u8> = (1..=40).collect();
+        for len in 0..=source.len() {
+            let part = &source[source.len() - len..];
+            let mut bytes = Bytes::new();
+            bytes.extend_parts([part, b"-", part], part);
+            assert_eq!(bytes.as_slice(), [part, b"-", part, part].concat());
+            bytes.extend_from_slice(part);
+            assert_eq!(bytes.as_slice(), [part, b"-", part, part, part].concat());
+        }
     }
 
     /// Every operation of `Bytes`, against a `Vec<u8>`, with copies kept and dropped

@@ -441,7 +441,7 @@ impl MapData {
     fn find_text(&self, key: &str) -> Option<usize> {
         let (i, _) = self.find_by(
             hash::bytes(key.as_bytes()),
-            |k| matches!(k, Value::Text(t) if t.as_str() == key),
+            |k| matches!(k, Value::Text(t) if crate::text::same(t.as_str(), key)),
         )?;
         Some(i)
     }
@@ -461,7 +461,7 @@ impl MapData {
     #[inline]
     pub(crate) fn insert_text(&mut self, key: &str, value: Value) -> Option<Value> {
         let noted = std::mem::replace(self.noted.0.get_mut(), ARMED) as usize;
-        let same = |k: &Value| matches!(k, Value::Text(t) if t.as_str() == key);
+        let same = |k: &Value| matches!(k, Value::Text(t) if crate::text::same(t.as_str(), key));
         if let Some(entry) = self.entries.get_mut(noted)
             && same(&entry.key.0)
         {

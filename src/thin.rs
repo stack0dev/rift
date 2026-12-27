@@ -220,7 +220,7 @@ fn does_not_fit(more: usize, written: usize, len: usize) -> ! {
 ///
 /// As for `std::ptr::copy_nonoverlapping`.
 #[inline(always)]
-unsafe fn copy<T: Copy>(from: *const T, to: *mut T, len: usize) {
+pub(crate) unsafe fn copy<T: Copy>(from: *const T, to: *mut T, len: usize) {
     if size_of::<T>() != 1 || len > 16 {
         // SAFETY: the caller's contract.
         unsafe { std::ptr::copy_nonoverlapping(from, to, len) };

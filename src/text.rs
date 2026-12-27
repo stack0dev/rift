@@ -12,6 +12,34 @@ pub(crate) mod positions;
 
 use crate::value::{Items, Text, Value};
 
+/// Whether two texts are equal. Texts of up to 16 bytes, as most map keys are, are compared
+/// here, since a call of `memcmp` costs more than their bytes: as two words, or two halves
+/// of a word, that overlap when the length is between two sizes.
+#[inline(always)]
+pub(crate) fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    match a.len() {
+        0 => true,
+        1..=3 => {
+            let at = |s: &[u8]| (s[0], s[s.len() / 2], s[s.len() - 1]);
+            at(a) == at(b)
+        }
+        4..=7 => same_ends::<4>(a, b),
+        8..=16 => same_ends::<8>(a, b),
+        _ => a == b,
+    }
+}
+
+/// Whether the first `N` bytes and the last `N` bytes are equal, of slices with at least
+/// `N` bytes.
+#[inline(always)]
+fn same_ends<const N: usize>(a: &[u8], b: &[u8]) -> bool {
+    (a.first_chunk::<N>() == b.first_chunk::<N>()) & (a.last_chunk::<N>() == b.last_chunk::<N>())
+}
+
 /// The number of characters in `s`.
 pub fn length(s: &str, ascii: bool) -> usize {
     if ascii { s.len() } else { s.chars().count() }
@@ -677,6 +705,23 @@ fn none() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn texts_are_the_same_only_when_every_byte_and_the_length_are() {
+        for len in 0..=40 {
+            let a: String = (0..len).map(|i| (b'a' + i % 26) as char).collect();
+            assert!(super::same(&a, &a.clone()), "length {len}");
+            for at in 0..a.len() {
+                let mut b = a.clone();
+                b.replace_range(at..=at, "-");
+                assert!(!super::same(&a, &b), "length {len}, byte {at}");
+            }
+            for shorter in 0..a.len() {
+                assert!(!super::same(&a, &a[..shorter]), "{len} and {shorter}");
+                assert!(!super::same(&a[..shorter], &a), "{shorter} and {len}");
+            }
+        }
+    }
+
     #[test]
     fn deleting_a_byte_before_integer_parsing_matches_the_two_calls() {
         use crate::value::Value;
