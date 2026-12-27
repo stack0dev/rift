@@ -8636,12 +8636,19 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         let mut f = sums.as_ref().unwrap_or(f);
         let audit = ws.audits_proofs();
         let mut plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs, audit));
-        // A plan with rows of its own has no records in their lists to change in place.
-        let (moves, elements);
-        if plan.as_ref().is_none_or(|p| !p.fixed_rows) {
+        // A plan with rows or trees of its own has no records to change in place.
+        let (moves, inline, cases, elements);
+        if plan.as_ref().is_none_or(opt::Plan::keeps_records) {
             moves = tir::moves::lower(f, audit);
-            elements = tir::elements::lower(moves.as_ref().unwrap_or(f), audit);
-            if let Some(changed) = elements.as_ref().or(moves.as_ref()) {
+            let moved = moves.as_ref().unwrap_or(f);
+            // A small function stands in place of its call only where that takes a case or
+            // a record away. The C compiler puts the others in place itself.
+            inline = tir::inline::lower(moved, |id| funcs.get(&id).copied(), audit)
+                .map(|body| tir::moves::lower(&body, audit).unwrap_or(body));
+            cases = tir::cases::lower(inline.as_ref().unwrap_or(moved), audit);
+            let split = cases.as_ref().unwrap_or(moved);
+            elements = tir::elements::lower(split, audit);
+            if let Some(changed) = elements.as_ref().or(cases.as_ref()).or(moves.as_ref()) {
                 f = changed;
                 plan = plan.map(|_| opt::Plan::new(f, id, &funcs, audit));
             }

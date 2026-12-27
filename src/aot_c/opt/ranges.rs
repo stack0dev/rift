@@ -87,18 +87,26 @@ impl Plan {
         else {
             return None;
         };
-        let body = &f.blocks[then.block.0 as usize];
-        let End::Jump(t) = &body.end else { return None };
-        let End::Jump(back) = &f.blocks[t.block.0 as usize].end else {
+        let mut last = then.block.0 as usize;
+        let End::Jump(first) = &f.blocks[last].end else {
             return None;
         };
+        let mut back = first;
+        // A range loop counts in a block of its own, unless `cases` joined the two.
+        if back.block.0 as usize != bi {
+            last = back.block.0 as usize;
+            let End::Jump(next) = &f.blocks[last].end else {
+                return None;
+            };
+            back = next;
+        }
         if back.block.0 as usize != bi {
             return None;
         }
         let [x, y] = facts.incoming[bi].as_slice() else {
             return None;
         };
-        let initial = if x.0 == t.block.0 as usize { y.1 } else { x.1 };
+        let initial = if x.0 == last { y.1 } else { x.1 };
         // The largest value of a counter that starts at zero or more.
         let mut counter = None;
         let capacity = match *facts.def(b)? {
@@ -127,6 +135,11 @@ impl Plan {
         for (j, &list) in header.params.iter().enumerate() {
             let root = initial.args[j];
             let out = back.args[j];
+            // The test runs once more than the body, with the counter at its end.
+            let in_test = |v| header.insts.iter().any(|i| i.dst == Some(v));
+            if self.code.contains_key(&out) {
+                continue;
+            }
             // A loop may also carry a list in a field of a fresh record.
             if let (
                 Some(Op::MakeRecord { fields }),
@@ -143,8 +156,10 @@ impl Plan {
                     if let Some(&Op::Box { a }) = facts.def(fields[pos as usize])
                         && let Some(start) = facts.int(a)
                         && positions.iter().filter(|&&p| p == pos).count() == 1
+                        && !in_test(value)
                     {
-                        self.field_remainder(facts, counter, list, pos, start, value);
+                        let before = |v| matches!(facts.def(v),Some(Op::FieldNumber{record,index}) if *record==list && *index==pos);
+                        self.remainder(facts, counter, before, start, value);
                     }
                     if let Some(&Op::ListPush { list: src, .. }) = facts.def(value)
                         && matches!(facts.def(src), Some(Op::TakeField{record,index}) if *record==list && *index==pos)
@@ -152,6 +167,10 @@ impl Plan {
                         self.reserve_push(f, facts, fields[pos as usize], src, value, &capacity);
                     }
                 }
+            } else if let Some(start) = facts.int(root)
+                && !in_test(out)
+            {
+                self.remainder(facts, counter, |v| v == list, start, out);
             } else {
                 self.reserve_push(f, facts, root, list, out, &capacity);
             }
@@ -159,15 +178,14 @@ impl Plan {
         Some(())
     }
 
-    // The initial field lies in [0,d). Each subsequent record writes
-    // the remainder of that field plus a nonnegative term at most d.
+    // The initial number lies in [0,d). Each pass writes the remainder
+    // of the one before it plus a nonnegative term at most d.
     // Retain the original checked addition before reducing the sum.
-    fn field_remainder(
+    fn remainder(
         &mut self,
         facts: &Facts,
         counter: Option<(Val, i64)>,
-        record: Val,
-        index: u16,
+        before: impl Fn(Val) -> bool,
         start: i64,
         result: Val,
     ) -> Option<()> {
@@ -190,10 +208,9 @@ impl Plan {
         else {
             return None;
         };
-        let field = |v| matches!(facts.def(v),Some(Op::FieldNumber{record:r,index:i}) if *r==record && *i==index);
-        let term = if field(x) {
+        let term = if before(x) {
             y
-        } else if field(y) {
+        } else if before(y) {
             x
         } else {
             return None;
@@ -322,13 +339,16 @@ impl Fill<'_> {
             "uint64_t"
         };
         let lk = list_kind_of(kind);
+        // The loop makes `n` passes and nothing reads the list before its end, so the
+        // length is written once.
+        let len = total.max(0);
         plan.code.insert(
             root,
-            format!("{root} = rift_val_list(rift_list_alloc({lk}, {total}));"),
+            format!("{{ RiftList *_new = rift_list_alloc({lk}, {total}); _new->len = {len}; {root} = rift_val_list(_new); }}"),
         );
         for (offset, &(src, d, value)) in pushes.iter().enumerate() {
             let index = format!("{counter} * {width} + {offset}");
-            plan.code.insert(d,format!("{{ RiftList *_dst = {src}.data.p; (({elem} *)_dst->data)[{index}] = ({elem}){value}; _dst->len = {index} + 1; {d} = {src}; }}"));
+            plan.code.insert(d,format!("{{ RiftList *_dst = {src}.data.p; (({elem} *)_dst->data)[{index}] = ({elem}){value}; {d} = {src}; }}"));
         }
         Some(())
     }

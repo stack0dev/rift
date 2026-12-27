@@ -38,6 +38,10 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
             // The bodies that were put in place have reads and puts of their own.
             optimized = Some(crate::tir::moves::lower(&body, false).unwrap_or(body));
         }
+        if let Some(body) = crate::tir::cases::lower(optimized.as_ref().unwrap_or(original), false)
+        {
+            optimized = Some(body);
+        }
         if let Some(body) = crate::tir::fill::lower(optimized.as_ref().unwrap_or(original), ws) {
             optimized = Some(body);
         }
