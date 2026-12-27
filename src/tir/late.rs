@@ -66,7 +66,17 @@ const MOST_PRODUCT: i64 = 1 << 62;
 const MOST_SUMS: usize = 8;
 
 /// `f` with its running sums changed, or `None` when it has none.
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 pub(crate) fn lower(f: &Func) -> Option<Func> {
+    lower_except(f, |_| false)
+}
+
+/// As `lower`, but for each sum whose remainder `keeps` names: the caller has a cheaper
+/// form for it.
+pub(crate) fn lower_except(f: &Func, keeps: impl Fn(Val) -> bool) -> Option<Func> {
     let remainder = |i: &Inst| {
         matches!(
             i.op,
@@ -87,7 +97,9 @@ pub(crate) fn lower(f: &Func) -> Option<Func> {
         let facts = Facts::collect(g);
         let next = (from..g.blocks.len())
             .flat_map(|header| (0..g.blocks[header].params.len()).map(move |j| (header, j)))
-            .filter_map(|(header, j)| Some((header, Sum::find(g, &facts, header, j)?.put(g))))
+            .filter_map(|(header, j)| Some((header, Sum::find(g, &facts, header, j)?)))
+            .filter(|(_, sum)| !g.blocks[sum.body].insts[sum.rem].dst.is_some_and(&keeps))
+            .map(|(header, sum)| (header, sum.put(g)))
             // A read of the sum that the end of the loop does not come before.
             .find(|(_, g)| super::verify(g, false).is_ok());
         let Some((header, next)) = next else { break };

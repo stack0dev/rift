@@ -178,6 +178,23 @@ impl Plan {
         Some(())
     }
 
+    /// Whether the value has code that a plan wrote for it.
+    pub(in crate::aot_c) fn has_code(&self, v: Val) -> bool {
+        self.code.contains_key(&v)
+    }
+
+    /// Takes the reservations of the plan `before`, which was made for the same function
+    /// with loops of fewer blocks. The lists, and the values that the lengths are made of,
+    /// come before the loops and are the same.
+    pub(in crate::aot_c) fn keep_reserved(&mut self, before: &Plan) {
+        for list in &before.reserved {
+            if !self.code.contains_key(list) {
+                self.code.insert(*list, before.code[list].clone());
+                self.reserved.insert(*list);
+            }
+        }
+    }
+
     // The initial number lies in [0,d). Each pass writes the remainder
     // of the one before it plus a nonnegative term at most d.
     // Retain the original checked addition before reducing the sum.
@@ -243,6 +260,7 @@ impl Plan {
             return;
         }
         let kind = list_kind_of(f.kind(value));
+        self.reserved.insert(root);
         self.code.insert(root,format!("{{ int64_t _n = {capacity}; {root} = _n > 0 && _n <= 4194304 ? rift_val_list(rift_list_alloc({kind}, _n)) : rift_val_list(rift_list_alloc(LK_EMPTY, 0)); }}"));
     }
 }

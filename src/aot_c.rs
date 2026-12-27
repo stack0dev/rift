@@ -8666,11 +8666,16 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         let late = if can_cancel || audit {
             None
         } else {
-            tir::late::lower(f)
+            let reduced = |v| plan.as_ref().is_some_and(|p| p.has_code(v));
+            tir::late::lower_except(f, reduced)
         };
         if let Some(changed) = &late {
             f = changed;
-            plan = plan.map(|_| opt::Plan::new(f, id, &funcs, audit));
+            plan = plan.map(|before| {
+                let mut plan = opt::Plan::new(f, id, &funcs, audit);
+                plan.keep_reserved(&before);
+                plan
+            });
         }
         if let Some(plan) = &mut plan
             && last.contains(&id)
