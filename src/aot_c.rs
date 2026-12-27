@@ -1953,17 +1953,17 @@ static int64_t rift_map_find(RiftMap *m, RiftVal key, uint64_t h) {
   return rift_map_probe(m, key, h, NULL);
 }
 
-/* `near` when that entry has `key`, or -1: a loop over the keys of a map looks for each
-   key where it got it. */
-static inline int64_t rift_map_near(RiftVal mv, RiftVal key, int64_t near) {
+/* `position` when that entry has `key`, or -1. A loop over the keys of a map looks for
+   each key where it got it. */
+static inline int64_t rift_map_near(RiftVal mv, RiftVal key, int64_t position) {
   RiftMap *m = mv.data.p;
-  if (!m || (uint64_t)near >= (uint64_t)m->entries_len) return -1;
-  const RiftMapEntry *e = &m->entries[near];
-  return e->used && rift_val_eq(e->key, key) ? near : -1;
+  if (!m || (uint64_t)position >= (uint64_t)m->entries_len) return -1;
+  const RiftMapEntry *e = &m->entries[position];
+  return e->used && rift_val_eq(e->key, key) ? position : -1;
 }
 
-static inline uint64_t rift_hash_near(RiftVal mv, RiftVal key, int64_t near) {
-  int64_t at = rift_map_near(mv, key, near);
+static inline uint64_t rift_hash_near(RiftVal mv, RiftVal key, int64_t position) {
+  int64_t at = rift_map_near(mv, key, position);
   return at >= 0 ? ((RiftMap *)mv.data.p)->entries[at].hash : rift_hash_val(key);
 }
 
@@ -1994,9 +1994,9 @@ static inline RiftVal rift_map_found(RiftVal mv, int64_t idx) {
   return rift_val_some(rift_dup(((RiftMap *)mv.data.p)->entries[idx].val));
 }
 
-/* The entry of `key`, which can be entry `near`. */
-static inline int64_t rift_map_find_near(RiftVal mv, RiftVal key, uint64_t h, int64_t near) {
-  int64_t at = rift_map_near(mv, key, near);
+/* The entry of `key`, which can be entry `position`. */
+static inline int64_t rift_map_find_near(RiftVal mv, RiftVal key, uint64_t h, int64_t position) {
+  int64_t at = rift_map_near(mv, key, position);
   return at >= 0 ? at : rift_map_find(mv.data.p, key, h);
 }
 
@@ -11567,4 +11567,41 @@ fn link_c(emitted: &EmitResult, out_path: &Path, static_link: bool) -> Result<()
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `c` without its comments.
+    fn code(c: &str) -> String {
+        let mut parts = c.split("/*");
+        let first = parts.next().unwrap_or_default().to_string();
+        parts.fold(first, |code, part| {
+            code + " " + part.split_once("*/").map_or("", |(_, after)| after)
+        })
+    }
+
+    #[test]
+    fn the_runtime_has_no_name_that_the_headers_of_windows_define() {
+        for part in [
+            RUNTIME_HEADER,
+            BLOCK_RUNTIME,
+            CORE_RUNTIME,
+            CLOCK_RUNTIME,
+            MAIN_RUNTIME,
+            TASK_RUNTIME,
+            NET_RUNTIME,
+            STDIN_RUNTIME,
+        ] {
+            let code = code(part);
+            let words = code.split(|c: char| !c.is_alphanumeric() && c != '_');
+            for word in words {
+                assert!(
+                    !["near", "far", "small", "interface"].contains(&word),
+                    "{word}"
+                );
+            }
+        }
+    }
 }
