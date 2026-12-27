@@ -1,10 +1,10 @@
 // Makes the sounds of a world beside the page, so that making them does not stop a frame. The page sends the numbers of
 // the sounds. The answer to each number is its samples, or an error.
 
-import { instantiate } from "./sound-app.mjs?v=955581411";
+import { instantiate } from "./sound-app.mjs?v=4044543419";
 
 async function make(numbers) {
-  const answer = await fetch("sound.wasm?v=955581411");
+  const answer = await fetch("sound.wasm?v=4044543419");
   if (!answer.ok) throw new Error("The browser cannot load sound.wasm.");
   const app = await instantiate(await answer.arrayBuffer());
   for (const number of numbers) {
