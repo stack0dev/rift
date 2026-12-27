@@ -502,7 +502,7 @@ effects { fs, io, env }
     chimney: at_home(0, 1.0, shape.point(0.0, hills_models.roof_top(), 0.0)), walk: bake.stride(b, act.walk()), run: bake.stride(b, act.run()), tall: wanderer.build().tall,
   }
   const cover = [
-    place.Cover { grass: false, corners: 48, across: 80 }, place.Cover { grass: true, corners: 81, across: 104 }, place.Cover { grass: true, corners: 63, across: 118 },
+    place.Cover { grass: false, corners: 48, size: 0.46, reach: 21.0 }, place.Cover { grass: true, corners: 81, size: 0.30, reach: 17.0 }, place.Cover { grass: true, corners: 63, size: 0.86, reach: 62.0 },
   ]
   var lights = [ring().x, ring().z, 2.6, 0.5]
   for one in mushrooms() { lights = list_concat(lights, [one[0], one[1], 3.4 * one[2], 0.8]) }

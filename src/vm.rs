@@ -7251,8 +7251,16 @@ function main() -> Result<I64, Text> {
         assert!(returns >= 5, "only {returns} returns ran");
     }
 
-    /// `main` calls `g`, which calls `f` in a loop until `f` divides by zero.
-    const THREE_DEEP: &str = "module t
+    // Only the machines that have machine code map executable memory.
+    #[cfg(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    mod without_executable_memory {
+        use super::*;
+
+        /// `main` calls `g`, which calls `f` in a loop until `f` divides by zero.
+        const THREE_DEEP: &str = "module t
 
 function f(x: I64) -> I64 {
   return 100 / (x - 3)
@@ -7276,53 +7284,45 @@ effects { io }
 }
 ";
 
-    /// Runs `t.main` of `src` in `native` mode, and returns the result, the output, and
-    /// the steps.
-    fn run_mode(src: &str, native: Native) -> (Result<Value, Trap>, String, u64) {
-        let ws = Workspace::build(vec![("t.rift".to_string(), src.to_string())], 1).0;
-        let entry = ws.lookup("t", "main").expect("the program defines t.main");
-        let mut out = Vec::new();
-        let mut host = LiveHost::new(&mut out, false);
-        let limits = Limits {
-            max_steps: None,
-            native,
-            tasks: 1,
-        };
-        let (result, stats) = run_with_stats(&ws, entry, Vec::new(), &mut host, limits);
-        drop(host);
-        (result, String::from_utf8(out).unwrap(), stats.steps)
-    }
-
-    /// With no executable memory on this thread, a run in the default mode builds no
-    /// machine code and runs in the typed interpreter. With one mapping, the graph has
-    /// machine code. Both end as the bytecode interpreter's run does.
-    #[cfg(all(
-        any(target_arch = "aarch64", target_arch = "x86_64"),
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    #[test]
-    fn a_run_without_executable_memory_runs_in_the_typed_interpreter() {
-        let interpreted = run_mode(THREE_DEEP, Native::Off);
-        assert_eq!(interpreted.1, "-183\n");
-        assert_eq!(
-            interpreted.0.as_ref().unwrap_err().message,
-            "division by zero"
-        );
-        assert_eq!(interpreted.0.as_ref().unwrap_err().frames.len(), 3);
-        for n in 0..=1 {
-            let _limit = native::limit_mappings(n);
-            assert_eq!(run_mode(THREE_DEEP, Native::Typed), interpreted, "{n}");
+        /// Runs `t.main` of `src` in `native` mode, and returns the result, the output, and
+        /// the steps.
+        fn run_mode(src: &str, native: Native) -> (Result<Value, Trap>, String, u64) {
+            let ws = Workspace::build(vec![("t.rift".to_string(), src.to_string())], 1).0;
+            let entry = ws.lookup("t", "main").expect("the program defines t.main");
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let limits = Limits {
+                max_steps: None,
+                native,
+                tasks: 1,
+            };
+            let (result, stats) = run_with_stats(&ws, entry, Vec::new(), &mut host, limits);
+            drop(host);
+            (result, String::from_utf8(out).unwrap(), stats.steps)
         }
-    }
 
-    /// The same, for a function value inside a prelude function.
-    #[cfg(all(
-        any(target_arch = "aarch64", target_arch = "x86_64"),
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    #[test]
-    fn a_function_value_without_executable_memory_runs_in_the_typed_interpreter() {
-        let src = "module t
+        /// With no executable memory on this thread, a run in the default mode builds no
+        /// machine code and runs in the typed interpreter. With one mapping, the graph has
+        /// machine code. Both end as the bytecode interpreter's run does.
+        #[test]
+        fn a_run_without_executable_memory_runs_in_the_typed_interpreter() {
+            let interpreted = run_mode(THREE_DEEP, Native::Off);
+            assert_eq!(interpreted.1, "-183\n");
+            assert_eq!(
+                interpreted.0.as_ref().unwrap_err().message,
+                "division by zero"
+            );
+            assert_eq!(interpreted.0.as_ref().unwrap_err().frames.len(), 3);
+            for n in 0..=1 {
+                let _limit = native::limit_mappings(n);
+                assert_eq!(run_mode(THREE_DEEP, Native::Typed), interpreted, "{n}");
+            }
+        }
+
+        /// The same, for a function value inside a prelude function.
+        #[test]
+        fn a_function_value_without_executable_memory_runs_in_the_typed_interpreter() {
+            let src = "module t
 
 function main() -> Unit
 effects { io }
@@ -7331,11 +7331,12 @@ effects { io }
   print(text_of_int(xs[0] + xs[1] + xs[2]))
 }
 ";
-        let interpreted = run_mode(src, Native::Off);
-        assert_eq!(interpreted.1, "12\n");
-        for n in 0..=1 {
-            let _limit = native::limit_mappings(n);
-            assert_eq!(run_mode(src, Native::Typed), interpreted, "{n}");
+            let interpreted = run_mode(src, Native::Off);
+            assert_eq!(interpreted.1, "12\n");
+            for n in 0..=1 {
+                let _limit = native::limit_mappings(n);
+                assert_eq!(run_mode(src, Native::Typed), interpreted, "{n}");
+            }
         }
     }
 

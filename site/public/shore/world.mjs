@@ -1,10 +1,10 @@
 // Runs a world in a web page, on WebGPU. The module that `rift build --wasm --js --entry world` made has the walker and
 // the renderer. This file has the loop, the keyboard, the mouse, and the controls for a finger.
 
-import { createHost } from "./host.mjs?v=2346918287";
-import { createSound } from "./sound.mjs?v=2346918287";
+import { createHost } from "./host.mjs?v=955581411";
+import { createSound } from "./sound.mjs?v=955581411";
 
-const BUILD = "2346918287"; // build_web.sh writes a number here that changes with the files
+const BUILD = "955581411"; // build_web.sh writes a number here that changes with the files
 const SHADERS = ["common", "paint", "land", "things", "water", "air", "after"];
 const KEYS = {
   KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1],

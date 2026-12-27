@@ -22,8 +22,8 @@ struct Frame {
   window: vec4f,
   // The size of the picture in pixels, the number of layers of the fur, and how many prints there are.
   screen: vec4f,
-  // How much of the grids of grass and loose things is drawn, how fast the traveller goes, and how tall they are next to a
-  // grown person.
+  // How far the grass and the loose things go, how fast the traveller goes, how tall they are next to a grown person, and
+  // how many places of a shadow map a pixel reads.
   more: vec4f,
   // The prints of the boots: x, z, the turn, and 1 for a right boot or -1 for a left one.
   prints: array<vec4f, 40>,
@@ -167,12 +167,13 @@ fn sunlit(place: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
     if (edge > 0.97 || at.z < 0.0 || at.z > 1.0) { continue; }
     let uv = at.xy * vec2f(0.5, -0.5) + 0.5;
     // A shadow is soft over some centimetres.
-    let wide = max(1.4, 0.035 / texel) / frame.texel.w;
+    let taps = i32(frame.more.w);
+    let wide = max(1.4, 0.035 / texel) / frame.texel.w * select(1.0, 1.35, taps < 9);
     var sum = 0.0;
-    for (var k = 0; k < 9; k++) {
+    for (var k = 0; k < taps; k++) {
       sum += textureSampleCompareLevel(shades, shade_sampler, uv + spin * TAPS[k] * wide, i, at.z);
     }
-    let lit = sum / 9.0;
+    let lit = sum / frame.more.w;
     if (i == 2) { return hills * mix(lit, 1.0, smoothstep(0.8, 0.97, edge)); }
     return hills * lit;
   }

@@ -66,9 +66,11 @@ function kind_of(n: List<F64>, i: I64) -> Kind {
 type Cover = record {
   /// Whether the pipeline is the one of loose things, or the one of grass.
   grass: Bool
-  /// The corners of one thing, and how many cells the grid has on a side.
+  /// The corners of one thing.
   corners: I64
-  across: I64
+  /// The side of a cell, and how far from the camera the last things are. In metres.
+  size: F64
+  reach: F64
 }
 
 /// A box that can be stood on or that is in the way: its middle, its turn, and half its sides.
