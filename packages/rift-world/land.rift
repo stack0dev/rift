@@ -1,0 +1,137 @@
+module land
+
+// The land of the shore. The sea is at height 0 and toward z above 0. `bake.rift` writes the heights into two maps, which
+// the shaders and the walker read.
+
+/// A number between 0 and 1 for a point of a grid.
+function chance(x: I64, y: I64, seed: I64) -> F64 {
+  var h = int_add_wrapping(int_mul_wrapping(x, 374761393), int_add_wrapping(int_mul_wrapping(y, 668265263), int_mul_wrapping(seed, 1274126177)))
+  h = int_mul_wrapping(h ^ ((h >> 13) & 34359738367), 1103515245)
+  h = h ^ ((h >> 16) & 4294967295)
+  return f64_of_int(h & 16777215) / 16777216.0
+}
+
+/// 0 below `low`, 1 above `high`, and a soft way between them.
+function soft(low: F64, high: F64, x: F64) -> F64 {
+  const t = f64_max(0.0, f64_min(1.0, (x - low) / (high - low)))
+  return t * t * (3.0 - 2.0 * t)
+}
+
+function mix(a: F64, b: F64, t: F64) -> F64 {
+  return a + (b - a) * t
+}
+
+/// Smooth noise between -1 and 1, with a size of 1.
+function noise(x: F64, y: F64, seed: I64) -> F64 {
+  const i = int_of_f64(f64_floor(x))
+  const j = int_of_f64(f64_floor(y))
+  const u = x - f64_of_int(i)
+  const v = y - f64_of_int(j)
+  const s = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+  const t = v * v * v * (v * (v * 6.0 - 15.0) + 10.0)
+  // How the noise rises at each corner of the cell.
+  const at = fn(di: I64, dj: I64) -> F64 {
+    const a = chance(i + di, j + dj, seed) * 6.283185307
+    return f64_cos(a) * (u - f64_of_int(di)) + f64_sin(a) * (v - f64_of_int(dj))
+  }
+  return 1.5 * mix(mix(at(0, 0), at(1, 0), s), mix(at(0, 1), at(1, 1), s), t)
+}
+
+/// Noise with finer and finer parts.
+function rough(x: F64, y: F64, parts: I64, seed: I64) -> F64 {
+  var sum = 0.0
+  var much = 0.5
+  var u = x
+  var v = y
+  for k in list_range(0, parts) {
+    sum += noise(u, v, seed + k) * much
+    // Each part is turned, so that the grids do not show.
+    const next = u * 1.62 - v * 1.18
+    v = u * 1.18 + v * 1.62
+    u = next
+    much = much * 0.5
+  }
+  return sum
+}
+
+/// Noise with sharp tops, for mountains.
+function ridges(x: F64, y: F64, parts: I64, seed: I64) -> F64 {
+  var sum = 0.0
+  var much = 0.5
+  var weight = 1.0
+  var u = x
+  var v = y
+  for k in list_range(0, parts) {
+    const top = 1.0 - f64_abs(noise(u, v, seed + k))
+    const r = top * top * weight
+    sum += r * much
+    weight = f64_max(0.0, f64_min(1.0, r * 1.6))
+    const next = u * 1.62 - v * 1.18
+    v = u * 1.18 + v * 1.62
+    u = next
+    much = much * 0.5
+  }
+  return sum
+}
+
+/// Where the water begins, as a z for each x.
+function coast(x: F64) -> F64 {
+  const cape = f64_exp(0.0 - (x + 62.0) * (x + 62.0) / 900.0) * 40.0
+  return 9.0 * f64_sin(x / 47.0 + 0.4) + 13.0 * f64_sin(x / 131.0 + 1.3) + 2.6 * f64_sin(x / 15.0) + cape
+}
+
+/// The height of the land.
+function height(x: F64, z: F64) -> F64 {
+  const inland = coast(x) - z + 3.0 * noise(x / 11.0, z / 11.0, 3)
+  if inland < -900.0 {
+    // The mountains at the other side of the water.
+    const far = soft(-900.0, -1500.0, inland) * soft(500.0, -300.0, x)
+    return -14.0 + far * (30.0 + 330.0 * ridges(x / 760.0, z / 760.0, 7, 41))
+  }
+  const bed = 0.0 - 14.0 * (1.0 - f64_exp(f64_min(0.0, inland) * 0.0062))
+  const beach = 0.062 * f64_min(f64_max(inland, 0.0), 16.0)
+  const meadow = soft(12.0, 26.0, inland) * (0.75 + 0.5 * rough(x / 14.0, z / 14.0, 3, 5))
+  const hills = soft(28.0, 190.0, inland) * (21.0 + 23.0 * rough(x / 105.0, z / 105.0, 5, 11))
+  const high = soft(190.0, 900.0, inland)
+  const mountains = high * high * (60.0 + 420.0 * ridges(x / 620.0, z / 620.0, 8, 23))
+  // The wind lays the snow in long low waves.
+  const drift = soft(9.0, 20.0, inland) * (0.16 * noise(x / 5.2 + 0.4 * z, z / 2.1 - x / 9.0, 31) + 0.05 * rough(x / 1.7, z / 1.1, 2, 37))
+  const stones = soft(4.0, -2.0, inland) * soft(-14.0, -2.0, inland) * 0.12 * rough(x / 1.9, z / 1.9, 3, 61)
+  return bed + beach + meadow + hills + mountains + drift + stones
+}
+
+/// A square map of heights around the middle, `count` points on a side and `step` apart.
+type Heights = record {
+  count: I64
+  step: F64
+  heights: List<F64>
+}
+
+/// The map around the walker, and the one of the mountains.
+function near_count() -> I64 { return 1025 }
+
+function near_step() -> F64 { return 0.5 }
+
+function far_count() -> I64 { return 513 }
+
+function far_step() -> F64 { return 12.0 }
+
+/// The height in a map, between its points.
+function at(m: Heights, x: F64, z: F64) -> F64 {
+  const half = f64_of_int(m.count - 1) * 0.5
+  const most = f64_of_int(m.count) - 1.001
+  const u = f64_max(0.0, f64_min(most, x / m.step + half))
+  const v = f64_max(0.0, f64_min(most, z / m.step + half))
+  const i = int_of_f64(u)
+  const j = int_of_f64(v)
+  const s = u - f64_of_int(i)
+  const t = v - f64_of_int(j)
+  const k = j * m.count + i
+  return mix(mix(m.heights[k], m.heights[k + 1], s), mix(m.heights[k + m.count], m.heights[k + m.count + 1], s), t)
+}
+
+/// How much the land rises along x and along z.
+function rise(m: Heights, x: F64, z: F64) -> List<F64> {
+  const d = m.step
+  return [(at(m, x + d, z) - at(m, x - d, z)) / (2.0 * d), (at(m, x, z + d) - at(m, x, z - d)) / (2.0 * d)]
+}

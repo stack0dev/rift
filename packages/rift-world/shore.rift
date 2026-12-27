@@ -1,0 +1,126 @@
+module shore
+
+import land
+import render
+import walk
+
+// The shore in a web page. `build_web.sh` builds this module, and `web/shore.mjs` calls its functions.
+
+/// A value that JavaScript keeps as a handle, because its type has a type parameter.
+type Kept<T> = record {
+  value: T
+}
+
+type Session = record {
+  renderer: render.Renderer
+  place: walk.Place
+  walker: walk.Walker
+  wish: walk.Wish
+  movements: List<F64>
+  /// The time of the last frame, and the time in the shore, which has no jumps. In seconds.
+  last: Option<F64>
+  time: F64
+}
+
+function damaged() -> Text { return "The file of the shore is damaged." }
+
+/// The parts of the file by their names.
+function parts_of(file: Bytes) -> Result<Map<Text, Bytes>, Text> {
+  if bytes_length(file) < 4 { return Err(damaged()) }
+  var at = 4 + int_of_u32(bytes_u32_le(file, 0))
+  if at > bytes_length(file) { return Err(damaged()) }
+  const list = match text_of_bytes(bytes_slice(file, 4, at)) {
+    Some(text) => text
+    None => { return Err(damaged()) }
+  }
+  var parts: Map<Text, Bytes> = map_empty()
+  for line in text_split(list, "\n") {
+    const words = text_split(line, " ")
+    const size = option_unwrap_or(int_of_text(words[0]), -1)
+    if size < 0 || at + size > bytes_length(file) { return Err(damaged()) }
+    parts = map_set(parts, text_join(list_slice(words, 1, list_length(words)), " "), bytes_slice(file, at, at + size))
+    at += size
+  }
+  return Ok(parts)
+}
+
+function place_of(parts: Map<Text, Bytes>) -> Result<walk.Place, Text> {
+  const read = fn(name: Text) -> Result<List<F64>, Text> { return render.numbers(map_get_or(parts, name, b"")) }
+  const trees = read("trees")?
+  const rocks = read("rocks")?
+  const sites = read("sites")?
+  const speeds = read("speeds")?
+  const near = read("near")?
+  if list_length(sites) < 12 || list_length(speeds) < 4 || list_length(near) != land.near_count() * land.near_count() { return Err(damaged()) }
+  var round = [sites[4], sites[6], 0.72]
+  for i in list_range(0, list_length(trees) / 8) { round = list_concat(round, [trees[i * 8], trees[i * 8 + 2], 0.2 * trees[i * 8 + 4]]) }
+  for i in list_range(0, list_length(rocks) / 8) {
+    // Small stones do not stop the traveller.
+    if rocks[i * 8 + 4] > 0.3 { round = list_concat(round, [rocks[i * 8], rocks[i * 8 + 2], 0.85 * rocks[i * 8 + 4]]) }
+  }
+  return Ok(walk.Place {
+    near: land.Heights { count: land.near_count(), step: land.near_step(), heights: near },
+    round: round, sites: sites, strides: [2.0 * speeds[0] / speeds[2], 2.0 * speeds[1] / speeds[3]],
+  })
+}
+
+/// `small` is for a phone.
+function start(file: Bytes, small: Bool) -> Result<Kept<Session>, Text>
+effects { ffi }
+{
+  const parts = parts_of(file)?
+  const quality = if small {
+    render.Quality { skins: 512, shade: 1536, sky: 2048, fur: 12, flakes: 900 }
+  } else {
+    render.Quality { skins: 1024, shade: 2048, sky: 4096, fur: 24, flakes: 2600 }
+  }
+  const place = place_of(parts)?
+  const x = 27.0
+  return Ok(Kept<Session> { value: Session {
+    renderer: render.start(parts, quality)?, place: place, walker: walk.begin(place, x, land.coast(x) - 11.0, -1.12),
+    wish: walk.Wish { right: 0.0, ahead: 0.0, run: false }, movements: render.numbers(map_get_or(parts, "movements", b""))?, last: None, time: 0.0,
+  } })
+}
+
+/// The keys or the stick. `right` and `ahead` go from -1 to 1.
+function steer(s: Kept<Session>, right: F64, ahead: F64, run: Bool) -> Kept<Session> {
+  return Kept<Session> { value: Session { ..s.value, wish: walk.Wish { right: right, ahead: ahead, run: run } } }
+}
+
+/// Turns the camera, in radians.
+function turn(s: Kept<Session>, right: F64, down: F64) -> Kept<Session> {
+  return Kept<Session> { value: Session { ..s.value, walker: walk.turned(s.value.walker, right, down) } }
+}
+
+function nearer(s: Kept<Session>, by: F64) -> Kept<Session> {
+  return Kept<Session> { value: Session { ..s.value, walker: walk.nearer(s.value.walker, by) } }
+}
+
+/// Puts the traveller at a place, for tests and pictures.
+function go_to(s: Kept<Session>, x: F64, z: F64, yaw: F64) -> Kept<Session> {
+  return Kept<Session> { value: Session { ..s.value, walker: walk.begin(s.value.place, x, z, yaw) } }
+}
+
+function advance(s: Kept<Session>, now: F64) -> Kept<Session> {
+  const own = s.value
+  const seconds = match own.last {
+    Some(last) => f64_max(0.0, f64_min(0.1, now - last))
+    None => 0.0
+  }
+  return Kept<Session> { value: Session { ..own, walker: walk.advance(own.place, own.walker, own.wish, seconds), last: Some(now), time: own.time + seconds } }
+}
+
+function draw(s: Kept<Session>, wide: I64, high: I64) -> Result<Kept<Session>, Text>
+effects { ffi }
+{
+  const own = s.value
+  const renderer = render.sized(own.renderer, wide, high)
+  render.draw(renderer, own.walker, walk.pose(own.movements, 48, own.walker), own.time)?
+  return Ok(Kept<Session> { value: Session { ..own, renderer: renderer } })
+}
+
+/// Where the traveller is: x, y, z, and the turn of the camera.
+function where_now(s: Kept<Session>) -> List<F64> {
+  const w = s.value.walker
+  return [w.at.x, w.at.y, w.at.z, w.yaw]
+}

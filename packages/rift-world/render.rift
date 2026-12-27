@@ -1,0 +1,518 @@
+module render
+
+import gpu
+import shape
+import view
+import walk
+
+// Draws the shore. `start` makes the pictures and gives the meshes to the GPU, `sized` makes what depends on the size of
+// the page, and `draw` draws a frame.
+
+/// How much a computer can do.
+type Quality = record {
+  /// The side of the pictures of the materials, of a shadow map, and the width of the picture of the sky.
+  skins: I64
+  shade: I64
+  sky: I64
+  /// The layers of the fur, and how many snow flakes fall.
+  fur: I64
+  flakes: I64
+}
+
+type Mesh = record {
+  group: I64
+  index: I64
+  corners: I64
+}
+
+/// A mesh that stands in many places, near and far.
+type Plant = record {
+  wood: List<Mesh>
+  branches: List<Mesh>
+}
+
+type Pipes = record {
+  land: I64
+  stones: I64
+  grass: I64
+  bark: I64
+  built: I64
+  rock: I64
+  branches: I64
+  body: I64
+  fur: I64
+  sky: I64
+  water: I64
+  smoke: I64
+  flames: I64
+  sparks: I64
+  snow: I64
+  solid_shade: I64
+  branch_shade: I64
+  body_shade: I64
+  first_down: I64
+  down: I64
+  up: I64
+  finish: I64
+}
+
+/// What depends on the size of the page.
+type Targets = record {
+  wide: I64
+  high: I64
+  made: List<I64>
+  main: I64
+  downs: List<I64>
+  ups: List<I64>
+  screen: I64
+  down_groups: List<I64>
+  up_groups: List<I64>
+  finish_group: I64
+}
+
+type Renderer = record {
+  quality: Quality
+  after: I64
+  frame: I64
+  frame_group: I64
+  shades: List<I64>
+  shade_groups: List<I64>
+  shade_passes: List<I64>
+  tiles: I64
+  tiles_group: I64
+  tile_index: I64
+  things: I64
+  bones: I64
+  pipes: Pipes
+  trees: List<Plant>
+  rocks: List<List<Mesh>>
+  hut: Mesh
+  hearth: Mesh
+  pier: Mesh
+  cloth: Mesh
+  fur: Mesh
+  /// The parts of the file that a frame needs: sites, trees, and rocks.
+  sites: List<F64>
+  tree_places: List<F64>
+  rock_places: List<F64>
+  targets: Option<Targets>
+}
+
+/// How many trees and rocks a frame can have, over all its cameras, and how many tiles.
+function most_things() -> I64 { return 9000 }
+
+function most_tiles() -> I64 { return 1200 }
+
+function nothing(bytes: I64) -> Bytes {
+  return bytes_pack_f32_le(list_map(list_range(0, bytes / 4), fn(_: I64) -> F64 { return 0.0 }))
+}
+
+function picture(wide: I64, high: I64, mips: I64, format: Text, usage: List<Text>) -> I64
+effects { ffi }
+{
+  return gpu.texture(gpu.Texture { ..gpu.plain(wide, high, format, usage), mips: mips })
+}
+
+function numbers(bytes: Bytes) -> Result<List<F64>, Text> {
+  return match bytes_unpack_f32_le(bytes) {
+    Some(all) => Ok(all)
+    None => Err("The file of the shore is damaged.")
+  }
+}
+
+/// The number of 8 times 8 groups that cover some pixels.
+function groups(pixels: I64) -> I64 { return (pixels + 7) / 8 }
+
+/// Makes the pictures of the materials, with all their sizes.
+function skins(size: I64) -> Result<I64, Text>
+effects { ffi }
+{
+  var mips = 1
+  while (size >> mips) >= 4 { mips += 1 }
+  const all = gpu.texture(gpu.Texture { ..gpu.plain(size, size, "rgba8unorm", ["sample", "store"]), layers: 16, mips: mips })
+  const paint = gpu.layout([gpu.Slot.Uniform, gpu.Slot.Stored("rgba8unorm", "2d"), gpu.Slot.Stored("rgba8unorm", "2d")])
+  const shrink = gpu.layout([gpu.Slot.Seen("float", "2d"), gpu.Slot.Stored("rgba8unorm", "2d")])
+  const painter = gpu.compute("paint.wgsl", "material", [paint])
+  const shrinker = gpu.compute("paint.wgsl", "shrink", [shrink])
+  for k in list_range(0, 8) {
+    var frame: List<F64> = []
+    const job = bytes_push_u32_le(bytes_push_u32_le(b"", u32_wrap(k)), u32_wrap(size))
+    const own = gpu.group(paint, [gpu.Item.Buffer(gpu.buffer("uniform", bytes_concat(job, nothing(8)))), gpu.Item.Layer(all, k * 2, 0), gpu.Item.Layer(all, k * 2 + 1, 0)])
+    gpu.begin_compute(inout frame)
+    gpu.use_pipeline(inout frame, painter)
+    gpu.use_group(inout frame, 0, own)
+    gpu.dispatch(inout frame, groups(size), groups(size), 1)
+    gpu.use_pipeline(inout frame, shrinker)
+    for mip in list_range(1, mips) {
+      for layer in [k * 2, k * 2 + 1] {
+        gpu.use_group(inout frame, 0, gpu.group(shrink, [gpu.Item.Layer(all, layer, mip - 1), gpu.Item.Layer(all, layer, mip)]))
+        gpu.dispatch(inout frame, groups(size >> mip), groups(size >> mip), 1)
+      }
+    }
+    gpu.end(inout frame)
+    gpu.submit(frame)?
+  }
+  return Ok(all)
+}
+
+/// Makes the light of the land and the picture of the sky.
+function lights(frame_values: I64, near: I64, far: I64, near_facts: I64, far_facts: I64, heaven: I64, sky: I64, sky_mips: I64) -> Result<Unit, Text>
+effects { ffi }
+{
+  const light = gpu.layout([gpu.Slot.Uniform, gpu.Slot.Seen("unfilterable-float", "2d"), gpu.Slot.Seen("unfilterable-float", "2d"), gpu.Slot.Stored("rgba16float", "2d")])
+  const jobs = ["near_light", "far_light", "heaven"]
+  const sizes = [[1025, 1025], [513, 513], [sky, sky / 4]]
+  for i in list_range(0, 3) {
+    var frame: List<F64> = []
+    gpu.begin_compute(inout frame)
+    gpu.use_pipeline(inout frame, gpu.compute("paint.wgsl", jobs[i], [light]))
+    gpu.use_group(inout frame, 0, gpu.group(light, [gpu.Item.Buffer(frame_values), gpu.Item.Texture(near, "2d"), gpu.Item.Texture(far, "2d"), gpu.Item.Layer([near_facts, far_facts, heaven][i], 0, 0)]))
+    gpu.dispatch(inout frame, groups(sizes[i][0]), groups(sizes[i][1]), 1)
+    gpu.end(inout frame)
+    gpu.submit(frame)?
+  }
+  const shrink = gpu.layout([gpu.Slot.Seen("float", "2d"), gpu.Slot.Stored("rgba16float", "2d")])
+  const shrinker = gpu.compute("paint.wgsl", "shrink_light", [shrink])
+  var frame: List<F64> = []
+  gpu.begin_compute(inout frame)
+  gpu.use_pipeline(inout frame, shrinker)
+  for mip in list_range(1, sky_mips) {
+    gpu.use_group(inout frame, 0, gpu.group(shrink, [gpu.Item.Layer(heaven, 0, mip - 1), gpu.Item.Layer(heaven, 0, mip)]))
+    gpu.dispatch(inout frame, groups(sky >> mip), groups((sky / 4) >> mip), 1)
+  }
+  gpu.end(inout frame)
+  return gpu.submit(frame)
+}
+
+function pipes(frame: I64, things: I64, after: I64) -> Pipes
+effects { ffi }
+{
+  const own = fn(shader: Text, vertex: Text, fragment: Text) -> gpu.Draws { return gpu.Draws { ..gpu.draws(shader, vertex, fragment, [frame, things]), cull: "none" } }
+  const light = fn(vertex: Text, fragment: Text, blend: Text) -> gpu.Draws { return gpu.Draws { ..own("air.wgsl", vertex, fragment), blend: blend, writes_depth: false } }
+  const shade = fn(vertex: Text, fragment: Text) -> gpu.Draws { return gpu.Draws { ..own("things.wgsl", vertex, fragment), target: "", compare: "less", samples: 1, bias: 1, slope: 1.5 } }
+  const last = fn(fragment: Text, target: Text) -> gpu.Draws { return gpu.Draws { ..gpu.draws("after.wgsl", "corner", fragment, [frame, after]), target: target, depth: "", samples: 1, cull: "none" } }
+  return Pipes {
+    land: gpu.pipeline(own("land.wgsl", "land_corner", "land_color")),
+    stones: gpu.pipeline(gpu.Draws { ..own("land.wgsl", "stone_corner", "stone_color") }),
+    grass: gpu.pipeline(own("land.wgsl", "grass_corner", "grass_color")),
+    bark: gpu.pipeline(own("things.wgsl", "solid_corner", "bark_color")),
+    built: gpu.pipeline(own("things.wgsl", "solid_corner", "built_color")),
+    rock: gpu.pipeline(own("things.wgsl", "solid_corner", "rock_color")),
+    branches: gpu.pipeline(gpu.Draws { ..own("things.wgsl", "branch_corner", "branch_color"), cutout: true }),
+    body: gpu.pipeline(own("things.wgsl", "body_corner", "body_color")),
+    fur: gpu.pipeline(gpu.Draws { ..own("things.wgsl", "fur_corner", "fur_color"), cutout: true }),
+    sky: gpu.pipeline(gpu.Draws { ..own("air.wgsl", "sky_corner", "sky_color"), compare: "greater-equal", writes_depth: false }),
+    water: gpu.pipeline(gpu.Draws { ..own("water.wgsl", "water_corner", "water_color"), blend: "over", writes_depth: false }),
+    smoke: gpu.pipeline(light("smoke_corner", "smoke_color", "over")),
+    flames: gpu.pipeline(light("flame_corner", "flame_color", "over")),
+    sparks: gpu.pipeline(light("spark_corner", "mote_color", "over")),
+    snow: gpu.pipeline(light("snow_corner", "mote_color", "over")),
+    solid_shade: gpu.pipeline(shade("solid_shade", "")),
+    branch_shade: gpu.pipeline(shade("branch_shade", "branch_hole")),
+    body_shade: gpu.pipeline(shade("body_shade", "")),
+    first_down: gpu.pipeline(last("first_down", "rgba16float")),
+    down: gpu.pipeline(last("down", "rgba16float")),
+    up: gpu.pipeline(last("up", "rgba16float")),
+    finish: gpu.pipeline(last("finish", "canvas")),
+  }
+}
+
+/// Makes everything from the file of the shore, which `bake.rift` wrote.
+function start(parts: Map<Text, Bytes>, quality: Quality) -> Result<Renderer, Text>
+effects { ffi }
+{
+  const part = fn(name: Text) -> Bytes { return map_get_or(parts, name, b"") }
+  const near = picture(1025, 1025, 1, "r32float", ["sample", "write"])
+  const far = picture(513, 513, 1, "r32float", ["sample", "write"])
+  gpu.fill(near, 0, 1025 * 4, part("near"))
+  gpu.fill(far, 0, 513 * 4, part("far"))
+  const branch = picture(1024, 512, 7, "rgba8unorm", ["sample", "write"])
+  for mip in list_range(0, 7) { gpu.fill(branch, mip, 4096 >> mip, part(f"needles {mip}")) }
+  const near_facts = picture(1025, 1025, 1, "rgba16float", ["sample", "store"])
+  const far_facts = picture(513, 513, 1, "rgba16float", ["sample", "store"])
+  const heaven = picture(quality.sky, quality.sky / 4, 6, "rgba16float", ["sample", "store"])
+  const frame = gpu.buffer("uniform", nothing(frame_bytes()))
+  const sites = numbers(part("sites"))?
+  // The light of the land needs the sun.
+  const first = walk.begin(walk.Place { near: walk.no_land(), round: [], sites: sites, strides: [1.0, 1.0] }, 0.0, 0.0, 0.0)
+  const c = view.camera(first, 1.0)
+  gpu.write(frame, frame_of(c, [c, c, c], first, sites, 0.0, 1, 1, quality))
+  lights(frame, near, far, near_facts, far_facts, heaven, quality.sky, 6)?
+  const skin = skins(quality.skins)?
+
+  const shade = gpu.texture(gpu.Texture { ..gpu.plain(quality.shade, quality.shade, "depth32float", ["sample", "draw"]), layers: 3 })
+  // While a shadow map is drawn, the shaders see this one in its place.
+  const none = gpu.texture(gpu.Texture { ..gpu.plain(1, 1, "depth32float", ["sample", "draw"]), layers: 3 })
+  const float = gpu.Slot.Seen("float", "2d")
+  const raw = gpu.Slot.Seen("unfilterable-float", "2d")
+  const frame_layout = gpu.layout([gpu.Slot.Uniform, raw, raw, float, float, float, gpu.Slot.Seen("float", "2d-array"), float, gpu.Slot.Seen("depth", "2d-array"), gpu.Slot.Sampler("comparison"), gpu.Slot.Sampler("filtering"), gpu.Slot.Sampler("filtering")])
+  const nearer = gpu.shade_sampler()
+  const tiled = gpu.smooth_sampler("repeat", 8)
+  const clamped = gpu.smooth_sampler("clamp-to-edge", 1)
+  const seen = fn(id: I64) -> gpu.Item { return gpu.Item.Texture(id, "2d") }
+  const frame_group = fn(values: I64, shadows: I64) -> I64 effects { ffi } {
+    return gpu.group(frame_layout, [gpu.Item.Buffer(values), seen(near), seen(far), seen(near_facts), seen(far_facts), seen(heaven), gpu.Item.Texture(skin, "2d-array"), seen(branch), gpu.Item.Texture(shadows, "2d-array"), gpu.Item.Sampler(nearer), gpu.Item.Sampler(tiled), gpu.Item.Sampler(clamped)])
+  }
+  const shades = [gpu.buffer("uniform", nothing(frame_bytes())), gpu.buffer("uniform", nothing(frame_bytes())), gpu.buffer("uniform", nothing(frame_bytes()))]
+
+  const thing_layout = gpu.layout([gpu.Slot.Storage, gpu.Slot.Storage])
+  const after = gpu.layout([float, float])
+  const things = gpu.buffer("storage", nothing(most_things() * 32))
+  const tiles = gpu.buffer("storage", nothing(most_tiles() * 16))
+  const bones = gpu.buffer("storage", nothing(bytes_length(part("movements")) / 144))
+  const mesh = fn(name: Text, places: I64) -> Mesh effects { ffi } {
+    const index = part(name + " index")
+    const corners = gpu.buffer("storage", part(name))
+    return Mesh { group: gpu.group(thing_layout, [gpu.Item.Buffer(corners), gpu.Item.Buffer(places)]), index: gpu.buffer("index", index), corners: bytes_length(index) / 4 }
+  }
+  var trees: List<Plant> = []
+  var rocks: List<List<Mesh>> = []
+  for i in list_range(0, 4) {
+    trees = list_push(trees, Plant { wood: [mesh(f"wood {i} 0", things), mesh(f"wood {i} 1", things)], branches: [mesh(f"branches {i} 0", things), mesh(f"branches {i} 1", things)] })
+    rocks = list_push(rocks, [mesh(f"rock {i} 0", things), mesh(f"rock {i} 1", things)])
+  }
+  var index = b""
+  for j in list_range(0, 16) {
+    for i in list_range(0, 16) {
+      const a = j * 17 + i
+      for n in [a, a + 17, a + 1, a + 1, a + 17, a + 18] { index = bytes_push_u32_le(index, u32_wrap(n)) }
+    }
+  }
+  return Ok(Renderer {
+    quality: quality, after: after, frame: frame, frame_group: frame_group(frame, shade),
+    shades: shades, shade_groups: [frame_group(shades[0], none), frame_group(shades[1], none), frame_group(shades[2], none)],
+    shade_passes: [gpu.depth_pass(gpu.Item.Layer(shade, 0, 0)), gpu.depth_pass(gpu.Item.Layer(shade, 1, 0)), gpu.depth_pass(gpu.Item.Layer(shade, 2, 0))],
+    tiles: tiles, tiles_group: gpu.group(thing_layout, [gpu.Item.Buffer(tiles), gpu.Item.Buffer(tiles)]), tile_index: gpu.buffer("index", index),
+    things: things, bones: bones, pipes: pipes(frame_layout, thing_layout, after), trees: trees, rocks: rocks,
+    hut: mesh("hut", things), hearth: mesh("hearth", things), pier: mesh("pier", things), cloth: mesh("cloth", bones), fur: mesh("fur", bones),
+    sites: sites, tree_places: numbers(part("trees"))?, rock_places: numbers(part("rocks"))?, targets: None,
+  })
+}
+
+/// Makes the pictures that a frame is drawn to. The old ones are given back.
+function sized(r: Renderer, wide: I64, high: I64) -> Renderer
+effects { ffi }
+{
+  match r.targets {
+    Some(t) => {
+      if t.wide == wide && t.high == high { return r }
+      for id in t.made { gpu.gp_free(id) }
+    }
+    None => {}
+  }
+  const samples = gpu.texture(gpu.Texture { ..gpu.plain(wide, high, "rgba16float", ["draw"]), samples: 4 })
+  const depth = gpu.texture(gpu.Texture { ..gpu.plain(wide, high, "depth32float", ["draw"]), samples: 4 })
+  const whole = picture(wide, high, 1, "rgba16float", ["draw", "sample"])
+  const down = picture(int_max(64, wide / 2), int_max(64, high / 2), 6, "rgba16float", ["draw", "sample"])
+  const up = picture(int_max(64, wide / 2), int_max(64, high / 2), 5, "rgba16float", ["draw", "sample"])
+  const all = gpu.Item.Texture(whole, "2d")
+  const downs = list_map(list_range(0, 6), fn(i: I64) -> gpu.Item { return gpu.Item.Layer(down, 0, i) })
+  const ups = list_map(list_range(0, 5), fn(i: I64) -> gpu.Item { return gpu.Item.Layer(up, 0, i) })
+  var down_passes: List<I64> = []
+  var down_groups: List<I64> = []
+  for i in list_range(0, 6) {
+    const from = if i == 0 { all } else { downs[i - 1] }
+    down_passes = list_push(down_passes, gpu.pass(downs[i], None, None))
+    down_groups = list_push(down_groups, gpu.group(r.after, [from, from]))
+  }
+  var up_passes: List<I64> = []
+  var up_groups: List<I64> = []
+  for i in list_range(0, 5) {
+    up_passes = list_push(up_passes, gpu.pass(ups[i], None, None))
+    up_groups = list_push(up_groups, gpu.group(r.after, [downs[i], if i == 4 { downs[5] } else { ups[i + 1] }]))
+  }
+  const main = gpu.pass(all, Some(gpu.Item.Texture(samples, "2d")), Some(gpu.Item.Texture(depth, "2d")))
+  const screen = gpu.pass(gpu.screen(), None, None)
+  const last = gpu.group(r.after, [all, ups[0]])
+  const made = list_flat_map([[samples, depth, whole, down, up, main, screen, last], down_passes, down_groups, up_passes, up_groups], fn(l: List<I64>) -> List<I64> { return l })
+  return Renderer { ..r, targets: Some(Targets { wide: wide, high: high, made: made, main: main, downs: down_passes, ups: up_passes, screen: screen, down_groups: down_groups, up_groups: up_groups, finish_group: last }) }
+}
+
+// --- A frame ---
+
+/// The size of `Frame` in common.wgsl.
+function frame_bytes() -> I64 { return 16 * (16 + 10 + walk.most_prints()) }
+
+/// The numbers of `Frame` in common.wgsl.
+function frame_of(c: view.Camera, suns: List<view.Camera>, w: walk.Walker, sites: List<F64>, time: F64, wide: I64, high: I64, q: Quality) -> Bytes {
+  const sun = view.sun()
+  const at_hut = fn(x: F64, y: F64, z: F64) -> shape.Point { return shape.plus(shape.around(shape.point(x, y, z), sites[3]), shape.point(sites[0], sites[1], sites[2])) }
+  const chimney = at_hut(1.3, 5.1, -0.55)
+  const lamp = at_hut(0.92, 1.8, 2.3)
+  const right = shape.times(c.right, c.wide)
+  const up = shape.times(c.up, c.high)
+  const flicker = 1.0 + 0.10 * f64_sin(time * 11.3) + 0.08 * f64_sin(time * 17.9 + 1.0) + 0.07 * f64_sin(time * 5.1 + 2.0)
+  const texel = list_map(view.reaches(), fn(r: F64) -> F64 { return 2.0 * r / f64_of_int(q.shade) })
+  var all = c.matrix
+  for s in suns { all = list_concat(all, s.matrix) }
+  all = list_concat(all, [
+    c.at.x, c.at.y, c.at.z, time,
+    right.x, right.y, right.z, chimney.x,
+    up.x, up.y, up.z, chimney.y,
+    c.ahead.x, c.ahead.y, c.ahead.z, chimney.z,
+    sun.x, sun.y, sun.z, 0.0,
+    texel[0], texel[1], texel[2], f64_of_int(q.shade),
+    w.at.x, w.at.y - 0.02, w.at.z, w.turn,
+    sites[4], sites[5] + 0.55, sites[6], flicker,
+    lamp.x, lamp.y, lamp.z, 0.55,
+    f64_of_int(wide), f64_of_int(high), f64_of_int(q.fur), f64_of_int(list_length(w.prints) / 4),
+  ])
+  all = list_concat(all, w.prints)
+  while list_length(all) < frame_bytes() / 4 { all = list_push(all, 0.0) }
+  return bytes_pack_f32_le(all)
+}
+
+/// Some places of a mesh in the buffer of the things.
+type Run = record {
+  mesh: Mesh
+  first: I64
+  count: I64
+}
+
+/// Puts the plants or the rocks that a camera sees into `things`: for each of the 4 kinds the near ones and then the far
+/// ones. The answer has where each of these 8 groups starts and where the last one ends.
+function placed(inout things: List<F64>, places: List<F64>, c: view.Camera, eye: shape.Point, high: F64, near: F64, far: F64, least: F64) -> List<I64> {
+  const each = 65536
+  var found: List<I64> = []
+  for i in list_range(0, list_length(places) / 8) {
+    const k = i * 8
+    const size = places[k + 4]
+    const dx = places[k] - eye.x
+    const dz = places[k + 2] - eye.z
+    const away = dx * dx + dz * dz
+    if size < least || away > far * far { continue }
+    if !view.sees(c, shape.point(places[k], places[k + 1] + high * size * 0.5, places[k + 2]), high * size * 0.6) { continue }
+    const group = int_of_f64(places[k + 5]) * 2 + (if away < near * near * size { 0 } else { 1 })
+    found = list_push(found, group * each + i)
+  }
+  found = list_sort(found)
+  var starts = [list_length(things) / 8]
+  for at in found {
+    while list_length(starts) <= at / each { starts = list_push(starts, list_length(things) / 8) }
+    const k = at % each * 8
+    for n in list_range(k, k + 8) { things = list_push(things, places[n]) }
+  }
+  while list_length(starts) < 9 { starts = list_push(starts, list_length(things) / 8) }
+  return starts
+}
+
+type Seen = record {
+  wood: List<Run>
+  branches: List<Run>
+  rocks: List<Run>
+}
+
+function seen(r: Renderer, inout things: List<F64>, c: view.Camera, eye: shape.Point, near: F64, far: F64, least: F64) -> Seen {
+  var wood: List<Run> = []
+  var branches: List<Run> = []
+  var rocks: List<Run> = []
+  const t = placed(inout things, r.tree_places, c, eye, 14.0, near, far, 0.0)
+  const s = placed(inout things, r.rock_places, c, eye, 1.6, near * 0.7, far, least)
+  for group in list_range(0, 8) {
+    const kind = group / 2
+    const detail = group % 2
+    const trees = t[group + 1] - t[group]
+    const stones = s[group + 1] - s[group]
+    if trees > 0 {
+      wood = list_push(wood, Run { mesh: r.trees[kind].wood[detail], first: t[group], count: trees })
+      branches = list_push(branches, Run { mesh: r.trees[kind].branches[detail], first: t[group], count: trees })
+    }
+    if stones > 0 { rocks = list_push(rocks, Run { mesh: r.rocks[kind][detail], first: s[group], count: stones }) }
+  }
+  return Seen { wood: wood, branches: branches, rocks: rocks }
+}
+
+function draw_runs(inout frame: List<F64>, pipeline: I64, runs: List<Run>) -> Unit {
+  if list_length(runs) == 0 { return }
+  gpu.use_pipeline(inout frame, pipeline)
+  for run in runs {
+    gpu.use_group(inout frame, 1, run.mesh.group)
+    gpu.use_index(inout frame, run.mesh.index)
+    gpu.draw_indexed(inout frame, run.mesh.corners, run.count, run.first)
+  }
+}
+
+/// Draws a frame. `pose` has the 12 numbers of each bone, and `time` is in seconds.
+function draw(r: Renderer, w: walk.Walker, pose: List<F64>, time: F64) -> Result<Unit, Text>
+effects { ffi }
+{
+  const t = match r.targets {
+    Some(own) => own
+    None => { return Err("The size of the page is not known.") }
+  }
+  const p = r.pipes
+  const c = view.camera(w, f64_of_int(t.wide) / f64_of_int(t.high))
+  const suns = list_map([0, 1, 2], fn(k: I64) -> view.Camera { return view.shade(w, k, r.quality.shade) })
+  // The things that stand once come first.
+  var things: List<F64> = []
+  for i in [0, 1, 2] {
+    const y = if i == 2 { walk.deck() } else { r.sites[i * 4 + 1] }
+    for n in [r.sites[i * 4], y, r.sites[i * 4 + 2], r.sites[i * 4 + 3], 1.0, 0.0, 0.5, 0.0] { things = list_push(things, n) }
+  }
+  const once = [Run { mesh: r.hut, first: 0, count: 1 }, Run { mesh: r.hearth, first: 1, count: 1 }, Run { mesh: r.pier, first: 2, count: 1 }]
+  const worn = [Run { mesh: r.cloth, first: 0, count: 1 }]
+  var frame: List<F64> = []
+  for k in [0, 1, 2] {
+    const own = seen(r, inout things, suns[k], c.at, [26.0, 20.0, 0.0][k], 330.0, [0.0, 0.18, 0.6][k])
+    gpu.write(r.shades[k], frame_of(suns[k], suns, w, r.sites, time, t.wide, t.high, r.quality))
+    gpu.begin(inout frame, r.shade_passes[k])
+    gpu.use_group(inout frame, 0, r.shade_groups[k])
+    draw_runs(inout frame, p.solid_shade, list_concat(once, list_concat(own.wood, own.rocks)))
+    if k < 2 { draw_runs(inout frame, p.body_shade, worn) }
+    draw_runs(inout frame, p.branch_shade, own.branches)
+    gpu.end(inout frame)
+  }
+  const own = seen(r, inout things, c, c.at, 34.0, 420.0, 0.0)
+  if list_length(things) > most_things() * 8 { return Err("The frame has too many trees.") }
+  gpu.write(r.things, bytes_pack_f32_le(things))
+  const tiles = view.tiles(c)
+  if list_length(tiles) > most_tiles() * 4 { return Err("The frame has too many tiles.") }
+  gpu.write(r.tiles, bytes_pack_f32_le(tiles))
+  gpu.write(r.bones, bytes_pack_f32_le(pose))
+  gpu.write(r.frame, frame_of(c, suns, w, r.sites, time, t.wide, t.high, r.quality))
+
+  gpu.begin(inout frame, t.main)
+  gpu.use_group(inout frame, 0, r.frame_group)
+  draw_runs(inout frame, p.body, worn)
+  draw_runs(inout frame, p.built, once)
+  draw_runs(inout frame, p.bark, own.wood)
+  draw_runs(inout frame, p.rock, own.rocks)
+  draw_runs(inout frame, p.branches, own.branches)
+  gpu.use_pipeline(inout frame, p.land)
+  gpu.use_group(inout frame, 1, r.tiles_group)
+  gpu.use_index(inout frame, r.tile_index)
+  gpu.draw_indexed(inout frame, 16 * 16 * 6, list_length(tiles) / 4, 0)
+  gpu.use_pipeline(inout frame, p.stones)
+  gpu.draw(inout frame, 60, 72 * 72, 0)
+  gpu.use_pipeline(inout frame, p.grass)
+  gpu.draw(inout frame, 81, 84 * 84, 0)
+  draw_runs(inout frame, p.fur, [Run { mesh: r.fur, first: 0, count: r.quality.fur }])
+  gpu.use_pipeline(inout frame, p.sky)
+  gpu.draw(inout frame, 3, 1, 0)
+  gpu.use_pipeline(inout frame, p.water)
+  gpu.draw(inout frame, 180 * 6 * 190, 1, 0)
+  gpu.use_pipeline(inout frame, p.smoke)
+  gpu.draw(inout frame, 6, 52, 0)
+  gpu.use_pipeline(inout frame, p.flames)
+  gpu.draw(inout frame, 6, 5, 0)
+  gpu.use_pipeline(inout frame, p.sparks)
+  gpu.draw(inout frame, 6, 60, 0)
+  gpu.use_pipeline(inout frame, p.snow)
+  gpu.draw(inout frame, 6, r.quality.flakes, 0)
+  gpu.end(inout frame)
+
+  for i in list_range(0, 6) { cover(inout frame, t.downs[i], if i == 0 { p.first_down } else { p.down }, r.frame_group, t.down_groups[i]) }
+  for i in [4, 3, 2, 1, 0] { cover(inout frame, t.ups[i], p.up, r.frame_group, t.up_groups[i]) }
+  cover(inout frame, t.screen, p.finish, r.frame_group, t.finish_group)
+  return gpu.submit(frame)
+}
+
+/// Draws one triangle over all of a picture.
+function cover(inout frame: List<F64>, pass: I64, pipeline: I64, first: I64, second: I64) -> Unit {
+  gpu.begin(inout frame, pass)
+  gpu.use_pipeline(inout frame, pipeline)
+  gpu.use_group(inout frame, 0, first)
+  gpu.use_group(inout frame, 1, second)
+  gpu.draw(inout frame, 3, 1, 0)
+  gpu.end(inout frame)
+}
