@@ -4,6 +4,7 @@ import act
 import bake
 import dress
 import grow
+import hear
 import human
 import land
 import model
@@ -11,6 +12,7 @@ import pack
 import place
 import shape
 import shore_models
+import sound
 import traveller
 
 // A snowy shore at sunset. The sea is toward z above 0. `main` makes everything that does not change while the page runs,
@@ -82,6 +84,25 @@ function free(x: F64, z: F64, space: F64) -> Bool {
   return !list_any([hut_site(), fire_site(), pier_site()], fn(s: Site) -> Bool { return (x - s.x) * (x - s.x) + (z - s.z) * (z - s.z) < space * space })
 }
 
+/// Where trees can stand, from 0 to 1: how close they are together, by the metres from the water.
+function woods(x: F64, z: F64) -> F64 {
+  return land.soft(26.0, 75.0, coast(x) - z) * land.soft(0.28, 0.72, 0.5 + 0.9 * land.rough(x / 58.0, z / 58.0, 3, 91))
+}
+
+/// The ground under a foot: pebbles where the waves come, and snow above them. And the needles around.
+function ground(x: F64, z: F64) -> U8 {
+  return hear.ground_byte(if levelled(x, z) < 0.8 { sound.on_gravel() } else { sound.on_snow() }, 0.6 * woods(x, z))
+}
+
+/// The sounds of this world. `bake.ear_parts` takes the ground from `ground`.
+function ears() -> hear.Ears {
+  const fire = fire_site()
+  return hear.Ears {
+    ground: b"", water: sound.sea(), reach: 20.0, birds: list_concat([7.0, 19.0], list_map(sound.gulls(), f64_of_int)),
+    fixed: [f64_of_int(sound.fire()), fire.x, fire.z, 4.0, 1.0],
+  }
+}
+
 /// The trees: x, y, z, turn, size, kind, and two chances for each.
 function trees(near: land.Heights) -> List<F64> {
   var out: List<F64> = []
@@ -98,8 +119,7 @@ function trees(near: land.Heights) -> List<F64> {
       if slope[0] * slope[0] + slope[1] * slope[1] > 0.62 { continue }
       // The trees stand in groups, with open snow between them.
       const wood = 0.5 + 0.9 * land.rough(x / 58.0, z / 58.0, 3, 91)
-      const much = land.soft(26.0, 75.0, inland) * land.soft(0.28, 0.72, wood)
-      if land.chance(i, j, 503) > 0.05 + 0.8 * much { continue }
+      if land.chance(i, j, 503) > 0.05 + 0.8 * woods(x, z) { continue }
       const size = 0.62 + 0.55 * land.chance(i, j, 504) - (if land.chance(i, j, 505) < 0.16 { 0.35 } else { 0.0 })
       out = list_concat(out, bake.thing(x, land.at(near, x, z) - 0.05, z, land.chance(i, j, 506) * 6.283, size, int_of_f64(land.chance(i, j, 507) * 3.999), land.chance(i, j, 508), wood))
     }
@@ -216,6 +236,7 @@ effects { fs, io, env }
     bake.floats("round", round_things(things)), bake.floats("floors", floors(base)),
     bake.floats("walls", place.numbers_of_box(box(hut, 0.0, 0.0, 2.25, 1.75), 0.0)),
   ])
+  parts = list_concat(parts, bake.ear_parts(ears(), ground))
   parts = list_concat(parts, bake.kind_parts(all_kinds))
   parts = list_concat(parts, bake.leaf_parts(shore_models.needles(1024, 512), 1024, 512))
   return bake.save(list_concat(parts, bake.traveller_parts(body, dress.movements(m, b, dress.grown(), fn(time: F64) -> model.Pose { return traveller.rests(b, time) }, [traveller.strolls(), act.run()]))))

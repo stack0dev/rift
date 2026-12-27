@@ -1,9 +1,11 @@
 module world
 
+import hear
 import land
 import pack
 import place
 import render
+import sound
 import walk
 
 // A world in a web page. `build_web.sh` builds this module, and `web/world.mjs` calls its functions. The file that
@@ -23,6 +25,8 @@ type Session = record {
   /// The time of the last frame, and the time in the world, which has no jumps. In seconds.
   last: Option<F64>
   time: F64
+  ears: hear.Ears
+  hears: hear.State
 }
 
 function place_of(parts: Map<Text, Bytes>, facts: place.Facts) -> Result<walk.Place, Text> {
@@ -47,9 +51,10 @@ effects { ffi }
   }
   const facts = place.facts_of(render.numbers(map_get_or(parts, "facts", b""))?)?
   const own = place_of(parts, facts)?
+  const ears = hear.ears_of(map_get_or(parts, "ground", b""), render.numbers(map_get_or(parts, "ears", b""))?)?
   return Ok(Kept<Session> { value: Session {
     renderer: render.start(parts, quality)?, place: own, walker: walk.begin(own, facts.x, facts.z, facts.yaw),
-    wish: walk.Wish { right: 0.0, ahead: 0.0, run: false }, movements: render.numbers(map_get_or(parts, "movements", b""))?, last: None, time: 0.0,
+    wish: walk.Wish { right: 0.0, ahead: 0.0, run: false }, movements: render.numbers(map_get_or(parts, "movements", b""))?, last: None, time: 0.0, ears: ears, hears: hear.begin(),
   } })
 }
 
@@ -78,7 +83,9 @@ function advance(s: Kept<Session>, now: F64) -> Kept<Session> {
     Some(last) => f64_max(0.0, f64_min(0.1, now - last))
     None => 0.0
   }
-  return Kept<Session> { value: Session { ..own, walker: walk.advance(own.place, own.walker, own.wish, seconds), last: Some(now), time: own.time + seconds } }
+  const walker = walk.advance(own.place, own.walker, own.wish, seconds)
+  const time = own.time + seconds
+  return Kept<Session> { value: Session { ..own, walker: walker, last: Some(now), time: time, hears: hear.advance(own.hears, own.place, own.ears, own.walker, walker, time, seconds) } }
 }
 
 function draw(s: Kept<Session>, wide: I64, high: I64) -> Result<Kept<Session>, Text>
@@ -95,3 +102,12 @@ function where_now(s: Kept<Session>) -> List<F64> {
   const w = s.value.walker
   return [w.at.x, w.at.y, w.at.z, w.yaw]
 }
+
+/// The numbers of the sounds of this world, for `sound.sound`.
+function sounds(s: Kept<Session>) -> List<I64> { return hear.sounds(s.value.ears) }
+
+/// What the traveller hears after the last `advance`.
+function heard(s: Kept<Session>) -> hear.Heard { return s.value.hears.heard }
+
+/// The number of the sound that is the echo of the land.
+function echo() -> I64 { return sound.echo() }

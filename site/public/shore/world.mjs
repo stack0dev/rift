@@ -1,9 +1,10 @@
 // Runs a world in a web page, on WebGPU. The module that `rift build --wasm --js --entry world` made has the walker and
 // the renderer. This file has the loop, the keyboard, the mouse, and the controls for a finger.
 
-import { createHost } from "./host.mjs?v=3973355387";
+import { createHost } from "./host.mjs?v=2346918287";
+import { createSound } from "./sound.mjs?v=2346918287";
 
-const BUILD = "3973355387"; // build_web.sh writes a number here that changes with the files
+const BUILD = "2346918287"; // build_web.sh writes a number here that changes with the files
 const SHADERS = ["common", "paint", "land", "things", "water", "air", "after"];
 const KEYS = {
   KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1],
@@ -27,8 +28,9 @@ function unpacked(answer) {
 /**
  * Starts the world on `canvas`. `stick` has the element `thumb` in it. `small` is for a phone. `scale` is how many pixels
  * are drawn for each point of the page, and slow frames make it smaller. With `measure`, `spent()` has the time of each pass on the GPU. `onFail` gets the error that ended it.
+ * `onSound` gets whether the sound is on, each time a key or `turnSound` changes it.
  */
-export async function runWorld({ canvas, stick, thumb, instantiate, small, scale, measure, onFail }) {
+export async function runWorld({ canvas, stick, thumb, instantiate, small, scale, measure, onFail, onSound }) {
   const doc = canvas.ownerDocument;
   const view = doc.defaultView;
   const [wasm, file, ...texts] = await Promise.all([
@@ -38,6 +40,7 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
   ]);
   const shaders = Object.fromEntries(SHADERS.map((name, i) => [`${name}.wgsl`, texts[i]]));
   let host = null;
+  let sound = null;
   let frame = 0;
   let stopped = false;
   let running = false;
@@ -52,6 +55,7 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
     stop.abort();
     view.cancelAnimationFrame(frame);
     host?.destroy();
+    sound?.close();
   }
 
   /** An error leaves the memory of the module in an unknown state, so nothing runs after it. */
@@ -81,6 +85,7 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
     if (!started.ok) throw new Error(started.error);
     return started.value;
   });
+  sound = createSound({ numbers: app.sounds(session).map(Number), echo: Number(app.echo()) });
 
   function guarded(run) {
     if (stopped) return;
@@ -111,6 +116,7 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
     if (canvas.width !== wide) canvas.width = wide;
     if (canvas.height !== high) canvas.height = high;
     call("advance", time / 1000);
+    sound.play(app.heard(session));
     const drawn = app.draw(app.$give(session), BigInt(wide), BigInt(high));
     if (!drawn.ok) throw new Error(drawn.error);
     session = drawn.value;
@@ -121,13 +127,16 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
   }
 
   function play() {
-    if (!stopped) frame ||= view.requestAnimationFrame((time) => guarded(() => draw(time)));
+    if (stopped) return;
+    frame ||= view.requestAnimationFrame((time) => guarded(() => draw(time)));
+    sound.run(!doc.hidden);
   }
 
   function pause() {
     view.cancelAnimationFrame(frame);
     frame = 0;
     times.length = 0;
+    sound.run(false);
   }
 
   function listen(target, type, run) {
@@ -222,11 +231,26 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
     });
   }
 
+  // --- The sound ---
+
+  function turnSound() {
+    sound.turn(!sound.on());
+    onSound(sound.on());
+  }
+  listen(view, "keydown", (ev) => {
+    if (ev.code === "KeyM" && !ev.repeat && !ev.metaKey && !ev.ctrlKey && !ev.altKey) turnSound();
+  });
+  for (const type of ["pointerup", "click", "keydown"]) listen(view, type, () => sound.wake());
+
   // A page in the background gets few frames, which say nothing about the speed.
-  listen(doc, "visibilitychange", () => { times.length = 0; });
+  listen(doc, "visibilitychange", () => {
+    times.length = 0;
+    sound.run(frame !== 0 && !doc.hidden);
+  });
 
   await starting(host.finished);
   running = true;
+  onSound(sound.on());
   play();
   return {
     close,
@@ -238,6 +262,7 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
     work: () => work,
     goTo: (x, z, yaw) => guarded(() => call("go_to", x, z, yaw)),
     turn: (right, down) => guarded(() => call("turn", right, down)),
+    turnSound,
     nearer: (by) => guarded(() => call("nearer", by)),
     where: () => app.where_now(session),
     spent: host.spent,

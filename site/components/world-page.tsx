@@ -12,6 +12,7 @@ const CONTROLS = [
   ["Run", "Hold Shift. On a phone, push the stick to its edge."],
   ["Look around", "Drag the picture."],
   ["Move the camera", "Turn the mouse wheel."],
+  ["Sound", "Press M or the button at the top right. The sound starts after your first key or tap."],
 ] as const;
 
 export function worldMetadata({ slug, name, description }: World): Metadata {
