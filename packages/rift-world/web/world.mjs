@@ -27,7 +27,7 @@ function unpacked(answer) {
 
 /**
  * Starts the world on `canvas`. `stick` has the element `thumb` in it. `small` is for a phone. `scale` is how many pixels
- * are drawn for each point of the page, and slow frames make it smaller. With `measure`, `spent()` has the time of each pass on the GPU. `onFail` gets the error that ended it.
+ * are drawn for each point of the page, and slow frames make it smaller. With `measure`, `spent()` has the time of each pass on the GPU, and `timeWithout()` can be used. `onFail` gets the error that ended it.
  * `onSound` gets whether the sound is on, each time a key or `turnSound` changes it.
  */
 export async function runWorld({ canvas, stick, thumb, instantiate, small, scale, measure, onFail, onSound }) {
@@ -49,6 +49,7 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
   const times = [];
   let work = 0;
   let part = 1; // the part of `scale` that is in use
+  let fits = true; // whether slow frames change `part`
 
   function close() {
     stopped = true;
@@ -102,7 +103,7 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
 
   /** Draws fewer pixels when the last 60 frames were slow. The first frames after a start do not count. */
   function fitToSpeed(time) {
-    if (times.length < 90 || part <= LEAST) return;
+    if (!fits || times.length < 90 || part <= LEAST) return;
     if ((time - times.at(-60)) / 60 <= SLOW) return;
     part = Math.max(LEAST, part * 0.85);
     times.length = 0;
@@ -265,7 +266,15 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
     turnSound,
     nearer: (by) => guarded(() => call("nearer", by)),
     where: () => app.where_now(session),
+    /** The number of pixels that are drawn, across and down. */
+    size: () => [canvas.width, canvas.height],
+    /** Draws this part of the asked scale from now on, however slow the frames are. */
+    drawAt(wanted) {
+      part = wanted;
+      fits = false;
+    },
     spent: host.spent,
+    timeWithout: host.timeWithout,
     finished: host.finished,
   };
 }
