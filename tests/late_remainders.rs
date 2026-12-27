@@ -501,6 +501,51 @@ fn a_product_or_a_sum_of_a_hash_that_does_not_fit_stops_at_the_same_step() {
     assert!((45..125).contains(&stopped), "{stopped}");
 }
 
+/// `m * k * k` is 0 or small in 128 bits for some of these, and a number too large for them.
+#[test]
+fn a_hash_with_a_factor_near_the_end_of_i64_stops_as_the_loop_was_written() {
+    for (k, m) in [
+        (1_i64 << 62, 16_i64),
+        (1 << 62, 48),
+        (1 << 61, 64),
+        (1 << 60, 1 << 8),
+        (i64::MAX, 1 << 62),
+        (i64::MAX, 3),
+        (3 << 61, 1 << 40),
+    ] {
+        let stops = 4_i64.checked_mul(k).is_none();
+        for start in ["0", "1", "2", "4", "n"] {
+            let src = format!(
+                "module t
+function f(xs: List<I64>, n: I64) -> I64 {{
+  var h = {start}
+  for x in xs {{ h = (h * {k} + x) % {m} }}
+  return h
+}}
+function main() -> Unit effects {{ io }} {{
+  print(text_of_int(f([0], 0)))
+  print(text_of_int(f([0], 4)))
+  print(text_of_int(f([0, 0, 1, 0, 2], 0)))
+}}
+"
+            );
+            let ws = built(&src);
+            let out = agree_at(&ws, None, &src);
+            if start == "4" && stops {
+                assert!(format!("{:?}", out.result).contains("overflow"), "{src}");
+            }
+            if start == "4" && stops && has_cc() {
+                let dir = common::TestDir::new("large-factors");
+                compile(&dir, &src);
+                let ran = std::process::Command::new(dir.join("t")).output().unwrap();
+                let errors = String::from_utf8_lossy(&ran.stderr);
+                assert!(!ran.status.success(), "{src}");
+                assert!(errors.contains("integer overflow"), "{errors}\n{src}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_product_of_a_hash_stops_before_an_index_outside_the_list() {
     let (k, m) = (31, 1_000_000_007);
