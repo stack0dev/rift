@@ -844,9 +844,19 @@ pub fn emit_helpers(
     }
 }
 
+/// Grows the memory by the pages on the stack, and starts an `if` for a host that refused.
+fn if_growth_fails(c: &mut Code) {
+    c.op(OP_MEMORY_GROW);
+    c.buf.push(0x00);
+    c.i32_const(-1);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+}
+
 fn build_alloc_body() -> Vec<u8> {
     // param 0: size (i32) -> i32 (8-byte aligned ptr; [ptr - 8] holds size class 0..22 or -1)
-    // locals: 1: cls, 2: bsize, 3: slot_addr, 4: ptr, 5: raw, 6: next, 7: cur_bytes
+    // locals: 1: cls, 2: bsize, 3: slot_addr, 4: ptr, 5: raw, 6: bytes with the header, 7: bytes left
+    // Past the size classes, 3 is the number of pages to grow by.
     let mut c = Code::new();
     c.i32_const(0);
     c.local_set(1);
@@ -912,39 +922,54 @@ fn build_alloc_body() -> Vec<u8> {
     }
     c.op(OP_END);
 
-    // Bump-allocate 8-byte header + bsize payload
+    // Bump-allocate 8-byte header + bsize payload. The end of the block can be past 4 GB, so
+    // compare its size with the bytes that are left, which cannot wrap.
     c.global_get(0);
-    c.local_tee(5);
-    c.i32_const(8);
-    c.op(OP_I32_ADD);
-    c.local_get(2);
-    c.op(OP_I32_ADD);
-    c.local_tee(6);
+    c.local_set(5);
     c.op(OP_MEMORY_SIZE);
     c.buf.push(0x00);
     c.i32_const(16);
     c.op(OP_I32_SHL);
+    c.local_get(5);
+    c.op(OP_I32_SUB);
     c.local_tee(7);
-    c.op(OP_I32_GT_U);
+    c.local_get(2);
+    c.i32_const(8);
+    c.op(OP_I32_ADD);
+    c.local_tee(6);
+    c.op(OP_I32_LT_U);
     c.if_(TY_VOID);
     {
+        // The pages this block needs.
         c.local_get(6);
         c.local_get(7);
         c.op(OP_I32_SUB);
-        c.i32_const(65535);
-        c.op(OP_I32_ADD);
+        c.i32_const(1);
+        c.op(OP_I32_SUB);
         c.i32_const(16);
         c.op(OP_I32_SHR_U);
-        c.op(OP_MEMORY_GROW);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_tee(3);
+        // A growth is a call of the host, so take half of the memory's size more at once.
+        c.op(OP_MEMORY_SIZE);
         c.buf.push(0x00);
-        c.i32_const(-1);
-        c.op(OP_I32_EQ);
-        c.if_(TY_VOID);
-        c.op(OP_UNREACHABLE);
+        c.i32_const(1);
+        c.op(OP_I32_SHR_U);
+        c.op(OP_I32_ADD);
+        if_growth_fails(&mut c);
+        {
+            c.local_get(3);
+            if_growth_fails(&mut c);
+            c.op(OP_UNREACHABLE);
+            c.op(OP_END);
+        }
         c.op(OP_END);
     }
     c.op(OP_END);
+    c.local_get(5);
     c.local_get(6);
+    c.op(OP_I32_ADD);
     c.global_set(0);
     c.local_get(5);
     c.local_get(1);

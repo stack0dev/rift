@@ -28,7 +28,7 @@ fn agree_in_wasm(name: &str, source: &str) {
     let run = |program: &str, args: &[&str]| {
         let out = output(Command::new(program).current_dir(&*dir).args(args));
         let errors = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{errors}");
+        assert!(out.status.success(), "{}: {errors}", out.status);
         String::from_utf8(out.stdout).unwrap()
     };
     run(RIFT, &["build", "--wasm", "main.rift", "-o", "main.wasm"]);
@@ -36,10 +36,10 @@ fn agree_in_wasm(name: &str, source: &str) {
         const wasi = new WASI({ version: 'preview1' });
         WebAssembly.instantiate(require('fs').readFileSync('main.wasm'), wasi.getImportObject())
             .then(m => wasi.start(m.instance));";
-    assert_eq!(
-        run("node", &["-e", start]),
-        run(RIFT, &["run", "main.rift"])
-    );
+    // Node 22.24.0 on macOS crashes in its own garbage collector when one runs during a
+    // direct call of a function of `node:wasi`. The option turns such calls off.
+    let options = ["--no-turbo-fast-api-calls", "-e", start];
+    assert_eq!(run("node", &options), run(RIFT, &["run", "main.rift"]));
 }
 
 /// Values whose parts come from few choices, so that many are equal, in another order of
