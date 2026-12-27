@@ -25,7 +25,7 @@ fi
 mv "$out/world.mjs" "$out/world-app.mjs"
 "$rift" build $packages --wasm --js --entry sound -o "$out/sound.wasm"
 mv "$out/sound.mjs" "$out/sound-app.mjs"
-cp $own/web/host.mjs "$out"
+cp $own/web/host.mjs $own/steps.bin "$out"
 # A shader is the shared part and the part of the world.
 for part in paint land things water air; do
   cat "$own/shaders/$part.wgsl" "$own/worlds/$world/$part.wgsl" > "$out/shaders/$part.wgsl"
@@ -34,7 +34,7 @@ cat $own/shaders/common.wgsl "$own/worlds/$world/light.wgsl" > "$out/shaders/com
 cp $own/shaders/after.wgsl "$out/shaders"
 # Each address in the page has the number of the build, so files that a browser or a server kept from an older build are
 # not mixed with the new ones.
-build=$(cat "$out/world.bin.gz" "$out/world.wasm" "$out/world-app.mjs" "$out/sound.wasm" "$out/sound-app.mjs" "$out/host.mjs" "$out"/shaders/*.wgsl $own/web/world.mjs $own/web/sound.mjs $own/web/sound-worker.mjs $own/web/speed.mjs $own/web/index.html | cksum | cut -d ' ' -f 1)
+build=$(cat "$out/world.bin.gz" "$out/world.wasm" "$out/world-app.mjs" "$out/sound.wasm" "$out/sound-app.mjs" "$out/steps.bin" "$out/host.mjs" "$out"/shaders/*.wgsl $own/web/world.mjs $own/web/sound.mjs $own/web/sound-worker.mjs $own/web/speed.mjs $own/web/index.html | cksum | cut -d ' ' -f 1)
 for part in world sound sound-worker speed; do
   sed -e "s/@BUILD@/$build/" $own/web/$part.mjs > "$out/$part.mjs"
 done

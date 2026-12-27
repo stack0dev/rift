@@ -6,7 +6,7 @@ import sound
 import walk
 
 // What the traveller hears: how loud each sound of the place is and from which side it comes, the steps, and the birds.
-// `sound.rift` makes the sounds, and `web/sound.mjs` plays them.
+// `sound.rift` has the sounds, and `web/sound.mjs` plays them.
 
 /// What a world says about its sounds in its file.
 type Ears = record {
@@ -62,7 +62,7 @@ function sounds(e: Ears) -> List<I64> {
   const fixed = list_map(list_range(0, list_length(e.fixed) / 5), fn(i: I64) -> I64 { return int_of_f64(e.fixed[i * 5]) })
   const birds = list_map(list_slice(e.birds, 2, list_length(e.birds)), fn(b: F64) -> I64 { return int_of_f64(b) })
   var out: List<I64> = []
-  for i in list_concat([sound.wind(), sound.leaves(), e.water, sound.echo()], list_concat(fixed, list_concat(birds, list_range(sound.loops(), sound.step(sound.grounds(), 0))))) {
+  for i in list_concat([sound.wind(), sound.leaves(), e.water, sound.echo()], list_concat(fixed, list_concat(birds, sound.steps()))) {
     if !list_contains(out, i) { out = list_push(out, i) }
   }
   return out
@@ -147,9 +147,9 @@ function advance(s: State, p: walk.Place, e: Ears, before: walk.Walker, w: walk.
     // Never the same step two times.
     step = (step + 1 + int_of_f64(sound.roll(inout dice, 0.0, f64_of_int(sound.each_ground() - 1) - 0.001))) % sound.each_ground()
     const ground = underfoot(p, e, w.at.x, w.at.z)
-    const level = land.mix(0.34, 0.72, walk.runs(w.speed / walk.pace(p))) * sound.roll(inout dice, 0.8, 1.0)
-    // Small feet make higher sounds.
-    const speed = (1.0 + 0.3 * (1.0 - p.tall)) * sound.roll(inout dice, 0.94, 1.06)
+    const level = land.mix(0.5, 1.0, walk.runs(w.speed / walk.pace(p))) * sound.roll(inout dice, 0.8, 1.0)
+    // Small feet make sounds that are a little higher.
+    const speed = (1.0 + 0.1 * (1.0 - p.tall)) * sound.roll(inout dice, 0.94, 1.06)
     events = [f64_of_int(sound.step(ground, step)), level, if w.feet % 2 == 0 { 0.1 } else { -0.1 }, speed, 0.0]
   }
   var wait = s.wait - seconds

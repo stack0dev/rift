@@ -40,9 +40,9 @@
 <div id="test" role="status" hidden>The test starts. Do not touch the screen.</div>
 <div id="notice" role="status">Loading…</div>
 <script type="module">
-  import { hasWebGpu } from "./host.mjs?v=2410490753";
-  import { runWorld } from "./world.mjs?v=2410490753";
-  import { instantiate } from "./world-app.mjs?v=2410490753";
+  import { hasWebGpu } from "./host.mjs?v=2382499564";
+  import { runWorld } from "./world.mjs?v=2382499564";
+  import { instantiate } from "./world-app.mjs?v=2382499564";
 
   const el = (id) => document.getElementById(id);
   function show(text) {
@@ -73,7 +73,7 @@
       el("sound").hidden = asked.has("plain");
       el("sound").addEventListener("click", () => window.world.turnSound());
       if (asked.has("test")) {
-        const { testSpeed } = await import("./speed.mjs?v=2410490753");
+        const { testSpeed } = await import("./speed.mjs?v=2382499564");
         el("help").hidden = true;
         el("test").hidden = false;
         const rows = await testSpeed(window.world, (part) => {

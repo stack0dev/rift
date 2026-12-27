@@ -2,7 +2,7 @@
 
 Worlds that you can walk around in a web page. Rift makes the land, the plants, the rocks, the
 buildings, the traveller, and their movements. Rift also decides what each frame draws, and WebGPU
-draws it, and it makes every sound. There are two worlds:
+draws it. All sounds but the steps come from Rift too. There are two worlds:
 
 - `shore`, a snowy shore at sunset, live at [rift.stack0.app/shore](https://rift.stack0.app/shore)
 - `hills`, green hills with a village at a lake, a ring of standing stones, a tomb, a tower, and an
@@ -54,7 +54,8 @@ BAKE=1 sh packages/rift-world/build_web.sh hills site/public/hills
 | `bake.rift`, `pack.rift` | write all of these into `world.bin`, with numbers in steps of 1/4096 |
 | `walk.rift` | walking, what is in the way, footprints, the pose, and the camera behind the traveller |
 | `view.rift` | the camera, the three cameras of the sun, and which parts of the land, the grass, and the water are in the picture |
-| `sound.rift`, `web/sound-worker.mjs` | makes the sounds from noise and sines, in a worker beside the page |
+| `sound.rift`, `web/sound-worker.mjs` | makes the sounds from noise and sines and unpacks the steps, in a worker beside the page |
+| `steps.py`, `steps.bin` | cuts the steps out of recordings, and the steps, with a byte for each sample |
 | `hear.rift`, `web/sound.mjs` | what the traveller hears in each frame and from which side, and the player |
 | `render.rift` | the pipelines and the passes of a frame |
 | `gpu.rift`, `web/host.mjs` | the calls of WebGPU, and the library that does them in a page |
@@ -91,8 +92,20 @@ When frames take longer than 22 ms, the page draws fewer pixels, down to 0.6 of 
 
 ## Sound
 
-There are no recordings. `sound.rift` makes wind, leaves, a lake, the sea, a fire, the hum of the old
-stones, birds, and four steps for each of six grounds, which takes less than a second on a Mac.
+`sound.rift` makes wind, leaves, a lake, the sea, a fire, the hum of the old stones, and birds from
+noise and sines, which takes less than a second on a Mac. The steps are recordings: six for each of six grounds, in
+`steps.bin`, which has 576 KB. `steps.py` cuts them out of these recordings, which their makers put in the public
+domain ([CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)):
+
+| Ground | Recording |
+| --- | --- |
+| grass | [Footsteps_Mountain_Boots_Grass_Mono](https://freesound.org/people/Nox_Sound/sounds/556042/) by Nox_Sound |
+| stone | [Hiking Boot Footsteps on Stone](https://freesound.org/people/Fission9/sounds/521590/) by Fission9 |
+| gravel | [Footsteps_Boots_Gritty_Ground_(Gravel)](https://freesound.org/people/Nox_Sound/sounds/530589/) by Nox_Sound |
+| snow | [Footsteps_Mountain_Boots_Snow_Walk_Mono](https://freesound.org/people/Nox_Sound/sounds/613849/) by Nox_Sound |
+| wood | [Footsteps_Wood_Walk_Mono](https://freesound.org/people/Nox_Sound/sounds/543685/) by Nox_Sound |
+| water | [Footsteps Water 01](https://freesound.org/people/aglinder/sounds/265582/) by aglinder |
+
 `ear_parts` in `bake.rift` writes into the file of a world what the ground is at each square metre, how many leaves are
 around, and which sounds have a place. A step sounds as the ground under it: grass, stone, gravel, snow,
 wood, or water.

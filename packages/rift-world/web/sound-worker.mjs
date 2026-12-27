@@ -3,12 +3,17 @@
 
 import { instantiate } from "./sound-app.mjs?v=@BUILD@";
 
+async function load(name) {
+  const answer = await fetch(`${name}?v=@BUILD@`);
+  if (!answer.ok) throw new Error(`The browser cannot load ${name}.`);
+  return new Uint8Array(await answer.arrayBuffer());
+}
+
 async function make(numbers) {
-  const answer = await fetch("sound.wasm?v=@BUILD@");
-  if (!answer.ok) throw new Error("The browser cannot load sound.wasm.");
-  const app = await instantiate(await answer.arrayBuffer());
+  const [program, steps] = await Promise.all([load("sound.wasm"), load("steps.bin")]);
+  const app = await instantiate(program);
   for (const number of numbers) {
-    const samples = new Float32Array(app.sound(BigInt(number)).slice().buffer);
+    const samples = new Float32Array(app.sound(BigInt(number), steps).slice().buffer);
     self.postMessage({ number, samples, rate: app.rate() }, [samples.buffer]);
   }
 }

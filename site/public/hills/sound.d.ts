@@ -27,6 +27,9 @@ export interface RiftWasmExports {
   "fire"(): bigint;
   "hum"(): bigint;
   "loops"(): bigint;
+  "songs"(): Array<bigint>;
+  "gulls"(): Array<bigint>;
+  "echo"(): bigint;
   "on_grass"(): bigint;
   "on_stone"(): bigint;
   "on_gravel"(): bigint;
@@ -36,10 +39,7 @@ export interface RiftWasmExports {
   "grounds"(): bigint;
   "each_ground"(): bigint;
   "step"(ground: bigint, i: bigint): bigint;
-  "songs"(): Array<bigint>;
-  "gulls"(): Array<bigint>;
-  "echo"(): bigint;
-  "count"(): bigint;
+  "steps"(): Array<bigint>;
   "chance"(seed: bigint): Chance;
   "roll"(c: Chance, low: number, high: number): number;
   "samples"(seconds: number): bigint;
@@ -63,9 +63,8 @@ export interface RiftWasmExports {
   "pebble"(c: Chance): Array<number>;
   "fire_sound"(): Array<number>;
   "hum_sound"(): Array<number>;
-  "thud"(hertz: number, fall: number): Array<number>;
-  "step_sound"(ground: bigint, i: bigint): Array<number>;
-  "closed"(x: Array<number>, fade: number): Array<number>;
+  "step_long"(): bigint;
+  "step_sound"(file: Uint8Array, i: bigint): Array<number>;
   "note"(out: Array<number>, at: number, long: number, from: number, over: number, to: number, level: number, rich: number): void;
   "blackbird"(i: bigint): Array<number>;
   "chiffchaff"(): Array<number>;
@@ -75,7 +74,7 @@ export interface RiftWasmExports {
   "echo_sound"(): Array<number>;
   "loop_sound"(i: bigint): Array<number>;
   "call_sound"(i: bigint): Array<number>;
-  "sound"(i: bigint): Uint8Array;
+  "sound"(i: bigint, steps: Uint8Array): Uint8Array;
 }
 
 export function instantiate(

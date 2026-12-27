@@ -285,7 +285,7 @@ function steps_sound_as_the_ground(p: walk.Place, e: hear.Ears) -> Bool {
     for w in run(p, x, z, yaw, 90) {
       s = hear.advance(s, p, e, before, w, 0.0, 1.0 / 60.0)
       const events = s.heard.events
-      const steps = list_filter(list_range(0, list_length(events) / 5), fn(i: I64) -> Bool { return events[i * 5] < f64_of_int(sound.step(sound.grounds(), 0)) })
+      const steps = list_filter(list_range(0, list_length(events) / 5), fn(i: I64) -> Bool { return events[i * 5] >= f64_of_int(sound.step(0, 0)) })
       if list_length(steps) != w.feet - before.feet { return [] }
       for i in steps { out = list_push(out, int_of_f64(events[i * 5])) }
       before = w

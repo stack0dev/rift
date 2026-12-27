@@ -1,7 +1,8 @@
 module sound
 
-// The sounds of the worlds, made from noise and sines. `web/sound-worker.mjs` runs this module beside the page, so nothing
-// is recorded and nothing more is loaded. A sound is one channel of 32-bit floats. `hear.rift` says when each one plays.
+// The sounds of the worlds. The steps are recordings, which `steps.py` cuts and packs into `steps.bin`. All others are made
+// from noise and sines. `web/sound-worker.mjs` runs this module beside the page. A sound is one channel of 32-bit floats.
+// `hear.rift` says when each one plays.
 
 /// Samples in a second.
 function rate() -> F64 { return 32000.0 }
@@ -23,7 +24,16 @@ function hum() -> I64 { return 5 }
 
 function loops() -> I64 { return 6 }
 
-/// What feet can step on.
+/// Three songs of a blackbird, a chiffchaff, a cuckoo, and a wren. The file of a world has the numbers of its calls.
+function songs() -> List<I64> { return list_range(loops(), loops() + 6) }
+
+/// Two calls of a gull.
+function gulls() -> List<I64> { return list_range(loops() + 6, loops() + 8) }
+
+/// How far calls sound in the open land: the answer of a hall to one click.
+function echo() -> I64 { return loops() + 8 }
+
+/// What feet can step on. The steps come after all other sounds, in the order of `steps.bin`.
 function on_grass() -> I64 { return 0 }
 
 function on_stone() -> I64 { return 1 }
@@ -39,20 +49,11 @@ function in_water() -> I64 { return 5 }
 function grounds() -> I64 { return 6 }
 
 /// How many steps there are for each ground, so that two steps one after the other are not the same.
-function each_ground() -> I64 { return 4 }
+function each_ground() -> I64 { return 6 }
 
-function step(ground: I64, i: I64) -> I64 { return loops() + ground * each_ground() + i }
+function step(ground: I64, i: I64) -> I64 { return echo() + 1 + ground * each_ground() + i }
 
-/// Three songs of a blackbird, a chiffchaff, a cuckoo, and a wren.
-function songs() -> List<I64> { return list_range(step(grounds(), 0), step(grounds(), 0) + 6) }
-
-/// Two calls of a gull.
-function gulls() -> List<I64> { return list_range(step(grounds(), 0) + 6, step(grounds(), 0) + 8) }
-
-/// How far calls sound in the open land: the answer of a hall to one click.
-function echo() -> I64 { return step(grounds(), 0) + 8 }
-
-function count() -> I64 { return echo() + 1 }
+function steps() -> List<I64> { return list_range(step(0, 0), step(grounds(), 0)) }
 
 // --- Parts of sounds ---
 
@@ -272,69 +273,17 @@ function hum_sound() -> List<F64> {
 
 // --- Steps ---
 
-/// The weight of the traveller on the ground.
-function thud(hertz: F64, fall: F64) -> List<F64> {
-  return tone(0.16, 0.2, fn(t: F64) -> F64 { return hertz * (1.0 + 0.8 * f64_exp(0.0 - t / 0.012)) }, fn(t: F64) -> F64 { return struck(t, 0.003, fall) * f64_min(1.0, (0.16 - t) / 0.03) })
-}
+/// The samples of a step in `steps.bin`.
+function step_long() -> I64 { return 16000 }
 
-function step_sound(ground: I64, i: I64) -> List<F64> {
-  const seed = 1000 + ground * 100 + i * 10
-  var c = chance(seed)
-  var out = silence(0.42)
-  const by = roll(inout c, 0.88, 1.12)
-  // The heel comes down, and then the toes.
-  const toes = roll(inout c, 0.075, 0.105)
-  if ground == on_grass() {
-    const blades = above(below(white(0.32, seed + 1), 5200.0), 1300.0)
-    add(inout out, shaped(blades, fn(t: F64) -> F64 { return swell(t, 0.15) + 0.75 * swell(t - toes, 0.20) }), 0.0, 0.5)
-    for _ in list_range(0, 7) { add(inout out, shaped(white(0.012, seed + 2), fn(t: F64) -> F64 { return struck(t, 0.001, 0.003) }), roll(inout c, 0.02, 0.24), roll(inout c, 0.03, 0.12)) }
-    add(inout out, thud(78.0 * by, 0.028), 0.015, 0.34)
-  }
-  if ground == on_stone() {
-    for part in [[0.0, 1.0], [toes, 0.6]] {
-      add(inout out, shaped(around(white(0.07, seed + 1), 0.6, fn(_: F64) -> F64 { return 1150.0 * by }), fn(t: F64) -> F64 { return struck(t, 0.001, 0.010) }), part[0], part[1] * 2.6)
-      add(inout out, shaped(above(white(0.06, seed + 2), 2600.0), fn(t: F64) -> F64 { return struck(t, 0.002, 0.012) }), part[0], part[1] * 0.16)
-      add(inout out, thud(125.0 * by, 0.018), part[0], part[1] * 0.28)
-    }
-  }
-  if ground == on_gravel() {
-    add(inout out, shaped(around(white(0.3, seed + 1), 1.0, fn(_: F64) -> F64 { return 1500.0 * by }), fn(t: F64) -> F64 { return struck(t, 0.012, 0.05) + 0.5 * swell(t - toes, 0.18) }), 0.0, 0.45)
-    for _ in list_range(0, 46) { add(inout out, pebble(inout c), 0.27 * roll(inout c, 0.0, 1.0) * roll(inout c, 0.2, 1.0), roll(inout c, 0.05, 0.36)) }
-    add(inout out, thud(95.0 * by, 0.022), 0.004, 0.35)
-  }
-  if ground == on_snow() {
-    // The snow gives way in many small breaks, which get closer together.
-    const press = around(white(0.34, seed + 1), 0.55, fn(t: F64) -> F64 { return (560.0 + 1500.0 * t) * by })
-    add(inout out, shaped(press, fn(t: F64) -> F64 { return swell(t, 0.30) }), 0.0, 0.7)
-    for k in list_range(0, 60) {
-      const t = 0.27 * f64_sqrt(f64_of_int(k) / 60.0) + roll(inout c, 0.0, 0.01)
-      const pitch = roll(inout c, 900.0, 2600.0)
-      const grain = around(white(0.012, seed + 3 + k), 0.6, fn(_: F64) -> F64 { return pitch })
-      add(inout out, shaped(grain, fn(u: F64) -> F64 { return struck(u, 0.001, 0.003) }), t, roll(inout c, 0.3, 1.3) * swell(t + 0.03, 0.34))
-    }
-    add(inout out, thud(70.0 * by, 0.03), 0.01, 0.25)
-  }
-  if ground == on_wood() {
-    for part in [[0.0, 1.0], [toes, 0.5]] {
-      for mode in [[165.0, 0.040, 0.8], [292.0, 0.030, 0.5], [471.0, 0.020, 0.32], [820.0, 0.010, 0.18]] {
-        const ring = tone(0.24, 0.0, fn(_: F64) -> F64 { return mode[0] * by }, fn(t: F64) -> F64 { return struck(t, 0.0015, mode[1]) })
-        add(inout out, ring, part[0], part[1] * mode[2] * roll(inout c, 0.7, 1.1))
-      }
-      add(inout out, shaped(below(white(0.04, seed + 1), 2400.0), fn(t: F64) -> F64 { return struck(t, 0.001, 0.006) }), part[0], part[1] * 0.6)
-    }
-  }
-  if ground == in_water() {
-    const splash = around(white(0.40, seed + 1), 0.9, fn(t: F64) -> F64 { return (1500.0 - 2000.0 * t) * by })
-    add(inout out, shaped(splash, fn(t: F64) -> F64 { return struck(t, 0.02, 0.07) * f64_min(1.0, (0.40 - t) / 0.05) }), 0.0, 1.0)
-    for _ in list_range(0, 16) { add(inout out, bubble(roll(inout c, 380.0, 1700.0), roll(inout c, 0.03, 0.07)), roll(inout c, 0.03, 0.34), roll(inout c, 0.06, 0.24)) }
-  }
-  return levelled(closed(out, 0.03), 0.085)
-}
-
-/// A sound that ends in silence.
-function closed(x: List<F64>, fade: F64) -> List<F64> {
-  const seconds = f64_of_int(list_length(x)) / rate()
-  return shaped(x, fn(t: F64) -> F64 { return f64_min(1.0, (seconds - t) / fade) })
+/// A step of `steps.bin` by its place in the file. A sample is a byte by the mu law, which has small steps for soft samples.
+function step_sound(file: Bytes, i: I64) -> List<F64> {
+  const first = i * step_long()
+  return list_map(list_range(first, first + step_long()), fn(at: I64) -> F64 {
+    const v = f64_of_int(int_of_u8(file[at])) / 127.5 - 1.0
+    const size = (f64_pow(256.0, f64_abs(v)) - 1.0) / 255.0
+    return if v < 0.0 { 0.0 - size } else { size }
+  })
 }
 
 // --- Birds ---
@@ -453,10 +402,8 @@ function call_sound(i: I64) -> List<F64> {
   }
 }
 
-/// The samples of a sound by its number.
-function sound(i: I64) -> Bytes {
-  const calls = step(grounds(), 0)
-  if i < loops() { return bytes_pack_f32_le(loop_sound(i)) }
-  if i < calls { return bytes_pack_f32_le(step_sound((i - loops()) / each_ground(), (i - loops()) % each_ground())) }
-  return bytes_pack_f32_le(call_sound(i - calls))
+/// The samples of a sound by its number. `steps` is the file `steps.bin`.
+function sound(i: I64, steps: Bytes) -> Bytes {
+  const samples = if i < loops() { loop_sound(i) } else if i <= echo() { call_sound(i - loops()) } else { step_sound(steps, i - step(0, 0)) }
+  return bytes_pack_f32_le(samples)
 }
