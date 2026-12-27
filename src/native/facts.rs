@@ -43,12 +43,15 @@
 //!   the kind, the count, and the index. The kind, the count, and the length are as
 //!   before. A write ends `taken`: the element is no longer known to be `Unit`, and two
 //!   values may be one index. `ListTakeAt` then makes `taken` for its own index.
+//! - `ElementUpdate` tests the same and writes the numbers of a record in the list. It
+//!   writes nothing of the list itself, and is taken as a set.
 //! - `ListPush` and `BytesPush` store one element and add one to the length after testing
 //!   the kind, the count, and the room. The kind and the count stay the same. Each index in
 //!   `inside` is still valid because the length increased. As for a set, clear `taken`.
 //!
-//! The result of `ListSet`, `ListPutAt`, and `ListPush` is the same list. When it has the
-//! operand's slot, the facts stay; when it has another slot, the facts of both end.
+//! The result of `ListSet`, `ListPutAt`, `ElementUpdate`, and `ListPush` is the same list.
+//! When it has the operand's slot, the facts stay; when it has another slot, the facts of
+//! both end.
 //!
 //! Borrowed values. A list or a `Bytes` that the function borrows, a parameter or an
 //! `Op::Borrow`, has facts too, under a slot number of its own (`lent_slot`). The borrow
@@ -381,6 +384,7 @@ fn list_op(func: &Func, inst: &Inst) -> Option<ListOp> {
             (*list, Access::Set, Some(kind), Some(*index))
         }
         Op::ListTakeAt { list, index } => (*list, Access::Take, values, Some(*index)),
+        Op::ElementUpdate { list, index, .. } => (*list, Access::Set, values, Some(*index)),
         Op::ListPutAt { list, index, .. } => (*list, Access::Put, values, Some(*index)),
         Op::ListPush { list, value } => {
             (*list, Access::Push, Some(stored_kind(func, *value)), None)
@@ -1066,6 +1070,7 @@ fn wishes(
                         | Op::Borrow { .. }
                         | Op::ListTakeAt { .. }
                         | Op::ListPutAt { .. }
+                        | Op::ElementUpdate { .. }
                         | Op::BytesGet { .. }
                         | Op::BytesRead { .. }
                         | Op::BytesPush { .. } => true,

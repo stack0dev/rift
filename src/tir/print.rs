@@ -276,13 +276,15 @@ impl Func {
                 base,
                 values,
                 positions,
+            } => format!("update {base} [{}]", writes(positions, values)),
+            Op::ElementUpdate {
+                list,
+                index,
+                values,
+                positions,
             } => {
-                let writes: Vec<String> = positions
-                    .iter()
-                    .zip(values)
-                    .map(|(p, v)| format!("{p}: {v}"))
-                    .collect();
-                format!("update {base} [{}]", writes.join(", "))
+                let writes = writes(positions, values);
+                format!("list_update {list}, {index} [{writes}]")
             }
             Op::MakeVariant { tag, values } => format!("variant {tag} [{}]", list(values)),
             Op::TagIs { a, tag } => format!("tag_is {a}, {tag}"),
@@ -453,4 +455,12 @@ fn bit(op: crate::compile::BitOp) -> &'static str {
         BitOp::Shl => "shl",
         BitOp::Shr => "shr",
     }
+}
+
+/// The fields that a record update writes, each with its value.
+fn writes(positions: &[u16], values: &[Val]) -> String {
+    let writes: Vec<String> = (positions.iter().zip(values))
+        .map(|(p, v)| format!("{p}: {v}"))
+        .collect();
+    writes.join(", ")
 }

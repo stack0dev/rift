@@ -1000,6 +1000,7 @@ impl Frame {
                 | Op::MakeRecord { fields: values }
                 | Op::MakeVariant { values, .. }
                 | Op::UpdateRecord { values, .. }
+                | Op::ElementUpdate { values, .. }
                 | Op::MakeClosure {
                     captures: values, ..
                 }
@@ -1638,6 +1639,16 @@ enum ListSlow {
         list: u32,
         index: Val,
         value: u32,
+        out: u32,
+    },
+    /// `rt_update_element`, which takes the list at `list`, writes `values` at the
+    /// positions of `update` in the record at `index`, and writes the list to the slot at
+    /// `out`.
+    Update {
+        update: u64,
+        list: u32,
+        index: Val,
+        values: Vec<Val>,
         out: u32,
     },
 }
@@ -3611,6 +3622,25 @@ impl<'g> FnGen<'g> {
                 self.address(X(15), out);
                 self.kept_status(typed_rt::list_put_at_address());
             }
+            ListSlow::Update {
+                update,
+                list,
+                index,
+                values,
+                out,
+            } => {
+                debug_assert!(kept, "`regs::keeps_registers` names `ElementUpdate`");
+                self.fill_area(&values);
+                let i = self.read_x(index, X(14));
+                if i != X(14) {
+                    self.a.mov(X(14), i);
+                }
+                self.a.mov_imm(X(12), update);
+                self.address(X(13), list);
+                self.address(X(15), self.frame.region);
+                self.address(X(17), out);
+                self.kept_status(typed_rt::update_element_address());
+            }
             _ if kept => unreachable!("`regs::keeps_registers` names no other instruction"),
             ListSlow::Set {
                 site,
@@ -4333,6 +4363,12 @@ impl<'g> FnGen<'g> {
                 self.call_status(typed_rt::make_closure_address());
             }
             Op::CallValue { f, args, lent } => self.call_value(span, out(), *f, args, *lent),
+            Op::ElementUpdate {
+                list,
+                index,
+                values,
+                positions,
+            } => self.update_element(out(), *list, *index, values, positions),
             Op::ListTakeAt { list, index } => self.list_take_at(span, out(), *list, *index),
             Op::ListPutAt { list, index, value } => {
                 self.list_put_at(out(), *list, *index, *value);
@@ -4408,6 +4444,9 @@ impl<'g> FnGen<'g> {
     //    call. A number written to a field replaces a number: the checker gives the value
     //    the field's type, so the old value holds no pointer. An owned value's old value
     //    is swapped into the new value's slot and given up there, as `Drop` gives it up.
+    //    `ElementUpdate` writes the numbers of a record that a list holds, when the list
+    //    (rule 4 of the lists) and the record have a count of 1 each: then the list is
+    //    the only handle of the record, and the frame the only holder of the list.
     // 6. The tag word of a number field (plan 102). A field whose type is an integer
     //    type, `F64`, or `Unit` (or a nominal type over one) holds a value with the one
     //    tag of that type in every record that reaches a function: the checker types
@@ -4775,55 +4814,30 @@ impl<'g> FnGen<'g> {
         self.call_status(typed_rt::update_record_address());
     }
 
-    /// `UpdateRecord`, which defines `v`: when the record in `base`'s slot has one
-    /// reference, each value is written to its field in place (rule 5), the record moves
-    /// to `v`'s slot, and the old owned values are given up; else `rt_update_record`.
-    fn update_record(&mut self, v: Val, base: Val, values: &[Val], positions: &[u16]) {
-        let positions_table = &mut self.tables.positions;
-        positions_table.push(positions.into());
-        let update = table_index(self.tables.batch, positions_table.len() - 1);
-        let (at, to) = (self.owned(base), self.owned(v));
-        let kept = self.keeps_registers();
-        if self.second {
-            // The second copy of the blocks is kept short: the runtime call alone, which
-            // is right for a record with one reference too (`list_paths`).
-            self.update_slow(update, at, values, to, kept);
-            return;
+    /// The index in the tables of the positions of an update.
+    fn positions(&mut self, positions: &[u16]) -> u64 {
+        let table = &mut self.tables.positions;
+        table.push(positions.into());
+        table_index(self.tables.batch, table.len() - 1)
+    }
+
+    /// The tag that field `pos` of a record has before an update writes `value` there, for
+    /// the check of a debug build: that of its type, which `store_numbers` relies on (rule
+    /// 6), unless a `TakeField` may have left `Unit` there.
+    fn old_tag(&self, value: Val, pos: u16) -> u64 {
+        match self.f.kind(value) {
+            Kind::Unit => layout::TAG_UNIT as u64,
+            _ if self.taken_fields.contains(&pos) => typed_rt::ANY_TAG,
+            Kind::Int(_) => layout::TAG_INT as u64,
+            Kind::F64 => layout::TAG_F64 as u64,
+            Kind::Bool => layout::TAG_BOOL as u64,
+            Kind::Value => typed_rt::ANY_TAG,
         }
-        let (slow, back) = (self.a.label(), self.a.label());
-        self.cold.push((
-            slow,
-            Cold::Update {
-                update,
-                base: at,
-                values: values.to_vec(),
-                out: to,
-                back,
-                kept,
-            },
-        ));
-        self.load_payload(T0, at);
-        self.unless_fields_unique(slow);
-        for (&value, &pos) in values.iter().zip(positions) {
-            // The old tag of a number field is the tag of its type, which the code
-            // below relies on (rule 6), unless a `TakeField` may have left `Unit` there.
-            let tag = match self.f.kind(value) {
-                Kind::Unit => layout::TAG_UNIT as u64,
-                _ if self.taken_fields.contains(&pos) => typed_rt::ANY_TAG,
-                Kind::Int(_) => layout::TAG_INT as u64,
-                Kind::F64 => layout::TAG_F64 as u64,
-                Kind::Bool => layout::TAG_BOOL as u64,
-                Kind::Value => typed_rt::ANY_TAG,
-            };
-            let args = [
-                Arg::Slot(at),
-                Arg::Imm(typed_rt::PartAccess::Write as u64),
-                Arg::Imm(pos as u64),
-                Arg::Imm(tag),
-            ];
-            self.debug_check(typed_rt::check_part_address(), &args);
-        }
-        // The numbers first: they are read from their registers before any call.
+    }
+
+    /// Writes each of `values` that is a number to its field of the record whose
+    /// allocation is at `T0`, which has one reference. Uses `T1` to `T3`.
+    fn store_numbers(&mut self, values: &[Val], positions: &[u16]) {
         for (&value, &pos) in values.iter().zip(positions) {
             let kind = self.f.kind(value);
             if kind == Kind::Value {
@@ -4865,6 +4879,104 @@ impl<'g> FnGen<'g> {
                 Kind::Unit | Kind::Value => unreachable!("skipped above"),
             }
         }
+    }
+
+    /// `ElementUpdate`, which defines `v`: when the list has kind `KIND_VALUES` and one
+    /// reference and the record at the index has one reference, each number is written to
+    /// its field in place (rule 5) and the list moves to `v`'s slot; else
+    /// `rt_update_element`. The slots of the frame hold only the list, as after a
+    /// `ListSet`.
+    fn update_element(&mut self, v: Val, list: Val, index: Val, values: &[Val], positions: &[u16]) {
+        let (at, to) = (self.owned(list), self.owned(v));
+        let update = self.positions(positions);
+        let known = self.known();
+        let slow = |_: &mut Self| ListSlow::Update {
+            update,
+            list: at,
+            index,
+            values: values.to_vec(),
+            out: to,
+        };
+        // The count of the record is always tested.
+        let Some(paths) = self.list_paths(true, &known, list, slow) else {
+            return;
+        };
+        let (shared, back) = paths.expect("a test has a slow path");
+        let kept = self.kept(list);
+        let (base, len) = kept;
+        let head = if at != to {
+            Some(self.payload(list, T0))
+        } else {
+            self.header(list, &known, true, kept)
+        };
+        let i = self.read_x(index, T2);
+        let kind = layout::KIND_VALUES;
+        self.list_tests(paths, &known, head, kind, true, Some(i), len);
+        self.check_kept(list, kept);
+        self.check_list(list, typed_rt::ListAccess::Set, kind, Some(i));
+        let (element, offset) = self.value_at(head, base, i, T1);
+        self.a.ldr_x(T0, element, offset / 8 + PAYLOAD_WORD);
+        self.unless_fields_unique(shared);
+        if cfg!(debug_assertions) {
+            let i = self.read_x(index, T2);
+            self.a.str_x(i, CONTEXT, OPERANDS);
+            for (&value, &pos) in values.iter().zip(positions) {
+                let args = [
+                    Arg::Slot(at),
+                    Arg::Operand,
+                    Arg::Imm(pos as u64),
+                    Arg::Imm(self.old_tag(value, pos)),
+                ];
+                self.debug_check(typed_rt::check_element_address(), &args);
+            }
+        }
+        self.store_numbers(values, positions);
+        if at != to {
+            let head = self.payload(list, T0);
+            self.move_list(layout::TAG_LIST, head, at, to);
+        }
+        self.a.bind(back);
+    }
+
+    /// `UpdateRecord`, which defines `v`: when the record in `base`'s slot has one
+    /// reference, each value is written to its field in place (rule 5), the record moves
+    /// to `v`'s slot, and the old owned values are given up; else `rt_update_record`.
+    fn update_record(&mut self, v: Val, base: Val, values: &[Val], positions: &[u16]) {
+        let update = self.positions(positions);
+        let (at, to) = (self.owned(base), self.owned(v));
+        let kept = self.keeps_registers();
+        if self.second {
+            // The second copy of the blocks is kept short: the runtime call alone, which
+            // is right for a record with one reference too (`list_paths`).
+            self.update_slow(update, at, values, to, kept);
+            return;
+        }
+        let (slow, back) = (self.a.label(), self.a.label());
+        self.cold.push((
+            slow,
+            Cold::Update {
+                update,
+                base: at,
+                values: values.to_vec(),
+                out: to,
+                back,
+                kept,
+            },
+        ));
+        self.load_payload(T0, at);
+        self.unless_fields_unique(slow);
+        for (&value, &pos) in values.iter().zip(positions) {
+            let tag = self.old_tag(value, pos);
+            let args = [
+                Arg::Slot(at),
+                Arg::Imm(typed_rt::PartAccess::Write as u64),
+                Arg::Imm(pos as u64),
+                Arg::Imm(tag),
+            ];
+            self.debug_check(typed_rt::check_part_address(), &args);
+        }
+        // The numbers first: they are read from their registers before any call.
+        self.store_numbers(values, positions);
         // Each owned value changes place with the field's old value.
         let owned: Vec<(u32, u16)> = (values.iter().zip(positions))
             .filter(|(v, _)| self.f.kind(**v) == Kind::Value)
@@ -7342,6 +7454,7 @@ function fib(n: I64) -> I64 {
             (field_address(), "field"),
             (take_field_address(), "take_field"),
             (update_record_address(), "update_record"),
+            (update_element_address(), "update_element"),
             (make_variant_address(), "make_variant"),
             (payload_address(), "payload"),
             (err_made_address(), "err_made"),
@@ -7655,6 +7768,7 @@ function fib(n: I64) -> I64 {
             (field_address(), "field"),
             (take_field_address(), "take_field"),
             (update_record_address(), "update_record"),
+            (update_element_address(), "update_element"),
             (make_variant_address(), "make_variant"),
             (payload_address(), "payload"),
             (err_made_address(), "err_made"),

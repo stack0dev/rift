@@ -574,6 +574,7 @@ fn calls(op: &Op) -> bool {
             | Op::CallValue { .. }
             | Op::ListTakeAt { .. }
             | Op::ListPutAt { .. }
+            | Op::ElementUpdate { .. }
             | Op::MapTakeAt { .. }
             | Op::MapPutAt { .. }
             | Op::Spawn { .. }
@@ -602,7 +603,8 @@ fn of_constant_in_place(inst: &crate::tir::Inst, needs: &[Option<Need>]) -> bool
 /// is not a call for the registers:
 ///
 /// - a `ListGet`, a `BytesPush`, and a `ListSet` or a `ListPush` of a number or a `Bool`;
-/// - a `Borrow` of an element and a `ListTakeAt`;
+/// - a `Borrow` of an element, a `ListTakeAt`, and an `ElementUpdate`, whose old fields
+///   are numbers;
 /// - a `ListPutAt` where the element is known to be `Unit`: any other drops the element
 ///   that was there, which can free it;
 /// - an `UpdateRecord` of number fields only, for the same reason.
@@ -618,6 +620,7 @@ pub fn keeps_registers(func: &Func, op: &Op, known: Option<&Known>) -> bool {
         Op::ListGet { .. }
         | Op::BytesPush { .. }
         | Op::ListTakeAt { .. }
+        | Op::ElementUpdate { .. }
         | Op::Borrow {
             part: Part::Element(_),
             ..
@@ -962,17 +965,19 @@ const MOST_GROUPED: usize = 4096;
 const FEW_SLOTS: usize = 64;
 
 /// The operand that `op` changes in place and gives back as its result: the list of
-/// `ListSet`, `ListPush`, and `ListPutAt`, the record of `UpdateRecord`, and the map of
-/// `MapPutAt`. The instruction takes that operand, so nothing reads it again, and the
-/// result may live in the operand's slot. The inline code then leaves the slot as it is,
-/// and the runtime function of each takes the operand out of the slot before it writes
-/// the result there (the comments of `rt_list_set`, `rt_list_push`, `rt_list_put_at`,
-/// `rt_update_record`, and `rt_map_put_at` in `typed_rt.rs`).
+/// `ListSet`, `ListPush`, `ListPutAt`, and `ElementUpdate`, the record of `UpdateRecord`,
+/// and the map of `MapPutAt`. The instruction takes that operand, so nothing reads it
+/// again, and the result may live in the operand's slot. The inline code then leaves the
+/// slot as it is, and the runtime function of each takes the operand out of the slot
+/// before it writes the result there (the comments of `rt_list_set`, `rt_list_push`,
+/// `rt_list_put_at`, `rt_update_record`, `rt_update_element`, and `rt_map_put_at` in
+/// `typed_rt.rs`).
 pub fn in_place(op: &Op) -> Option<Val> {
     match op {
-        Op::ListSet { list, .. } | Op::ListPush { list, .. } | Op::ListPutAt { list, .. } => {
-            Some(*list)
-        }
+        Op::ListSet { list, .. }
+        | Op::ListPush { list, .. }
+        | Op::ListPutAt { list, .. }
+        | Op::ElementUpdate { list, .. } => Some(*list),
         Op::BytesPush { bytes, .. } => Some(*bytes),
         Op::UpdateRecord { base, .. } => Some(*base),
         Op::MapPutAt { map, .. } => Some(*map),

@@ -192,6 +192,7 @@ fn reason(op: &Op, how: Use, at: u32) -> Taken {
         | Op::ListPush { .. }
         | Op::BytesPush { .. }
         | Op::ListPutAt { .. }
+        | Op::ElementUpdate { .. }
         | Op::MapPutAt { .. } => {
             if at == 0 {
                 Taken::Updated

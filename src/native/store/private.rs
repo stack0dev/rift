@@ -54,6 +54,7 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
         crate::tir::stream::lower,
         crate::tir::shared::lower,
         crate::tir::entries::lower,
+        crate::tir::elements::lower,
         crate::tir::divide::lower,
         crate::tir::edges::lower,
     ] {
@@ -229,11 +230,15 @@ impl Copies {
                     Some(f) if s == lifted_id => Some(f),
                     _ => Some(typed_form(ws, s)),
                 };
-                let body = (!ws.audits_proofs())
+                let mut body = (!ws.audits_proofs())
                     .then(|| crate::tir::inline::lower(&body, form, false))
                     .flatten()
                     .unwrap_or(body);
-                let body = crate::tir::divide::lower(&body, ws.audits_proofs()).unwrap_or(body);
+                for pass in [crate::tir::elements::lower, crate::tir::divide::lower] {
+                    if let Some(changed) = pass(&body, ws.audits_proofs()) {
+                        body = changed;
+                    }
+                }
                 if copies.is_empty() {
                     copies.push(caller.clone());
                 }

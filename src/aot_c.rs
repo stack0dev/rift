@@ -8743,6 +8743,9 @@ fn emit_inst(
     }
     match &inst.op {
         Op::MapTakeAt { .. } | Op::MapPutAt { .. } => unreachable!("`MapOp` writes them"),
+        Op::ElementUpdate { .. } => {
+            unreachable!("only machine code updates a record inside a list")
+        }
         Op::DivideBy { .. } => unreachable!("only machine code divides by an inverse"),
         Op::EntryNumber { .. } | Op::EntrySet { .. } => {
             unreachable!("only machine code reads and writes an entry")

@@ -1274,6 +1274,26 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*index, Kind::Int(IntKind::I64))?;
             Some(Kind::Value)
         }
+        Op::ElementUpdate {
+            list,
+            index,
+            values,
+            positions,
+        } => {
+            expect(*list, Kind::Value)?;
+            expect(*index, Kind::Int(IntKind::I64))?;
+            if values.len() != positions.len() {
+                return Err(format!(
+                    "an element update writes {} values at {} positions",
+                    values.len(),
+                    positions.len()
+                ));
+            }
+            if let Some(v) = values.iter().find(|&&v| kind(v) == Kind::Value) {
+                return Err(format!("an element update writes the owned value {v}"));
+            }
+            Some(Kind::Value)
+        }
         Op::ListPutAt { list, index, value } => {
             expect(*list, Kind::Value)?;
             expect(*index, Kind::Int(IntKind::I64))?;
