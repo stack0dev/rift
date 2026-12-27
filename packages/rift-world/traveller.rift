@@ -296,10 +296,11 @@ function body() -> Body {
   const middle = figure.head_at()
   const face = Part { far: fn(p: film.Point) -> F64 { return figure.head_far(film.minus(p, middle)) }, low: film.point(-0.1, 1.5, -0.12), high: film.point(0.1, 1.79, 0.13), cell: 0.0055, bones: ["Head"], soft: 1.0, color: flat("d99f7e"), kind: 1.0 }
   const head = figure.made(face.far, face.low, face.high, face.cell)
+  const calmed = fn(p: film.Point) -> film.Point { return figure.shaped(p, figure.calm()) }
   const calm = carve.Surface { ..head, corners: list_map(head.corners, fn(c: form.Front) -> form.Front {
     const p = film.minus(film.point(c.x, c.y, c.z), middle)
-    const at = film.plus(figure.shaped(p, figure.calm()), middle)
-    const n = figure.shaped_normal(p, film.point(c.nx, c.ny, c.nz), figure.calm())
+    const at = film.plus(calmed(p), middle)
+    const n = figure.shaped_normal(p, film.point(c.nx, c.ny, c.nz), calmed)
     return form.point(at.x, at.y, at.z, n.x, n.y, n.z)
   }) }
   cloth = with_surface(cloth, calm, face, all)
