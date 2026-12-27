@@ -27,6 +27,7 @@ mod f64_fmt;
 mod integer;
 mod js;
 mod json;
+mod json_parse;
 mod runtime;
 mod text_ext;
 mod values;

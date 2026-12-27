@@ -3467,7 +3467,8 @@ typedef struct {
   const char *s;
   size_t len;
   size_t pos;
-  const char *err;
+  const char *err; /* What is wrong, or NULL. */
+  int64_t err_at;  /* The byte where it is, or -1. */
   RiftRegion **pool;
   RiftText **keys;
 } RiftJsonParser;
@@ -3491,6 +3492,13 @@ static inline void rift_jp_ws(RiftJsonParser *p) {
     if (c == ' ' || c == '\t' || c == '\n' || c == '\r') p->pos++;
     else break;
   }
+}
+
+/* Notes an error. The messages are those of `src/json.rs`. */
+static RiftVal rift_jp_fail(RiftJsonParser *p, const char *what, int64_t at) {
+  p->err = what;
+  p->err_at = at;
+  return rift_val_unit();
 }
 
 static int rift_jp_hex4(RiftJsonParser *p, uint32_t *out) {
@@ -3541,10 +3549,10 @@ static RiftVal rift_jp_string(RiftJsonParser *p, bool key) {
       return rift_text_new_in(p->pool, data, len);
     }
     if (c == '\\') break;
-    if (c < 0x20) { p->err = "invalid JSON: unescaped control character"; return rift_val_unit(); }
+    if (c < 0x20) return rift_jp_fail(p, "a control character must be escaped in a string, at byte", (int64_t)p->pos);
     p->pos++;
   }
-  if (p->pos >= p->len) { p->err = "invalid JSON: unterminated string"; return rift_val_unit(); }
+  if (p->pos >= p->len) return rift_jp_fail(p, "unterminated string", -1);
   RiftStrBuf sb = { NULL, 0, 0 };
   if (p->pos > start) rift_sb_putn(&sb, p->s + start, p->pos - start);
   while (p->pos < p->len) {
@@ -3554,9 +3562,9 @@ static RiftVal rift_jp_string(RiftJsonParser *p, bool key) {
       free(sb.buf);
       return t;
     }
-    if (c < 0x20) { free(sb.buf); p->err = "invalid JSON: unescaped control character"; return rift_val_unit(); }
+    if (c < 0x20) { free(sb.buf); return rift_jp_fail(p, "a control character must be escaped in a string, at byte", (int64_t)(p->pos - 1)); }
     if (c != '\\') { rift_sb_putc(&sb, (char)c); continue; }
-    if (p->pos >= p->len) { free(sb.buf); p->err = "invalid JSON: unterminated escape"; return rift_val_unit(); }
+    if (p->pos >= p->len) break;
     char e = p->s[p->pos++];
     switch (e) {
       case '"': rift_sb_putc(&sb, '"'); break;
@@ -3569,29 +3577,32 @@ static RiftVal rift_jp_string(RiftJsonParser *p, bool key) {
       case 't': rift_sb_putc(&sb, '\t'); break;
       case 'u': {
         uint32_t u1 = 0;
-        if (!rift_jp_hex4(p, &u1)) { free(sb.buf); p->err = "invalid JSON: bad \\u escape"; return rift_val_unit(); }
+        if (!rift_jp_hex4(p, &u1)) { free(sb.buf); return rift_jp_fail(p, "bad \\u escape", -1); }
         if (u1 >= 0xD800 && u1 <= 0xDBFF) {
           uint32_t u2 = 0;
           if (p->pos + 2 > p->len || p->s[p->pos] != '\\' || p->s[p->pos + 1] != 'u') {
-            free(sb.buf); p->err = "invalid JSON: unpaired high surrogate"; return rift_val_unit();
+            free(sb.buf);
+            return rift_jp_fail(p, "a high surrogate must be followed by a low surrogate", -1);
           }
           p->pos += 2;
-          if (!rift_jp_hex4(p, &u2) || u2 < 0xDC00 || u2 > 0xDFFF) {
-            free(sb.buf); p->err = "invalid JSON: bad low surrogate"; return rift_val_unit();
+          if (!rift_jp_hex4(p, &u2)) { free(sb.buf); return rift_jp_fail(p, "bad \\u escape", -1); }
+          if (u2 < 0xDC00 || u2 > 0xDFFF) {
+            free(sb.buf);
+            return rift_jp_fail(p, "a high surrogate must be followed by a low surrogate", -1);
           }
           u1 = 0x10000 + (((u1 - 0xD800) << 10) | (u2 - 0xDC00));
         } else if (u1 >= 0xDC00 && u1 <= 0xDFFF) {
-          free(sb.buf); p->err = "invalid JSON: unexpected low surrogate"; return rift_val_unit();
+          free(sb.buf);
+          return rift_jp_fail(p, "a low surrogate without a high surrogate", -1);
         }
         rift_sb_put_utf8(&sb, u1);
         break;
       }
-      default: free(sb.buf); p->err = "invalid JSON: unknown escape"; return rift_val_unit();
+      default: free(sb.buf); return rift_jp_fail(p, "bad escape at byte", (int64_t)p->pos);
     }
   }
   free(sb.buf);
-  p->err = "invalid JSON: unterminated string";
-  return rift_val_unit();
+  return rift_jp_fail(p, "unterminated string", -1);
 }
 
 static RiftVal rift_jp_value(RiftJsonParser *p, int depth);
@@ -3601,17 +3612,12 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
   bool neg = false;
   if (p->pos < p->len && p->s[p->pos] == '-') { neg = true; p->pos++; }
   if (p->pos >= p->len || p->s[p->pos] < '0' || p->s[p->pos] > '9') {
-    p->err = "invalid JSON: expected digit";
-    return rift_val_unit();
+    return rift_jp_fail(p, "bad number at byte", (int64_t)start);
   }
   uint64_t acc = 0;
   bool overflow = false;
   if (p->s[p->pos] == '0') {
     p->pos++;
-    if (p->pos < p->len && p->s[p->pos] >= '0' && p->s[p->pos] <= '9') {
-      p->err = "invalid JSON: leading zero";
-      return rift_val_unit();
-    }
   } else {
     while (p->pos < p->len && p->s[p->pos] >= '0' && p->s[p->pos] <= '9') {
       uint64_t d = (uint64_t)(p->s[p->pos++] - '0');
@@ -3624,8 +3630,7 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
     is_float = true;
     p->pos++;
     if (p->pos >= p->len || p->s[p->pos] < '0' || p->s[p->pos] > '9') {
-      p->err = "invalid JSON: expected fractional digit";
-      return rift_val_unit();
+      return rift_jp_fail(p, "bad number at byte", (int64_t)start);
     }
     while (p->pos < p->len && p->s[p->pos] >= '0' && p->s[p->pos] <= '9') p->pos++;
   }
@@ -3634,8 +3639,7 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
     p->pos++;
     if (p->pos < p->len && (p->s[p->pos] == '+' || p->s[p->pos] == '-')) p->pos++;
     if (p->pos >= p->len || p->s[p->pos] < '0' || p->s[p->pos] > '9') {
-      p->err = "invalid JSON: expected exponent digit";
-      return rift_val_unit();
+      return rift_jp_fail(p, "bad number at byte", (int64_t)start);
     }
     while (p->pos < p->len && p->s[p->pos] >= '0' && p->s[p->pos] <= '9') p->pos++;
   }
@@ -3660,33 +3664,30 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
 }
 
 static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
-  if (depth >= 512) { p->err = "invalid JSON: JSON is nested too deeply"; return rift_val_unit(); }
+  if (depth >= 512) return rift_jp_fail(p, "JSON is nested too deeply", -1);
   rift_jp_ws(p);
-  if (p->pos >= p->len) { p->err = "invalid JSON: unexpected end of input"; return rift_val_unit(); }
+  if (p->pos >= p->len) return rift_jp_fail(p, "unexpected end of JSON", -1);
   char c = p->s[p->pos];
   if (c == 'n') {
     if (p->pos + 4 <= p->len && memcmp(p->s + p->pos, "null", 4) == 0) {
       p->pos += 4;
       return rift_val_variant_unit(0);
     }
-    p->err = "invalid JSON: expected null";
-    return rift_val_unit();
+    return rift_jp_fail(p, "unexpected text at byte", (int64_t)p->pos);
   }
   if (c == 't') {
     if (p->pos + 4 <= p->len && memcmp(p->s + p->pos, "true", 4) == 0) {
       p->pos += 4;
       return rift_json_variant1(p->pool, 1, rift_val_bool(true));
     }
-    p->err = "invalid JSON: expected true";
-    return rift_val_unit();
+    return rift_jp_fail(p, "unexpected text at byte", (int64_t)p->pos);
   }
   if (c == 'f') {
     if (p->pos + 5 <= p->len && memcmp(p->s + p->pos, "false", 5) == 0) {
       p->pos += 5;
       return rift_json_variant1(p->pool, 1, rift_val_bool(false));
     }
-    p->err = "invalid JSON: expected false";
-    return rift_val_unit();
+    return rift_jp_fail(p, "unexpected text at byte", (int64_t)p->pos);
   }
   if (c == '"') {
     RiftVal s = rift_jp_string(p, false);
@@ -3713,8 +3714,7 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
       if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
       if (p->pos < p->len && p->s[p->pos] == ']') { p->pos++; break; }
       if (!p->pool) rift_drop(rift_val_list(l));
-      p->err = "invalid JSON: expected ',' or ']'";
-      return rift_val_unit();
+      return rift_jp_fail(p, "expected `,` at byte", (int64_t)p->pos);
     }
     return rift_json_variant1(p->pool, 5, rift_val_list(l));
   }
@@ -3731,16 +3731,14 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
       rift_jp_ws(p);
       if (p->pos >= p->len || p->s[p->pos] != '"') {
         if (!p->pool) rift_drop(m);
-        p->err = "invalid JSON: expected object key string";
-        return rift_val_unit();
+        return rift_jp_fail(p, "expected a string at byte", (int64_t)p->pos);
       }
       RiftVal k = rift_jp_string(p, true);
       if (p->err) { if (!p->pool) rift_drop(m); return rift_val_unit(); }
       rift_jp_ws(p);
       if (p->pos >= p->len || p->s[p->pos] != ':') {
         if (!p->pool) { rift_drop(k); rift_drop(m); }
-        p->err = "invalid JSON: expected ':'";
-        return rift_val_unit();
+        return rift_jp_fail(p, "expected `:` at byte", (int64_t)p->pos);
       }
       p->pos++;
       RiftVal val = rift_jp_value(p, depth + 1);
@@ -3750,13 +3748,11 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
       if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
       if (p->pos < p->len && p->s[p->pos] == '}') { p->pos++; break; }
       if (!p->pool) rift_drop(m);
-      p->err = "invalid JSON: expected ',' or '}'";
-      return rift_val_unit();
+      return rift_jp_fail(p, "expected `,` at byte", (int64_t)p->pos);
     }
     return rift_json_variant1(p->pool, 6, m);
   }
-  p->err = "invalid JSON: unexpected character";
-  return rift_val_unit();
+  return rift_jp_fail(p, "unexpected text at byte", (int64_t)p->pos);
 }
 
 static RiftVal rift_json_parse_in(RiftRegion **pool, RiftVal text_v) {
@@ -3774,11 +3770,15 @@ static RiftVal rift_json_parse_in(RiftRegion **pool, RiftVal text_v) {
     rift_jp_ws(&p);
     if (p.pos != p.len) {
       if (!pool) rift_drop(val);
-      p.err = "invalid JSON: trailing characters";
+      rift_jp_fail(&p, "unexpected text at byte", (int64_t)p.pos);
     }
   }
   if (p.err) {
-    return rift_json_variant1(pool, 1, rift_val_text_lit(p.err));
+    char msg[128];
+    int size = p.err_at < 0
+      ? snprintf(msg, sizeof(msg), "invalid JSON: %s", p.err)
+      : snprintf(msg, sizeof(msg), "invalid JSON: %s %" PRId64, p.err, p.err_at);
+    return rift_json_variant1(pool, 1, rift_text_new_in(pool, msg, (size_t)size));
   }
   return rift_json_variant1(pool, 0, val);
 }

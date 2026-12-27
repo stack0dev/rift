@@ -656,7 +656,6 @@ pub fn emit_helpers(
     };
 
     let (json_text, json_parse, text_of_f64) = if feat.json {
-        let err_msg_addr = data.intern_text("invalid json");
         let ff = f64_fmt.expect("f64_fmt for json");
         let jh = emit_json_helpers(
             JsonDeps {
@@ -674,9 +673,9 @@ pub fn emit_helpers(
                 map_set: map_set.expect("map_set for json"),
                 format_f64_to_mem: ff.format_f64_to_mem,
                 parse_f64_bytes: ff.parse_f64_bytes,
-                err_msg_addr,
             },
             e.types,
+            data,
             e.func_types,
             e.func_bodies,
             e.next_fn_idx,
@@ -1073,20 +1072,19 @@ fn build_dup_body() -> Vec<u8> {
 }
 
 pub(super) fn emit_opt_none(c: &mut Code, alloc: u32, tmp: u32) {
+    emit_case_without_values(c, alloc, tmp, 1);
+}
+
+/// Pushes the case `tag` of a union, which holds nothing. It is in the local `tmp` too.
+pub(super) fn emit_case_without_values(c: &mut Code, alloc: u32, tmp: u32, tag: i32) {
     c.i32_const(16);
     c.call(alloc);
-    c.local_tee(tmp);
-    c.i32_const(1);
-    c.store(OP_I32_STORE, 2, 0);
-    c.local_get(tmp);
-    c.i32_const(TAG_VARIANT);
-    c.store(OP_I32_STORE, 2, 4);
-    c.local_get(tmp);
-    c.i32_const(1);
-    c.store(OP_I32_STORE, 2, 8);
-    c.local_get(tmp);
-    c.i32_const(0);
-    c.store(OP_I32_STORE, 2, 12);
+    c.local_set(tmp);
+    for (offset, word) in [(0, 1), (4, TAG_VARIANT), (8, tag), (12, 0)] {
+        c.local_get(tmp);
+        c.i32_const(word);
+        c.store(OP_I32_STORE, 2, offset);
+    }
     c.local_get(tmp);
 }
 

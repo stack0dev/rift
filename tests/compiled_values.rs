@@ -5,7 +5,7 @@ mod common;
 #[path = "common/compiled.rs"]
 mod compiled;
 
-use compiled::{RIFT, agree_with_bytecode, compile, has_cc, output};
+use compiled::{RIFT, Random, agree_with_bytecode, compile, has_cc, output};
 use std::process::Command;
 
 fn agree(name: &str, source: &str) {
@@ -213,6 +213,8 @@ fn compiled_programs_drop_a_chain_of_channels_of_any_length() {
     agree("compiled_channels", CHANNELS);
 }
 
+/// What a program with `TEXTS` prints: the value or the error of each text, and then of
+/// arrays nested up to and past the limit.
 const JSON: &str = r#"module main
 
 function nested(n: I64) -> Text {
@@ -225,23 +227,99 @@ function nested(n: I64) -> Text {
   return open + close
 }
 
+function show(t: Text) -> Unit effects { io } {
+  match json_parse(t) {
+    Ok(j) => print(json_text(j))
+    Err(e) => print(e)
+  }
+}
+
 function main() -> Unit effects { io } {
-  for n in [511, 512, 513] {
-    match json_parse(nested(n)) {
-      Ok(j) => print(text_of_int(text_length(json_text(j))))
-      Err(e) => print(e)
-    }
-  }
-  for t in ["[]", "{}", "[{},[],null]", "{\"a\":{},\"b\":[1,{\"c\":[]}],\"d\":\"\"}"] {
-    match json_parse(t) {
-      Ok(j) => print(json_text(j))
-      Err(e) => print(e)
-    }
-  }
+  for t in [TEXTS] { show(t) }
+  for n in [511, 512, 513] { show(nested(n)) }
 }
 "#;
 
+/// Texts that are JSON, and texts made from one by a change in one place.
+fn json_texts() -> Vec<String> {
+    let mut texts: Vec<String> = [
+        "",
+        " ",
+        "[]",
+        "{}",
+        "[1,",
+        "[1 2]",
+        "{\"a\" 1}",
+        "{\"a\":1,}",
+        "{1:2}",
+        "01",
+        "[01]",
+        "1.",
+        "1e",
+        "1e+",
+        "- 1",
+        "-",
+        "+1",
+        "-0",
+        "0.5",
+        "1.5e999",
+        "[1] 2",
+        "]",
+        "tru",
+        "nul",
+        "falsy",
+        "9223372036854775807",
+        "9223372036854775808",
+        "-9223372036854775808",
+        "-9223372036854775809",
+        "99999999999999999999",
+        "18446744073709551617",
+        "\"ab",
+        "\"\\",
+        "\"\\q\"",
+        "\"\\é\"",
+        "\"\\u12\"",
+        "\"\\u12g4\"",
+        "\"\\u00e9\\u20AC\"",
+        "\"\\ud83d\\ude00\"",
+        "\"\\ud800\"",
+        "\"\\ud800x\"",
+        "\"\\ud800\\n\"",
+        "\"\\ud800\\u0041\"",
+        "\"\\ud800\\u00\"",
+        "\"\\udc00\"",
+        "\"a\tb\"",
+        "\"\\n\t\"",
+    ]
+    .map(String::from)
+    .into();
+    let whole =
+        r#"{"a": [1, -2.5e3, true, null], "né": {"\ud83d\ude00\n": "x\\y"}, "a": [false, {}]}"#;
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let parts = [
+        "", " ", "\"", "\\", ",", ":", "[", "]", "{", "}", "0", "-", ".", "e", "u", "null", "\t",
+        "é",
+    ];
+    let places: Vec<usize> = whole.char_indices().map(|(at, _)| at).collect();
+    for _ in 0..400 {
+        let at = random.below(places.len());
+        let end = random.below(3).min(places.len() - 1 - at) + at;
+        let part = random.pick(&parts);
+        texts.push([&whole[..places[at]], part, &whole[places[end]..]].concat());
+    }
+    texts
+}
+
 #[test]
-fn compiled_programs_read_and_write_nested_json_as_bytecode_does() {
-    agree("compiled_nested_json", JSON);
+fn compiled_programs_and_modules_read_json_and_report_its_errors_as_bytecode_does() {
+    let literals: Vec<String> = json_texts()
+        .iter()
+        .map(|text| {
+            let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{}\"", escaped.replace('\t', "\\t"))
+        })
+        .collect();
+    let source = JSON.replace("TEXTS", &literals.join(", "));
+    agree("compiled_json", &source);
+    agree_in_wasm("wasm_json", &source);
 }
