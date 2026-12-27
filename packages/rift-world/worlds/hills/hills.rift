@@ -430,7 +430,7 @@ function kinds() -> List<bake.Kind> {
     plant(4.6, 3.6, 32.0, 420.0, twice(fn(d: I64) -> grow.Tree { return hills_models.thorn(41, d) })),
     plant(1.5, 1.4, 24.0, 260.0, twice(fn(d: I64) -> grow.Tree { return hills_models.gorse(47, d) })),
   ], list_concat(list_map([0, 1, 2], fn(i: I64) -> bake.Kind {
-    return solid(1.6, 0.96, 24.0, 300.0, 2, list_map([4, 2], fn(parts: I64) -> shape.Mesh { return grow.rock(3 + i * 5, parts, 0.72) }))
+    return solid(1.6, 0.96, 24.0, 300.0, 2, list_map([4, 3], fn(parts: I64) -> shape.Mesh { return grow.rock(3 + i * 5, parts, 0.72) }))
   }), [
     plant(0.7, 0.8, 14.0, 62.0, twice(fn(d: I64) -> grow.Tree { return hills_models.fern(53, d) })),
     solid(3.4, 2.6, 40.0, once, 1, [hills_models.mushroom(5, 2.9, 1.75, 0.0, 0), hills_models.mushroom(5, 2.9, 1.75, 0.0, 1)]),

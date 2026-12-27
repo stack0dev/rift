@@ -382,14 +382,14 @@ export async function instantiate(source = new URL("world.wasm", import.meta.url
   }
 
   function writeRec_2703(obj) {
-    const _f0 = writeRec_2740(obj["sun"]);
+    const _f0 = writeRec_2742(obj["sun"]);
     const _f1 = __rift_box_f64(Number(obj["x"]));
     const _f2 = __rift_box_f64(Number(obj["z"]));
     const _f3 = __rift_box_f64(Number(obj["yaw"]));
-    const _f4 = writeRec_2740(obj["fire"]);
-    const _f5 = writeRec_2740(obj["lamp"]);
+    const _f4 = writeRec_2742(obj["fire"]);
+    const _f5 = writeRec_2742(obj["lamp"]);
     const _f6 = __rift_box_f64(Number(obj["lamp_strong"]));
-    const _f7 = writeRec_2740(obj["chimney"]);
+    const _f7 = writeRec_2742(obj["chimney"]);
     const _f8 = __rift_box_f64(Number(obj["walk"]));
     const _f9 = __rift_box_f64(Number(obj["run"]));
     const p = __rift_alloc(56);
@@ -412,20 +412,20 @@ export async function instantiate(source = new URL("world.wasm", import.meta.url
   }
   function readRec_2703(ptr) {
     return {
-      "sun": readRec_2740(dv().getInt32(ptr + 16, true)),
+      "sun": readRec_2742(dv().getInt32(ptr + 16, true)),
       "x": dv().getFloat64((dv().getInt32(ptr + 20, true)) + 8, true),
       "z": dv().getFloat64((dv().getInt32(ptr + 24, true)) + 8, true),
       "yaw": dv().getFloat64((dv().getInt32(ptr + 28, true)) + 8, true),
-      "fire": readRec_2740(dv().getInt32(ptr + 32, true)),
-      "lamp": readRec_2740(dv().getInt32(ptr + 36, true)),
+      "fire": readRec_2742(dv().getInt32(ptr + 32, true)),
+      "lamp": readRec_2742(dv().getInt32(ptr + 36, true)),
       "lamp_strong": dv().getFloat64((dv().getInt32(ptr + 40, true)) + 8, true),
-      "chimney": readRec_2740(dv().getInt32(ptr + 44, true)),
+      "chimney": readRec_2742(dv().getInt32(ptr + 44, true)),
       "walk": dv().getFloat64((dv().getInt32(ptr + 48, true)) + 8, true),
       "run": dv().getFloat64((dv().getInt32(ptr + 52, true)) + 8, true),
     };
   }
 
-  function writeRec_2740(obj) {
+  function writeRec_2742(obj) {
     const _f0 = __rift_box_f64(Number(obj["x"]));
     const _f1 = __rift_box_f64(Number(obj["y"]));
     const _f2 = __rift_box_f64(Number(obj["z"]));
@@ -440,7 +440,7 @@ export async function instantiate(source = new URL("world.wasm", import.meta.url
     view.setInt32(p + 24, _f2, true);
     return p;
   }
-  function readRec_2740(ptr) {
+  function readRec_2742(ptr) {
     return {
       "x": dv().getFloat64((dv().getInt32(ptr + 16, true)) + 8, true),
       "y": dv().getFloat64((dv().getInt32(ptr + 20, true)) + 8, true),
@@ -448,7 +448,7 @@ export async function instantiate(source = new URL("world.wasm", import.meta.url
     };
   }
 
-  function writeRec_2776(obj) {
+  function writeRec_2778(obj) {
     const _f0 = writeRec_2683(obj["near"]);
     const _f1 = writeListF64(obj["round"]);
     const _f2 = writeListF64(obj["floors"]);
@@ -467,7 +467,7 @@ export async function instantiate(source = new URL("world.wasm", import.meta.url
     view.setInt32(p + 32, _f4, true);
     return p;
   }
-  function readRec_2776(ptr) {
+  function readRec_2778(ptr) {
     return {
       "near": readRec_2683(dv().getInt32(ptr + 16, true)),
       "round": readList(dv().getInt32(ptr + 20, true), 2, false, (_ep) => dv().getFloat64((_ep) + 8, true)),
@@ -488,7 +488,7 @@ export async function instantiate(source = new URL("world.wasm", import.meta.url
       const _a1 = writeRec_2703(facts);
       const $res = raw["place_of"](_a0, _a1);
       try {
-        return readResult($res, (_rp) => readRec_2776(_rp), (_ep) => readText(_ep));
+        return readResult($res, (_rp) => readRec_2778(_rp), (_ep) => readText(_ep));
       } finally {
         __rift_drop($res);
       }

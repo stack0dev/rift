@@ -172,15 +172,19 @@ fn land_color(in: Ground) -> @location(0) vec4f {
 
 @vertex
 fn loose_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
-  let size = 0.42;
-  let cell = cell_of(k, across_of(72), size);
-  let a = chance2(cell, 701);
-  let b = chance2(cell, 702);
+  // The first grid has the small stones, and the third one the large ones, which are seen from farther away.
+  let large = (k >> 20u) == 2u;
+  let size = select(0.42, 1.05, large);
+  let cell = cell_of(k & 0xfffffu, across_of(select(72, 66, large)), size);
+  let a = chance2(cell, select(701, 703, large));
+  let b = chance2(cell, select(702, 704, large));
+  let rank = select(0.78 * a.z, 0.78 + 0.22 * a.z, large);
   let p = (vec2f(cell) + a.xy) * size;
   let ground = land_height(p);
   let far = distance(p, frame.eye.xz);
-  var big = (0.025 + 0.085 * pow(a.z, 5.0)) * smoothstep(24.0, 18.0, far / frame.more.x);
-  if (ground > 1.25 || ground < -0.6 || b.x > 0.72) { big = 0.0; }
+  let reach = far / frame.more.x;
+  var big = (0.025 + 0.085 * pow(rank, 5.0)) * select(smoothstep(24.0, 10.0, reach), smoothstep(56.0, 32.0, reach), large);
+  if (ground > 1.25 || ground < -0.6 || (!large && b.x > 0.56)) { big = 0.0; }
   let own = BALL[SIDES[i]];
   // Each corner of a stone is moved a little, and stones are flat.
   let c = chance3(vec3i(cell, i32(SIDES[i]) + 900));
@@ -189,7 +193,7 @@ fn loose_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) 
   var out: Bit;
   out.place = place;
   out.normal = around(normalize(own * vec3f(1.0, 1.9, 1.3)), a.z * 40.0);
-  out.kind = vec4f(b, a.z);
+  out.kind = vec4f(b, rank);
   out.own = own * big;
   out.at = select(frame.view * vec4f(place, 1.0), vec4f(2.0, 2.0, 2.0, 1.0), big <= 0.0);
   return out;

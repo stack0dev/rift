@@ -466,7 +466,7 @@ function f64_asin_of(x: F64) -> F64 { return f64_atan2(x, f64_sqrt(1.0 - x * x))
 
 /// A stone that somebody put up long ago.
 function stone(seed: I64, detail: I64) -> shape.Mesh {
-  const base = grow.rock(seed, if detail == 0 { 5 } else { 3 }, 1.0)
+  const base = grow.rock(seed, if detail == 0 { 5 } else { 4 }, 1.0)
   return grow.moved(base, 0.0, shape.point(0.72, 1.7, 0.36), shape.point(0.0, 1.25, 0.0))
 }
 
@@ -533,10 +533,8 @@ function tower() -> shape.Mesh {
 function wall(long: F64, detail: I64) -> shape.Mesh {
   var m = shape.mesh()
   var d = grow.dice(431)
-  if detail == 1 {
-    shape.block(inout m, shape.point(0.0, 0.35, 0.0), shape.point(0.25, 0.0, 0.0), shape.point(0.0, 0.62, 0.0), shape.point(0.0, 0.0, long * 0.52), 0.12, painted(0.26, 0.255, 0.24, 1.0))
-    return m
-  }
+  // From far away it is the same stones with fewer triangles, so that nobody sees one mesh go over into the other.
+  const parts = if detail == 0 { 2 } else { 1 }
   for row in list_range(0, 5) {
     const y = -0.12 + 0.235 * f64_of_int(row)
     const thick = 0.30 - 0.030 * f64_of_int(row)
@@ -545,7 +543,7 @@ function wall(long: F64, detail: I64) -> shape.Mesh {
       while z < long * 0.5 {
         const half = grow.roll(inout d, 0.13, 0.27)
         const size = shape.point(grow.roll(inout d, 0.15, 0.2), 0.155, half * 1.12)
-        grow.join(inout m, grow.moved(grow.rock(440 + int_of_f64(grow.roll(inout d, 0.0, 5.99)), 2, 1.0), grow.roll(inout d, -0.2, 0.2), size, shape.point(side * thick * 0.52, y + grow.roll(inout d, -0.02, 0.02), z + half)))
+        grow.join(inout m, grow.moved(grow.rock(440 + int_of_f64(grow.roll(inout d, 0.0, 5.99)), parts, 1.0), grow.roll(inout d, -0.2, 0.2), size, shape.point(side * thick * 0.52, y + grow.roll(inout d, -0.02, 0.02), z + half)))
         z += half * 1.92
       }
     }
@@ -554,7 +552,7 @@ function wall(long: F64, detail: I64) -> shape.Mesh {
   var z = 0.0 - long * 0.5
   while z < long * 0.5 {
     const half = grow.roll(inout d, 0.09, 0.16)
-    grow.join(inout m, grow.moved(grow.rock(440 + int_of_f64(grow.roll(inout d, 0.0, 5.99)), 2, 1.0), 0.0, shape.point(0.24, grow.roll(inout d, 0.12, 0.19), half * 1.15), shape.point(grow.roll(inout d, -0.03, 0.03), 1.04, z + half)))
+    grow.join(inout m, grow.moved(grow.rock(440 + int_of_f64(grow.roll(inout d, 0.0, 5.99)), parts, 1.0), 0.0, shape.point(0.24, grow.roll(inout d, 0.12, 0.19), half * 1.15), shape.point(grow.roll(inout d, -0.03, 0.03), 1.04, z + half)))
     z += half * 1.95
   }
   return m
