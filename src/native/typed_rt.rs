@@ -3375,6 +3375,7 @@ unsafe extern "C" fn rt_update_element(
 /// inline code of `ElementUpdate` relies on: element `index` of the list at `list` is a
 /// record with one reference whose field `field` has tag `tag`, or any when it is
 /// `ANY_TAG`. Returns 0, or 1 after a panic, which a failed check is.
+#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_element(
     raw: *mut RawContext,
     list: SlotPtr,
@@ -3645,6 +3646,7 @@ pub fn update_element_address() -> u64 {
     rt_update_element as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn check_element_address() -> u64 {
     rt_check_element as *const () as u64
 }
