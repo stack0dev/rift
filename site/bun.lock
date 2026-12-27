@@ -5,10 +5,10 @@
     "": {
       "name": "rift-site",
       "dependencies": {
-        "@pylonsync/client": "^0.22.80",
-        "@pylonsync/functions": "^0.22.80",
-        "@pylonsync/react": "^0.22.80",
-        "@pylonsync/sdk": "^0.22.80",
+        "@pylonsync/client": "^0.22.107",
+        "@pylonsync/functions": "^0.22.107",
+        "@pylonsync/react": "^0.22.107",
+        "@pylonsync/sdk": "^0.22.107",
         "@tabler/icons-react": "^3.57.0",
         "@tailwindcss/cli": "^4.3.0",
         "react": "^19.0.0",
@@ -16,7 +16,7 @@
         "tailwindcss": "^4.3.0",
       },
       "devDependencies": {
-        "@pylonsync/cli": "^0.22.80",
+        "@pylonsync/cli": "^0.22.107",
         "@types/node": "^22.0.0",
         "@types/react": "^19.2.10",
         "@types/react-dom": "^19.0.0",
@@ -63,25 +63,25 @@
 
     "@parcel/watcher-win32-x64": ["@parcel/watcher-win32-x64@2.6.0", "", { "os": "win32", "cpu": "x64" }, "sha512-cA+/pXV2YkfxlIcXOQ5fSWqAzzPyD78/x5qbK/I0vUkrlYHA8TIz+MXjAbGouguKVSI4bOmkTSJ1/poVSsgt+A=="],
 
-    "@pylonsync/cli": ["@pylonsync/cli@0.22.80", "", { "optionalDependencies": { "@pylonsync/cli-darwin-arm64": "0.22.80", "@pylonsync/cli-linux-x64": "0.22.80", "@pylonsync/cli-win32-x64": "0.22.80" }, "bin": { "pylon": "bin/pylon.js" } }, "sha512-cG53yT9AeL3x8+8v9s9rBu4yAFZSNXvNtAszdf/OXpZpkFhVpLT+a1bdGmW1Ev40CKqlVXbgiiOa3BrHOos4hg=="],
+    "@pylonsync/cli": ["@pylonsync/cli@0.22.107", "", { "optionalDependencies": { "@pylonsync/cli-darwin-arm64": "0.22.107", "@pylonsync/cli-linux-x64": "0.22.107", "@pylonsync/cli-win32-x64": "0.22.107" }, "bin": { "pylon": "bin/pylon.js" } }, "sha512-8NT9EgvLyLEXAowZrsWtaCx6Hgkgzjfhi7fIE9LAB63GBIyx9tMngWLMXfKBKk9S3e9fQKfq3nG32qCpLS5h4A=="],
 
-    "@pylonsync/cli-darwin-arm64": ["@pylonsync/cli-darwin-arm64@0.22.80", "", { "os": "darwin", "cpu": "arm64" }, "sha512-rXYKMTVQHtJcTRv8c2/VnrFa9+jf4jzUhSl410VozO8mGjEX/8zskc/KpqwBygPXxaXbS0rW3sP/uYN0AFodBw=="],
+    "@pylonsync/cli-darwin-arm64": ["@pylonsync/cli-darwin-arm64@0.22.107", "", { "os": "darwin", "cpu": "arm64" }, "sha512-paiKNpSsOz5vGhMnLlu2sJ2jHpjQ3gfXvTCepgEL5fivdNNmXdnTdqcLzRfEJrCEFBBOWZGQPl6C1kaicdKAzw=="],
 
-    "@pylonsync/cli-linux-x64": ["@pylonsync/cli-linux-x64@0.22.80", "", { "os": "linux", "cpu": "x64" }, "sha512-L22AyBrFt6knQ/3Ez13/oqtoXQ8qNpRcMXT9mToml9C8owI/5XUxWWgbA9CQemP/4S0c5AiYFAzxFnAVGD75Ng=="],
+    "@pylonsync/cli-linux-x64": ["@pylonsync/cli-linux-x64@0.22.107", "", { "os": "linux", "cpu": "x64" }, "sha512-H9IJMZi/Z2AmoY86jSygGen9HmO7oKd92M/RVp2ULrfb3ta4+jYHVZn26N9NE3Sybwzt70lR1wsQnNOWq3Rkgw=="],
 
-    "@pylonsync/cli-win32-x64": ["@pylonsync/cli-win32-x64@0.22.80", "", { "os": "win32", "cpu": "x64" }, "sha512-eoOEe9bY2h+D7PRROKLo9O1GuE8Gj3t+YczwxyB0xUPG02bEH/XKYJbyQ/4PnsPVPKk1aTm4JQCpe//EtGfciQ=="],
+    "@pylonsync/cli-win32-x64": ["@pylonsync/cli-win32-x64@0.22.107", "", { "os": "win32", "cpu": "x64" }, "sha512-GhU1uj17iMH0ml2gKhkkqY0zjdsfnGZCljW/JMm6xJCbPc1SryIo0O+Ln2tMbyTtN8GF0EKCscHoa84S+KiZ2Q=="],
 
-    "@pylonsync/client": ["@pylonsync/client@0.22.80", "", { "dependencies": { "@pylonsync/react": "0.22.80", "@pylonsync/sync": "0.22.80", "clsx": "^2.1.1" }, "peerDependencies": { "react": ">=19.0.0" } }, "sha512-HRrmo4krSCOSCWXhrPA+mwV3bVzBKTblrX1mklVD/QBQxSTua3e3rk5Y+j+YPkRpk1rcExTdr42AkSxXspxNEA=="],
+    "@pylonsync/client": ["@pylonsync/client@0.22.107", "", { "dependencies": { "@pylonsync/react": "0.22.107", "@pylonsync/sync": "0.22.107", "clsx": "^2.1.1" }, "peerDependencies": { "react": ">=19.0.0" } }, "sha512-AIBF9j5lgJtH8MEQdfXTXs+/3aSDmjQIw+TV1j+n5Y7T3mbgOnd5gdx7mfpdpovhPO+1lUS08pA8r6JtJsUZOA=="],
 
-    "@pylonsync/functions": ["@pylonsync/functions@0.22.80", "", { "dependencies": { "@resvg/resvg-wasm": "^2.6.2", "satori": "^0.33.5", "typescript": "^5.5" }, "peerDependencies": { "bun-types": "*" }, "optionalPeers": ["bun-types"], "bin": { "pylon-functions-runtime": "src/runtime.ts" } }, "sha512-wKkccB8dAQjwXD7O/n1JBsNMSen/TeQzqGJUPZ/BoqCt8YkigNq79AilLyXwcU1mDXB/E8aSHksFhtbXesno3w=="],
+    "@pylonsync/functions": ["@pylonsync/functions@0.22.107", "", { "dependencies": { "@resvg/resvg-wasm": "^2.6.2", "satori": "^0.65.0", "typescript": "^5.5" }, "peerDependencies": { "bun-types": "*" }, "optionalPeers": ["bun-types"], "bin": { "pylon-functions-runtime": "src/runtime.ts" } }, "sha512-mFE5GsOKw4NksqdPaQfSrlEX1vTiy4Ps9G6iix4mnJlXRUMAJKpNQucifvSuIG9OvvclL1mtgTj2oD3fNYqeIg=="],
 
-    "@pylonsync/react": ["@pylonsync/react@0.22.80", "", { "dependencies": { "@pylonsync/realtime": "0.22.80", "@pylonsync/sdk": "0.22.80", "@pylonsync/sync": "0.22.80" }, "peerDependencies": { "react": ">=19.0.0" } }, "sha512-RDC0IRpkcBWyVChEfWh+xHzsBrs70K5h943VzsI0U0W4j5itgutGDOHzq1e3UaOVSc3YPpvOLYJK+qeT5ePm/w=="],
+    "@pylonsync/react": ["@pylonsync/react@0.22.107", "", { "dependencies": { "@pylonsync/realtime": "0.22.107", "@pylonsync/sdk": "0.22.107", "@pylonsync/sync": "0.22.107" }, "peerDependencies": { "react": ">=19.0.0" } }, "sha512-qDr+RS5xeLm3tBUEKpewJCDbgvVMKnmPKZdbTq3YtkLXYSLyLjqfSeJH5cb8qgp5ixMFZDB/bQtS/NXOq8ISjA=="],
 
-    "@pylonsync/realtime": ["@pylonsync/realtime@0.22.80", "", { "dependencies": { "@msgpack/msgpack": "^3.1.3" } }, "sha512-uIR2ZB5hjfdWvGjXiR/THWzHc40KomsnJ+FPYvZsNLz6ybC5/8+QAFw52dGF8hRkJgGh0lGyWBVTupL73WGSVg=="],
+    "@pylonsync/realtime": ["@pylonsync/realtime@0.22.107", "", { "dependencies": { "@msgpack/msgpack": "^3.1.3" } }, "sha512-C6EdeNhxibKEBbQBX+B+C63TO5teQQKXcL2fRI610ZRsdmJmnhg8oSbb/HndehWRdJPk0RB1gyMwiPNDgnrqDw=="],
 
-    "@pylonsync/sdk": ["@pylonsync/sdk@0.22.80", "", {}, "sha512-mO36kT+66pWtivc9SwauBfznlZLfOfzJVgCXShPxRHPoUeduljDN9QKMX3tit5/OwXvQlPzcTLX97tP+30ePUg=="],
+    "@pylonsync/sdk": ["@pylonsync/sdk@0.22.107", "", {}, "sha512-owroLtIKLdG3Snv1n7nmq4ogdI7TXovJBGGiP4Iq8KGY7l1UX7We4YxLKT+4EgY+/3K0ar8TH7WN4oSxe5Zq2Q=="],
 
-    "@pylonsync/sync": ["@pylonsync/sync@0.22.80", "", {}, "sha512-yoXbwP0gOh9v4dl8oF7nBl4bcZkJzeGM8wEk55vfEEAgGNvVuKN6fkrzPyE/APWeot5CPbxZP2Y04qup2rgRkw=="],
+    "@pylonsync/sync": ["@pylonsync/sync@0.22.107", "", {}, "sha512-DY6QDx9/Vr16BZjlgI9vQgh0TM2kv5CeOZq+p1LKR5LudCWhWRVSC7NHhqeHp07V1tMFcFx/DH2XTgOWvD9vPw=="],
 
     "@resvg/resvg-wasm": ["@resvg/resvg-wasm@2.6.2", "", {}, "sha512-FqALmHI8D4o6lk/LRWDnhw95z5eO+eAa6ORjVg09YRR7BkcM6oPHU9uyC0gtQG5vpFLvgpeU4+zEAz2H8APHNw=="],
 
@@ -137,8 +137,6 @@
 
     "css-background-parser": ["css-background-parser@0.1.0", "", {}, "sha512-2EZLisiZQ+7m4wwur/qiYJRniHX4K5Tc9w93MT3AS0WS1u5kaZ4FKXlOTBhOjc+CgEgPiGY+fX1yWD8UwpEqUA=="],
 
-    "css-box-shadow": ["css-box-shadow@1.0.0-3", "", {}, "sha512-9jaqR6e7Ohds+aWwmhe6wILJ99xYQbfmK9QQB9CcMjDbTxPZjwEmUQpU91OG05Xgm8BahT5fW+svbsQGjS/zPg=="],
-
     "css-color-keywords": ["css-color-keywords@1.0.0", "", {}, "sha512-FyyrDHZKEjXDpNJYvVsV960FiqQyXc/LlYmsxl2BcdMb2WPx0OGRVgTg55rPSyLSNMqP52R9r8geSp7apN3Ofg=="],
 
     "css-gradient-parser": ["css-gradient-parser@0.0.17", "", {}, "sha512-w2Xy9UMMwlKtou0vlRnXvWglPAceXCTtcmVSo8ZBUvqCV5aXEFP/PC6d+I464810I9FT++UACwTD5511bmGPUg=="],
@@ -155,11 +153,9 @@
 
     "escape-html": ["escape-html@1.0.3", "", {}, "sha512-NiSupZ4OeuGwr68lGIeym/ksIZMJodUGOSCZ/FSnTxcrekbvqrgdUxlJOMpijaKZVjAJrWrGs/6Jy8OMuyj9ow=="],
 
-    "fflate": ["fflate@0.7.3", "", {}, "sha512-0Zz1jOzJWERhyhsimS54VTqOteCNwRtIlh8isdL0AXLo0g7xNTfTL7oWrkmCnPhZGocKIkWHBistBrrpoNH3aw=="],
+    "fflate": ["fflate@0.7.5", "", {}, "sha512-QieYf//cis6ywHNi5qW1+PXPQ4bC+XVJAtS4AXIML8P76GroEiOxm/oQtn1f02UkJY1+KsXMJcC+R2v/Eg4G3g=="],
 
     "graceful-fs": ["graceful-fs@4.2.12", "", {}, "sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw=="],
-
-    "harfbuzzjs": ["harfbuzzjs@0.10.0", "", {}, "sha512-SN8LVwCOzvTq3OPNd0+EAghgXugItz56wst567D1vs7LnnKGWprhi3EG58aVOBwhN8HEbQxL4I9NDWkcXUutRw=="],
 
     "hex-rgb": ["hex-rgb@4.3.0", "", {}, "sha512-Ox1pJVrDCyGHMG9CFg1tmrRUMRPRsAWYc/PinY0XzJU4K7y7vjNoLKIQ7BR5UJMCxNN8EM1MNDmHWA/B3aZUuw=="],
 
@@ -215,7 +211,7 @@
 
     "react-dom": ["react-dom@19.3.1", "", { "dependencies": { "scheduler": "^0.28.0" }, "peerDependencies": { "react": "^19.3.1" } }, "sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ=="],
 
-    "satori": ["satori@0.33.5", "", { "dependencies": { "@shuding/opentype.js": "1.4.0-beta.0", "css-background-parser": "^0.1.0", "css-box-shadow": "1.0.0-3", "css-gradient-parser": "^0.0.17", "css-to-react-native": "^3.0.0", "emoji-regex-xs": "^2.0.1", "escape-html": "^1.0.3", "fflate": "0.7.3", "harfbuzzjs": "0.10.0", "linebreak": "^1.1.0", "parse-css-color": "^0.2.1", "postcss-value-parser": "^4.2.0", "yoga-layout": "^3.2.1" } }, "sha512-PNW6ktrQ8SM6kk7u4aOuTkkUewkzyTOrj+QeEzXSsnNMAdff4ire9CAqIz8+4C3rCiBtK8QTELv52AZEd1PbRw=="],
+    "satori": ["satori@0.65.0", "", { "dependencies": { "@shuding/opentype.js": "1.4.0-beta.0", "css-background-parser": "^0.1.0", "css-gradient-parser": "^0.0.17", "css-to-react-native": "^3.0.0", "emoji-regex-xs": "^2.0.1", "escape-html": "^1.0.3", "fflate": "0.7.5", "linebreak": "^1.1.0", "parse-css-color": "^0.2.1", "postcss-value-parser": "^4.2.0" } }, "sha512-4rq0Pz8SioO1S1fuKIWhuwTbG0R9l1ea6/H9w5JhzojXaoZRwIgp6U24edPr9J6fGMB96mvjZvt3l91VYD2gig=="],
 
     "scheduler": ["scheduler@0.28.0", "", {}, "sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw=="],
 
@@ -235,7 +231,7 @@
 
     "unicode-trie": ["unicode-trie@2.0.0", "", { "dependencies": { "pako": "^0.2.5", "tiny-inflate": "^1.0.0" } }, "sha512-x7bc76x0bm4prf1VLg79uhAzKw8DVboClSN5VxJuQ+LKDOVEW9CdH+VY7SP+vX7xCYQqzzgQpFqz15zeLvAtZQ=="],
 
-    "yoga-layout": ["yoga-layout@3.2.1", "", {}, "sha512-0LPOt3AxKqMdFBZA3HBAt/t/8vIKq7VaQYbuA8WxCgung+p9TVyKRYdpvCb80HcdTN2NkbIKbhNwKUfm3tQywQ=="],
+    "@shuding/opentype.js/fflate": ["fflate@0.7.3", "", {}, "sha512-0Zz1jOzJWERhyhsimS54VTqOteCNwRtIlh8isdL0AXLo0g7xNTfTL7oWrkmCnPhZGocKIkWHBistBrrpoNH3aw=="],
 
     "@tailwindcss/oxide-wasm32-wasi/@emnapi/core": ["@emnapi/core@1.11.3", "", { "dependencies": { "@emnapi/wasi-threads": "1.2.3", "tslib": "^2.4.0" }, "bundled": true }, "sha512-zLpS5asjEb7lq8jYLq37N6XKaE41DIexlY1rF/z4/tIl3wo13Sqm28fRyfIsKZD+NZ8mM5RoKkpW/rBcuoSZSg=="],
 
