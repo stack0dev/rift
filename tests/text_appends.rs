@@ -70,7 +70,8 @@ function same(t: Text) -> Text {
 ";
 
 /// A function `name` that runs `body` for `i` from 0 with the texts `t` and `u`, `t` of
-/// `len` characters at the start, and prints both and what `kept` holds.
+/// `len` characters at the start, a list `ts` and a map `m` of texts, and prints them and
+/// what `kept` holds.
 fn function(name: &str, len: u64, passes: u64, body: &str) -> String {
     format!(
         "
@@ -81,11 +82,15 @@ effects {{ io }}
   var u = \"\"
   var kept: List<Text> = []
   var r = R {{ t: t + \"r\", n: 0 }}
+  var ts = [t, \"b\", t + \"l\"]
+  var m = map_set<Text, Text>(map_empty<Text, Text>(), \"a\", t)
   for i in list_range(0, {passes}) {{
     {body}
   }}
   print(show(t) + show(u) + show(r.t))
   for k in kept {{ print(show(k)) }}
+  for k in ts {{ print(show(k)) }}
+  for k in map_values<Text, Text>(m) {{ print(show(k)) }}
 }}
 ",
         "q".repeat(len as usize)
@@ -118,6 +123,41 @@ const APPENDS: &[&str] = &[
     "if i == 1 { t = t + text_slice(\"abc\", 0, i + 3) }",
 ];
 
+/// Ways to add to a text that a list, a map, or a record holds (`src/tir/moves.rs` moves
+/// it out), also where something else holds the text or its holder, or reads the text
+/// between. The last two stop in their third pass, before and after the text was read.
+const HELD: &[&str] = &[
+    "ts = list_set<Text>(ts, i % 2, ts[i % 2] + \"ab\")",
+    "ts = list_set<Text>(ts, 0, ts[0] + t + text_of_int(i))",
+    "ts = list_set<Text>(ts, 0, ts[0] + ts[0])",
+    "ts = list_set<Text>(ts, 0, ts[0] + ts[1])\n    ts = list_set<Text>(ts, 1, ts[1] + ts[0])",
+    "ts = list_set<Text>(ts, 0, ts[0] + text_of_int(text_length(ts[0])))",
+    "ts = list_set<Text>(ts, 1, ts[0] + \"x\")",
+    "ts = list_set<Text>(ts, i, \"x\" + ts[i])",
+    "const before = ts\n    ts = list_set<Text>(ts, 0, ts[0] + \"x\")\n    kept = list_push<Text>(kept, before[0])",
+    "kept = list_push<Text>(kept, ts[0])\n    ts = list_set<Text>(ts, 0, ts[0] + \"x\")",
+    "const old = ts[2]\n    ts = list_set<Text>(ts, 2, ts[2] + \"x\")\n    u = old + u",
+    "const longer = ts[1] + \"y\"\n    ts = list_set<Text>(ts, 1, longer)\n    u = longer",
+    "m = map_set<Text, Text>(m, \"a\", map_get_or<Text, Text>(m, \"a\", \"\") + \"xy\")",
+    "const k = text_of_int(i % 2)\n    m = map_set<Text, Text>(m, k, map_get_or<Text, Text>(m, k, t) + k)",
+    "const was = map_get_or<Text, Text>(m, \"a\", \"\")\n    m = map_set<Text, Text>(m, \"a\", was + \"x\")\n    u = was",
+    "match map_get<Text, Text>(m, \"a\") { Some(v) => { m = map_set<Text, Text>(m, \"a\", v + \"z\") } None => {} }",
+    "const old = m\n    m = map_set<Text, Text>(m, \"a\", map_get_or<Text, Text>(m, \"a\", \"\") + \"xy\")\n    u = map_get_or<Text, Text>(old, \"a\", \"\")",
+    "r = R { ..r, t: r.t + \"ab\" }",
+    "const old = r\n    r = R { ..r, t: r.t + r.t }\n    u = old.t",
+    "ts = list_set<Text>(ts, i + 1, ts[i + 1] + \"ab\")",
+    "ts = list_set<Text>(ts, 0, ts[0] + text_slice(\"abc\", 0, i + 2))",
+];
+
+#[test]
+fn each_append_to_a_text_in_a_holder_agrees_at_every_step_limit() {
+    for len in [0, 600] {
+        for body in HELD {
+            agree(&program(len, 3, body));
+        }
+    }
+}
+
 #[test]
 fn each_append_agrees_at_every_step_limit() {
     for len in [0, 3, 600] {
@@ -143,7 +183,13 @@ fn an_append_agrees_at_every_length_where_an_allocation_grows() {
 
 #[test]
 fn a_loop_of_appends_allocates_bytes_in_proportion_to_its_passes() {
-    for body in ["t = t + \"x\"", "t = t + text_of_int(i % 10) + \"é\""] {
+    for body in [
+        "t = t + \"x\"",
+        "t = t + text_of_int(i % 10) + \"é\"",
+        HELD[0],
+        HELD[11],
+        HELD[16],
+    ] {
         common::assert_linear(body, 20_000, |n| {
             let ws = build(&program(0, n, body));
             let entry = ws.lookup("t", "main").unwrap();
@@ -182,14 +228,31 @@ effects {{ io }}
 ",
         "s".repeat(700)
     );
-    agree_at(&build(&src), None, &src);
+    let ws = build(&src);
+    let one = agree_at(&ws, None, &src);
+    let entry = ws.lookup("t", "main").unwrap();
+    for mode in [Native::Off, Native::Tir, Native::Typed] {
+        for threads in [2, 8] {
+            let run = || run_entry_tasks(&ws, entry, Vec::new(), mode, None, threads).0;
+            let many = common::bounded("tasks that add to one text", run);
+            assert_parallel_agrees(&one, &many, &format!("{mode:?} on {threads} threads"));
+        }
+    }
 }
 
 /// A program of random appends to three texts that hold each other's values at times.
 fn generated(name: &str, rng: &mut Rng) -> String {
     let mut body = String::new();
     for _ in 0..4 + rng.below(6) {
-        let names = ["t", "u", "r.t"];
+        let names = [
+            "t",
+            "u",
+            "r.t",
+            "ts[0]",
+            "ts[i % 3]",
+            "ts[2]",
+            "map_get_or<Text, Text>(m, \"a\", u)",
+        ];
         let read = |rng: &mut Rng| match rng.below(7) {
             0 => "\"é\"".to_string(),
             1 => "text_of_int(i)".to_string(),
@@ -203,7 +266,13 @@ fn generated(name: &str, rng: &mut Rng) -> String {
         }
         // Texts may double, so each is cut before it is stored.
         let value = format!("cut({sum})");
-        body.push_str(&match rng.below(5) {
+        body.push_str(&match rng.below(8) {
+            5 | 6 => {
+                let at = rng.pick(&["0", "i % 3", "2"]).to_string();
+                let first = if rng.below(4) == 0 { "u".into() } else { format!("ts[{at}]") };
+                format!("ts = list_set<Text>(ts, {at}, {first} + {sum})\n    ts = list_set<Text>(ts, {at}, cut(ts[{at}]))\n    ")
+            }
+            7 => format!("m = map_set<Text, Text>(m, \"a\", cut(map_get_or<Text, Text>(m, \"a\", t) + {sum}))\n    "),
             0 | 1 => format!("t = {value}\n    "),
             2 => format!("u = {value}\n    "),
             3 => format!("r = R {{ ..r, t: {value} }}\n    "),
@@ -270,6 +339,13 @@ fn compiled_appends_match_bytecode() {
         for len in [5, 497, 1009] {
             let name = format!("append_{n}_{len}");
             let text = function(&name, len, 4, body);
+            functions.push((name, text));
+        }
+    }
+    for (n, body) in HELD[..HELD.len() - 2].iter().enumerate() {
+        for len in [5, 497] {
+            let name = format!("held_{n}_{len}");
+            let text = function(&name, len, 3, body);
             functions.push((name, text));
         }
     }
