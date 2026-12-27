@@ -47,6 +47,7 @@
 //! that borrows, the place that owns them keeps them for the call and drops them after.
 
 mod borrow;
+pub(crate) mod cases;
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
@@ -74,10 +75,6 @@ pub(crate) mod entries;
     any(target_os = "macos", target_os = "linux")
 ))]
 pub(crate) mod fill;
-#[cfg(all(
-    any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "macos", target_os = "linux")
-))]
 pub(crate) mod inline;
 mod lend;
 mod live;

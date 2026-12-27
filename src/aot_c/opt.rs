@@ -295,6 +295,12 @@ impl Plan {
         self.bounded.get(&header)
     }
 
+    /// Whether the plan has no code of its own for the records or trees that the function
+    /// makes.
+    pub(super) fn keeps_records(&self) -> bool {
+        !self.fixed_rows && self.trees.is_empty() && !self.tree_builder
+    }
+
     /// Whether a `Drop` of `v` gives up a reference that `v` holds.
     pub(super) fn drops(&self, v: Val) -> bool {
         ![&self.omit_drop, &self.packed, &self.splits, &self.regions]
@@ -518,9 +524,10 @@ impl Plan {
                     }
                     self.code.insert(
                         root,
-                        format!("{root} = rift_val_bytes(rift_bytes_alloc({n}LL));"),
+                        // Nothing reads the bytes before the `n` passes end.
+                        format!("{{ RiftBytes *_new = rift_bytes_alloc({n}LL); _new->len = {len}; {root} = rift_val_bytes(_new); }}", len = n.max(0)),
                     );
-                    self.code.insert(result, format!("{{ RiftBytes *_buf = (RiftBytes *){bytes}.data.p; _buf->data[{counter}] = {byte}; _buf->len = {counter} + 1; {result} = {bytes}; }}"));
+                    self.code.insert(result, format!("{{ RiftBytes *_buf = (RiftBytes *){bytes}.data.p; _buf->data[{counter}] = {byte}; {result} = {bytes}; }}"));
                 }
                 Some(&Op::ListPush { list, value })
                     if list == v

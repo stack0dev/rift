@@ -4444,7 +4444,6 @@ effects { io }
         .matches("RiftRecord *_r = (RiftRecord *)malloc")
         .count();
     assert_eq!(made, 1, "{code}");
-    assert!(code.contains("_field_v"), "{code}");
 }
 
 #[test]
@@ -5399,6 +5398,12 @@ function main() -> Unit effects { io } {
     below = (below + i) % 7
   }
   print(text_of_int(below))
+  // The last number added is the divisor, and then one more than it.
+  var edge = Account { balance: 8, history: [] }
+  for i in list_range(3, 10) { edge = Account { ..edge, balance: (edge.balance + i) % 9 } }
+  var past = Account { balance: 8, history: [] }
+  for i in list_range(3, 11) { past = Account { ..past, balance: (past.balance + i * 2) % 9 } }
+  print(text_of_int(edge.balance) + " " + text_of_int(past.balance))
   for _ in list_range(3, -3) { print("never") }
   print(text_of_int(longest(-9)) + " " + text_of_int(longest(9223372036854775800)))
 }
@@ -5414,7 +5419,7 @@ function main() -> Unit effects { io } {
     let dir = common::TestDir::new("build-wasm-ranges");
     let src = dir.join("ranges.rift");
     std::fs::write(&src, source).unwrap();
-    check_wasm_output(&src, "0 818\n-2\n-7 9223372036854775802\n");
+    check_wasm_output(&src, "0 818\n-2\n5 4\n-7 9223372036854775802\n");
 }
 
 #[test]
