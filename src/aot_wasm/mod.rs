@@ -27,8 +27,10 @@ mod f64_fmt;
 mod integer;
 mod js;
 mod json;
+mod json_parse;
 mod runtime;
 mod text_ext;
+mod values;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -496,6 +498,7 @@ fn emit_wasm_inner<'a>(
         exports.push(("__rift_alloc".into(), 0x00, helpers.alloc));
         exports.push(("__rift_drop".into(), 0x00, helpers.drop));
         exports.push(("__rift_box_i64".into(), 0x00, helpers.box_i64));
+        exports.push(("__rift_box_f64".into(), 0x00, helpers.box_f64));
 
         // `__rift_alloc_text(len: i32) -> i32`
         let mut c = Code::new();
@@ -1188,8 +1191,7 @@ fn build_boxed_trampoline(
             c.call(helpers.box_i64);
         }
         Kind::F64 => {
-            c.op(OP_I64_REINTERPRET_F64);
-            c.call(helpers.box_i64);
+            c.call(helpers.box_f64);
         }
         Kind::Int(IntKind::I32) => {
             c.op(OP_I64_EXTEND_I32_S);
@@ -1684,6 +1686,16 @@ fn push_val_boxed(c: &mut Code, f: &Func, lay: &LocalLayout, helpers: &Helpers, 
     if f.kind(v) == Kind::Value {
         c.local_get(lay.loc(v));
     } else {
+        push_number_boxed(c, f, lay, helpers, v);
+    }
+}
+
+/// Pushes the box of a number, a `Bool`, or a `Unit`.
+fn push_number_boxed(c: &mut Code, f: &Func, lay: &LocalLayout, helpers: &Helpers, v: Val) {
+    if f.kind(v) == Kind::F64 {
+        c.local_get(lay.loc(v));
+        c.call(helpers.box_f64);
+    } else {
         push_val_as_i64(c, f, lay, v);
         c.call(helpers.box_i64);
     }
@@ -1886,8 +1898,8 @@ fn emit_inst(
                     c.local_set(lay.loc(d));
                 }
                 Value::F64(x) => {
-                    c.i64_const(x.to_bits() as i64);
-                    c.call(helpers.box_i64);
+                    c.f64_const(*x);
+                    c.call(helpers.box_f64);
                     c.local_set(lay.loc(d));
                 }
                 other => {
@@ -2094,8 +2106,7 @@ fn emit_inst(
             c.local_set(lay.loc(dst.unwrap()));
         }
         Op::Box { a } => {
-            push_val_as_i64(c, f, lay, *a);
-            c.call(helpers.box_i64);
+            push_number_boxed(c, f, lay, helpers, *a);
             c.local_set(lay.loc(dst.unwrap()));
         }
         Op::Unbox { a, kind } => {
@@ -3123,8 +3134,7 @@ fn emit_inst(
                             c.local_get(lay.tmp_i32_b);
                             c.call(helpers.drop);
                             c.local_get(lay.tmp_i32_a);
-                            push_val_as_i64(c, f, lay, val);
-                            c.call(helpers.box_i64);
+                            push_number_boxed(c, f, lay, helpers, val);
                             c.store(OP_I32_STORE, 2, off);
                         }
                         c.op(OP_END);
@@ -3132,8 +3142,7 @@ fn emit_inst(
                     c.op(OP_ELSE);
                     {
                         c.local_get(lay.tmp_i32_a);
-                        push_val_as_i64(c, f, lay, val);
-                        c.call(helpers.box_i64);
+                        push_number_boxed(c, f, lay, helpers, val);
                         c.store(OP_I32_STORE, 2, off);
                     }
                     c.op(OP_END);

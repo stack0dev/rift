@@ -638,14 +638,7 @@ pub(super) fn emit_js_and_dts(
     : (await WebAssembly.instantiate(loaded, imports)).instance;
   const raw = inst.exports;
   memory = raw.memory;
-  const {{ __rift_alloc, __rift_drop, __rift_box_i64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list, __rift_map_empty, __rift_map_set }} = raw;
-
-  const _f64Buf = new ArrayBuffer(8);
-  const _f64View = new DataView(_f64Buf);
-  function __rift_box_f64(x) {{
-    _f64View.setFloat64(0, x, true);
-    return __rift_box_i64(_f64View.getBigInt64(0, true));
-  }}
+  const {{ __rift_alloc, __rift_drop, __rift_box_i64, __rift_box_f64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list, __rift_map_empty, __rift_map_set }} = raw;
 
   // A value that JavaScript cannot hold, such as a function or a generic record, is a handle: its
   // address. JavaScript has its own reference to the value until `$release` or `$give`.

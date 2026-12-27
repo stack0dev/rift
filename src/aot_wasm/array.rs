@@ -7,7 +7,7 @@ use super::runtime::{emit_opt_none, emit_opt_some_ptr};
 
 pub struct MathDeps {
     pub alloc: u32,
-    pub box_i64: u32,
+    pub box_f64: u32,
     pub parse_f64_bytes: u32,
 }
 
@@ -29,6 +29,7 @@ pub struct ArrayDeps {
     pub drop: u32,
     pub memcpy: u32,
     pub box_i64: u32,
+    pub box_f64: u32,
     pub list_alloc: u32,
     pub concat: u32,
     pub text_of_int: u32,
@@ -148,7 +149,7 @@ pub fn emit_math_helpers(
     let f64_of_text = e.add(
         vec![TY_I32],
         vec![TY_I32],
-        build_f64_of_text(deps.alloc, deps.box_i64, deps.parse_f64_bytes),
+        build_f64_of_text(deps.alloc, deps.box_f64, deps.parse_f64_bytes),
     );
     MathHelpers {
         f64_exp,
@@ -911,7 +912,7 @@ fn build_f64_pow(exp_idx: u32, log_idx: u32) -> Vec<u8> {
     c.finish_body(&[(2, TY_F64)])
 }
 
-fn build_f64_of_text(alloc: u32, box_i64: u32, parse_f64_bytes: u32) -> Vec<u8> {
+fn build_f64_of_text(alloc: u32, box_f64: u32, parse_f64_bytes: u32) -> Vec<u8> {
     // param 0: text ptr (i32) -> Option<F64> variant ptr (i32)
     // locals: 1: tmp (i32), 2: boxp (i32)
     let mut c = Code::new();
@@ -930,8 +931,7 @@ fn build_f64_of_text(alloc: u32, box_i64: u32, parse_f64_bytes: u32) -> Vec<u8> 
     c.op(OP_END);
     c.i32_const(SCRATCH_BUF + 128);
     c.load(OP_F64_LOAD, 3, 0);
-    c.op(OP_I64_REINTERPRET_F64);
-    c.call(box_i64);
+    c.call(box_f64);
     c.local_set(2);
     emit_opt_some_ptr(&mut c, alloc, 1, 2);
     c.finish_body(&[(2, TY_I32)])
@@ -1135,12 +1135,12 @@ pub fn emit_array_helpers(
     let min = e.add(
         vec![TY_I32],
         vec![TY_I32],
-        build_array_minmax(deps.alloc, deps.box_i64, arr_f64_at, arr_min_f64),
+        build_array_minmax(deps.alloc, deps.box_f64, arr_f64_at, arr_min_f64),
     );
     let max = e.add(
         vec![TY_I32],
         vec![TY_I32],
-        build_array_minmax(deps.alloc, deps.box_i64, arr_f64_at, arr_max_f64),
+        build_array_minmax(deps.alloc, deps.box_f64, arr_f64_at, arr_max_f64),
     );
     let argmin = e.add(
         vec![TY_I32],
@@ -3685,7 +3685,7 @@ fn build_array_product(f64_at: u32) -> Vec<u8> {
     c.finish_body(&[(3, TY_I32), (1, TY_F64)])
 }
 
-fn build_array_minmax(alloc: u32, box_i64: u32, f64_at: u32, cmp_fn: u32) -> Vec<u8> {
+fn build_array_minmax(alloc: u32, box_f64: u32, f64_at: u32, cmp_fn: u32) -> Vec<u8> {
     // param 0: a -> Option<F64>
     // locals: 1: dl, 2: len, 3: i, 4: tmp, 5: boxp, 6: best (f64)
     let mut c = Code::new();
@@ -3725,8 +3725,7 @@ fn build_array_minmax(alloc: u32, box_i64: u32, f64_at: u32, cmp_fn: u32) -> Vec
     c.op(OP_END);
     c.op(OP_END);
     c.local_get(6);
-    c.op(OP_I64_REINTERPRET_F64);
-    c.call(box_i64);
+    c.call(box_f64);
     c.local_set(5);
     emit_opt_some_ptr(&mut c, alloc, 4, 5);
     c.finish_body(&[(5, TY_I32), (1, TY_F64)])

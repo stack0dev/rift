@@ -557,9 +557,15 @@ static inline RiftVal rift_val_some(RiftVal inner) {
 #define RIFT_STAY(v) ((void)0)
 #endif
 
+/* Containers that nothing holds any more and that are still to free: the address of the
+   last one with its tag less RK_RECORD in the low three bits, or 0. Its count, which
+   nothing reads again, has the one before it. */
+typedef uint64_t RiftDead;
+
 typedef struct RiftHandle {
   int64_t rc;
-  void (*destroy)(struct RiftHandle *);
+  /* Gives up the values in the handle, which are `depth` deep, and frees it. */
+  void (*destroy)(struct RiftHandle *, int depth, RiftDead *dead);
 } RiftHandle;
 
 static RiftVal rift_handle(RiftHandle *handle) {
@@ -641,81 +647,98 @@ static __attribute__((noinline)) void rift_dup_slow(RiftVal v) {
   }
 }
 
-static __attribute__((noinline)) void rift_drop_slow(RiftVal v) {
-  switch (v.tag) {
-    case RK_TEXT: {
-      if (v.vtag && v.data.p) {
-        RiftText *t = (RiftText *)v.data.p;
-        if (rift_last(t)) free(t);
-      }
-      break;
-    }
+/* How deep a drop frees containers by recursion, and a comparison compares them. */
+#define RIFT_VALUE_DEPTH 64
+
+static __attribute__((noinline)) void rift_drop_container(RiftVal v, int depth, RiftDead *dead);
+
+static inline void rift_drop_at(RiftVal v, int depth, RiftDead *dead) {
+  if (v.tag <= RK_TEXT) rift_drop(v);
+  else rift_drop_container(v, depth, dead);
+}
+
+/* Frees a container that nothing holds any more. The values in it are `depth` deep. */
+static inline void rift_free_container(uint8_t tag, void *p, int depth, RiftDead *dead) {
+  switch (tag) {
     case RK_RECORD: {
-      RiftRecord *r = (RiftRecord *)v.data.p;
-      if (r && rift_last(r)) {
-        for (int64_t i = 0; i < r->len; i++) rift_drop(r->fields[i]);
-        free(r);
-      }
+      RiftRecord *r = p;
+      for (int64_t i = 0; i < r->len; i++) rift_drop_at(r->fields[i], depth, dead);
       break;
     }
     case RK_VARIANT: {
-      RiftVariant *vr = (RiftVariant *)v.data.p;
-      if (vr && rift_last(vr)) {
-        for (int64_t i = 0; i < vr->len; i++) rift_drop(vr->fields[i]);
-        free(vr);
-      }
+      RiftVariant *vr = p;
+      for (int64_t i = 0; i < vr->len; i++) rift_drop_at(vr->fields[i], depth, dead);
       break;
     }
     case RK_LIST: {
-      RiftList *l = (RiftList *)v.data.p;
-      if (l && l != &rift_empty_list && rift_last(l)) {
-        if (l->kind == LK_VAL && l->data) {
-          RiftVal *arr = (RiftVal *)l->data;
-          for (int64_t i = 0; i < l->len; i++) rift_drop(arr[i]);
-        }
-        free(l->data);
-        free(l);
+      RiftList *l = p;
+      if (l->kind == LK_VAL && l->data) {
+        RiftVal *arr = (RiftVal *)l->data;
+        for (int64_t i = 0; i < l->len; i++) rift_drop_at(arr[i], depth, dead);
       }
+      free(l->data);
       break;
     }
-    case RK_BYTES: {
-      RiftBytes *b = (RiftBytes *)v.data.p;
-      if (b && rift_last(b)) {
-        free(b->data);
-        free(b);
-      }
-      break;
-    }
+    case RK_BYTES: free(((RiftBytes *)p)->data); break;
     case RK_MAP: {
-      RiftMap *m = (RiftMap *)v.data.p;
-      if (m && rift_last(m)) {
-        for (int64_t i = 0; i < m->entries_len; i++) {
-          if (m->entries[i].used) {
-            rift_drop(m->entries[i].key);
-            rift_drop(m->entries[i].val);
-          }
+      RiftMap *m = p;
+      for (int64_t i = 0; i < m->entries_len; i++) {
+        if (m->entries[i].used) {
+          rift_drop_at(m->entries[i].key, depth, dead);
+          rift_drop_at(m->entries[i].val, depth, dead);
         }
-        free(m->entries);
-        free(m->groups);
-        free(m);
       }
+      free(m->entries);
+      free(m->groups);
       break;
     }
-    case RK_HANDLE: {
-      RiftHandle *h = v.data.p;
-      if (rift_last(h)) h->destroy(h);
-      break;
-    }
+    case RK_HANDLE: ((RiftHandle *)p)->destroy(p, depth, dead); return;
     case RK_FUNC: {
-      RiftFunc *fn = (RiftFunc *)v.data.p;
-      if (fn && rift_count(fn) > 0 && rift_last(fn)) {
-        for (int64_t i = 0; i < fn->n_caps; i++) rift_drop(fn->caps[i]);
-        free(fn);
-      }
+      RiftFunc *fn = p;
+      for (int64_t i = 0; i < fn->n_caps; i++) rift_drop_at(fn->caps[i], depth, dead);
       break;
     }
-    default:
-      break;
+    default: return;
+  }
+  free(p);
+}
+
+/* Gives up one reference of a container. Whether it was the last. */
+static inline bool rift_give_up(RiftVal v) {
+  void *p = v.data.p;
+  if (!p) return false;
+  switch (v.tag) {
+    case RK_RECORD: return rift_last((RiftRecord *)p);
+    case RK_VARIANT: return rift_last((RiftVariant *)p);
+    case RK_LIST: return p != &rift_empty_list && rift_last((RiftList *)p);
+    case RK_BYTES: return rift_last((RiftBytes *)p);
+    case RK_MAP: return rift_last((RiftMap *)p);
+    case RK_HANDLE: return rift_last((RiftHandle *)p);
+    case RK_FUNC: return rift_count((RiftFunc *)p) > 0 && rift_last((RiftFunc *)p);
+    default: return false;
+  }
+}
+
+static __attribute__((noinline)) void rift_drop_container(RiftVal v, int depth, RiftDead *dead) {
+  if (!rift_give_up(v)) return;
+  if (depth < RIFT_VALUE_DEPTH) {
+    rift_free_container(v.tag, v.data.p, depth + 1, dead);
+    return;
+  }
+  *(int64_t *)v.data.p = (int64_t)*dead;
+  *dead = (uint64_t)(uintptr_t)v.data.p | (uint64_t)(v.tag - RK_RECORD);
+}
+
+/* Drops a container. The stack that a drop uses is bounded for a value of any depth, and it
+   allocates nothing. */
+static __attribute__((noinline)) void rift_drop_slow(RiftVal v) {
+  RiftDead dead = 0;
+  rift_drop_container(v, 0, &dead);
+  while (dead) {
+    void *p = (void *)(uintptr_t)(dead & ~(uint64_t)7);
+    uint8_t tag = (uint8_t)(RK_RECORD + (dead & 7));
+    dead = (uint64_t)*(int64_t *)p;
+    rift_free_container(tag, p, 1, &dead);
   }
 }
 
@@ -1631,7 +1654,30 @@ static inline bool rift_same_bytes(const void *a, const void *b, size_t n) {
   return true;
 }
 
-static bool rift_val_eq(RiftVal a, RiftVal b) {
+typedef struct { RiftVal a, b; } RiftPair;
+
+/* Pairs of values that are still to compare. */
+typedef struct {
+  RiftPair *pairs;
+  size_t len, cap;
+} RiftPairs;
+
+static __attribute__((noinline)) void rift_compare_later(RiftPairs *later, RiftVal a, RiftVal b) {
+  if (later->len == later->cap) {
+    size_t cap = later->cap ? later->cap * 2 : 16;
+    RiftPair *pairs = realloc(later->pairs, cap * sizeof(RiftPair));
+    if (!pairs) rift_trap("out of memory");
+    later->pairs = pairs;
+    later->cap = cap;
+  }
+  later->pairs[later->len++] = (RiftPair){ a, b };
+}
+
+static int64_t rift_map_find(RiftMap *m, RiftVal key, uint64_t h);
+static __attribute__((noinline)) bool rift_containers_eq(RiftVal a, RiftVal b, int depth, RiftPairs *later);
+
+/* A container is compared by its parts also with itself: a NaN in it is not equal. */
+static inline bool rift_eq_at(RiftVal a, RiftVal b, int depth, RiftPairs *later) {
   if (a.tag != b.tag) return false;
   switch (a.tag) {
     case RK_UNIT: return true;
@@ -1644,52 +1690,92 @@ static bool rift_val_eq(RiftVal a, RiftVal b) {
       if (la != lb) return false;
       return rift_same_bytes(rift_text_str(a), rift_text_str(b), la);
     }
+    default: return rift_containers_eq(a, b, depth, later);
+  }
+}
+
+static bool rift_fields_eq(const RiftVal *a, const RiftVal *b, int64_t n, int depth, RiftPairs *later) {
+  for (int64_t i = 0; i < n; i++) if (!rift_eq_at(a[i], b[i], depth, later)) return false;
+  return true;
+}
+
+static bool rift_lists_eq(RiftVal a, RiftVal b, int depth, RiftPairs *later) {
+  RiftList *la = (RiftList *)a.data.p, *lb = (RiftList *)b.data.p;
+  int64_t na = la ? la->len : 0, nb = lb ? lb->len : 0;
+  if (na != nb) return false;
+  if (na == 0) return true;
+  if (la->kind != lb->kind) {
+    for (int64_t i = 0; i < na; i++) {
+      if (!rift_eq_at(rift_list_borrow_val(a, i), rift_list_borrow_val(b, i), depth, later)) return false;
+    }
+    return true;
+  }
+  if (la->kind == LK_VAL) return rift_fields_eq((RiftVal *)la->data, (RiftVal *)lb->data, na, depth, later);
+  if (la->kind == LK_F64) {
+    const double *x = (const double *)la->data, *y = (const double *)lb->data;
+    for (int64_t i = 0; i < na; i++) if (x[i] != y[i]) return false;
+    return true;
+  }
+  return memcmp(la->data, lb->data, (size_t)na * rift_list_elem_size(la->kind)) == 0;
+}
+
+/* The same keys with equal values, in any order. */
+static bool rift_maps_eq(RiftMap *a, RiftMap *b, int depth, RiftPairs *later) {
+  int64_t na = a ? a->len : 0, nb = b ? b->len : 0;
+  if (na != nb) return false;
+  if (na == 0) return true;
+  for (int64_t i = 0; i < a->entries_len; i++) {
+    const RiftMapEntry *e = &a->entries[i];
+    if (!e->used) continue;
+    int64_t at = rift_map_find(b, e->key, e->hash);
+    if (at < 0 || !rift_eq_at(e->val, b->entries[at].val, depth, later)) return false;
+  }
+  return true;
+}
+
+static __attribute__((noinline)) bool rift_containers_eq(RiftVal a, RiftVal b, int depth, RiftPairs *later) {
+  if (depth == RIFT_VALUE_DEPTH) {
+    rift_compare_later(later, a, b);
+    return true;
+  }
+  depth++;
+  switch (a.tag) {
     case RK_RECORD: {
       RiftRecord *ra = (RiftRecord *)a.data.p, *rb = (RiftRecord *)b.data.p;
-      if (ra == rb) return true;
-      if (ra->len != rb->len) return false;
-      for (int64_t i = 0; i < ra->len; i++) {
-        if (!rift_val_eq(ra->fields[i], rb->fields[i])) return false;
-      }
-      return true;
+      if (!ra || !rb) return ra == rb;
+      return ra->len == rb->len && rift_fields_eq(ra->fields, rb->fields, ra->len, depth, later);
     }
     case RK_VARIANT: {
-      if (a.vtag != b.vtag) return false;
       RiftVariant *va = (RiftVariant *)a.data.p, *vb = (RiftVariant *)b.data.p;
-      if (va == vb) return true;
-      if (!va || !vb || va->len != vb->len) return false;
-      for (int64_t i = 0; i < va->len; i++) {
-        if (!rift_val_eq(va->fields[i], vb->fields[i])) return false;
-      }
-      return true;
+      if (a.vtag != b.vtag) return false;
+      if (!va || !vb) return va == vb;
+      return va->len == vb->len && rift_fields_eq(va->fields, vb->fields, va->len, depth, later);
     }
-    case RK_LIST: {
-      RiftList *la = (RiftList *)a.data.p, *lb = (RiftList *)b.data.p;
-      if (la == lb) return true;
-      int64_t na = la ? la->len : 0, nb = lb ? lb->len : 0;
-      if (na != nb) return false;
-      if (na == 0) return true;
-      if (la->kind == lb->kind) {
-        if (la->kind == LK_VAL) {
-          RiftVal *aa = (RiftVal *)la->data, *ab = (RiftVal *)lb->data;
-          for (int64_t i = 0; i < na; i++) if (!rift_val_eq(aa[i], ab[i])) return false;
-          return true;
-        }
-        return memcmp(la->data, lb->data, (size_t)na * rift_list_elem_size(la->kind)) == 0;
-      }
-      for (int64_t i = 0; i < na; i++) {
-        if (!rift_val_eq(rift_list_borrow_val(a, i), rift_list_borrow_val(b, i))) return false;
-      }
-      return true;
-    }
+    case RK_LIST: return rift_lists_eq(a, b, depth, later);
     case RK_BYTES: {
       RiftBytes *ba = (RiftBytes *)a.data.p, *bb = (RiftBytes *)b.data.p;
       int64_t na = ba ? ba->len : 0, nb = bb ? bb->len : 0;
-      if (na != nb) return false;
-      return na == 0 || memcmp(ba->data, bb->data, (size_t)na) == 0;
+      return na == nb && (na == 0 || memcmp(ba->data, bb->data, (size_t)na) == 0);
     }
+    case RK_MAP: return rift_maps_eq((RiftMap *)a.data.p, (RiftMap *)b.data.p, depth, later);
     default: return a.data.p == b.data.p;
   }
+}
+
+static __attribute__((noinline)) bool rift_containers_same(RiftVal a, RiftVal b) {
+  RiftPairs later = { NULL, 0, 0 };
+  bool same = rift_containers_eq(a, b, 0, &later);
+  while (same && later.len) {
+    RiftPair pair = later.pairs[--later.len];
+    same = rift_containers_eq(pair.a, pair.b, 0, &later);
+  }
+  free(later.pairs);
+  return same;
+}
+
+static bool rift_val_eq(RiftVal a, RiftVal b) {
+  if (a.tag == b.tag && a.tag > RK_TEXT) return rift_containers_same(a, b);
+  return rift_eq_at(a, b, 0, NULL);
 }
 
 static bool rift_list_contains(RiftVal v, RiftVal needle) {
@@ -3299,46 +3385,73 @@ static inline void rift_json_scalar(RiftStrBuf *sb, uint16_t tag, RiftVal value)
   }
 }
 
+/* An array or an object that is being written: the next item, of `len`. */
+typedef struct {
+  RiftVal *items;        /* Of an array. */
+  RiftMapEntry *entries; /* Of an object. */
+  int64_t at, len;
+  bool object, any;
+} RiftJsonOpen;
+
+/* Writes a value with a stack of its own, so that any depth can be written. */
 static void rift_json_write_val(RiftStrBuf *sb, RiftVal v) {
-  if (v.tag != RK_VARIANT) rift_trap("expected Json value");
-  RiftVariant *vr = (RiftVariant *)v.data.p;
-  switch (v.vtag) {
-    case 0: rift_sb_putn(sb, "null", 4); break;
-    case 1: case 2: case 3: case 4:
+  RiftJsonOpen first[16], *open = first;
+  size_t depth = 0, cap = 16;
+  for (;;) {
+    if (v.tag != RK_VARIANT) rift_trap("expected Json value");
+    RiftVariant *vr = (RiftVariant *)v.data.p;
+    if (v.vtag == 0) {
+      rift_sb_putn(sb, "null", 4);
+    } else if (v.vtag <= 4) {
       rift_json_scalar(sb, v.vtag, vr->fields[0]);
-      break;
-    case 5: {
-      rift_sb_putc(sb, '[');
-      RiftList *l = (RiftList *)vr->fields[0].data.p;
-      if (l && l->len > 0) {
-        RiftVal *arr = (RiftVal *)l->data;
-        for (int64_t i = 0; i < l->len; i++) {
-          if (i > 0) rift_sb_putc(sb, ',');
-          rift_json_write_val(sb, arr[i]);
-        }
+    } else {
+      RiftJsonOpen next = { 0 };
+      if (v.vtag == 5) {
+        RiftList *l = (RiftList *)vr->fields[0].data.p;
+        rift_sb_putc(sb, '[');
+        if (l) next.items = (RiftVal *)l->data, next.len = l->len;
+      } else if (v.vtag == 6) {
+        RiftMap *m = (RiftMap *)vr->fields[0].data.p;
+        rift_sb_putc(sb, '{');
+        next.object = true;
+        if (m) next.entries = m->entries, next.len = m->entries_len;
+      } else {
+        rift_trap("invalid Json tag");
       }
-      rift_sb_putc(sb, ']');
-      break;
+      if (depth == cap) {
+        RiftJsonOpen *more = malloc(cap * 2 * sizeof(RiftJsonOpen));
+        if (!more) rift_trap("out of memory");
+        memcpy(more, open, cap * sizeof(RiftJsonOpen));
+        if (open != first) free(open);
+        open = more;
+        cap *= 2;
+      }
+      open[depth++] = next;
     }
-    case 6: {
-      rift_sb_putc(sb, '{');
-      RiftMap *m = (RiftMap *)vr->fields[0].data.p;
-      if (m && m->len > 0) {
-        bool first = true;
-        for (int64_t i = 0; i < m->entries_len; i++) {
-          if (!m->entries[i].used) continue;
-          if (!first) rift_sb_putc(sb, ',');
-          first = false;
-          RiftVal k = m->entries[i].key;
+    /* The next value to write, after the end of each array and object without one. */
+    for (;;) {
+      if (depth == 0) {
+        if (open != first) free(open);
+        return;
+      }
+      RiftJsonOpen *o = &open[depth - 1];
+      while (o->object && o->at < o->len && !o->entries[o->at].used) o->at++;
+      if (o->at < o->len) {
+        if (o->any) rift_sb_putc(sb, ',');
+        o->any = true;
+        if (o->object) {
+          RiftVal k = o->entries[o->at].key;
           rift_sb_put_json_str(sb, rift_text_str(k), rift_text_byte_len(k));
           rift_sb_putc(sb, ':');
-          rift_json_write_val(sb, m->entries[i].val);
+          v = o->entries[o->at++].val;
+        } else {
+          v = o->items[o->at++];
         }
+        break;
       }
-      rift_sb_putc(sb, '}');
-      break;
+      rift_sb_putc(sb, o->object ? '}' : ']');
+      depth--;
     }
-    default: rift_trap("invalid Json tag");
   }
 }
 
@@ -3354,7 +3467,8 @@ typedef struct {
   const char *s;
   size_t len;
   size_t pos;
-  const char *err;
+  const char *err; /* What is wrong, or NULL. */
+  int64_t err_at;  /* The byte where it is, or -1. */
   RiftRegion **pool;
   RiftText **keys;
 } RiftJsonParser;
@@ -3378,6 +3492,13 @@ static inline void rift_jp_ws(RiftJsonParser *p) {
     if (c == ' ' || c == '\t' || c == '\n' || c == '\r') p->pos++;
     else break;
   }
+}
+
+/* Notes an error. The messages are those of `src/json.rs`. */
+static RiftVal rift_jp_fail(RiftJsonParser *p, const char *what, int64_t at) {
+  p->err = what;
+  p->err_at = at;
+  return rift_val_unit();
 }
 
 static int rift_jp_hex4(RiftJsonParser *p, uint32_t *out) {
@@ -3428,10 +3549,10 @@ static RiftVal rift_jp_string(RiftJsonParser *p, bool key) {
       return rift_text_new_in(p->pool, data, len);
     }
     if (c == '\\') break;
-    if (c < 0x20) { p->err = "invalid JSON: unescaped control character"; return rift_val_unit(); }
+    if (c < 0x20) return rift_jp_fail(p, "a control character must be escaped in a string, at byte", (int64_t)p->pos);
     p->pos++;
   }
-  if (p->pos >= p->len) { p->err = "invalid JSON: unterminated string"; return rift_val_unit(); }
+  if (p->pos >= p->len) return rift_jp_fail(p, "unterminated string", -1);
   RiftStrBuf sb = { NULL, 0, 0 };
   if (p->pos > start) rift_sb_putn(&sb, p->s + start, p->pos - start);
   while (p->pos < p->len) {
@@ -3441,9 +3562,9 @@ static RiftVal rift_jp_string(RiftJsonParser *p, bool key) {
       free(sb.buf);
       return t;
     }
-    if (c < 0x20) { free(sb.buf); p->err = "invalid JSON: unescaped control character"; return rift_val_unit(); }
+    if (c < 0x20) { free(sb.buf); return rift_jp_fail(p, "a control character must be escaped in a string, at byte", (int64_t)(p->pos - 1)); }
     if (c != '\\') { rift_sb_putc(&sb, (char)c); continue; }
-    if (p->pos >= p->len) { free(sb.buf); p->err = "invalid JSON: unterminated escape"; return rift_val_unit(); }
+    if (p->pos >= p->len) break;
     char e = p->s[p->pos++];
     switch (e) {
       case '"': rift_sb_putc(&sb, '"'); break;
@@ -3456,29 +3577,32 @@ static RiftVal rift_jp_string(RiftJsonParser *p, bool key) {
       case 't': rift_sb_putc(&sb, '\t'); break;
       case 'u': {
         uint32_t u1 = 0;
-        if (!rift_jp_hex4(p, &u1)) { free(sb.buf); p->err = "invalid JSON: bad \\u escape"; return rift_val_unit(); }
+        if (!rift_jp_hex4(p, &u1)) { free(sb.buf); return rift_jp_fail(p, "bad \\u escape", -1); }
         if (u1 >= 0xD800 && u1 <= 0xDBFF) {
           uint32_t u2 = 0;
           if (p->pos + 2 > p->len || p->s[p->pos] != '\\' || p->s[p->pos + 1] != 'u') {
-            free(sb.buf); p->err = "invalid JSON: unpaired high surrogate"; return rift_val_unit();
+            free(sb.buf);
+            return rift_jp_fail(p, "a high surrogate must be followed by a low surrogate", -1);
           }
           p->pos += 2;
-          if (!rift_jp_hex4(p, &u2) || u2 < 0xDC00 || u2 > 0xDFFF) {
-            free(sb.buf); p->err = "invalid JSON: bad low surrogate"; return rift_val_unit();
+          if (!rift_jp_hex4(p, &u2)) { free(sb.buf); return rift_jp_fail(p, "bad \\u escape", -1); }
+          if (u2 < 0xDC00 || u2 > 0xDFFF) {
+            free(sb.buf);
+            return rift_jp_fail(p, "a high surrogate must be followed by a low surrogate", -1);
           }
           u1 = 0x10000 + (((u1 - 0xD800) << 10) | (u2 - 0xDC00));
         } else if (u1 >= 0xDC00 && u1 <= 0xDFFF) {
-          free(sb.buf); p->err = "invalid JSON: unexpected low surrogate"; return rift_val_unit();
+          free(sb.buf);
+          return rift_jp_fail(p, "a low surrogate without a high surrogate", -1);
         }
         rift_sb_put_utf8(&sb, u1);
         break;
       }
-      default: free(sb.buf); p->err = "invalid JSON: unknown escape"; return rift_val_unit();
+      default: free(sb.buf); return rift_jp_fail(p, "bad escape at byte", (int64_t)p->pos);
     }
   }
   free(sb.buf);
-  p->err = "invalid JSON: unterminated string";
-  return rift_val_unit();
+  return rift_jp_fail(p, "unterminated string", -1);
 }
 
 static RiftVal rift_jp_value(RiftJsonParser *p, int depth);
@@ -3488,17 +3612,12 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
   bool neg = false;
   if (p->pos < p->len && p->s[p->pos] == '-') { neg = true; p->pos++; }
   if (p->pos >= p->len || p->s[p->pos] < '0' || p->s[p->pos] > '9') {
-    p->err = "invalid JSON: expected digit";
-    return rift_val_unit();
+    return rift_jp_fail(p, "bad number at byte", (int64_t)start);
   }
   uint64_t acc = 0;
   bool overflow = false;
   if (p->s[p->pos] == '0') {
     p->pos++;
-    if (p->pos < p->len && p->s[p->pos] >= '0' && p->s[p->pos] <= '9') {
-      p->err = "invalid JSON: leading zero";
-      return rift_val_unit();
-    }
   } else {
     while (p->pos < p->len && p->s[p->pos] >= '0' && p->s[p->pos] <= '9') {
       uint64_t d = (uint64_t)(p->s[p->pos++] - '0');
@@ -3511,8 +3630,7 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
     is_float = true;
     p->pos++;
     if (p->pos >= p->len || p->s[p->pos] < '0' || p->s[p->pos] > '9') {
-      p->err = "invalid JSON: expected fractional digit";
-      return rift_val_unit();
+      return rift_jp_fail(p, "bad number at byte", (int64_t)start);
     }
     while (p->pos < p->len && p->s[p->pos] >= '0' && p->s[p->pos] <= '9') p->pos++;
   }
@@ -3521,8 +3639,7 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
     p->pos++;
     if (p->pos < p->len && (p->s[p->pos] == '+' || p->s[p->pos] == '-')) p->pos++;
     if (p->pos >= p->len || p->s[p->pos] < '0' || p->s[p->pos] > '9') {
-      p->err = "invalid JSON: expected exponent digit";
-      return rift_val_unit();
+      return rift_jp_fail(p, "bad number at byte", (int64_t)start);
     }
     while (p->pos < p->len && p->s[p->pos] >= '0' && p->s[p->pos] <= '9') p->pos++;
   }
@@ -3547,33 +3664,30 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
 }
 
 static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
-  if (depth > 256) { p->err = "invalid JSON: nesting too deep"; return rift_val_unit(); }
+  if (depth >= 512) return rift_jp_fail(p, "JSON is nested too deeply", -1);
   rift_jp_ws(p);
-  if (p->pos >= p->len) { p->err = "invalid JSON: unexpected end of input"; return rift_val_unit(); }
+  if (p->pos >= p->len) return rift_jp_fail(p, "unexpected end of JSON", -1);
   char c = p->s[p->pos];
   if (c == 'n') {
     if (p->pos + 4 <= p->len && memcmp(p->s + p->pos, "null", 4) == 0) {
       p->pos += 4;
       return rift_val_variant_unit(0);
     }
-    p->err = "invalid JSON: expected null";
-    return rift_val_unit();
+    return rift_jp_fail(p, "unexpected text at byte", (int64_t)p->pos);
   }
   if (c == 't') {
     if (p->pos + 4 <= p->len && memcmp(p->s + p->pos, "true", 4) == 0) {
       p->pos += 4;
       return rift_json_variant1(p->pool, 1, rift_val_bool(true));
     }
-    p->err = "invalid JSON: expected true";
-    return rift_val_unit();
+    return rift_jp_fail(p, "unexpected text at byte", (int64_t)p->pos);
   }
   if (c == 'f') {
     if (p->pos + 5 <= p->len && memcmp(p->s + p->pos, "false", 5) == 0) {
       p->pos += 5;
       return rift_json_variant1(p->pool, 1, rift_val_bool(false));
     }
-    p->err = "invalid JSON: expected false";
-    return rift_val_unit();
+    return rift_jp_fail(p, "unexpected text at byte", (int64_t)p->pos);
   }
   if (c == '"') {
     RiftVal s = rift_jp_string(p, false);
@@ -3600,8 +3714,7 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
       if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
       if (p->pos < p->len && p->s[p->pos] == ']') { p->pos++; break; }
       if (!p->pool) rift_drop(rift_val_list(l));
-      p->err = "invalid JSON: expected ',' or ']'";
-      return rift_val_unit();
+      return rift_jp_fail(p, "expected `,` at byte", (int64_t)p->pos);
     }
     return rift_json_variant1(p->pool, 5, rift_val_list(l));
   }
@@ -3618,16 +3731,14 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
       rift_jp_ws(p);
       if (p->pos >= p->len || p->s[p->pos] != '"') {
         if (!p->pool) rift_drop(m);
-        p->err = "invalid JSON: expected object key string";
-        return rift_val_unit();
+        return rift_jp_fail(p, "expected a string at byte", (int64_t)p->pos);
       }
       RiftVal k = rift_jp_string(p, true);
       if (p->err) { if (!p->pool) rift_drop(m); return rift_val_unit(); }
       rift_jp_ws(p);
       if (p->pos >= p->len || p->s[p->pos] != ':') {
         if (!p->pool) { rift_drop(k); rift_drop(m); }
-        p->err = "invalid JSON: expected ':'";
-        return rift_val_unit();
+        return rift_jp_fail(p, "expected `:` at byte", (int64_t)p->pos);
       }
       p->pos++;
       RiftVal val = rift_jp_value(p, depth + 1);
@@ -3637,13 +3748,11 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
       if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
       if (p->pos < p->len && p->s[p->pos] == '}') { p->pos++; break; }
       if (!p->pool) rift_drop(m);
-      p->err = "invalid JSON: expected ',' or '}'";
-      return rift_val_unit();
+      return rift_jp_fail(p, "expected `,` at byte", (int64_t)p->pos);
     }
     return rift_json_variant1(p->pool, 6, m);
   }
-  p->err = "invalid JSON: unexpected character";
-  return rift_val_unit();
+  return rift_jp_fail(p, "unexpected text at byte", (int64_t)p->pos);
 }
 
 static RiftVal rift_json_parse_in(RiftRegion **pool, RiftVal text_v) {
@@ -3661,11 +3770,15 @@ static RiftVal rift_json_parse_in(RiftRegion **pool, RiftVal text_v) {
     rift_jp_ws(&p);
     if (p.pos != p.len) {
       if (!pool) rift_drop(val);
-      p.err = "invalid JSON: trailing characters";
+      rift_jp_fail(&p, "unexpected text at byte", (int64_t)p.pos);
     }
   }
   if (p.err) {
-    return rift_json_variant1(pool, 1, rift_val_text_lit(p.err));
+    char msg[128];
+    int size = p.err_at < 0
+      ? snprintf(msg, sizeof(msg), "invalid JSON: %s", p.err)
+      : snprintf(msg, sizeof(msg), "invalid JSON: %s %" PRId64, p.err, p.err_at);
+    return rift_json_variant1(pool, 1, rift_text_new_in(pool, msg, (size_t)size));
   }
   return rift_json_variant1(pool, 0, val);
 }
@@ -7013,7 +7126,8 @@ static void rift_socket_dispose(RiftSocket *s) {
   s->fd = -1;
 }
 
-static void rift_socket_destroy(RiftHandle *handle) {
+static void rift_socket_destroy(RiftHandle *handle, int depth, RiftDead *dead) {
+  (void)depth, (void)dead;
   RiftSocket *s = (RiftSocket *)handle;
   if (s->fd >= 0) rift_socket_dispose(s);
   if (s->wake[1] >= 0) close(s->wake[1]);
@@ -7142,7 +7256,8 @@ typedef struct {
   struct addrinfo *addresses;
 } RiftAddresses;
 
-static void rift_addresses_destroy(RiftHandle *handle) {
+static void rift_addresses_destroy(RiftHandle *handle, int depth, RiftDead *dead) {
+  (void)depth, (void)dead;
   RiftAddresses *a = (RiftAddresses *)handle;
   freeaddrinfo(a->addresses);
   free(a);

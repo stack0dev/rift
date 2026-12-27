@@ -578,7 +578,7 @@ static void rift_commit(RiftArm *a, bool closed) {
   rift_wake_sleeper(choice->sleeper);
 }
 
-static void rift_task_destroy(RiftHandle *handle) {
+static void rift_task_destroy(RiftHandle *handle, int depth, RiftDead *dead) {
   RiftTask *t = (RiftTask *)handle;
   RiftAncestry *a = t->ancestry;
   while (a && rift_last(a)) {
@@ -586,7 +586,7 @@ static void rift_task_destroy(RiftHandle *handle) {
     free(a);
     a = parent;
   }
-  rift_drop(t->result);
+  rift_drop_at(t->result, depth, dead);
   free(t->error);
   free(t);
 }
@@ -917,9 +917,9 @@ static RiftVal rift_channel_pop(RiftChannel *c) {
   return value;
 }
 
-static void rift_channel_destroy(RiftHandle *handle) {
+static void rift_channel_destroy(RiftHandle *handle, int depth, RiftDead *dead) {
   RiftChannel *c = (RiftChannel *)handle;
-  while (c->len) rift_drop(rift_channel_pop(c));
+  while (c->len) rift_drop_at(rift_channel_pop(c), depth, dead);
   free(c->ring);
   free(c);
 }
