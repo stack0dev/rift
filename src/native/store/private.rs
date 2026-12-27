@@ -48,20 +48,17 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
             }
         }
     }
-    if let Some(body) =
-        crate::tir::stream::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-    {
-        optimized = Some(body);
-    }
-    if let Some(body) =
-        crate::tir::shared::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-    {
-        optimized = Some(body);
-    }
-    if let Some(body) =
-        crate::tir::entries::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-    {
-        optimized = Some(body);
+    // `edges` is last: the passes before it find loops and conditions in the shapes that
+    // lowering gives them.
+    for pass in [
+        crate::tir::stream::lower,
+        crate::tir::shared::lower,
+        crate::tir::entries::lower,
+        crate::tir::edges::lower,
+    ] {
+        if let Some(body) = pass(optimized.as_ref().unwrap_or(original), ws.audits_proofs()) {
+            optimized = Some(body);
+        }
     }
     optimized
 }

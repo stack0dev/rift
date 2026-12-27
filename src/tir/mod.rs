@@ -57,6 +57,11 @@ pub(crate) mod dominance;
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
+pub(crate) mod edges;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 pub(crate) mod entries;
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
