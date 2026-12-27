@@ -1,5 +1,5 @@
 //! Updates the numbers of a record inside a list where they are, in the private copies of
-//! machine code (`native::store::private`).
+//! machine code (`native::store::private`) and in the C backend.
 //!
 //! `list_update(xs, i, fn(p) -> P { return P { ..p, n: p.n + 1 } })` moves the record out
 //! of the list to the frame, changes it there, and moves it back, and
@@ -61,6 +61,41 @@ fn lower_one(f: &Func, audited: bool) -> Option<Func> {
     Some(best)
 }
 
+/// The most operations one inside another in an index that is written twice.
+const DEEPEST_INDEX: usize = 4;
+
+/// Whether `a` and `b`, the index of a read and that of the write it reaches, are one
+/// number: one value, equal constants, or the same arithmetic on such numbers, as in
+/// `list_set(xs, i + 1, P { ..xs[i + 1], n: 0 })`.
+///
+/// The same arithmetic on one value `x` is one number though a loop defines `x` again:
+/// `x` comes before the read on every path, and the read before the write, so a path
+/// that defined `x` again after the read would reach the write without a read.
+fn same_number(facts: &Facts, a: Val, b: Val, deepest: usize) -> bool {
+    if a == b {
+        return true;
+    }
+    match (facts.def(a), facts.def(b)) {
+        (Some(Op::Const(a)), Some(Op::Const(b))) => a == b,
+        (
+            Some(&Op::IntArith { kind, op, a, b, .. }),
+            Some(&Op::IntArith {
+                kind: other_kind,
+                op: other_op,
+                a: c,
+                b: d,
+                ..
+            }),
+        ) => {
+            deepest > 0
+                && (kind, op) == (other_kind, other_op)
+                && same_number(facts, a, c, deepest - 1)
+                && same_number(facts, b, d, deepest - 1)
+        }
+        _ => false,
+    }
+}
+
 /// An update of an element, by the values that its instructions define.
 struct Update {
     /// The element: the result of a `ListTakeAt`, an `Index`, or a `Borrow`.
@@ -119,8 +154,7 @@ impl Update {
             } => (list, index),
             _ => return None,
         };
-        let same = at == index || facts.int(at).is_some() && facts.int(at) == facts.int(index);
-        (from == list && same).then_some(Update {
+        (from == list && same_number(&facts, at, index, DEEPEST_INDEX)).then_some(Update {
             element,
             copy,
             record,
@@ -232,6 +266,10 @@ function f(ps: List<P>, i: I64, c: Bool) -> List<P> {{
         updates("return list_set<P>(ps, i, P { ..ps[i], n: 4 })", 1);
         updates("return list_set<P>(ps, 1, P { ..ps[1], n: 4 })", 1);
         updates(
+            "return list_set<P>(ps, i * 2 + 1, P { ..ps[i * 2 + 1], n: 4 })",
+            1,
+        );
+        updates(
             "const p = ps[i]
   const qs = list_set<P>(ps, i, P { ..p, n: p.n + 1 })
   return list_update<P>(qs, 0, fn(q: P) -> P { return P { ..q, x: q.x * 2.0 } })",
@@ -247,6 +285,9 @@ function f(ps: List<P>, i: I64, c: Bool) -> List<P> {{
             // Another element, and an index that may be another.
             "return list_set<P>(ps, i, P { ..ps[i + 1], n: 4 })",
             "return list_set<P>(ps, 1, P { ..ps[2], n: 4 })",
+            "return list_set<P>(ps, i * 2 + 1, P { ..ps[i * 2 + 2], n: 4 })",
+            "return list_set<P>(ps, i - 1, P { ..ps[1 - i], n: 4 })",
+            "return list_set<P>(ps, i - 1, P { ..ps[i + 1], n: 4 })",
             // Another list.
             "const other = keep(ps[0])\n  return list_set<P>(other, i, P { ..ps[i], n: 4 })",
             // The old element, or the new one, is kept too.

@@ -1591,6 +1591,19 @@ static RiftVal rift_take_field(RiftVal *rec_slot, uint16_t idx) {
   return rift_dup(r->fields[idx]);
 }
 
+/* The record at an index of a list of records, to write numbers into. The list
+   and the record have one owner each after it. */
+static inline RiftRecord *rift_list_own_record(RiftVal *list, int64_t idx) {
+  RiftList *l = (RiftList *)list->data.p;
+  if (list->tag != RK_LIST || !l || (uint64_t)idx >= (uint64_t)l->len) rift_trap("list index out of range");
+  l = rift_list_unique(l, LK_VAL);
+  list->data.p = l;
+  RiftVal *element = (RiftVal *)l->data + idx;
+  RiftRecord *r = rift_record_unique((RiftRecord *)element->data.p);
+  element->data.p = r;
+  return r;
+}
+
 /* Map keys and fields are often short, and a call of memcmp costs more than
    their comparison. The two loads of a length can overlap. */
 static inline bool rift_same_bytes(const void *a, const void *b, size_t n) {
@@ -8585,8 +8598,18 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         } else {
             tir::sums::defer(f)
         };
-        let f = sums.as_ref().unwrap_or(f);
-        let mut plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs, ws.audits_proofs()));
+        let mut f = sums.as_ref().unwrap_or(f);
+        let audit = ws.audits_proofs();
+        let mut plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs, audit));
+        // A plan with rows of its own has no records in their lists to change in place.
+        let elements;
+        if plan.as_ref().is_none_or(|p| !p.fixed_rows) {
+            elements = tir::elements::lower(f, audit);
+            if let Some(changed) = &elements {
+                f = changed;
+                plan = plan.map(|_| opt::Plan::new(f, id, &funcs, audit));
+            }
+        }
         if let Some(plan) = &mut plan
             && last.contains(&id)
             && name == fn_cname(id)
@@ -8743,8 +8766,26 @@ fn emit_inst(
     }
     match &inst.op {
         Op::MapTakeAt { .. } | Op::MapPutAt { .. } => unreachable!("`MapOp` writes them"),
-        Op::ElementUpdate { .. } => {
-            unreachable!("only machine code updates a record inside a list")
+        Op::ElementUpdate {
+            list,
+            index,
+            values,
+            positions,
+        } => {
+            let _ = writeln!(
+                out,
+                "  {{ RiftRecord *_r = rift_list_own_record(&{}, {});",
+                vname(*list),
+                vname(*index)
+            );
+            for (&val, &pos) in values.iter().zip(positions) {
+                let _ = writeln!(
+                    out,
+                    "    _r->fields[{pos}] = {};",
+                    box_expr(f.kind(val), val)
+                );
+            }
+            let _ = writeln!(out, "    {} = {}; }}", vname(dst.unwrap()), vname(*list));
         }
         Op::DivideBy { .. } => unreachable!("only machine code divides by an inverse"),
         Op::EntryNumber { .. } | Op::EntrySet { .. } => {

@@ -4540,6 +4540,71 @@ effects {{ io }}
 }
 
 #[test]
+fn aot_c_numbers_of_a_record_in_a_list_change_in_place_and_match_bytecode() {
+    let source = "module element_updates
+
+type Row = record {
+  n: I64
+  x: F64
+  odd: Bool
+  small: U8
+  name: Text
+}
+
+function row(i: I64) -> Row {
+  return Row { n: i, x: 0.5, odd: false, small: 240, name: \"row\" + text_of_int(i) }
+}
+
+function show(rows: List<Row>) -> Unit
+effects { io }
+{
+  for r in rows {
+    print(r.name + \" \" + text_of_int(r.n) + \" \" + text_of_f64(r.x) + (if r.odd { \" odd \" } else { \" even \" }) + text_of_int(int_of_u8(r.small)))
+  }
+}
+
+// Another name holds the list, or another list the record, in some passes.
+function mixed(count: I64) -> Unit
+effects { io }
+{
+  var rows = list_map<I64, Row>(list_range(0, 4), row)
+  var held: List<Row> = []
+  var kept: List<Row> = []
+  for i in list_range(0, count) {
+    const at = i % 4
+    rows = list_update<Row>(rows, at, fn(r: Row) -> Row { return Row { ..r, n: r.n + i, odd: !r.odd, small: r.small + 1 } })
+    if i % 5 == 2 { held = rows }
+    rows = list_set<Row>(rows, 3 - at, Row { ..rows[3 - at], x: rows[3 - at].x * 1.5 })
+    if i % 7 == 3 { kept = list_push<Row>(kept, rows[at]) }
+    if i % 11 == 9 { rows = list_set<Row>(rows, 0, rows[1]) }
+    const before = rows[at]
+    rows = list_set<Row>(rows, at, Row { ..before, n: before.n * 2 % 1009 })
+    if i % 13 == 6 { print(text_of_int(before.n) + \" \" + text_of_int(rows[at].n)) }
+  }
+  show(rows)
+  show(held)
+  show(kept)
+}
+
+function main() -> Unit
+effects { io }
+{
+  mixed(1)
+  mixed(40)
+  var rows = [row(1), row(2)]
+  for i in list_range(0, 4000) {
+    rows = list_set<Row>(rows, i % 2, Row { ..rows[i % 2], n: rows[i % 2].n + i })
+  }
+  show(rows)
+}
+";
+    let code = compare_aot_with_bytecode("element_updates", source);
+    let uses = code.matches("= rift_list_own_record(&").count();
+    // Not the last update of `mixed`: `before` is read after it.
+    assert_eq!(uses, 3);
+}
+
+#[test]
 fn aot_c_loops_that_append_through_a_pointer_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "appends",

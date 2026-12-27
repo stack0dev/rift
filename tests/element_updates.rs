@@ -269,6 +269,10 @@ fn body(rng: &mut Rng) -> String {
     let mut out = String::new();
     for k in 0..2 + rng.below(5) {
         let at = ["i", "0", "3 - i", "(i + 1) % 4", "i * i % 4"][rng.below(5) as usize];
+        let read = match rng.below(4) {
+            0 => ["i", "3 - i", "(i + 2) % 4"][rng.below(3) as usize],
+            _ => at,
+        };
         let n = ["r.n + 1", "r.n * 2 - i", "r.n + int_of_u8(r.small)"][rng.below(3) as usize];
         let rest = [
             "",
@@ -282,7 +286,7 @@ fn body(rng: &mut Rng) -> String {
                 "rows = list_update<Row>(rows, {at}, fn(r: Row) -> Row {{ return Row {{ ..r, n: {n}{rest} }} }})"
             ),
             3 => format!(
-                "const e{k} = rows[{at}]\n    rows = list_set<Row>(rows, {at}, Row {{ ..e{k}, n: {n}{rest} }})"
+                "const e{k} = rows[{read}]\n    rows = list_set<Row>(rows, {at}, Row {{ ..e{k}, n: {n}{rest} }})"
             )
             .replace("r.", &format!("e{k}.")),
             4 => "held = rows".into(),
