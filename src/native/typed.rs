@@ -1417,7 +1417,7 @@ fn give_up(a: &mut Asm, base: X, at: u32, lends: bool) {
 }
 
 /// Code after the function's blocks, reached rarely.
-enum Cold {
+enum Cold<'g> {
     /// Calls `rt_stop` for the site, after storing the operands in the context. An
     /// operand that is an integer constant is built here, since the code may not have
     /// written it (`Immediate`). `undo` is for a sum with an immediate that wrote its
@@ -1453,6 +1453,10 @@ enum Cold {
         frames: Frames,
         writing: (usize, usize),
         with_facts: bool,
+        /// For a group that goes on in the loop's test, written again after the block
+        /// (`FnGen::steps_ahead`): the jump's target and where the target's own code
+        /// starts. The out-of-line code then makes the jump, and `done` is not used.
+        jump: Option<(Label, &'g Target)>,
     },
     /// A callee stopped: calls `rt_frame` for the site.
     Frame { site: u64 },
@@ -1653,6 +1657,26 @@ enum ListSlow {
     },
 }
 
+/// The `Step`s counted with one subtraction (`FnGen::step_group`).
+struct StepGroup {
+    /// The last instruction of the block that the group's out-of-line code writes.
+    last: usize,
+    /// How many `Step`s of the block the group has.
+    steps: u32,
+    /// How many `Step`s of the test written after the block it has.
+    ahead: u32,
+}
+
+/// The `Step`s at the start of a run of instructions that can be counted together
+/// (`FnGen::step_run`).
+struct StepRun {
+    /// The place of the last of them.
+    last: usize,
+    steps: u32,
+    /// Whether every instruction of the run may be between two of them.
+    whole: bool,
+}
+
 /// The code generator of one function.
 struct FnGen<'g> {
     a: &'g mut Asm,
@@ -1674,7 +1698,7 @@ struct FnGen<'g> {
     /// The code that stops the process when a count would overflow, made the first time
     /// an instruction adds a reference inline.
     overflow: Option<Label>,
-    cold: Vec<(Label, Cold)>,
+    cold: Vec<(Label, Cold<'g>)>,
     /// The index of the function's first constant in the batch's constants.
     value_base: usize,
     /// The frames of the block being emitted, which each site made there reports.
@@ -2847,8 +2871,8 @@ impl<'g> FnGen<'g> {
             } else {
                 usize::MAX
             };
-            self.insts(bi, &block.insts);
-            self.end(bi, &block.end);
+            let ahead = self.insts(bi, &block.insts, 0);
+            self.end(bi, &block.end, ahead);
         }
     }
 
@@ -3127,6 +3151,7 @@ impl<'g> FnGen<'g> {
                 frames,
                 writing,
                 with_facts,
+                jump,
             } => {
                 self.give_back(count);
                 let frames = std::mem::replace(&mut self.frames, frames);
@@ -3134,12 +3159,12 @@ impl<'g> FnGen<'g> {
                 let writing = std::mem::replace(&mut self.writing, writing);
                 let f = self.f;
                 let group = &f.blocks[block].insts[first..=last];
-                if count >= 3 && group.iter().all(|i| *i == group[0]) {
+                if group.len() >= 3 && group.iter().all(|i| *i == group[0]) {
                     // Repeated steps at one source site need only one
                     // fallback. The steps trampoline preserves T1 (x13).
                     self.at = (block, first);
                     let again = self.a.label();
-                    self.a.mov_imm(T1, u64::from(count));
+                    self.a.mov_imm(T1, group.len() as u64);
                     self.a.bind(again);
                     self.inst_code(&group[0]);
                     self.a.sub_imm(T1, T1, 1);
@@ -3151,7 +3176,12 @@ impl<'g> FnGen<'g> {
                         self.writing.1 += 1;
                     }
                 }
-                self.a.b(done);
+                if let Some((to, target)) = jump {
+                    self.pass(target);
+                    self.a.b(to);
+                } else {
+                    self.a.b(done);
+                }
                 (self.frames, self.with_facts, self.writing) = (frames, with_facts, writing);
                 return;
             }
@@ -3818,63 +3848,129 @@ impl<'g> FnGen<'g> {
     /// instructions with each `Step` alone (`Cold::StepGroup`), so the `Step` that
     /// finds no step left, where the task takes its next chunk, waits, or stops, is the
     /// same one, with the same values computed before it.
-    fn insts(&mut self, bi: usize, insts: &'g [Inst]) {
+    ///
+    /// A group that nothing ends before the block's jump back goes on in the loop's
+    /// test, which is written again after the block (`tests_again`): the `Step`s there
+    /// that such a group reaches are counted with it. With fewer steps left, the
+    /// out-of-line code runs the rest of the block and jumps to the loop's own test.
+    ///
+    /// The first `counted` `Step`s of `insts` were counted already, by the block whose
+    /// jump back these instructions are written for. Returns how many `Step`s of the
+    /// jump's target were counted here.
+    fn insts(&mut self, bi: usize, insts: &'g [Inst], counted: u32) -> u32 {
         let mut k = 0;
+        let mut early = counted;
+        while early > 0 {
+            self.counted_inst(bi, insts, k, &mut early);
+            k += 1;
+        }
         while k < insts.len() {
-            let Some((last, count)) = self.step_group(bi, insts, k) else {
+            let Some(group) = self.step_group(bi, insts, k) else {
                 self.inst((bi, k), &insts[k], 0);
                 k += 1;
                 continue;
             };
+            let jump = (group.ahead > 0).then(|| match &self.f.blocks[bi].end {
+                End::Jump(t) => (self.blocks[t.block.0 as usize], t),
+                _ => unreachable!("a group goes on through a jump only"),
+            });
             let (cold, done) = (self.a.label(), self.a.label());
-            let group = Cold::StepGroup {
+            let count = group.steps + group.ahead;
+            let out_of_line = Cold::StepGroup {
                 block: bi,
                 first: k,
-                last,
+                last: group.last,
                 count,
                 done,
                 frames: self.frames.clone(),
                 writing: self.writing,
                 with_facts: self.with_facts,
+                jump,
             };
-            self.cold.push((cold, group));
+            self.cold.push((cold, out_of_line));
             self.a.subs_imm(STEPS, STEPS, count);
             self.a.b_cond(Cond::Lo, cold);
             let mut early = count;
-            for (j, inst) in insts.iter().enumerate().take(last + 1).skip(k) {
-                if matches!(inst.op, Op::Step) {
-                    early -= 1;
-                    self.at = (bi, j);
-                    self.placed();
-                } else {
-                    self.inst((bi, j), inst, early);
-                }
+            while k <= group.last {
+                self.counted_inst(bi, insts, k, &mut early);
+                k += 1;
             }
             self.a.bind(done);
-            k = last + 1;
+            if group.ahead > 0 {
+                return group.ahead;
+            }
+        }
+        0
+    }
+
+    /// Writes instruction `k` of `insts`, those of block `bi`, where `early` steps were
+    /// counted before their `Step` ran: a `Step` is one of them, and is nothing.
+    fn counted_inst(&mut self, bi: usize, insts: &'g [Inst], k: usize, early: &mut u32) {
+        if matches!(insts[k].op, Op::Step) {
+            *early -= 1;
+            self.at = (bi, k);
+            self.placed();
+        } else {
+            self.inst((bi, k), &insts[k], *early);
         }
     }
 
     /// The group of `Step`s that starts at instruction `k` of `insts`, the instructions
-    /// of block `bi`, when `k` is a `Step` with another after it and only instructions
-    /// of `counts_on` between: the index of the last `Step` of the group and how many
-    /// it has. The out-of-line code writes the instructions between them again, so a
-    /// group holds at most `MOST_BETWEEN` of them.
-    fn step_group(&self, bi: usize, insts: &[Inst], k: usize) -> Option<(usize, u32)> {
+    /// of block `bi`, when `k` is a `Step` with another after it, there or in the test
+    /// that is written after the block (`steps_ahead`), and only instructions of
+    /// `counts_on` between. The out-of-line code writes the instructions between them
+    /// again, so a group holds at most `MOST_BETWEEN` of them.
+    fn step_group(&self, bi: usize, insts: &[Inst], k: usize) -> Option<StepGroup> {
         if !matches!(insts[k].op, Op::Step) {
             return None;
         }
-        let (mut last, mut count, mut between) = (k, 1, 0);
-        for (j, inst) in insts.iter().enumerate().skip(k + 1) {
-            if matches!(inst.op, Op::Step) {
-                (last, count) = (j, count + 1);
-            } else if self.counts_on(bi, j, inst) && between < MOST_BETWEEN {
-                between += 1;
-            } else {
-                break;
+        let run = self.step_run(bi, &insts[k..], k);
+        let mut group = StepGroup {
+            last: k + run.last,
+            steps: run.steps,
+            ahead: 0,
+        };
+        if run.whole {
+            group.ahead = self.steps_ahead(bi);
+            if group.ahead > 0 {
+                group.last = insts.len() - 1;
             }
         }
-        (count > 1).then_some((last, count))
+        (group.steps + group.ahead > 1).then_some(group)
+    }
+
+    /// The `Step`s that can be counted at the start of `insts`, the instructions of
+    /// block `bi` from number `first` on.
+    fn step_run(&self, bi: usize, insts: &[Inst], first: usize) -> StepRun {
+        let mut run = StepRun {
+            last: 0,
+            steps: 0,
+            whole: false,
+        };
+        let mut between = 0;
+        for (j, inst) in insts.iter().enumerate() {
+            if matches!(inst.op, Op::Step) {
+                (run.last, run.steps) = (j, run.steps + 1);
+            } else if self.counts_on(bi, first + j, inst) && between < MOST_BETWEEN {
+                between += 1;
+            } else {
+                return run;
+            }
+        }
+        run.whole = true;
+        run
+    }
+
+    /// How many `Step`s of the loop's test, which is written after block `bi`
+    /// (`tests_again`), can be counted at the end of the block: 0 for any other block.
+    fn steps_ahead(&self, bi: usize) -> u32 {
+        match &self.f.blocks[bi].end {
+            End::Jump(t) if self.tests_again(bi, t.block.0 as usize) => {
+                let to = t.block.0 as usize;
+                self.step_run(to, &self.f.blocks[to].insts, 0).steps
+            }
+            _ => 0,
+        }
     }
 
     /// Whether instruction `j` of block `bi` may run between two `Step`s that are
@@ -3885,7 +3981,9 @@ impl<'g> FnGen<'g> {
     /// arithmetic and comparisons of numbers, a list's length, and, in the code made
     /// with facts, a `ListGet` or a `ListSet` whose list is known to have its kind and, for a set, one reference
     /// (`Facts::only_stops`): the call of such an instruction is made only for an
-    /// index outside the list, and stops the program. In the code made with no facts a
+    /// index outside the list, and stops the program. A push of a number that keeps
+    /// every register is one too: its call reads no count of steps, and comes back.
+    /// In the code made with no facts a
     /// list instruction is its runtime call, after which the first copy's slow paths
     /// come in (`resume`), each with its steps counted where they are, so no group
     /// there holds one.
@@ -3910,6 +4008,10 @@ impl<'g> FnGen<'g> {
             Op::F64Arith { op, .. } => *op != Arith::Rem,
             Op::ListGet { .. } | Op::ListSet { .. } => {
                 self.with_facts && !self.second && self.facts.only_stops(self.f, bi, j, &inst.op)
+            }
+            Op::ListPush { .. } | Op::BytesPush { .. } => {
+                let known = self.facts.known(bi, j);
+                self.with_facts && !self.second && regs::keeps_registers(self.f, &inst.op, known)
             }
             _ => false,
         }
@@ -5854,44 +5956,52 @@ impl<'g> FnGen<'g> {
             return;
         };
         let (slow, back) = paths.expect("the instruction has a slow path");
-        if let (Some(base), _) = self.kept(list)
+        let kept = self.kept(list);
+        if let (Some(base), _) = kept
             && known.kind
             && known.unique
             && !owned
             && at == to
         {
             // A loop keeps the address of the elements in a register, and the list is
-            // known to have its kind and one reference: the length and the capacity
-            // are read from the header before the elements, and the header's address
-            // is not loaded.
+            // known to have its kind and one reference: the capacity, and the length
+            // when no register has it, are read from the header before the elements,
+            // and the header's address is not loaded.
             const _: () = assert!(layout::LIST_DATA == 32);
             let (len, cap) = (
                 layout::LIST_LEN as i32 - layout::LIST_DATA as i32,
                 layout::LIST_CAP as i32 - layout::LIST_DATA as i32,
             );
-            self.a.ldur_x(T1, base, len);
+            let count = kept.1.unwrap_or(T1);
+            if kept.1.is_none() {
+                self.a.ldur_x(count, base, len);
+            }
             self.a.ldur_x(T2, base, cap);
-            self.a.cmp(T1, T2);
+            self.a.cmp(count, T2);
             self.a.b_cond(Cond::Hs, slow);
             self.check_list(list, typed_rt::ListAccess::Push, kind, None);
-            self.check_kept(list, (Some(base), None));
+            self.check_kept(list, kept);
             let loc = self.number_loc(value);
-            self.store_element(kind, loc, base, T1);
-            self.a.add_imm(T1, T1, 1);
-            self.a.stur_x(T1, base, len);
+            self.store_element(kind, loc, base, count);
+            self.a.add_imm(count, count, 1);
+            self.a.stur_x(count, base, len);
             self.a.bind(back);
             return;
         }
         let head = self.payload(list, T0);
         self.list_tests(paths, &known, Some(head), kind, true, None, None);
-        self.a.ldr_x(T1, head, LIST_LEN_WORD);
+        let count = kept.1.unwrap_or(T1);
+        if kept.1.is_none() {
+            self.a.ldr_x(count, head, LIST_LEN_WORD);
+        }
         self.a.ldr_x(T2, head, LIST_CAP_WORD);
-        self.a.cmp(T1, T2);
+        self.a.cmp(count, T2);
         self.a.b_cond(Cond::Hs, slow);
         self.check_list(list, typed_rt::ListAccess::Push, kind, None);
+        self.check_kept(list, kept);
         if owned {
             let slot = self.owned(value);
-            self.a.add_lsl(T2, head, T1, LIST_VALUE_SHIFT);
+            self.a.add_lsl(T2, head, count, LIST_VALUE_SHIFT);
             self.a.ldr_x(TARGET, SP, slot / 8 + TAG_WORD);
             self.a.ldr_x(X(17), SP, slot / 8 + PAYLOAD_WORD);
             self.a.str_x(TARGET, T2, LIST_VALUE_TAG_WORD);
@@ -5900,10 +6010,11 @@ impl<'g> FnGen<'g> {
         } else {
             let loc = self.number_loc(value);
             self.a.add_imm(T2, head, layout::LIST_DATA as u32);
-            self.store_element(kind, loc, T2, T1);
+            self.store_element(kind, loc, T2, count);
         }
-        self.a.add_imm(T1, T1, 1);
-        self.a.str_x(T1, head, LIST_LEN_WORD);
+        // A register that a loop keeps the length in goes on holding it.
+        self.a.add_imm(count, count, 1);
+        self.a.str_x(count, head, LIST_LEN_WORD);
         let tag = match kind {
             layout::KIND_BYTES => layout::TAG_BYTES,
             _ => layout::TAG_LIST,
@@ -7035,7 +7146,9 @@ impl<'g> FnGen<'g> {
         }
     }
 
-    fn end(&mut self, bi: usize, end: &End) {
+    /// The end `end` of block `bi`. The first `ahead` `Step`s of the test written after
+    /// the block, if it has one, were counted in the block (`insts`).
+    fn end(&mut self, bi: usize, end: &'g End, ahead: u32) {
         let next = self.next;
         match end {
             End::Return(v) => {
@@ -7092,7 +7205,7 @@ impl<'g> FnGen<'g> {
                     let header = &f.blocks[to];
                     let frames = Frames::of(f, header.inlined);
                     let frames = std::mem::replace(&mut self.frames, frames);
-                    self.insts(to, &header.insts);
+                    self.insts(to, &header.insts, ahead);
                     let End::Branch { cond, then, els } = &header.end else {
                         unreachable!("`tests_again` found a branch");
                     };
@@ -9914,7 +10027,8 @@ function run(p: P, steps: I64) -> P {
     /// the `cbnz x0` or `cbnz x16` that tests a runtime call's status (`x16` after a call
     /// that keeps every register): a loop's jump back comes after its step or the moves
     /// of its arguments. Such a `cbnz` itself goes back when the code that stops was
-    /// written before it: it comes right after a call or the load of the steps left.
+    /// written before it: it comes right after a call, the load of the steps left, or the
+    /// `ldp` that gives back the last registers a debug check kept.
     fn loops(words: &[u32]) -> Vec<&[u32]> {
         let mut regions = Vec::new();
         let tests_status =
@@ -9924,6 +10038,8 @@ function run(p: P, steps: I64) -> P {
             a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
             a.finish().unwrap()[0]
         };
+        // `ldp x, x, [sp], #16`.
+        let gives_back = |w: u32| w & 0xFFFF_83E0 == 0xA8C1_03E0;
         for (k, &w) in words.iter().enumerate() {
             let offset = if w & 0xFC00_0000 == 0x1400_0000 {
                 if k > 0 && tests_status(words[k - 1]) {
@@ -9933,7 +10049,10 @@ function run(p: P, steps: I64) -> P {
                 ((w << 6) as i32) >> 6
             } else if w & 0xFF00_0010 == 0x5400_0000 || w & 0x7E00_0000 == 0x3400_0000 {
                 let after_call = k > 0
-                    && (is_bl(words[k - 1]) || is_blr(words[k - 1]) || words[k - 1] == steps_load);
+                    && (is_bl(words[k - 1])
+                        || is_blr(words[k - 1])
+                        || gives_back(words[k - 1])
+                        || words[k - 1] == steps_load);
                 if tests_status(w) && after_call {
                     continue;
                 }
