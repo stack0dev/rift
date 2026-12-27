@@ -22,7 +22,8 @@ struct Frame {
   window: vec4f,
   // The size of the picture in pixels, the number of layers of the fur, and how many prints there are.
   screen: vec4f,
-  // How much of the grids of grass and loose things is drawn, and how fast the traveller goes.
+  // How much of the grids of grass and loose things is drawn, how fast the traveller goes, and how tall they are next to a
+  // grown person.
   more: vec4f,
   // The prints of the boots: x, z, the turn, and 1 for a right boot or -1 for a left one.
   prints: array<vec4f, 40>,

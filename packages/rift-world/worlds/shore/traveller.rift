@@ -159,7 +159,7 @@ function body() -> dress.Body {
   ]
   var cloth = dress.dressed(dress.bare(), whole, sides, w)
   // The goggles hide the eyes.
-  cloth = dress.with_face(cloth, dress.flat("d99f7e"), 0.0055, w)
+  cloth = dress.with_face(cloth, dress.same, dress.flat("d99f7e"), 0.0055, w)
   // The fur: around the face, at the ends of the sleeves, at the end of the skirt, and on the boots.
   const hem = fn(p: film.Point) -> F64 {
     const out = f64_sqrt(p.x * p.x / 1.32 + (p.z + 0.004) * (p.z + 0.004)) - 0.186

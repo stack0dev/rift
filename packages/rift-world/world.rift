@@ -31,7 +31,7 @@ function place_of(parts: Map<Text, Bytes>, facts: place.Facts) -> Result<walk.Pl
   if list_length(near) != land.near_count() * land.near_count() { return Err(pack.damaged()) }
   return Ok(walk.Place {
     near: land.Heights { count: land.near_count(), step: land.near_step(), heights: near },
-    round: read("round")?, floors: read("floors")?, walls: read("walls")?, strides: [facts.walk, facts.run],
+    round: read("round")?, floors: read("floors")?, walls: read("walls")?, strides: [facts.walk, facts.run], tall: facts.tall,
   })
 }
 
@@ -86,7 +86,7 @@ effects { ffi }
 {
   const own = s.value
   const renderer = render.sized(own.renderer, wide, high)
-  render.draw(renderer, own.walker, walk.pose(own.movements, 48, own.walker), own.time)?
+  render.draw(renderer, own.walker, walk.pose(own.place, own.movements, 48, own.walker), own.time)?
   return Ok(Kept<Session> { value: Session { ..own, renderer: renderer } })
 }
 

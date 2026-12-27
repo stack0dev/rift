@@ -6,23 +6,27 @@ import figure
 import film
 import motion
 
-// The person of the green hills: a green cape with a hood, a tunic with a gold edge, tall boots, and a round shield on the
-// back.
+// The person of the green hills: one of the small people of the Irish stories, cousins of the leprechaun. They are as tall as
+// a child, with a large head, long pointed ears, and wild red hair. They wear a green cape with the hood down, a tunic with a
+// gold edge, tall boots, and a round shield on the back.
 
-/// The mantle over the shoulders, which goes over into the hood.
+/// Small, with a large head and large eyes, hands, and feet.
+function build() -> dress.Build { return dress.Build { tall: 0.66, head: 1.72, eyes: 1.2, hands: 1.3, feet: 1.3 } }
+
+/// The mantle over the shoulders, with its hood, which lies on the back.
 function mantle_far(p: film.Point) -> F64 {
   const q = figure.folded(p)
   const about = f64_atan2(p.x, p.z)
-  var d = figure.egg(q, film.point(0.0, 1.665, -0.035), film.point(0.128, 0.142, 0.15))
-  d = figure.join(d, figure.egg(q, film.point(0.0, 1.49, -0.035), film.point(0.15, 0.09, 0.13)), 0.08)
-  // The hood ends in a point at the back.
-  d = figure.join(d, figure.rod(p, film.point(0.0, 1.68, -0.13), film.point(0.0, 1.60, -0.225), 0.055, 0.02), 0.07)
+  var d = figure.egg(q, film.point(0.0, 1.44, -0.03), film.point(0.135, 0.07, 0.115))
+  d = figure.join(d, figure.egg(q, film.point(0.0, 1.455, -0.135), film.point(0.105, 0.062, 0.062)), 0.05)
+  // The hood ends in a point.
+  d = figure.join(d, figure.rod(p, film.point(0.0, 1.43, -0.17), film.point(0.0, 1.335, -0.215), 0.045, 0.014), 0.05)
+  d = figure.cut(d, figure.egg(q, film.point(0.0, 1.525, -0.125), film.point(0.078, 0.052, 0.045)), 0.014)
   const wave = 0.010 * f64_sin(about * 9.0 + 0.7) * motion.soft((1.46 - p.y) / 0.1)
   const over = clothes.coat_far(p) - 0.024 - wave
   // Its edge is a little lower at the front and at the back.
   d = figure.join(d, figure.cut(over, p.y - 1.285 + 0.03 * f64_abs(f64_cos(about)), 0.012), 0.05)
-  const face = f64_max(figure.egg(p, film.point(0.0, 1.64, 0.09), film.point(0.082, 0.122, 0.18)), 0.022 - p.z)
-  return figure.cut(d, face, 0.012)
+  return figure.cut(d, figure.rod(p, film.point(0.0, 1.44, -0.012), film.point(0.0, 1.62, 0.0), 0.078, 0.10), 0.012)
 }
 
 /// The cape: a cloth in folds behind the back, down to the calves.
@@ -117,13 +121,105 @@ function bracer_far(p: film.Point) -> F64 {
   return f64_max(clothes.coat_far(p) - 0.009 - lace, figure.rod(p, from, to, 0.085, 0.08))
 }
 
-/// The ends of the hair, which come out of the hood at both sides of the face.
-function hair_far(p: film.Point) -> F64 {
+// --- The head. The places are from its middle. ---
+
+/// The small face of the people of the hills: wide at the cheeks and narrow at the chin.
+function face_form(p: film.Point) -> film.Point {
+  const front = motion.soft((p.z + 0.01) / 0.05)
+  const down = motion.soft((0.0 - p.y - 0.03) / 0.07) * front
+  const cheek = figure.bell((p.y + 0.018) / 0.026) * front
+  const tip = figure.bell((p.y + 0.022) / 0.012) * figure.bell(p.x / 0.014) * motion.soft((p.z - 0.085) / 0.012)
+  return film.point(p.x * (1.0 - 0.30 * down + 0.06 * cheek), p.y + 0.012 * down + 0.004 * tip, p.z + 0.006 * tip)
+}
+
+function ear_root() -> film.Point { return film.point(0.070, -0.004, -0.010) }
+
+function ear_tip() -> film.Point { return film.point(0.184, 0.058, -0.052) }
+
+/// The left ear: a long leaf with a point, whose edge comes forward.
+function ear_far(p: film.Point) -> F64 {
+  const way = film.minus(ear_tip(), ear_root())
+  const ahead = film.unit(film.cross(way, film.point(-0.45, 0.89, 0.0)))
+  const across = film.unit(film.cross(ahead, way))
+  const from = film.minus(p, ear_root())
+  const t = f64_max(0.0, f64_min(1.0, film.dot(from, way) / film.dot(way, way)))
+  const off = film.minus(from, film.times(way, t))
+  const y = film.dot(off, across)
+  const z = film.dot(off, ahead)
+  const wide = 0.036 * f64_pow(1.0 - t, 0.8) * f64_min(1.0, 0.55 + 2.4 * t) + 0.003
+  const thick = 0.0062 - 0.003 * t
+  const bowl = z - 5.0 * y * y + 0.006 * (1.0 - t)
+  const edge = f64_max(0.0, f64_abs(y) - wide)
+  const leaf = f64_sqrt(edge * edge + bowl * bowl) - thick
+  // The ear grows out of the side of the head.
+  return figure.join(leaf, figure.ball(p, film.point(0.068, -0.004, -0.012), 0.016), 0.02) * 0.8
+}
+
+/// A lock of hair that goes from the head to `to`, and hangs down by `falls` at its end.
+function lock_far(p: film.Point, from: film.Point, to: film.Point, falls: F64, thick: F64) -> F64 {
+  const middle = film.plus(film.times(film.plus(from, to), 0.5), film.point(0.0, falls * 0.35, 0.0))
+  const end = film.minus(to, film.point(0.0, falls * 0.65, 0.0))
+  return figure.join(figure.rod(p, from, middle, thick, thick * 0.72), figure.rod(p, middle, end, thick * 0.72, 0.0035), 0.006)
+}
+
+/// Where the locks of the hair start and end, and how much they fall.
+type Lock = record {
+  from: film.Point
+  to: film.Point
+  falls: F64
+  thick: F64
+}
+
+/// Hair that nobody combs: locks to all sides, longer at the back.
+function locks() -> List<Lock> {
+  const middle = film.point(0.0, 0.035, -0.022)
+  var all = list_map(list_range(0, 64), fn(i: I64) -> Lock {
+    const k = f64_of_int(i)
+    const high = -0.66 + 1.62 * (k + 0.5) / 64.0
+    // 0 is the back of the head. The locks leave the face free.
+    const part = k * 0.6180339887 - f64_floor(k * 0.6180339887)
+    const turn = (part - 0.5) * (if high > 0.55 { 5.6 } else { 3.3 })
+    const flat = f64_sqrt(f64_max(0.0, 1.0 - high * high))
+    const way = film.point(f64_sin(turn) * flat, high, 0.0 - f64_cos(turn) * flat)
+    // Over the ears they are short.
+    const side = f64_abs(way.x) * f64_abs(way.x) * figure.bell((high - 0.05) / 0.35)
+    const long = 0.138 + 0.022 * f64_sin(k * 2.4) + 0.025 * motion.soft(0.0 - high * 2.0) - 0.036 * side
+    // The ends turn to the side and to the back.
+    const bent = film.point(0.020 * f64_sin(k * 3.7), 0.012 * f64_sin(k * 5.1), -0.026)
+    return Lock { from: film.plus(middle, film.times(way, 0.072)), to: film.plus(film.plus(middle, film.times(way, long)), bent), falls: 0.045 * (1.0 - high), thick: 0.0245 }
+  })
+  // Locks that fall over the forehead, and one before each ear.
+  for one in [[-0.045, 0.112, 0.045, -0.052, 0.066, 0.086], [-0.012, 0.118, 0.055, -0.026, 0.060, 0.104], [0.022, 0.118, 0.050, 0.012, 0.072, 0.108], [0.050, 0.108, 0.040, 0.055, 0.060, 0.082], [0.070, 0.070, 0.028, 0.079, -0.050, 0.038], [-0.070, 0.070, 0.028, -0.080, -0.042, 0.040]] {
+    all = list_push(all, Lock { from: film.point(one[0], one[1], one[2]), to: film.point(one[3], one[4], one[5]), falls: 0.008, thick: 0.017 })
+  }
+  return all
+}
+
+function hair_far(p: film.Point, all: List<Lock>) -> F64 {
   const q = figure.folded(p)
-  const wave = 0.008 * f64_sin(p.y * 42.0)
-  const lock = figure.rod(q, film.point(0.062 + wave * 0.5, 1.70, 0.066), film.point(0.075 + wave, 1.50, 0.105), 0.021, 0.013)
-  const top = figure.egg(q, film.point(0.0, 1.735, 0.03), film.point(0.08, 0.035, 0.062))
-  return (figure.join(lock, top, 0.02) + 0.0024 * f64_sin(q.x * 620.0 + p.y * 60.0)) * 0.85
+  var d = figure.egg(q, film.point(0.0, 0.040, -0.022), film.point(0.086, 0.106, 0.103))
+  d = figure.cut(d, f64_max(p.y - 0.082 + 5.0 * q.x * q.x, 0.030 - p.z), 0.008)
+  d = figure.cut(d, figure.egg(q, film.point(0.086, -0.006, -0.006), film.point(0.02, 0.034, 0.024)), 0.006)
+  for one in all { d = figure.join(d, lock_far(p, one.from, one.to, one.falls, one.thick), 0.017) }
+  // The hairs go out from the crown, in waves.
+  const turn = f64_atan2(p.x, 0.0 - p.z - 0.02) + 0.10 * f64_sin(p.y * 38.0)
+  return (d + 0.0030 * f64_abs(f64_sin(turn * 31.0)) + 0.0013 * f64_sin(turn * 118.0)) * 0.72
+}
+
+/// Hair is darker near the head, and lighter at its ends.
+function hair_color(p: film.Point) -> film.Color {
+  const out = film.minus(film.minus(p, figure.head_at()), film.point(0.0, 0.035, -0.022))
+  const strand = 0.12 * f64_sin(f64_atan2(out.x, 0.0 - out.z) * 57.0 + out.y * 30.0)
+  return film.mixed(film.hex("4a1607"), film.hex("a8481a"), f64_max(0.0, f64_min(1.0, (film.long(out) - 0.092) / 0.065 + strand)))
+}
+
+/// The skin: red at the cheeks, at the end of the nose, and at the ends of the ears.
+function skin(p: film.Point) -> film.Color {
+  const q = figure.folded(film.minus(p, figure.head_at()))
+  const cheek = f64_exp(0.0 - 1600.0 * ((q.x - 0.045) * (q.x - 0.045) + (q.y + 0.024) * (q.y + 0.024))) * motion.soft(q.z / 0.04)
+  const nose = f64_exp(0.0 - 5000.0 * (q.x * q.x + (q.y + 0.024) * (q.y + 0.024))) * motion.soft((q.z - 0.08) / 0.015)
+  const ear = motion.soft((q.x - 0.095) / 0.06)
+  return film.mixed(film.hex("e2b08c"), film.hex("d2664c"), f64_min(0.6, 0.5 * cheek + 0.5 * nose + 0.5 * ear))
 }
 
 function body() -> dress.Body {
@@ -140,12 +236,19 @@ function body() -> dress.Body {
   const cape_edge = fn(p: film.Point) -> F64 { return p.y - 0.495 - 0.02 * f64_sin(f64_atan2(p.x, 0.0 - p.z - 0.03) * 3.0) }
   const mantle_edge = fn(p: film.Point) -> F64 { return p.y - 1.312 + 0.03 * f64_abs(f64_cos(f64_atan2(p.x, p.z))) }
   const tunic_edge = fn(p: film.Point) -> F64 { return if f64_abs(p.x) < 0.3 { p.y - 0.692 } else { 1.0 } }
+  const all_locks = locks()
+  // A part that is made around the middle of the head.
+  const of_head = fn(far: fn(film.Point) -> F64, low: film.Point, high: film.Point, cell: F64, color: fn(film.Point) -> film.Color, kind: F64) -> dress.Part {
+    const middle = figure.head_at()
+    return dress.Part { far: fn(p: film.Point) -> F64 { return far(film.minus(p, middle)) }, low: film.plus(middle, low), high: film.plus(middle, high), cell: cell, bones: ["Head"], soft: 1.0, color: color, kind: kind }
+  }
   const legs = ["LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg", "Hips"]
   const whole = [
     dress.Part { far: clothes.coat_far, low: film.point(-0.6, 0.64, -0.24), high: film.point(0.6, 1.5, 0.24), cell: 0.011, bones: trunk, soft: 0.03, color: edged(linen, tunic_edge), kind: 0.0 },
-    dress.Part { far: mantle_far, low: film.point(-0.40, 1.20, -0.27), high: film.point(0.40, 1.84, 0.22), cell: 0.011, bones: ["Head", "Neck", "Spine2", "LeftShoulder", "RightShoulder", "LeftArm", "RightArm"], soft: 0.035, color: edged(cape, mantle_edge), kind: 0.0 },
+    dress.Part { far: mantle_far, low: film.point(-0.40, 1.20, -0.27), high: film.point(0.40, 1.60, 0.22), cell: 0.011, bones: ["Neck", "Spine2", "LeftShoulder", "RightShoulder", "LeftArm", "RightArm"], soft: 0.035, color: edged(cape, mantle_edge), kind: 0.0 },
     dress.Part { far: cape_far, low: film.point(-0.38, 0.42, -0.40), high: film.point(0.38, 1.42, 0.12), cell: 0.0095, bones: ["Hips", "Spine", "Spine1", "Spine2"], soft: 0.08, color: edged(cape, cape_edge), kind: 5.0 },
-    dress.Part { far: hair_far, low: film.point(-0.11, 1.46, -0.04), high: film.point(0.11, 1.79, 0.14), cell: 0.0055, bones: ["Head"], soft: 1.0, color: dress.flat("5e2610"), kind: 0.0 },
+    of_head(fn(p: film.Point) -> F64 { return hair_far(p, all_locks) }, film.point(-0.24, -0.17, -0.27), film.point(0.24, 0.27, 0.15), 0.005, hair_color, 0.0),
+    of_head(fn(p: film.Point) -> F64 { return figure.brow_far(p) - 0.0012 }, film.point(-0.07, 0.01, 0.03), film.point(0.07, 0.05, 0.12), 0.0024, dress.flat("7a2a0e"), 0.0),
     dress.Part { far: clothes.trousers_far, low: film.point(-0.22, 0.17, -0.17), high: film.point(0.22, 1.0, 0.15), cell: 0.011, bones: legs, soft: 0.025, color: dress.flat("4a4034"), kind: 0.0 },
     dress.Part { far: leather_far, low: film.point(-0.3, 0.48, -0.26), high: film.point(0.3, 1.45, 0.24), cell: 0.010, bones: ["Hips", "Spine", "Spine1", "Spine2"], soft: 0.03, color: dress.flat("4a2b16"), kind: 2.0 },
     dress.Part { far: metal_far, low: film.point(-0.05, 0.96, -0.01), high: film.point(0.24, 1.45, 0.19), cell: 0.0055, bones: ["Hips", "Spine2"], soft: 0.05, color: dress.flat("d8b060"), kind: 4.0 },
@@ -155,13 +258,14 @@ function body() -> dress.Body {
   const wrist = figure.wrist()
   const knuckles = list_concat(["LeftForeArm", "LeftHand"], list_flat_map(figure.fingers(), fn(f: figure.Finger) -> List<Text> { return list_map([1, 2, 3], fn(k: I64) -> Text { return f"LeftHand{f.name}{k}" }) }))
   const sides = [
-    dress.Part { far: figure.hand_far, low: film.point(wrist.x - 0.045, wrist.y - 0.165, -0.06), high: film.point(wrist.x + 0.165, wrist.y + 0.045, 0.09), cell: 0.006, bones: knuckles, soft: 0.004, color: dress.flat("d9a27f"), kind: 1.0 },
+    of_head(ear_far, film.point(0.045, -0.06, -0.09), film.point(0.19, 0.09, 0.03), 0.0042, skin, 1.0),
+    dress.Part { far: figure.hand_far, low: film.point(wrist.x - 0.045, wrist.y - 0.165, -0.06), high: film.point(wrist.x + 0.165, wrist.y + 0.045, 0.09), cell: 0.006, bones: knuckles, soft: 0.004, color: dress.flat("e2b08c"), kind: 1.0 },
     dress.Part { far: bracer_far, low: film.point(0.33, 0.96, -0.1), high: film.point(0.61, 1.24, 0.08), cell: 0.0085, bones: ["LeftForeArm", "LeftHand"], soft: 0.012, color: dress.flat("4a2b16"), kind: 2.0 },
     dress.Part { far: clothes.boot_far, low: film.point(0.02, -0.005, -0.1), high: film.point(0.2, 0.36, 0.21), cell: 0.0075, bones: ["LeftLeg", "LeftFoot", "LeftToeBase"], soft: 0.015, color: dress.flat("4d2f1a"), kind: 2.0 },
   ]
   var cloth = dress.dressed(dress.bare(), whole, sides, w)
-  cloth = dress.with_face(cloth, dress.flat("dfaa88"), 0.005, w)
-  cloth = dress.with_eyes(cloth, "3f7a4a", "cf9474", w)
+  cloth = dress.with_face(cloth, face_form, skin, 0.005, w)
+  cloth = dress.with_eyes(cloth, "3fa05a", "cf9474", w)
   // Fur lies around the neck and at the top of the boots.
   const collar = fn(p: film.Point) -> F64 {
     const q = film.minus(p, film.point(0.0, 1.462 - 0.10 * p.z, -0.02))

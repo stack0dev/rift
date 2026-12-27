@@ -15,6 +15,8 @@ type Place = record {
   walls: List<F64>
   /// Metres that two steps take, and how fast the steps are made for: a walk, then a run.
   strides: List<F64>
+  /// How tall the traveller is, next to a grown person.
+  tall: F64
 }
 
 /// What the keys, the stick, and the finger ask for.
@@ -72,7 +74,7 @@ function open(p: Place, x: F64, z: F64) -> Bool {
 /// Moves a point out of what is in the way.
 function clear(p: Place, x: F64, z: F64) -> shape.Point {
   var at = shape.point(x, 0.0, z)
-  const body = 0.26
+  const body = 0.26 * p.tall
   for i in list_range(0, list_length(p.round) / 3) {
     const dx = at.x - p.round[i * 3]
     const dz = at.z - p.round[i * 3 + 1]
@@ -97,9 +99,15 @@ function clear(p: Place, x: F64, z: F64) -> shape.Point {
   return at
 }
 
+/// The point over the feet that the camera looks past.
+function look_over(p: Place, at: shape.Point) -> shape.Point { return shape.plus(at, shape.point(0.0, 1.38 * p.tall, 0.0)) }
+
+/// How fast a traveller goes next to a grown person: short legs go slower, and make more steps.
+function pace(p: Place) -> F64 { return f64_sqrt(p.tall) }
+
 function begin(p: Place, x: F64, z: F64, yaw: F64) -> Walker {
   const at = shape.point(x, floor_at(p, x, z), z)
-  const w = Walker { at: at, turn: yaw, speed: 0.0, step: 0.1, rest: 0.0, yaw: yaw, pitch: 0.13, far: 3.6, eye: at, look: shape.plus(at, shape.point(0.0, 1.38, 0.0)), prints: [] }
+  const w = Walker { at: at, turn: yaw, speed: 0.0, step: 0.1, rest: 0.0, yaw: yaw, pitch: 0.13, far: 3.6 * p.tall, eye: at, look: look_over(p, at), prints: [] }
   return Walker { ..w, eye: eye_of(p, w) }
 }
 
@@ -117,7 +125,7 @@ function ahead_of(w: Walker) -> shape.Point {
 function eye_of(p: Place, w: Walker) -> shape.Point {
   const flat = way_of(w.yaw)
   const side = shape.point(0.0 - flat.z, 0.0, flat.x)
-  const at = shape.minus(shape.plus(w.look, shape.times(side, 0.42)), shape.times(ahead_of(w), w.far))
+  const at = shape.minus(shape.plus(w.look, shape.times(side, 0.42 * p.tall)), shape.times(ahead_of(w), w.far))
   const least = f64_max(land.at(p.near, at.x, at.z) + 0.32, 0.45)
   return shape.point(at.x, f64_max(at.y, least), at.z)
 }
@@ -146,7 +154,7 @@ function advance(p: Place, w: Walker, wish: Wish, seconds: F64) -> Walker {
   const flat = way_of(w.yaw)
   const x = flat.x * wish.ahead - flat.z * wish.right
   const z = flat.z * wish.ahead + flat.x * wish.right
-  const goal = much * (if wish.run { 4.3 } else { 1.65 })
+  const goal = much * pace(p) * (if wish.run { 4.3 } else { 1.65 })
   const speed = w.speed + (goal - w.speed) * eased(if goal > w.speed { 5.0 } else { 8.0 }, seconds)
   const turn = if much > 0.05 { w.turn + turn_to(w.turn, f64_atan2(x, z)) * eased(9.0, seconds) } else { w.turn }
   const way = way_of(turn)
@@ -171,29 +179,31 @@ function advance(p: Place, w: Walker, wish: Wish, seconds: F64) -> Walker {
   // A foot comes down at the start of each of the two steps.
   if real > 0.3 && int_of_f64(f64_floor(step * 2.0)) != int_of_f64(f64_floor(w.step * 2.0)) && f64_abs(floor - land.at(p.near, next.x, next.z)) < 0.01 {
     const side = if int_of_f64(f64_floor(step * 2.0)) % 2 == 0 { 1.0 } else { -1.0 }
-    const at = shape.plus(next, shape.around(shape.point(0.105 * side, 0.0, 0.2 + 0.05 * real), turn))
+    const at = shape.plus(next, shape.around(shape.times(shape.point(0.105 * side, 0.0, 0.2 + 0.05 * real), p.tall), turn))
     prints = list_concat(prints, [at.x, at.z, turn, side])
     if list_length(prints) > most_prints() * 4 { prints = list_slice(prints, 4, list_length(prints)) }
   }
   const at = shape.point(next.x, y, next.z)
-  const look = shape.plus(w.look, shape.times(shape.minus(shape.plus(at, shape.point(0.0, 1.38, 0.0)), w.look), eased(12.0, seconds)))
+  const look = shape.plus(w.look, shape.times(shape.minus(look_over(p, at), w.look), eased(12.0, seconds)))
   const moved = Walker { ..w, at: at, turn: turn, speed: speed, step: step - f64_floor(step), rest: w.rest + seconds / 8.0, look: look, prints: prints }
   return Walker { ..moved, eye: eye_of(p, moved) }
 }
 
-/// How much of a run a speed is.
+/// How much of a run a speed of a grown person is.
 function runs(speed: F64) -> F64 { return land.soft(1.9, 3.4, speed) }
 
 /// How many metres two steps take at a speed.
-function stride(p: Place, speed: F64) -> F64 {
-  return land.mix(p.strides[0] * land.mix(0.9, 1.12, land.soft(0.4, 1.7, speed)), p.strides[1] * 1.22, runs(speed))
+function stride(p: Place, real: F64) -> F64 {
+  const speed = real / pace(p)
+  return p.tall * land.mix(p.strides[0] * land.mix(0.9, 1.12, land.soft(0.4, 1.7, speed)), p.strides[1] * 1.22, runs(speed))
 }
 
 /// The pose of a moment: the 12 numbers for each bone, mixed from the movements.
-function pose(movements: List<F64>, frames: I64, w: Walker) -> List<F64> {
+function pose(p: Place, movements: List<F64>, frames: I64, w: Walker) -> List<F64> {
   const each = list_length(movements) / (3 * frames)
-  const goes = land.soft(0.1, 1.3, w.speed)
-  const fast = runs(w.speed)
+  const speed = w.speed / pace(p)
+  const goes = land.soft(0.1, 1.3, speed)
+  const fast = runs(speed)
   const parts = [1.0 - goes, goes * (1.0 - fast), goes * fast]
   var out = list_map(list_range(0, each), fn(_: I64) -> F64 { return 0.0 })
   for m in list_range(0, 3) {
