@@ -2457,6 +2457,34 @@ static RiftVal rift_concat(RiftVal a, RiftVal b) {
   return v;
 }
 
+/* The allocation for a text that rift_append makes: size rounded up to one of
+   eight sizes between two powers of two. A text with vtag 2 has this room, so
+   texts of near lengths have one size and the next append fits in place. */
+static size_t rift_text_room(size_t size) {
+  size_t step = 16;
+  while (size / step >= 16) step *= 2;
+  return (size + step - 1) & ~(step - 1);
+}
+
+/* a followed by b. a is dropped next and read by nothing before, so its text
+   grows in its own allocation when nothing else holds it. A unit is left. */
+static RiftVal rift_append(RiftVal *a, RiftVal b) {
+  RiftText *t = a->vtag ? (RiftText *)a->data.p : NULL;
+  if (!t || rift_count(t) != 1) return rift_concat(*a, b);
+  size_t la = t->len, lb = rift_text_byte_len(b);
+  if (lb > SIZE_MAX / 2 - sizeof(RiftText) - 1 - la) rift_trap("out of memory");
+  size_t room = rift_text_room(sizeof(RiftText) + la + lb + 1);
+  if (a->vtag != 2 || room != rift_text_room(sizeof(RiftText) + la + 1)) {
+    t = (RiftText *)realloc(t, room);
+    if (!t) rift_trap("out of memory");
+  }
+  if (lb > 0) memcpy(t->data + la, rift_text_str(b), lb);
+  t->len = la + lb;
+  t->data[la + lb] = '\0';
+  *a = rift_val_unit();
+  return (RiftVal){ .tag = RK_TEXT, .vtag = 2, .data.p = t };
+}
+
 static RiftVal rift_concat3(RiftVal a, RiftVal b, RiftVal c) {
   size_t x = rift_text_byte_len(a), y = rift_text_byte_len(b), z = rift_text_byte_len(c);
   size_t room = SIZE_MAX - sizeof(RiftText) - 1;
@@ -8275,7 +8303,14 @@ fn emit_func_def(
             }
             if let Some(code) = copy.and_then(|c| c.code.get(&inst.dst?)) {
                 out.push_str(code);
-            } else if !plan.is_some_and(|p| p.emit(out, inst)) {
+            } else if plan.is_some_and(|p| p.emit(out, inst)) {
+                // The plan has written its own code.
+            } else if let (Op::Concat { a, b }, Some(d)) = (&inst.op, inst.dst)
+                && f.drops_next(bi, at, *a)
+                && plan.is_none_or(|p| p.drops(*a))
+            {
+                let _ = writeln!(out, "  {d} = rift_append(&{a}, {});", vname(*b));
+            } else {
                 emit_inst(out, ws, owner, f, inst, funcs, pooled)?;
             }
             if let Some((_, borrowed)) = &live {

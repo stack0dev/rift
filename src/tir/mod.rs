@@ -1601,6 +1601,19 @@ impl Func {
         (self.blocks.iter().flat_map(|b| &b.insts)).any(|i| matches!(i.op, Op::Spawn { .. }))
     }
 
+    /// Whether instruction `at` of block `block`, which borrows `v` at one operand, is the
+    /// last to read it: a `Drop` of `v` comes within a few instructions, before any other
+    /// use. The code of the instruction may then take the value and leave `Unit`.
+    pub fn drops_next(&self, block: usize, at: usize, v: Val) -> bool {
+        const NEAR: usize = 8;
+        let insts = &self.blocks[block].insts;
+        let reads = |i: &Inst| i.op.uses().iter().filter(|&&u| u == v).count();
+        reads(&insts[at]) == 1
+            && (insts[at + 1..].iter().take(NEAR))
+                .find(|i| reads(i) > 0)
+                .is_some_and(|i| matches!(i.op, Op::Drop { .. }))
+    }
+
     pub fn kind(&self, v: Val) -> Kind {
         self.kinds[v.0 as usize]
     }

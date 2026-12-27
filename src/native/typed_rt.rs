@@ -2856,6 +2856,48 @@ unsafe extern "C" fn rt_concat(raw: *mut RawContext, a: SlotPtr, b: SlotPtr, out
     done.is_none() as u64
 }
 
+/// The shortest text that `rt_append` adds to. A shorter one is copied, as cheaply, into a
+/// buffer that a text gave back (`spares`).
+const APPENDS: usize = crate::pool::LARGEST;
+
+/// `rt_concat` for an `a` that is dropped next and read by nothing before. It may take the
+/// text, which leaves `Unit` for that drop, and write `b` after it in its own allocation.
+/// `a` and `b` are two slots.
+unsafe extern "C" fn rt_append(raw: *mut RawContext, a: SlotPtr, b: SlotPtr, out: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`. `a` is an owned slot and `b` another, owned or borrowed, and
+    // `out` is apart from both (rule 3 of `regs::apart`), so nothing else has a reference
+    // to the slot that `append` empties.
+    let done = unsafe {
+        with_context(raw, |cx| {
+            if a.borrow().as_text().len() < APPENDS {
+                out.put(cx.rust.scratch().texts.concat(a.borrow(), b.borrow()));
+            } else {
+                append(a, b, out);
+            }
+        })
+    };
+    done.is_none() as u64
+}
+
+/// The part of `rt_append` for a long text, apart so that the short ones pay nothing for it.
+///
+/// # Safety
+///
+/// As for `rt_append`: nothing else has a reference to the slot `a`, which holds a text.
+#[inline(never)]
+unsafe fn append(a: SlotPtr, b: SlotPtr, out: SlotPtr) {
+    // SAFETY: the caller keeps the rule above, and `b` and `out` are apart from `a`.
+    unsafe {
+        let Value::Text(text) = a.take() else {
+            unreachable!("`as_text` read it");
+        };
+        let Value::Text(more) = b.borrow() else {
+            panic!("an append of a value that is not a text; the checker should prevent this");
+        };
+        out.put(Value::Text(text.append(more)));
+    }
+}
+
 /// Whether `a rel b` holds on the texts at `a` and `b`, with `rel` by its index in
 /// `RELS`: 1 or 0 with status 0, or status 1 after a panic.
 unsafe extern "C" fn rt_compare_text(
@@ -3597,6 +3639,10 @@ pub fn borrow_index_address() -> u64 {
 
 pub fn count_overflow_address() -> u64 {
     rt_count_overflow as *const () as u64
+}
+
+pub fn append_address() -> u64 {
+    rt_append as *const () as u64
 }
 
 pub fn concat_address() -> u64 {
