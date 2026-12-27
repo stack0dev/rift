@@ -582,6 +582,7 @@ impl Web {
         let mut parts: HashMap<Val, Vec<Val>> = HashMap::new();
         // A copy or a change comes after the value it is made from.
         while parts.len() < self.values.len() {
+            let found = parts.len();
             for &v in &self.values {
                 if parts.contains_key(&v) {
                     continue;
@@ -631,6 +632,10 @@ impl Web {
                 };
                 parts.insert(v, given);
             }
+            assert!(
+                parts.len() > found,
+                "a web holds the value that each copy and change is made from"
+            );
         }
         parts
     }
