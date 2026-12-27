@@ -711,3 +711,132 @@ fn a_function_with_many_cases_agrees_and_leaks_nothing_at_step_limits() {
     assert!(stopped.result.is_err(), "{:?}", stopped.result);
     no_leak(&ws, "f", &[int(160), name()], Native::Typed, STEP_CAP);
 }
+
+/// Records and cases built from values in their own slots, in order and out of order, and
+/// returned to the caller's slot, by functions without a loop, whose owned values share
+/// slots whenever they are never live at once. `bad` 1 stops at an index outside a list
+/// while a part is built.
+const BUILT: &str = "type Tree = union {
+  Leaf
+  Tip(I64)
+  Node(Tree, Tree)
+  Named(Text, Tree)
+  Wide(Tree, I64, Text)
+}
+
+type Pair = record { left: Text, right: Text }
+
+type Mixed = record { n: I64, name: Text, on: Bool, tree: Tree }
+
+function make(depth: I64) -> Tree {
+  if depth == 0 {
+    return Tree.Leaf
+  }
+  return Tree.Node(make(depth - 1), make(depth - 1))
+}
+
+function mirrored(depth: I64) -> Tree {
+  if depth == 0 {
+    return Tree.Tip(depth)
+  }
+  const first = mirrored(depth - 1)
+  const second = Tree.Named(\"n\" + text_of_int(depth), Tree.Leaf)
+  return Tree.Node(second, first)
+}
+
+function twice(t: Tree) -> Tree {
+  return Tree.Node(t, t)
+}
+
+function wide(depth: I64, bad: I64) -> Tree {
+  const xs = [\"zero\", \"one\"]
+  const t = make(depth)
+  return Tree.Wide(t, depth, xs[bad * 2] + text_of_int(depth))
+}
+
+function pair(a: Text, b: Text) -> Pair {
+  const left = a + b
+  const right = b + a
+  return Pair { left: left, right: right }
+}
+
+function crossed(a: Text, b: Text) -> Pair {
+  const right = b + a
+  const left = a + b
+  return Pair { left: left, right: right }
+}
+
+function through(a: Text, b: Text) -> Pair {
+  const p = pair(a, b)
+  if text_length(p.left) > 100 {
+    return p
+  }
+  return crossed(p.right, p.left)
+}
+
+function mixed(n: I64, bad: I64) -> Mixed {
+  const xs = [1, 2]
+  const name = \"m\" + text_of_int(n)
+  return Mixed { n: xs[n + bad * 9], name: name, on: n > 0, tree: twice(make(1)) }
+}
+
+function some(n: I64) -> Option<Text> {
+  if n == 0 {
+    return None
+  }
+  return Some(\"s\" + text_of_int(n))
+}
+
+function checked(n: I64) -> Result<Pair, Text> {
+  const t = some(n)
+  match t {
+    None => return Err(\"no \" + text_of_int(n))
+    Some(v) => return Ok(pair(v, \"!\"))
+  }
+}
+
+function show(t: Tree) -> Text {
+  match t {
+    Tree.Leaf => return \".\"
+    Tree.Tip(n) => return text_of_int(n)
+    Tree.Node(l, r) => return \"(\" + show(l) + show(r) + \")\"
+    Tree.Named(n, u) => return n + show(u)
+    Tree.Wide(u, n, x) => return show(u) + text_of_int(n) + x
+  }
+}
+
+function shown(p: Pair) -> Text {
+  return p.left + \"/\" + p.right
+}
+
+function main(bad: I64) -> Unit
+effects { io }
+{
+  print(show(make(3)) + show(mirrored(3)) + show(twice(mirrored(1))))
+  print(shown(pair(\"a\", \"b\")) + shown(crossed(\"c\", \"d\")) + shown(through(\"e\", \"f\")))
+  match checked(0) {
+    Err(e) => print(e)
+    Ok(p) => print(shown(p))
+  }
+  match checked(5) {
+    Err(e) => print(e)
+    Ok(p) => print(shown(p))
+  }
+  const m = mixed(1, if bad == 2 { 1 } else { 0 })
+  print(m.name + text_of_int(m.n) + show(m.tree))
+  print(show(wide(2, if bad == 1 { 1 } else { 0 })))
+}
+";
+
+#[test]
+fn parts_built_in_their_own_slots_and_returned_in_place_agree_at_every_step_limit() {
+    let ws = workspace(BUILT);
+    let whole = check(&ws, "main", &[int(0)], true);
+    assert_eq!(
+        whole.output,
+        "(((..)(..))((..)(..)))(n3.(n2.(n1.0)))((n1.0)(n1.0))\n\
+         ab/bacd/dcfeef/effe\nno 0\ns5!/!s5\nm12((..)(..))\n((..)(..))2zero2\n"
+    );
+    check(&ws, "main", &[int(1)], false);
+    check(&ws, "main", &[int(2)], false);
+}

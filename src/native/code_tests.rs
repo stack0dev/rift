@@ -1420,3 +1420,42 @@ fn only_code_of_a_program_with_a_spawn_tests_counts_for_loans() {
     assert!(with.contains(&TESTS_A_LOAN));
     assert!(!without.contains(&TESTS_A_LOAN));
 }
+
+/// The offset of each `add rd, sp, #offset` in `words`, by register.
+fn frame_addresses(words: &[u32]) -> Vec<(u32, u32)> {
+    (words.iter())
+        .filter(|&&w| w & 0xffc0_03e0 == 0x9100_03e0)
+        .map(|w| (w & 31, w >> 10 & 0xfff))
+        .collect()
+}
+
+#[test]
+fn a_node_of_two_calls_is_built_from_their_slots_and_goes_to_the_callers_slot() {
+    // A debug build checks slots between the instructions.
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let words = code(
+        "type Tree = union {\n  Leaf\n  Node(Tree, Tree)\n}\n\n\
+         function make(depth: I64) -> Tree {\n  if depth == 0 {\n    return Tree.Leaf\n  }\n  \
+         return Tree.Node(make(depth - 1), make(depth - 1))\n}\n",
+        "make",
+    );
+    // Three slots are written before the first call: the two parts and the value returned.
+    // There is no argument area and no cycle slot.
+    let first_call = words.iter().position(|w| w >> 26 == 0b100101).unwrap();
+    let empties = |w: &&u32| **w & 0xffc0_03ff == 0xf900_03ff;
+    let prologue = words.iter().skip_while(|w| !empties(w));
+    let units = prologue.take_while(empties).count();
+    assert_eq!(units, 3, "{words:x?}");
+    // The parts are passed where the calls left them (`x2`), and nothing else of the frame
+    // is passed to the runtime but on the way out of a stop.
+    let node = (words.iter())
+        .position(|&w| w == 0xd63f_0000 | 16 << 5)
+        .expect("a call of the runtime, through `x16`");
+    assert_eq!(
+        frame_addresses(&words[first_call..node]),
+        [(8, 16), (2, 0)],
+        "{words:x?}"
+    );
+}

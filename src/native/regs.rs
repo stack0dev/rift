@@ -49,7 +49,7 @@ use super::args;
 use super::arm64::{Asm, D, SP, X};
 use super::consts::Uses;
 use super::facts::{self, Facts, Known, Wish};
-use crate::tir::{Const, End, Func, Kind, Liveness, Op, Part, Target, Val, liveness};
+use crate::tir::{Block, Const, End, Func, Kind, Liveness, Op, Part, Target, Val, liveness};
 
 /// Where a value lives: a general register, a floating-point register, a frame slot,
 /// counted in 8-byte words from `sp`, the owned slot of an owned value, counted in owned
@@ -977,13 +977,22 @@ const NO_SLOT: u32 = u32::MAX;
 /// over the 32 KB of `typed::Frame::new`, so it runs in the typed interpreter, as it did.
 const MOST_GROUPED: usize = 4096;
 
-/// The most owned slots of a function whose groups keep a slot each. Past it, groups that
-/// no move joins share slots too (`owned_slots`), which keeps the frame of a long function
-/// small: a frame over about 10 KB, for `MAX_FRAMES` nested calls, is over
+/// The most owned slots of a function with a loop whose groups keep a slot each. Past it,
+/// groups that no move joins share slots too (`owned_slots`), which keeps the frame of a
+/// long function small: a frame over about 10 KB, for `MAX_FRAMES` nested calls, is over
 /// `typed::STACK_LIMIT`, and then the whole program runs in the typed interpreter. A
 /// function with fewer keeps its slots apart, so that the facts about a list in a slot
-/// (`facts.rs`) do not end where another value is written there.
+/// (`facts.rs`) do not end where another value is written there. Only an instruction in a
+/// loop relies on a fact, so in a function without one every group that can share does,
+/// and the prologue writes `Unit` to fewer slots.
 const FEW_SLOTS: usize = 64;
+
+/// Whether a jump of `func` goes back to its own block or to one before it.
+fn has_loop(func: &Func) -> bool {
+    let goes_back =
+        |(bi, b): (usize, &Block)| b.end.each_target().any(|t| t.block.0 as usize <= bi);
+    func.blocks.iter().enumerate().any(goes_back)
+}
 
 /// The operand that `op` changes in place and gives back as its result: the list of
 /// `ListSet`, `ListPush`, `ListPutAt`, and `ElementUpdate`, the record of `UpdateRecord`,
@@ -1171,9 +1180,10 @@ fn slot_pairs(func: &Func, index: &[u32]) -> Vec<(u32, u32)> {
 /// in the slot, or it is the operand that the instruction changes in place. A stop drops
 /// the slot once, with the one value it holds or `Unit`.
 ///
-/// When more than `FEW_SLOTS` groups are left, each group in the order of its first value
-/// joins the first group before it that it need not be apart from. The rule of a group is
-/// the same, so a slot still holds at most one value at any time.
+/// When more than `FEW_SLOTS` groups are left, or the function has no loop, each group in
+/// the order of its first value joins the first group before it that it need not be apart
+/// from. The rule of a group is the same, so a slot still holds at most one value at any
+/// time.
 ///
 /// A jump whose argument and parameter have one slot moves nothing (`order_through`
 /// leaves such a move out), and an instruction that changes its operand in place leaves
@@ -1182,7 +1192,8 @@ fn slot_pairs(func: &Func, index: &[u32]) -> Vec<(u32, u32)> {
 fn owned_slots(func: &Func, live: &Liveness, needs: &[Option<Need>]) -> (Vec<u32>, u32) {
     let (mut index, count) = owned_index(func, needs);
     let pairs = slot_pairs(func, &index);
-    if pairs.is_empty() && count <= FEW_SLOTS || count > MOST_GROUPED {
+    let few = if has_loop(func) { FEW_SLOTS } else { 1 };
+    if pairs.is_empty() && count <= few || count > MOST_GROUPED {
         return (index, count as u32);
     }
     let mut apart = apart(func, live, &index, count);
@@ -1225,7 +1236,7 @@ fn owned_slots(func: &Func, live: &Liveness, needs: &[Option<Need>]) -> (Vec<u32
     let firsts: Vec<u32> = (0..count as u32)
         .filter(|&i| group[i as usize] == i)
         .collect();
-    if firsts.len() > FEW_SLOTS {
+    if firsts.len() > few {
         let mut kept: Vec<u32> = Vec::new();
         for i in firsts {
             if !kept.iter().any(|&k| join(&mut group, k, i)) {
@@ -2399,16 +2410,24 @@ function f(n: I64) -> List<I64> {
 
     #[test]
     fn values_of_a_long_function_that_are_never_live_at_once_share_slots() {
-        let slots = |arms: usize| {
-            let (ws, _) = Workspace::build(vec![("t.rift".into(), many_cases(arms))], 1);
+        let slots = |arms: usize, with_loop: bool| {
+            let mut text = many_cases(arms);
+            if with_loop {
+                let count = "  while total > 9 {\n    total = total - 9\n  }\n  return total\n}\n";
+                text = text.replace("  return total\n}\n", count);
+            }
+            let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
             check_slots(ws.typed(ws.lookup("t", "f").unwrap()).unwrap())
         };
-        // Each case has at least three values. With few of them, each keeps a slot.
-        let (values, few) = slots(10);
+        // Each case has at least three values. With few of them in a function with a loop,
+        // each keeps a slot.
+        let (values, few) = slots(10, true);
         assert!((30..=FEW_SLOTS).contains(&values), "{values}");
         assert_eq!(few as usize, values);
-        let (values, many) = slots(500);
-        assert!(values >= 1500 && many <= 4, "{values} {many}");
+        for (arms, with_loop) in [(10, false), (500, false), (500, true)] {
+            let (values, shared) = slots(arms, with_loop);
+            assert!(values >= 3 * arms && shared <= 4, "{values} {shared}");
+        }
     }
 
     #[test]
