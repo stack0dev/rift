@@ -4306,7 +4306,18 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.lea(RSI, RSP, self.frame.slot_off(*a));
                 self.a.lea(RDX, RSP, self.frame.slot_off(*b));
                 self.a.lea(RCX, RSP, self.frame.slot_off(d));
-                self.a.mov_imm(RAX, typed_rt::concat_address());
+                let (block, at) = self.at;
+                // In a borrowed slot the text has another holder.
+                let borrowed = matches!(self.frame.loc(*a), ValLoc::Borrowed(_));
+                let appends = !borrowed && self.func.drops_next(block, at, *a);
+                self.a.mov_imm(
+                    RAX,
+                    if appends {
+                        typed_rt::append_address()
+                    } else {
+                        typed_rt::concat_address()
+                    },
+                );
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);

@@ -59,6 +59,77 @@ fn try_layout<T>(len: usize) -> Option<(Layout, usize)> {
     Some((layout.pad_to_align(), offset))
 }
 
+/// Whether an array of `T` with this layout is a long array of bytes, whose allocation has
+/// room at its end (`roomy`).
+#[inline(always)]
+fn has_room<T>(layout: Layout) -> bool {
+    size_of::<T>() == 1 && layout.size() > crate::pool::LARGEST
+}
+
+/// The layout that an array of bytes with `layout` is allocated with. Above the size of a
+/// block of the pool it is rounded up to one of 8 sizes between two powers of two, so
+/// arrays of near lengths have one size, and `Thin::append` writes into the room at the
+/// end. The size follows from the length alone, so the header does not hold it. At most an
+/// eighth of an allocation is room.
+fn roomy(layout: Layout) -> Option<Layout> {
+    if !has_room::<u8>(layout) {
+        return Some(layout);
+    }
+    let step = 1 << (layout.size().ilog2() - 3);
+    let size = layout.size().checked_next_multiple_of(step)?;
+    Layout::from_size_align(size, layout.align()).ok()
+}
+
+/// The memory of an array of `T` with `layout`, or null. A long array of bytes takes the
+/// call out of line, so the code of a short text holds only the test of the size.
+///
+/// # Safety
+///
+/// `layout` has a non-zero size.
+#[inline(always)]
+unsafe fn allocate<T>(layout: Layout) -> *mut u8 {
+    #[cold]
+    #[inline(never)]
+    unsafe fn long(layout: Layout) -> *mut u8 {
+        let layout = roomy(layout).expect("array too large");
+        // SAFETY: the caller's rule; the size only grew.
+        unsafe { alloc::alloc(layout) }
+    }
+    // SAFETY: the caller's rule.
+    unsafe {
+        if has_room::<T>(layout) {
+            long(layout)
+        } else {
+            alloc::alloc(layout)
+        }
+    }
+}
+
+/// Frees the memory of an array of `T` with `layout`.
+///
+/// # Safety
+///
+/// `allocate::<T>` gave `raw` for `layout`, or for one with the same `roomy` layout, and
+/// nothing uses it after this.
+#[inline(always)]
+unsafe fn release<T>(raw: *mut u8, layout: Layout) {
+    #[cold]
+    #[inline(never)]
+    unsafe fn long(raw: *mut u8, layout: Layout) {
+        let layout = roomy(layout).expect("array too large");
+        // SAFETY: the caller's rule; `raw` was allocated with the rounded layout.
+        unsafe { alloc::dealloc(raw, layout) }
+    }
+    // SAFETY: the caller's rule.
+    unsafe {
+        if has_room::<T>(layout) {
+            long(raw, layout);
+        } else {
+            alloc::dealloc(raw, layout);
+        }
+    }
+}
+
 /// Owns a new allocation until every element is written. If building stops early (a
 /// panic, or too few items), it drops the elements written and frees the memory with the
 /// layout it was allocated with.
@@ -77,7 +148,7 @@ impl<T> Building<T> {
         assert!(len & FLAG == 0, "array too large");
         let (layout, offset) = layout::<T>(len);
         // SAFETY: the layout has a non-zero size, since `Head` is not empty.
-        let raw = unsafe { alloc::alloc(layout) };
+        let raw = unsafe { allocate::<T>(layout) };
         if raw.is_null() {
             alloc::handle_alloc_error(layout);
         }
@@ -121,7 +192,7 @@ impl<T> Drop for Building<T> {
         // with `layout`. The header is not initialized yet.
         unsafe {
             std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.data, self.written));
-            alloc::dealloc(self.raw, self.layout);
+            release::<T>(self.raw, self.layout);
         }
     }
 }
@@ -230,16 +301,66 @@ impl<T: Copy> Thin<T> {
     }
 }
 
+impl Thin<u8> {
+    /// The bytes followed by `more`, with a flag. The only handle of an array adds them to
+    /// its allocation, which moves to a larger one when there is no room (`roomy`), so
+    /// `n` appends copy a number of bytes in proportion to the length they reach.
+    pub fn append(self, more: &[u8], flag: bool) -> Thin<u8> {
+        let len = self.len();
+        let whole = len.checked_add(more.len()).expect("array too large");
+        // Acquire as in `get_mut`.
+        if self.head().count.load(Ordering::Acquire) != 1 {
+            return Thin::from_slices(flag, whole, |fill| {
+                fill.push(self.as_slice());
+                fill.push(more);
+            });
+        }
+        assert!(whole & FLAG == 0, "array too large");
+        let (old, new) = (roomy_layout(len), roomy_layout(whole));
+        let this = ManuallyDrop::new(self);
+        let mut raw = this.ptr.as_ptr().cast::<u8>();
+        if new.size() != old.size() {
+            // SAFETY: the allocation has the layout `old`, that of its length, and no other
+            // handle exists to use its address after this. `new` has the same alignment
+            // and a non-zero size.
+            raw = unsafe { alloc::realloc(raw, old, new.size()) };
+            if raw.is_null() {
+                alloc::handle_alloc_error(new);
+            }
+        }
+        // SAFETY: the allocation has the layout `new`, which has room for the header and
+        // `whole` bytes. `realloc` kept the header and the first `len` bytes. `more` is
+        // borrowed from elsewhere, since `self` was moved in, so it does not overlap. The
+        // header is written last with the length that is now initialized, through the
+        // pointer of the only handle.
+        unsafe {
+            let end = raw.add(BYTES_AT + len);
+            std::ptr::copy_nonoverlapping(more.as_ptr(), end, more.len());
+            let head = raw.cast::<Head>();
+            (*head).len_flag = whole | if flag { FLAG } else { 0 };
+            Thin {
+                ptr: NonNull::new_unchecked(head),
+                _owns: PhantomData,
+            }
+        }
+    }
+}
+
 /// The bytes of a new array whose length is not known first, written in order with
 /// `push` into an allocation laid out as a `Thin<u8>`'s. The allocation grows as needed,
 /// and `finish` fits it to the length and writes the header, so the bytes are never
 /// copied into another array.
 pub struct Grow {
     raw: NonNull<u8>,
-    /// The bytes the allocation has room for, at `layout::<u8>(cap)`.
+    /// The bytes the allocation has room for, at `roomy_layout(cap)`.
     cap: usize,
     /// The bytes written.
     len: usize,
+}
+
+/// The layout that an array of `len` bytes is allocated with.
+fn roomy_layout(len: usize) -> Layout {
+    roomy(layout::<u8>(len).0).expect("array too large")
 }
 
 /// Where the bytes of a `Thin<u8>` start: right after the header.
@@ -255,7 +376,7 @@ impl Grow {
         let (layout, offset) = layout::<u8>(cap);
         assert_eq!(offset, BYTES_AT);
         // SAFETY: the layout has a non-zero size, since `Head` is not empty.
-        let raw = unsafe { alloc::alloc(layout) };
+        let raw = unsafe { allocate::<u8>(layout) };
         let Some(raw) = NonNull::new(raw) else {
             alloc::handle_alloc_error(layout);
         };
@@ -267,7 +388,9 @@ impl Grow {
         len: usize,
         read: impl FnOnce(&mut [u8]) -> std::io::Result<usize>,
     ) -> std::io::Result<Self> {
-        let (layout, offset) = try_layout::<u8>(len).ok_or(std::io::ErrorKind::OutOfMemory)?;
+        let (layout, offset) = try_layout::<u8>(len)
+            .and_then(|(layout, offset)| Some((roomy(layout)?, offset)))
+            .ok_or(std::io::ErrorKind::OutOfMemory)?;
         assert_eq!(offset, BYTES_AT);
         // SAFETY: the layout includes the non-empty header.
         let raw = unsafe { alloc::alloc_zeroed(layout) };
@@ -317,8 +440,7 @@ impl Grow {
     /// Moves the bytes written to an allocation with room for `cap` bytes, `cap >= len`.
     fn resize(&mut self, cap: usize) {
         assert!(cap & FLAG == 0, "array too large");
-        let (old, _) = layout::<u8>(self.cap);
-        let (new, _) = layout::<u8>(cap);
+        let (old, new) = (roomy_layout(self.cap), roomy_layout(cap));
         // SAFETY: `raw` was allocated with `old`'s size and alignment, `new` has the same
         // alignment and a non-zero size, and `realloc` keeps the first `len` bytes of the
         // elements, since `cap >= len`. The header is not written yet.
@@ -349,13 +471,13 @@ impl Grow {
     /// Fits the allocation to the bytes written, writes the header with `flag`, and gives
     /// it up to a handle.
     pub fn finish(mut self, flag: bool) -> Thin<u8> {
-        if layout::<u8>(self.cap).0 != layout::<u8>(self.len).0 {
+        if roomy_layout(self.cap) != roomy_layout(self.len) {
             self.resize(self.len);
         }
         let this = ManuallyDrop::new(self);
         let head = this.raw.as_ptr().cast::<Head>();
         // SAFETY: offset 0 holds space for a `Head`, aligned to 8 as `layout` asks, and
-        // the allocation's size is now that of `layout::<u8>(len)`, the layout `Thin`
+        // the allocation's size is now that of `roomy_layout(len)`, the layout `Thin`
         // frees it with.
         unsafe {
             head.write(Head {
@@ -372,9 +494,9 @@ impl Grow {
 
 impl Drop for Grow {
     fn drop(&mut self) {
-        // SAFETY: `raw` was allocated with the size and alignment of `layout::<u8>(cap)`,
+        // SAFETY: `raw` was allocated with the size and alignment of `roomy_layout(cap)`,
         // and nothing else refers to it.
-        unsafe { alloc::dealloc(self.raw.as_ptr(), layout::<u8>(self.cap).0) };
+        unsafe { release::<u8>(self.raw.as_ptr(), layout::<u8>(self.cap).0) };
     }
 }
 
@@ -601,6 +723,7 @@ impl<T> Thin<T> {
         let free = Free {
             raw: self.ptr.as_ptr().cast::<u8>(),
             layout,
+            of: PhantomData,
         };
         // SAFETY (each arm): the `len` elements are initialized, no other handle exists
         // to read them, and they are not read or dropped after this; `free` frees their
@@ -635,9 +758,10 @@ impl<T> Thin<T> {
                 unsafe { std::ptr::drop_in_place(self.0) };
             }
         }
-        let _free = Free {
+        let _free = Free::<T> {
             raw: self.ptr.as_ptr().cast::<u8>(),
             layout,
+            of: PhantomData,
         };
         let elements = Elements(std::ptr::slice_from_raw_parts_mut(self.data(), len));
         // SAFETY: the elements are initialized, and no other handle exists to read them.
@@ -715,7 +839,7 @@ const SMALL: usize = 4;
 // In a debug build, inlining all four sizes reserves space for all their
 // temporaries in each recursive frame. Only one size runs at each level.
 #[cfg_attr(not(debug_assertions), inline(always))]
-unsafe fn free_small<T, const N: usize>(data: *mut T, free: Free, each: impl FnMut(T)) {
+unsafe fn free_small<T, const N: usize>(data: *mut T, free: Free<T>, each: impl FnMut(T)) {
     // SAFETY: the `N` elements are initialized and `[T; N]` has `T`'s alignment; they are
     // read once, and the memory is freed only after they are copied out.
     let items = unsafe { data.cast::<[T; N]>().read() };
@@ -724,15 +848,16 @@ unsafe fn free_small<T, const N: usize>(data: *mut T, free: Free, each: impl FnM
 }
 
 /// Frees the memory of an allocation whose last handle was given up, when dropped.
-struct Free {
+struct Free<T> {
     raw: *mut u8,
     layout: Layout,
+    of: PhantomData<T>,
 }
 
-impl Drop for Free {
+impl<T> Drop for Free<T> {
     fn drop(&mut self) {
         // SAFETY: `raw` was allocated with `layout`, and no handle remains.
-        unsafe { alloc::dealloc(self.raw, self.layout) };
+        unsafe { release::<T>(self.raw, self.layout) };
     }
 }
 
@@ -923,6 +1048,36 @@ mod tests {
         }
         let flags = [true, false, true];
         assert_eq!(Thin::from_slice(false, &flags).as_slice(), &flags);
+    }
+
+    #[test]
+    fn an_append_keeps_the_bytes_and_leaves_other_handles_as_they_were() {
+        let bytes: Vec<u8> = (0..=255).cycle().take(3000).collect();
+        for len in [
+            0, 1, 488, 495, 496, 497, 559, 560, 561, 1000, 1007, 1008, 1009,
+        ] {
+            for more in [0, 1, 15, 16, 17, 63, 64, 65, 1500] {
+                let start = Thin::from_slice(true, &bytes[..len]);
+                let whole = start.append(&bytes[len..len + more], false);
+                assert_eq!(whole.as_slice(), &bytes[..len + more]);
+                assert!(!whole.flag());
+                let held = whole.clone();
+                let longer = whole.append(&bytes[..more], true);
+                assert_eq!(held.as_slice(), &bytes[..len + more]);
+                assert_eq!(longer.as_slice()[..len + more], bytes[..len + more]);
+                assert_eq!(longer.as_slice()[len + more..], bytes[..more]);
+                assert!(longer.flag());
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_array_of_bytes_has_at_most_an_eighth_of_room() {
+        for len in (497..5000).chain([1 << 20, (1 << 20) + 1, (1 << 30) - 17]) {
+            let exact = (super::BYTES_AT + len).next_multiple_of(8);
+            let size = super::roomy_layout(len).size();
+            assert!(size >= exact && size - exact <= exact / 8, "{len}: {size}");
+        }
     }
 
     #[test]

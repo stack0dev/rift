@@ -194,6 +194,13 @@ impl Text {
         })
     }
 
+    /// This text followed by `b`, in its own allocation when nothing else holds it.
+    pub fn append(self, b: &Text) -> Text {
+        // As in `concat`.
+        let ascii = self.ascii() && b.ascii();
+        Text(self.0.append(b.as_str().as_bytes(), ascii))
+    }
+
     pub fn as_str(&self) -> &str {
         // SAFETY: a Text is built from strings or bytes checked by from_utf8.
         unsafe { std::str::from_utf8_unchecked(self.0.as_slice()) }

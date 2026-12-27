@@ -295,6 +295,13 @@ impl Plan {
         self.bounded.get(&header)
     }
 
+    /// Whether a `Drop` of `v` gives up a reference that `v` holds.
+    pub(super) fn drops(&self, v: Val) -> bool {
+        ![&self.omit_drop, &self.packed, &self.splits, &self.regions]
+            .iter()
+            .any(|left_out| left_out.contains(&v))
+    }
+
     pub(super) fn emit(&self, out: &mut String, inst: &Inst) -> bool {
         // Reset before any replacement code, including fused definitions.
         let source = match inst.op {

@@ -4342,7 +4342,14 @@ impl<'g> FnGen<'g> {
                 self.address(X(1), x);
                 self.address(X(2), y);
                 self.address(X(3), to);
-                self.call_status(typed_rt::concat_address());
+                let (block, at) = self.at;
+                // In a borrowed slot the text has another holder.
+                let appends = !self.in_borrowed_slot(*a) && self.f.drops_next(block, at, *a);
+                self.call_status(if appends {
+                    typed_rt::append_address()
+                } else {
+                    typed_rt::concat_address()
+                });
             }
             Op::CompareText { rel, a, b } => {
                 let (x, y) = (self.owned(*a), self.owned(*b));
@@ -7553,6 +7560,7 @@ function fib(n: I64) -> I64 {
             (list_ready_address(), "list_ready"),
             (check_list_address(), "check_list"),
             (check_kept_address(), "check_kept"),
+            (append_address(), "append"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
             (dup_address(), "dup"),
@@ -7874,6 +7882,7 @@ function fib(n: I64) -> I64 {
             (list_ready_address(), "list_ready"),
             (check_list_address(), "check_list"),
             (check_kept_address(), "check_kept"),
+            (append_address(), "append"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
             (compare_value_address(), "compare_value"),
