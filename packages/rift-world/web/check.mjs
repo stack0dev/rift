@@ -139,7 +139,7 @@ assert.ok(mean > 2e5 && mean < 2.5e6 && most < 4e6, `a frame for a phone has ${M
 // Each step is heard once. A run has more steps than a walk, and every level can be played.
 const { instantiate: sounds } = await import(pathToFileURL(`${folder}/sound-app.mjs`));
 const maker = await sounds(readFileSync(`${folder}/sound.wasm`));
-const [loops, steps] = [Number(maker.loops()), Number(maker.step(maker.grounds(), 0n))];
+const [loops, steps] = [Number(maker.loops()), maker.steps().map(Number)];
 function footfalls(run) {
   gone(run);
   let count = 0;
@@ -150,7 +150,7 @@ function footfalls(run) {
     for (let i = 0; i < events.length; i += 5) {
       const [number, level, side, speed] = events.slice(i, i + 5);
       assert.ok(level > 0 && level <= 1 && Math.abs(side) <= 1 && speed > 0.8 && speed < 1.4, `an event: ${events}`);
-      if (number >= loops && number < steps) count++;
+      if (steps.includes(number)) count++;
     }
   }
   return count;
@@ -159,11 +159,14 @@ const [walks, runs] = [footfalls(false), footfalls(true)];
 assert.ok(walks >= 3 && walks <= 6 && runs > walks && runs <= 11, `two seconds have ${walks} steps of a walk and ${runs} of a run`);
 
 // The sounds are whole: finite, not too loud, and with no jump where a sound begins again.
+const recorded = new Uint8Array(readFileSync(`${folder}/steps.bin`));
+assert.equal(recorded.length, steps.length * Number(maker.step_long()), "steps.bin has every step");
 const needs = app.sounds(s).map(Number);
+assert.ok(steps.every((number) => needs.includes(number)), "every ground has its steps");
 assert.ok(needs.includes(Number(app.echo())));
 assert.equal(new Set(needs).size, needs.length);
 for (const number of needs) {
-  const samples = new Float32Array(maker.sound(BigInt(number)).slice().buffer);
+  const samples = new Float32Array(maker.sound(BigInt(number), recorded).slice().buffer);
   assert.ok(samples.length > maker.rate() * 0.3, `sound ${number} is long enough`);
   let [top, jump] = [0, 0];
   samples.forEach((v, i) => {

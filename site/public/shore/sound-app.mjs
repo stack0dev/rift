@@ -313,6 +313,26 @@ export async function instantiate(source = new URL("sound.wasm", import.meta.url
       const $res = raw["loops"]();
       return $res;
     },
+    "songs"() {
+      const $res = raw["songs"]();
+      try {
+        return readList($res, 1, false, (_ep) => dv().getBigInt64((_ep) + 8, true));
+      } finally {
+        __rift_drop($res);
+      }
+    },
+    "gulls"() {
+      const $res = raw["gulls"]();
+      try {
+        return readList($res, 1, false, (_ep) => dv().getBigInt64((_ep) + 8, true));
+      } finally {
+        __rift_drop($res);
+      }
+    },
+    "echo"() {
+      const $res = raw["echo"]();
+      return $res;
+    },
     "on_grass"() {
       const $res = raw["on_grass"]();
       return $res;
@@ -351,29 +371,13 @@ export async function instantiate(source = new URL("sound.wasm", import.meta.url
       const $res = raw["step"](_a0, _a1);
       return $res;
     },
-    "songs"() {
-      const $res = raw["songs"]();
+    "steps"() {
+      const $res = raw["steps"]();
       try {
         return readList($res, 1, false, (_ep) => dv().getBigInt64((_ep) + 8, true));
       } finally {
         __rift_drop($res);
       }
-    },
-    "gulls"() {
-      const $res = raw["gulls"]();
-      try {
-        return readList($res, 1, false, (_ep) => dv().getBigInt64((_ep) + 8, true));
-      } finally {
-        __rift_drop($res);
-      }
-    },
-    "echo"() {
-      const $res = raw["echo"]();
-      return $res;
-    },
-    "count"() {
-      const $res = raw["count"]();
-      return $res;
     },
     "chance"(seed) {
       const _a0 = BigInt(seed);
@@ -579,30 +583,15 @@ export async function instantiate(source = new URL("sound.wasm", import.meta.url
         __rift_drop($res);
       }
     },
-    "thud"(hertz, fall) {
-      const _a0 = Number(hertz);
-      const _a1 = Number(fall);
-      const $res = raw["thud"](_a0, _a1);
-      try {
-        return readList($res, 2, false, (_ep) => dv().getFloat64((_ep) + 8, true));
-      } finally {
-        __rift_drop($res);
-      }
+    "step_long"() {
+      const $res = raw["step_long"]();
+      return $res;
     },
-    "step_sound"(ground, i) {
-      const _a0 = BigInt(ground);
+    "step_sound"(file, i) {
+      const $b0 = $snapshotBytes(file);
+      const _a0 = writeBytes($b0);
       const _a1 = BigInt(i);
       const $res = raw["step_sound"](_a0, _a1);
-      try {
-        return readList($res, 2, false, (_ep) => dv().getFloat64((_ep) + 8, true));
-      } finally {
-        __rift_drop($res);
-      }
-    },
-    "closed"(x, fade) {
-      const _a0 = writeListF64(x);
-      const _a1 = Number(fade);
-      const $res = raw["closed"](_a0, _a1);
       try {
         return readList($res, 2, false, (_ep) => dv().getFloat64((_ep) + 8, true));
       } finally {
@@ -688,9 +677,11 @@ export async function instantiate(source = new URL("sound.wasm", import.meta.url
         __rift_drop($res);
       }
     },
-    "sound"(i) {
+    "sound"(i, steps) {
+      const $b1 = $snapshotBytes(steps);
       const _a0 = BigInt(i);
-      const $res = raw["sound"](_a0);
+      const _a1 = writeBytes($b1);
+      const $res = raw["sound"](_a0, _a1);
       try {
         return readBytes($res);
       } finally {

@@ -471,7 +471,7 @@ export async function instantiate(source = new URL("world.wasm", import.meta.url
     };
   }
 
-  function writeRec_2894(obj) {
+  function writeRec_2893(obj) {
     const _f0 = writeRec_2714(obj["near"]);
     const _f1 = writeListF64(obj["round"]);
     const _f2 = writeListF64(obj["floors"]);
@@ -492,7 +492,7 @@ export async function instantiate(source = new URL("world.wasm", import.meta.url
     view.setInt32(p + 36, _f5, true);
     return p;
   }
-  function readRec_2894(ptr) {
+  function readRec_2893(ptr) {
     return {
       "near": readRec_2714(dv().getInt32(ptr + 16, true)),
       "round": readList(dv().getInt32(ptr + 20, true), 2, false, (_ep) => dv().getFloat64((_ep) + 8, true)),
@@ -514,7 +514,7 @@ export async function instantiate(source = new URL("world.wasm", import.meta.url
       const _a1 = writeRec_2734(facts);
       const $res = raw["place_of"](_a0, _a1);
       try {
-        return readResult($res, (_rp) => readRec_2894(_rp), (_ep) => readText(_ep));
+        return readResult($res, (_rp) => readRec_2893(_rp), (_ep) => readText(_ep));
       } finally {
         __rift_drop($res);
       }
