@@ -1,10 +1,17 @@
-//! Loops of a compiled program that empty a list and fill it again in the same memory
-//! (`src/aot_c/opt/buffers.rs`). The results must be those of the bytecode interpreter.
+//! Loops that empty a list and fill it again in the same memory (`src/tir/emptied.rs`), in
+//! machine code and in compiled programs. The results must be those of the bytecode
+//! interpreter.
 mod common;
 #[path = "common/compiled.rs"]
 mod compiled;
+#[path = "common/counting.rs"]
+mod counting;
 
+use common::modes;
 use compiled::{Random, agree_with_bytecode, compile, has_cc};
+use rift::store::Workspace;
+use rift::value::Value;
+use rift::vm::Native;
 use std::fmt::Write as _;
 
 /// A type of element, an expression that makes one from the integer `n`, and one that
@@ -135,7 +142,7 @@ const kept = [item(1), item(2)]
 fn fuzz(seeds: std::ops::Range<u64>) {
     let mut emptied = 0;
     for seed in seeds {
-        let dir = common::TestDir::new("compiled_buffers");
+        let dir = common::TestDir::new("emptied_lists");
         let source = program(seed);
         let c = compile(&dir, &source);
         emptied += c.matches("= rift_list_emptied(v").count();
@@ -150,6 +157,100 @@ fn loops_that_empty_a_list_give_the_results_of_bytecode() {
     if has_cc() {
         fuzz(1..9);
     }
+}
+
+fn run(ws: &Workspace, name: &str, args: &[Value], mode: Native, limit: u64) -> modes::Outcome {
+    let entry = ws.lookup("t", name).expect("the program defines the entry");
+    modes::run_entry(ws, entry, args.to_vec(), mode, Some(limit)).0
+}
+
+#[test]
+fn loops_that_empty_a_list_agree_in_bytecode_and_machine_code() {
+    for seed in 1..60 {
+        let source = program(seed);
+        let ws = modes::workspace(&[("t.rift", &source)]);
+        let run = |mode| run(&ws, "main", &[], mode, 100_000_000);
+        let expected = run(Native::Off);
+        assert!(expected.result.is_ok(), "{:?}\n{source}", expected.result);
+        assert_eq!(run(Native::Typed), expected, "seed {seed}:\n{source}");
+        let before = counting::live();
+        run(Native::Typed);
+        assert_eq!(counting::live(), before, "seed {seed}:\n{source}");
+    }
+}
+
+/// Splits a text into its words, `held` every third one, so that some lists have a second
+/// holder when they are emptied. `bad` is the word that reads outside its list.
+const WORDS: &str = "module t
+
+function words(bad: I64) -> I64 {
+  var word: List<I64> = []
+  var names: List<Text> = []
+  var held: List<I64> = []
+  var total = 0
+  var i = 0
+  while i < 40 {
+    if i % 7 == 6 {
+      if i % 3 == 0 { held = word }
+      total += word[if total == bad { 99 } else { 0 }]
+      word = []
+      total += list_length(names) + list_length(held)
+      names = []
+    } else {
+      word = list_push(word, i)
+      names = list_push(names, \"n\" + text_of_int(i))
+    }
+    i += 1
+  }
+  return total + list_length(word) + list_length(names)
+}
+
+function letters(n: I64) -> I64 {
+  var word: List<I64> = []
+  var total = 0
+  for i in list_range(0, n) {
+    if i % 10 == 9 {
+      total += list_length(word)
+      word = []
+    } else {
+      word = list_push(word, i)
+    }
+  }
+  return total
+}
+";
+
+#[test]
+fn a_stop_at_any_step_drops_each_emptied_list_once() {
+    let ws = modes::workspace(&[("t.rift", WORDS)]);
+    for bad in [-1, 0, 28] {
+        let args = [Value::Int(bad)];
+        let whole = run(&ws, "words", &args, Native::Off, 100_000);
+        for limit in 1..=whole.steps + 1 {
+            let [off, tir, typed] = [Native::Off, Native::Tir, Native::Typed]
+                .map(|mode| run(&ws, "words", &args, mode, limit));
+            assert_eq!(off, typed, "bad {bad}, limit {limit}");
+            assert_eq!(tir, typed, "bad {bad}, limit {limit}");
+            let before = counting::live();
+            run(&ws, "words", &args, Native::Typed, limit);
+            assert_eq!(counting::live(), before, "bad {bad}, limit {limit}");
+        }
+    }
+}
+
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn a_loop_that_empties_a_list_allocates_once_for_all_passes() {
+    let ws = modes::workspace(&[("t.rift", WORDS)]);
+    let made = |n| {
+        let run = || run(&ws, "letters", &[Value::Int(n)], Native::Typed, 1_000_000);
+        run();
+        counting::made_by(run).1
+    };
+    assert_eq!(made(100), made(10_000));
 }
 
 /// `RIFT_BUFFER_FUZZ=100 RIFT_BUFFER_FUZZ_FROM=1` runs that many more programs.

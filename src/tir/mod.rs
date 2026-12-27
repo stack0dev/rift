@@ -65,6 +65,8 @@ pub(crate) mod dominance;
 ))]
 pub(crate) mod edges;
 pub(crate) mod elements;
+pub(crate) mod emptied;
+pub(crate) mod ending;
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")

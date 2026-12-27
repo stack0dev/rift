@@ -791,8 +791,9 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     } else {
         String::new()
     };
-    let ws = checked_run(sources, threads, &args)?;
+    let mut ws = checked_run(sources, threads, &args)?;
     let entry = vm::find_entry(&ws, args.value("entry"))?;
+    ws.process_ends_with(entry);
     let limits = run_limits(&args)?;
     let stdout = std::io::BufWriter::new(std::io::stdout());
     // `flushed` is the result of writing the program's buffered output after a trap.

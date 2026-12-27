@@ -64,6 +64,15 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
             }
         }
     }
+    if let Some(body) = crate::tir::emptied::lower(optimized.as_ref().unwrap_or(original), ws) {
+        optimized = Some(body);
+    }
+    // After every pass that puts code into the function: what follows a `Drop` decides.
+    if ws.last_functions().contains(&id)
+        && let Some(body) = crate::tir::ending::lower(optimized.as_ref().unwrap_or(original), ws)
+    {
+        optimized = Some(body);
+    }
     // `edges` is last: the passes before it find loops and conditions in the shapes that
     // lowering gives them.
     for pass in [
