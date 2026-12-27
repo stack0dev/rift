@@ -4575,9 +4575,15 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     self.a.mov_rr(RDI, CX);
                     self.a.mov_imm(RSI, *tag as u64);
                     self.a.lea(RDX, RSP, self.frame.arg_off(0));
-                    self.a.mov_imm(RCX, values.len() as u64);
-                    self.a.lea(R8, RSP, self.frame.slot_off(d));
-                    self.a.mov_imm(RAX, typed_rt::make_variant_address());
+                    let address = if values.len() == 2 {
+                        self.a.lea(RCX, RSP, self.frame.slot_off(d));
+                        typed_rt::make_pair_address()
+                    } else {
+                        self.a.mov_imm(RCX, values.len() as u64);
+                        self.a.lea(R8, RSP, self.frame.slot_off(d));
+                        typed_rt::make_variant_address()
+                    };
+                    self.a.mov_imm(RAX, address);
                     self.a.call_r(RAX);
                     self.a.test_rr(RAX, RAX);
                     self.a.jcc(Cond::Ne, self.stop_epilogue);

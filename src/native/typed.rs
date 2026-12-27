@@ -936,6 +936,18 @@ fn fits(f: &Func) -> bool {
     args::fits(f) && f.kinds.len() < Src::LIMIT
 }
 
+/// The owned slot of the first of `values` when each has one and they follow each other in
+/// this order.
+fn first_in_order(asg: &Assignment, values: &[Val]) -> Option<u32> {
+    let slot = |v: Val| match asg.locs[v.0 as usize] {
+        Some(Loc::Owned(k)) => Some(k),
+        _ => None,
+    };
+    let first = slot(*values.first()?)?;
+    let in_order = (values.iter().zip(first..)).all(|(&v, k)| slot(v) == Some(k));
+    in_order.then_some(first)
+}
+
 /// The bytes of the callee-saved registers, which come in pairs.
 fn saved_bytes(asg: &Assignment) -> u32 {
     8 * (asg.saved_x.len() + asg.saved_d.len()) as u32
@@ -946,9 +958,9 @@ fn saved_bytes(asg: &Assignment) -> u32 {
 /// (`args::most_words_passed`), then the 16-byte slots of `Value`s, from `region`: the
 /// area where the arguments of a runtime call are built, a slot for each group of owned
 /// values (`Loc::Owned`, `regs::owned_slots`: values that are never live at once and that
-/// a jump or an update in place hands on share one), and a slot that holds a value while
-/// a cycle of moves is broken; then a slot for each borrowed value (`Loc::Borrowed`).
-/// Last, the word that keeps the address where an owned result goes.
+/// a jump or an update in place hands on share one), and, when a jump can need it, a slot
+/// that holds a value while a cycle of moves is broken; then a slot for each borrowed
+/// value (`Loc::Borrowed`). Last, the word that keeps the address where an owned result goes.
 ///
 /// The prologue writes `Unit` to the slots up to the cycle slot, and a stop drops them
 /// (`drop_frame`). A borrowed slot is neither: it holds the 16 bytes of a value that its
@@ -963,8 +975,9 @@ struct Frame {
     area: u32,
     /// The owned slots.
     owned: u32,
-    /// The 16-byte slots that hold owned values: the area, the owned slots, and the cycle
-    /// slot. The borrowed slots follow them.
+    /// The 16-byte slots that hold owned values: the area, the owned slots, and, when a
+    /// jump passes more than one owned value, the cycle slot. The borrowed slots follow
+    /// them.
     slots: u32,
     /// The borrowed slots.
     borrowed: u32,
@@ -991,11 +1004,21 @@ impl Frame {
             .iter()
             .flat_map(|b| &b.insts)
             .map(|i| match &i.op {
+                // An entry reads its arguments where they are (`call_entry`).
+                Op::CallExtern {
+                    builtin: Some(b), ..
+                } if typed_rt::entry(*b).is_some() => 0,
                 Op::CallExtern { args, .. } => args.len().max(1),
                 // A result the form holds as a number comes boxed there.
                 Op::Wait { .. } => 1,
                 // The slow path boxes the element there.
                 Op::ListSet { .. } | Op::ListPush { .. } => 1,
+                // `FnGen::build` leaves values whose own slots are in order there.
+                Op::MakeRecord { fields: values } | Op::MakeVariant { values, .. }
+                    if first_in_order(asg, values).is_some() =>
+                {
+                    0
+                }
                 Op::MakeList { items: values }
                 | Op::MakeRecord { fields: values }
                 | Op::MakeVariant { values, .. }
@@ -1011,7 +1034,11 @@ impl Frame {
             .unwrap_or(0);
         let area = u32::try_from(area).ok()?;
         let owned = asg.owned;
-        let slots = if owned > 0 { area + owned + 1 } else { area };
+        // One move at a jump is no cycle.
+        let owned_at = |v: &Val| matches!(asg.locs[v.0 as usize], Some(Loc::Owned(_)));
+        let passes_several = |t: &Target| t.args.iter().filter(|v| owned_at(v)).count() > 1;
+        let has_cycle = (f.blocks.iter()).any(|b| b.end.each_target().any(passes_several));
+        let slots = area + owned + u32::from(has_cycle);
         let all = slots.checked_add(asg.borrowed)?;
         let end = region.checked_add(all.checked_mul(layout::SIZE as u32)?)?;
         let result = (f.ret == Kind::Value).then_some(end);
@@ -1047,7 +1074,7 @@ impl Frame {
         self.region + i * layout::SIZE as u32
     }
 
-    /// The offset of owned slot `k`; slot `self.owned` is the cycle slot.
+    /// The offset of owned slot `k`; slot `self.owned` is the cycle slot, if there is one.
     fn owned_slot(&self, k: u32) -> u32 {
         self.slot(self.area + k)
     }
@@ -2644,7 +2671,10 @@ impl<'g> FnGen<'g> {
 
     /// Return a constant before making a frame for a scalar or borrowed
     /// argument. Neither path can have a step, a check or an owned argument
-    /// to drop. No jump targets block zero. The caller still counts the call.
+    /// to drop. No jump targets block zero. The caller still counts the call. The same
+    /// for any comparison and for a parameter returned made `fib` run 14% fewer
+    /// instructions and take 6% to 14% more cycles on an M3 Ultra, in each of three
+    /// layouts, so only these two tests are written here.
     fn constant_case(&mut self) -> Option<Label> {
         let entry = &self.f.blocks[0];
         let [param] = self.f.params.as_slice() else {
@@ -4370,8 +4400,7 @@ impl<'g> FnGen<'g> {
                 self.write_x(out(), X(1));
             }
             Op::MakeRecord { fields } => {
-                let address = typed_rt::make_record_address();
-                self.build_from_area(None, fields, out(), address);
+                self.build(None, fields, out());
             }
             Op::Field { record, index } => {
                 let access = typed_rt::PartAccess::Field;
@@ -4395,8 +4424,7 @@ impl<'g> FnGen<'g> {
                 self.a.str_x(XZR, SP, to / 8 + PAYLOAD_WORD);
             }
             Op::MakeVariant { tag, values } => {
-                let address = typed_rt::make_variant_address();
-                self.build_from_area(Some(*tag), values, out(), address);
+                self.build(Some(*tag), values, out());
             }
             Op::TagIs { a, tag } => self.tag_is(out(), *a, *tag),
             Op::Payload { a, index } => {
@@ -6097,21 +6125,68 @@ impl<'g> FnGen<'g> {
         }
     }
 
-    /// A record of `values`, or the case `tag` of them, built by the runtime function at
-    /// `address` from the argument area, which defines `v`.
-    fn build_from_area(&mut self, tag: Option<u16>, values: &[Val], v: Val, address: u64) {
-        self.fill_area(values);
-        let to = self.owned(v);
+    /// A record of `values`, or the case `tag` of them, built by a runtime function, which
+    /// defines `v`. The function takes the values from slots that follow each other: their
+    /// own when those do, else the argument area.
+    fn build(&mut self, tag: Option<u16>, values: &[Val], v: Val) {
+        let from = match first_in_order(self.asg, values) {
+            Some(first) => self.frame.owned_slot(first),
+            None => {
+                self.fill_area(values);
+                self.frame.region
+            }
+        };
+        // The function for two values takes no count.
+        let (address, counted) = match (tag, values.len()) {
+            (None, _) => (typed_rt::make_record_address(), true),
+            (Some(_), 2) => (typed_rt::make_pair_address(), false),
+            (Some(_), _) => (typed_rt::make_variant_address(), true),
+        };
         self.a.mov(X(0), CONTEXT);
         let mut next = 1;
         if let Some(tag) = tag {
-            self.a.mov_imm(X(1), tag as u64);
-            next = 2;
+            self.a.mov_imm(X(next), tag as u64);
+            next += 1;
         }
-        self.address(X(next), self.frame.region);
-        self.a.mov_imm(X(next + 1), values.len() as u64);
-        self.address(X(next + 2), to);
+        self.address(X(next), from);
+        next += 1;
+        if counted {
+            self.a.mov_imm(X(next), values.len() as u64);
+            next += 1;
+        }
+        self.result_address(X(next), v);
         self.call_status(address);
+    }
+
+    /// Puts the address where the instruction being written puts its owned result `v` in
+    /// `rd`: the caller's slot when the block returns `v` next, else the slot of `v`.
+    fn result_address(&mut self, rd: X, v: Val) {
+        if self.returned_in_place(self.at.0) == Some(v) {
+            let at = self
+                .frame
+                .result
+                .expect("the function returns an owned value");
+            self.a.ldr_x(rd, SP, at / 8);
+        } else {
+            let to = self.owned(v);
+            self.address(rd, to);
+        }
+    }
+
+    /// The owned value that block `bi` returns, when its last instruction writes it to the
+    /// caller's slot, which holds `Unit` until then. When the instruction stops the
+    /// program, the caller drops what is there with its own slots.
+    fn returned_in_place(&self, bi: usize) -> Option<Val> {
+        let block = &self.f.blocks[bi];
+        let (End::Return(v), Some(last)) = (&block.end, block.insts.last()) else {
+            return None;
+        };
+        let writes = match &last.op {
+            Op::Call { .. } | Op::MakeRecord { .. } => true,
+            Op::MakeVariant { values, .. } => !values.is_empty(),
+            _ => false,
+        };
+        (writes && last.dst == Some(*v) && self.f.kind(*v) == Kind::Value).then_some(*v)
     }
 
     /// Whether the case in `a`'s slot has tag `tag`, inline: its tag byte and its case
@@ -6185,6 +6260,7 @@ impl<'g> FnGen<'g> {
     /// `fill_area`, with a copy of each value at a position of `lent`, which its place
     /// keeps: a reference is added to it, as `Dup` adds one.
     fn fill_area_lent(&mut self, values: &[Val], lent: Borrows) {
+        debug_assert!(values.len() <= self.frame.area as usize);
         for (i, &v) in values.iter().enumerate() {
             let at = self.frame.slot(i as u32);
             if self.f.kind(v) == Kind::Value {
@@ -6896,8 +6972,7 @@ impl<'g> FnGen<'g> {
         self.pass_args(args);
         let v = dst.expect("a call defines a value");
         if self.f.kind(v) == Kind::Value {
-            let to = self.owned(v);
-            self.address(RESULT, to);
+            self.result_address(RESULT, v);
         }
         match callee {
             (func, None) => self.link.call(self.a, func, proved),
@@ -7160,6 +7235,7 @@ impl<'g> FnGen<'g> {
         match end {
             End::Return(v) => {
                 match self.f.kind(*v) {
+                    Kind::Value if self.returned_in_place(bi) == Some(*v) => {}
                     Kind::Value => {
                         // The caller's slot at the kept address holds `Unit`.
                         let from = self.owned(*v);
@@ -7577,6 +7653,7 @@ function fib(n: I64) -> I64 {
             (update_record_address(), "update_record"),
             (update_element_address(), "update_element"),
             (make_variant_address(), "make_variant"),
+            (make_pair_address(), "make_pair"),
             (payload_address(), "payload"),
             (err_made_address(), "err_made"),
             (err_passed_address(), "err_passed"),
@@ -7892,6 +7969,7 @@ function fib(n: I64) -> I64 {
             (update_record_address(), "update_record"),
             (update_element_address(), "update_element"),
             (make_variant_address(), "make_variant"),
+            (make_pair_address(), "make_pair"),
             (payload_address(), "payload"),
             (err_made_address(), "err_made"),
             (err_passed_address(), "err_passed"),

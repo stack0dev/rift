@@ -57,36 +57,44 @@ fn id(v: &Value) -> Option<(u32, u64)> {
 }
 
 impl Pairs {
-    /// The fields `a` and `b`, shared with an earlier pair of the same values when the
-    /// table has it. The path of a pair that is found is all that is inline: this runs
-    /// once for each case with two values.
+    /// The fields of an earlier pair of the same values, when the table has them. They
+    /// hold a reference to what `a` and `b` refer to. Inline: this runs once for each
+    /// case with two values.
     #[inline(always)]
-    pub(super) fn make(&mut self, a: Value, b: Value) -> Fields {
+    pub(super) fn find(&self, a: &Value, b: &Value) -> Option<Fields> {
+        if self.misses == LIMIT {
+            return None;
+        }
+        let (table, id) = (self.table.as_ref()?, PairId::of(a, b)?);
+        let mut i = id.slot();
+        // A hash match alone never establishes equality, even for two scalar values.
+        while let Some(entry) = &table[i] {
+            if entry.id == id {
+                return Some(entry.fields.clone());
+            }
+            i = (i + 1) % SLOTS;
+        }
+        None
+    }
+
+    /// New fields `a` and `b`, a pair that `find` did not find.
+    #[inline(always)]
+    pub(super) fn add(&mut self, a: Value, b: Value) -> Fields {
         // Stop probing on high-cardinality inputs. Count rejected pairs
         // too, so the linear membership check has a fixed total cost.
         if self.misses == LIMIT {
             return Fields::from([a, b]);
         }
-        let Some(id) = PairId::of(&a, &b) else {
-            return Fields::from([a, b]);
-        };
-        if let Some(table) = &self.table {
-            let mut i = id.slot();
-            // A hash match alone never establishes equality, even for two scalar values.
-            while let Some(entry) = &table[i] {
-                if entry.id == id {
-                    return entry.fields.clone();
-                }
-                i = (i + 1) % SLOTS;
-            }
+        match PairId::of(&a, &b) {
+            Some(id) => self.add_new(id, a, b),
+            None => Fields::from([a, b]),
         }
-        self.make_new(id, a, b)
     }
 
     /// Makes the fields of a pair the table does not have, and keeps them if it may.
     #[cold]
     #[inline(never)]
-    fn make_new(&mut self, id: PairId, a: Value, b: Value) -> Fields {
+    fn add_new(&mut self, id: PairId, a: Value, b: Value) -> Fields {
         self.misses += 1;
         let table = self
             .table
@@ -119,6 +127,16 @@ impl Pairs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Pairs {
+        /// The fields `a` and `b`, found or added, as `rt_make_pair` makes them.
+        fn make(&mut self, a: Value, b: Value) -> Fields {
+            match self.find(&a, &b) {
+                Some(fields) => fields,
+                None => self.add(a, b),
+            }
+        }
+    }
 
     #[test]
     fn a_match_requires_both_values_and_their_kinds() {

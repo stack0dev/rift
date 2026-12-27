@@ -1373,6 +1373,7 @@ impl Drop for Task {
 }
 
 impl Drop for Fields {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: `drop` runs once, and `self.0` is not used after it.
         let thin = unsafe { ManuallyDrop::take(&mut self.0) };

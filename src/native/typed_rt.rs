@@ -3070,15 +3070,51 @@ unsafe extern "C" fn rt_make_variant(
                         values.take_fields(1)
                     })
                 }
-                2 => Some(
-                    cx.rust
-                        .scratch()
-                        .pairs
-                        .make(values.take(), values.at(1).take()),
-                ),
                 _ => Some(values.take_fields(count as usize)),
             };
             out.put(Value::Variant(tag as u16, fields));
+        })
+    };
+    done.is_none() as u64
+}
+
+/// Drops the value in `slot` and leaves `Unit`, with the drop of a case inline, for a
+/// caller that gives up a case something else still holds.
+#[inline(always)]
+fn clear(slot: &mut Value) {
+    let fields = match slot {
+        Value::Variant(_, fields) => fields.take(),
+        Value::Unit | Value::Int(_) | Value::Bool(_) => None,
+        _ => return *slot = Value::Unit,
+    };
+    // What is left holds nothing, so its drop, a call, is left out.
+    std::mem::forget(std::mem::replace(slot, Value::Unit));
+    drop(fields);
+}
+
+/// `MakeVariant` of two values: as `rt_make_variant`, with the fields of a pair that the
+/// run made before when its table has one (`Pairs`). The table is searched with the values
+/// in their slots. What it finds holds what they refer to, so giving them up frees nothing.
+unsafe extern "C" fn rt_make_pair(
+    raw: *mut RawContext,
+    tag: u64,
+    values: SlotPtr,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_extern`; the references to the slots end before they are written.
+    let done = unsafe {
+        with_context(raw, |cx| {
+            let second = values.at(1);
+            let pairs = &mut cx.rust.scratch().pairs;
+            let fields = match pairs.find(values.borrow(), second.borrow()) {
+                Some(fields) => {
+                    clear(values.borrow_mut());
+                    clear(second.borrow_mut());
+                    fields
+                }
+                None => pairs.add(values.take(), second.take()),
+            };
+            out.put(Value::Variant(tag as u16, Some(fields)));
         })
     };
     done.is_none() as u64
@@ -3699,6 +3735,10 @@ pub fn check_element_address() -> u64 {
 
 pub fn update_record_address() -> u64 {
     rt_update_record as *const () as u64
+}
+
+pub fn make_pair_address() -> u64 {
+    rt_make_pair as *const () as u64
 }
 
 pub fn make_variant_address() -> u64 {
