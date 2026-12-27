@@ -16,7 +16,9 @@ pub struct JsonDeps {
     pub alloc: u32,
     pub drop: u32,
     pub memcpy: u32,
+    pub free: u32,
     pub box_i64: u32,
+    pub box_f64: u32,
     pub list_alloc: u32,
     pub list_grow: u32,
     pub bytes_alloc: u32,
@@ -104,9 +106,16 @@ pub fn emit_json_helpers(
         build_text_of_f64(deps.alloc, deps.memcpy, deps.format_f64_to_mem),
     );
 
-    let json_write_idx = e.add_self(vec![TY_I32, TY_I32], vec![], |idx| {
-        build_json_write(idx, push_byte, write_i64, write_f64, write_str)
-    });
+    let write_scalar = e.add(
+        vec![TY_I32, TY_I32],
+        vec![],
+        build_json_write_scalar(push_byte, write_i64, write_f64, write_str),
+    );
+    let json_write_idx = e.add(
+        vec![TY_I32, TY_I32],
+        vec![],
+        build_json_write(deps.alloc, deps.free, push_byte, write_str, write_scalar),
+    );
 
     let json_text = e.add(
         vec![TY_I32],
@@ -135,7 +144,7 @@ pub fn emit_json_helpers(
     let parse_num = e.add(
         vec![TY_I32, TY_I32],
         vec![TY_I32],
-        build_json_parse_num(deps.alloc, deps.box_i64, deps.parse_f64_bytes),
+        build_json_parse_num(deps.alloc, deps.box_i64, deps.box_f64, deps.parse_f64_bytes),
     );
 
     let parse_val_idx = e.add_self(vec![TY_I32, TY_I32], vec![TY_I32], |idx| {
@@ -557,15 +566,15 @@ fn build_buf_write_escaped_str(push_byte: u32, push_mem: u32) -> Vec<u8> {
     c.finish_body(&[(6, TY_I32)])
 }
 
-fn build_json_write(
-    self_idx: u32,
+/// Writes a `Json` value that holds no other: `Null`, a `Bool`, a number, or a `Text`.
+fn build_json_write_scalar(
     push_byte: u32,
     write_i64: u32,
     write_f64: u32,
     write_str: u32,
 ) -> Vec<u8> {
     // params: 0: buf, 1: json_variant -> ()
-    // locals: 2: vtag, 3: payload, 4: len, 5: data, 6: i, 7: first, 8: eoff
+    // locals: 2: vtag, 3: payload
     let mut c = Code::new();
     c.local_get(1);
     c.load(OP_I32_LOAD, 2, 8);
@@ -639,127 +648,184 @@ fn build_json_write(
     c.op(OP_END);
 
     // 4: Text
-    c.local_get(2);
-    c.i32_const(4);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
     c.local_get(0);
     c.local_get(3);
     c.call(write_str);
-    c.op(OP_RETURN);
-    c.op(OP_END);
+    c.finish_body(&[(2, TY_I32)])
+}
 
-    // 5: Array
-    c.local_get(2);
-    c.i32_const(5);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.i32_const(b'[' as i32);
+/// Writes a `Json` value of any depth. Each array or object that is being written has a node
+/// of 20 bytes: the one around it, the address of its next item, the end of its items,
+/// whether it is an object, and whether an item was written.
+fn build_json_write(
+    alloc: u32,
+    free: u32,
+    push_byte: u32,
+    write_str: u32,
+    write_scalar: u32,
+) -> Vec<u8> {
+    const BUF: u32 = 0;
+    const JSON: u32 = 1;
+    const OPEN: u32 = 2;
+    const TAG: u32 = 3;
+    const ITEMS: u32 = 4;
+    const NODE: u32 = 5;
+    const AROUND: u32 = 0;
+    const NEXT: u32 = 4;
+    const END: u32 = 8;
+    const OBJECT: u32 = 12;
+    const ANY: u32 = 16;
+    let push = |c: &mut Code, byte: u8| {
+        c.local_get(BUF);
+        c.i32_const(i32::from(byte));
         c.call(push_byte);
-        c.local_get(3);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.local_set(4);
-        c.local_get(3);
-        c.load(OP_I32_LOAD, 2, 20);
-        c.local_set(5);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(6);
-        c.local_get(4);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(6);
-        c.i32_const(0);
-        c.op(OP_I32_GT_S);
-        c.if_(TY_VOID);
-        c.local_get(0);
-        c.i32_const(b',' as i32);
-        c.call(push_byte);
+    };
+    // Pushes `of_object` when the open value is an object, else `of_array`.
+    let choose = |c: &mut Code, of_object: i32, of_array: i32| {
+        c.local_get(OPEN);
+        c.load(OP_I32_LOAD, 2, OBJECT);
+        c.if_(TY_I32);
+        c.i32_const(of_object);
+        c.op(OP_ELSE);
+        c.i32_const(of_array);
         c.op(OP_END);
-        c.local_get(0);
-        c.local_get(5);
-        c.local_get(6);
-        c.i32_const(2);
+    };
+
+    let mut c = Code::new();
+    c.loop_(TY_VOID); // Writes the value in `JSON`.
+    c.local_get(JSON);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(TAG);
+    c.i32_const(5);
+    c.op(OP_I32_LT_U);
+    c.if_(TY_VOID);
+    c.local_get(BUF);
+    c.local_get(JSON);
+    c.call(write_scalar);
+    c.op(OP_ELSE);
+    {
+        c.i32_const(20);
+        c.call(alloc);
+        c.local_tee(NODE);
+        c.local_get(OPEN);
+        c.store(OP_I32_STORE, 2, AROUND);
+        c.local_get(NODE);
+        c.local_set(OPEN);
+        c.local_get(OPEN);
+        c.local_get(TAG);
+        c.i32_const(6);
+        c.op(OP_I32_EQ);
+        c.store(OP_I32_STORE, 2, OBJECT);
+        c.local_get(OPEN);
+        c.i32_const(0);
+        c.store(OP_I32_STORE, 2, ANY);
+        c.local_get(BUF);
+        choose(&mut c, i32::from(b'{'), i32::from(b'['));
+        c.call(push_byte);
+
+        // A list has its length at 8 and its items, of 4 bytes, at 20. A map has the number
+        // of its entries, the removed ones too, at 12 and them, of 16 bytes, at 24.
+        c.local_get(JSON);
+        c.load(OP_I32_LOAD, 2, 16);
+        c.local_set(ITEMS);
+        c.local_get(OPEN);
+        c.local_get(OPEN);
+        c.load(OP_I32_LOAD, 2, OBJECT);
+        c.if_(TY_I32);
+        c.local_get(ITEMS);
+        c.load(OP_I32_LOAD, 2, 24);
+        c.op(OP_ELSE);
+        c.local_get(ITEMS);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.op(OP_END);
+        c.store(OP_I32_STORE, 2, NEXT);
+        c.local_get(OPEN);
+        c.local_get(OPEN);
+        c.load(OP_I32_LOAD, 2, NEXT);
+        c.local_get(OPEN);
+        c.load(OP_I32_LOAD, 2, OBJECT);
+        c.if_(TY_I32);
+        c.local_get(ITEMS);
+        c.load(OP_I32_LOAD, 2, 12);
+        c.op(OP_ELSE);
+        c.local_get(ITEMS);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.op(OP_END);
+        choose(&mut c, 4, 2);
         c.op(OP_I32_SHL);
         c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD, 2, 0);
-        c.call(self_idx);
-        c.local_get(6);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(6);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.local_get(0);
-        c.i32_const(b']' as i32);
-        c.call(push_byte);
-        c.op(OP_RETURN);
+        c.store(OP_I32_STORE, 2, END);
     }
     c.op(OP_END);
 
-    // 6: Object (Map<Text, Json>)
-    c.local_get(0);
-    c.i32_const(b'{' as i32);
-    c.call(push_byte);
-    c.local_get(3);
-    c.load(OP_I32_LOAD, 2, 12); // entries_len
-    c.local_set(4);
-    c.local_get(3);
-    c.load(OP_I32_LOAD, 2, 24); // entries_ptr
-    c.local_set(5);
-    c.i32_const(1);
-    c.local_set(7); // first = 1
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    c.local_get(6);
-    c.local_get(4);
-    c.op(OP_I32_GE_S);
-    c.br_if(1);
-    c.local_get(5);
-    c.local_get(6);
-    c.i32_const(4);
-    c.op(OP_I32_SHL);
-    c.op(OP_I32_ADD);
-    c.local_tee(8);
-    c.load(OP_I32_LOAD, 2, 12); // used
+    c.loop_(TY_VOID); // Finds the next value, after the end of each value without one.
+    c.local_get(OPEN);
+    c.op(OP_I32_EQZ);
     c.if_(TY_VOID);
-    {
-        c.local_get(7);
-        c.op(OP_I32_EQZ);
-        c.if_(TY_VOID);
-        c.local_get(0);
-        c.i32_const(b',' as i32);
-        c.call(push_byte);
-        c.op(OP_END);
-        c.i32_const(0);
-        c.local_set(7);
-        c.local_get(0);
-        c.local_get(8);
-        c.load(OP_I32_LOAD, 2, 0); // key
-        c.call(write_str);
-        c.local_get(0);
-        c.i32_const(b':' as i32);
-        c.call(push_byte);
-        c.local_get(0);
-        c.local_get(8);
-        c.load(OP_I32_LOAD, 2, 4); // val
-        c.call(self_idx);
-    }
+    c.op(OP_RETURN);
     c.op(OP_END);
-    c.local_get(6);
-    c.i32_const(1);
-    c.op(OP_I32_ADD);
-    c.local_set(6);
-    c.br(0);
-    c.op(OP_END);
-    c.op(OP_END);
-    c.local_get(0);
-    c.i32_const(b'}' as i32);
+    c.local_get(OPEN);
+    c.load(OP_I32_LOAD, 2, NEXT);
+    c.local_tee(ITEMS);
+    c.local_get(OPEN);
+    c.load(OP_I32_LOAD, 2, END);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    c.local_get(BUF);
+    choose(&mut c, i32::from(b'}'), i32::from(b']'));
     c.call(push_byte);
-    c.finish_body(&[(7, TY_I32)])
+    c.local_get(OPEN);
+    c.local_tee(NODE);
+    c.load(OP_I32_LOAD, 2, AROUND);
+    c.local_set(OPEN);
+    c.local_get(NODE);
+    c.call(free);
+    c.br(1);
+    c.op(OP_END);
+
+    c.local_get(OPEN);
+    c.local_get(ITEMS);
+    choose(&mut c, 16, 4);
+    c.op(OP_I32_ADD);
+    c.store(OP_I32_STORE, 2, NEXT);
+    // A removed entry of a map is not written.
+    c.local_get(OPEN);
+    c.load(OP_I32_LOAD, 2, OBJECT);
+    c.if_(TY_VOID);
+    c.local_get(ITEMS);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.op(OP_I32_EQZ);
+    c.br_if(1);
+    c.op(OP_END);
+
+    c.local_get(OPEN);
+    c.load(OP_I32_LOAD, 2, ANY);
+    c.if_(TY_VOID);
+    push(&mut c, b',');
+    c.op(OP_END);
+    c.local_get(OPEN);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, ANY);
+    c.local_get(OPEN);
+    c.load(OP_I32_LOAD, 2, OBJECT);
+    c.if_(TY_VOID);
+    c.local_get(BUF);
+    c.local_get(ITEMS);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.call(write_str);
+    push(&mut c, b':');
+    c.local_get(ITEMS);
+    c.load(OP_I32_LOAD, 2, 4);
+    c.local_set(JSON);
+    c.op(OP_ELSE);
+    c.local_get(ITEMS);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.local_set(JSON);
+    c.op(OP_END);
+    c.br(1);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.finish_body(&[(4, TY_I32)])
 }
 
 fn build_json_text(
@@ -1305,7 +1371,7 @@ fn build_json_parse_str(
     c.finish_body(&[(9, TY_I32)])
 }
 
-fn build_json_parse_num(alloc: u32, box_i64: u32, parse_f64_bytes: u32) -> Vec<u8> {
+fn build_json_parse_num(alloc: u32, box_i64: u32, box_f64: u32, parse_f64_bytes: u32) -> Vec<u8> {
     // params: 0: base, 1: len -> i32 (Json.Int or Json.Float variant ptr, or 0 on error)
     // locals i32: 2: p, 3: neg, 4: is_float, 5: overflow, 6: ch, 7: start, 8: unused, 9: vr, 10: digits
     // locals i64: 11: uval, 12: ival
@@ -1705,8 +1771,7 @@ fn build_json_parse_num(alloc: u32, box_i64: u32, parse_f64_bytes: u32) -> Vec<u
     c.local_get(9);
     c.i32_const(SCRATCH_BUF + 128);
     c.load(OP_F64_LOAD, 3, 0);
-    c.op(OP_I64_REINTERPRET_F64);
-    c.call(box_i64);
+    c.call(box_f64);
     c.store(OP_I32_STORE, 2, 16);
     c.local_get(9);
     c.finish_body(&[(9, TY_I32), (2, TY_I64)])

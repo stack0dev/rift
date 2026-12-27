@@ -149,6 +149,8 @@ pub const SCRATCH_HASH_KEY: i32 = 552; // 16-byte key of the hash of map keys
 pub const SCRATCH_HASH_KEY_SET: i32 = 568; // 4 bytes, 1 once the key is read
 pub const SCRATCH_FREELIST: i32 = 576; // 22 power-of-2 size-class free-list heads (88 bytes: 576..664)
 pub const FREELIST_CLASSES: i32 = 22; // 16 B .. 32 MiB (`16 << cls`)
+pub const SCRATCH_DROP_LIST: i32 = 664; // 4-byte head of the containers still to free
+pub const SCRATCH_EQ_LIST: i32 = 668; // 4-byte head of the pairs still to compare
 pub const CALL_STACK_BASE: i32 = 1024; // 7 KiB call-value argument stack (1024..8192)
 pub const DATA_START: u32 = 8192;
 
@@ -162,6 +164,7 @@ pub const TAG_BYTES: i32 = 6;
 pub const TAG_CLOSURE: i32 = 7;
 pub const TAG_MAP: i32 = 8;
 pub const TAG_TASK: i32 = 9;
+pub const TAG_F64: i32 = 10; // a boxed `F64`; `TAG_BOX` is any other number, `Bool`, or `Unit`
 
 // List element kinds (stored at offset +16 of TAG_LIST header).
 pub const LK_EMPTY: i32 = 0;

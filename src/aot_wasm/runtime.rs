@@ -9,6 +9,10 @@ use super::encode::*;
 use super::f64_fmt::{F64FmtDeps, emit_f64_fmt_helpers};
 use super::json::{JsonDeps, emit_json_helpers};
 use super::text_ext::{TextExtDeps, TextExtHelpers, emit_text_ext_helpers};
+use super::values::{
+    PartsEq, build_drop_at_body, build_drop_body, build_eq_at_body, build_parts_eq_body,
+    build_val_eq_body,
+};
 
 /// Feature flags determined by scanning the reachable call graph so small programs
 /// (like `fib`) emit tiny `.wasm` binaries without unused runtime helpers.
@@ -69,6 +73,7 @@ pub struct Helpers {
     pub dup: u32,
     pub drop: u32,
     pub box_i64: u32,
+    pub box_f64: u32,
     pub print: Option<u32>,
     pub print_raw: Option<u32>,
     pub eprint: Option<u32>,
@@ -185,8 +190,20 @@ pub fn emit_helpers(
     let free = e.add(vec![TY_I32], vec![], build_free_body());
     let memcpy = e.add(vec![TY_I32, TY_I32, TY_I32], vec![], build_memcpy_body());
     let dup = e.add(vec![TY_I32], vec![TY_I32], build_dup_body());
-    let drop = e.add_self(vec![TY_I32], vec![], |idx| build_drop_body(idx, free));
-    let box_i64 = e.add(vec![TY_I64], vec![TY_I32], build_box_i64_body(alloc));
+    let drop_at = e.add_self(vec![TY_I32, TY_I32], vec![], |idx| {
+        build_drop_at_body(idx, free)
+    });
+    let drop = e.add(vec![TY_I32], vec![], build_drop_body(drop_at));
+    let box_i64 = e.add(
+        vec![TY_I64],
+        vec![TY_I32],
+        build_box_body(alloc, TAG_BOX, OP_I64_STORE),
+    );
+    let box_f64 = e.add(
+        vec![TY_F64],
+        vec![TY_I32],
+        build_box_body(alloc, TAG_F64, OP_F64_STORE),
+    );
     let print = wasi
         .fd_write
         .map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(1, fdw, true)));
@@ -289,7 +306,7 @@ pub fn emit_helpers(
     let list_get_boxed = e.add(
         vec![TY_I32, TY_I32],
         vec![TY_I32],
-        build_list_get_boxed_body(box_i64, dup),
+        build_list_get_boxed_body(box_i64, box_f64, dup),
     );
     let list_set_boxed = e.add(
         vec![TY_I32, TY_I32, TY_I32],
@@ -410,18 +427,41 @@ pub fn emit_helpers(
         None
     };
 
-    let (val_eq, val_hash) = if feat.val_eq || feat.map || feat.list_extra {
-        let eq_idx = e.add_self(vec![TY_I32, TY_I32], vec![TY_I32], |idx| {
-            build_val_eq_body(idx, cmp_text, list_get_boxed, drop)
+    let (val_eq, val_hash, map_find) = if feat.val_eq || feat.map || feat.list_extra {
+        // `parts_eq`, `eq_at`, and `map_find` call each other: they are in this order.
+        let parts_eq = e.add_self(vec![TY_I32, TY_I32, TY_I32], vec![TY_I32], |idx| {
+            build_parts_eq_body(&PartsEq {
+                eq_at: idx + 1,
+                list_get_boxed,
+                drop,
+                map_find: feat.map.then_some(idx + 2),
+            })
         });
+        let eq_at = e.add(
+            vec![TY_I32, TY_I32, TY_I32],
+            vec![TY_I32],
+            build_eq_at_body(alloc, cmp_text, parts_eq),
+        );
+        let map_find = feat.map.then(|| {
+            e.add(
+                vec![TY_I32, TY_I32, TY_I32],
+                vec![TY_I32],
+                build_map_find_body(eq_at),
+            )
+        });
+        let eq_idx = e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_val_eq_body(eq_at, free),
+        );
         let hash_idx = e.add(
             vec![TY_I32],
             vec![TY_I32],
             build_val_hash_body(wasi.random_get),
         );
-        (Some(eq_idx), Some(hash_idx))
+        (Some(eq_idx), Some(hash_idx), map_find)
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     let (list_slice, list_concat, list_reverse, list_contains) = if feat.list_extra {
@@ -543,11 +583,7 @@ pub fn emit_helpers(
         let eq = val_eq.unwrap();
         let vh = val_hash.unwrap();
         let me = e.add(vec![], vec![TY_I32], build_map_empty_body(alloc));
-        let mf = e.add(
-            vec![TY_I32, TY_I32, TY_I32],
-            vec![TY_I32],
-            build_map_find_body(eq),
-        );
+        let mf = map_find.unwrap();
         let mrehash = e.add(
             vec![TY_I32, TY_I32],
             vec![],
@@ -626,8 +662,10 @@ pub fn emit_helpers(
             JsonDeps {
                 alloc,
                 drop,
+                free,
                 memcpy,
                 box_i64,
+                box_f64,
                 list_alloc,
                 list_grow,
                 bytes_alloc: bytes_alloc.expect("bytes_alloc for json"),
@@ -657,7 +695,7 @@ pub fn emit_helpers(
         Some(emit_math_helpers(
             MathDeps {
                 alloc,
-                box_i64,
+                box_f64,
                 parse_f64_bytes: ff.parse_f64_bytes,
             },
             e.types,
@@ -697,6 +735,7 @@ pub fn emit_helpers(
                 drop,
                 memcpy,
                 box_i64,
+                box_f64,
                 list_alloc,
                 concat,
                 text_of_int: text_of_int.expect("text_of_int for array"),
@@ -738,6 +777,7 @@ pub fn emit_helpers(
         dup,
         drop,
         box_i64,
+        box_f64,
         print,
         print_raw,
         eprint,
@@ -955,329 +995,6 @@ fn build_free_body() -> Vec<u8> {
     c.finish_body(&[(2, TY_I32)])
 }
 
-fn build_drop_body(self_idx: u32, free_idx: u32) -> Vec<u8> {
-    // param 0: ptr (i32) -> ()
-    // locals: 1: rc, 2: tag, 3: n, 4: i, 5: dp, 6: off
-    let mut c = Code::new();
-    c.local_get(0);
-    c.i32_const(DATA_START as i32);
-    c.op(OP_I32_LT_U);
-    c.if_(TY_VOID);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 0);
-    c.local_tee(1);
-    c.i32_const(0);
-    c.op(OP_I32_LE_S);
-    c.if_(TY_VOID);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    c.local_get(1);
-    c.i32_const(1);
-    c.op(OP_I32_GT_S);
-    c.if_(TY_VOID);
-    c.local_get(0);
-    c.local_get(1);
-    c.i32_const(1);
-    c.op(OP_I32_SUB);
-    c.store(OP_I32_STORE, 2, 0);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    // rc == 1 -> mark as freeing (-1) to prevent double-free / cycles from re-entering
-    c.local_get(0);
-    c.i32_const(-1);
-    c.store(OP_I32_STORE, 2, 0);
-
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 4);
-    c.local_set(2);
-
-    // TAG_TEXT | TAG_BOX: single allocation, no children
-    c.local_get(2);
-    c.i32_const(TAG_TEXT);
-    c.op(OP_I32_EQ);
-    c.local_get(2);
-    c.i32_const(TAG_BOX);
-    c.op(OP_I32_EQ);
-    c.op(OP_I32_OR);
-    c.if_(TY_VOID);
-    c.local_get(0);
-    c.call(free_idx);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    // TAG_BYTES: free backing buffer if non-zero, then header
-    c.local_get(2);
-    c.i32_const(TAG_BYTES);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 20);
-        c.local_tee(5);
-        c.if_(TY_VOID);
-        c.local_get(5);
-        c.call(free_idx);
-        c.op(OP_END);
-        c.local_get(0);
-        c.call(free_idx);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // TAG_LIST: drop LK_VAL elements, free backing buffer, then header
-    c.local_get(2);
-    c.i32_const(TAG_LIST);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 20);
-        c.local_tee(5);
-        c.if_(TY_VOID);
-        {
-            c.local_get(0);
-            c.load(OP_I32_LOAD, 2, 16);
-            c.i32_const(LK_VAL);
-            c.op(OP_I32_EQ);
-            c.if_(TY_VOID);
-            {
-                c.local_get(0);
-                c.load(OP_I32_LOAD, 2, 8);
-                c.local_set(3);
-                c.i32_const(0);
-                c.local_set(4);
-                c.block(TY_VOID);
-                c.loop_(TY_VOID);
-                c.local_get(4);
-                c.local_get(3);
-                c.op(OP_I32_GE_S);
-                c.br_if(1);
-                c.local_get(5);
-                c.local_get(4);
-                c.i32_const(2);
-                c.op(OP_I32_SHL);
-                c.op(OP_I32_ADD);
-                c.load(OP_I32_LOAD, 2, 0);
-                c.call(self_idx);
-                c.local_get(4);
-                c.i32_const(1);
-                c.op(OP_I32_ADD);
-                c.local_set(4);
-                c.br(0);
-                c.op(OP_END);
-                c.op(OP_END);
-            }
-            c.op(OP_END);
-            c.local_get(5);
-            c.call(free_idx);
-        }
-        c.op(OP_END);
-        c.local_get(0);
-        c.call(free_idx);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // TAG_RECORD: nfields at +8, ptrs at +16..
-    c.local_get(2);
-    c.i32_const(TAG_RECORD);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.local_set(3);
-        c.i32_const(0);
-        c.local_set(4);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(4);
-        c.local_get(3);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(0);
-        c.local_get(4);
-        c.i32_const(2);
-        c.op(OP_I32_SHL);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD, 2, 16);
-        c.call(self_idx);
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(4);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.local_get(0);
-        c.call(free_idx);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // TAG_VARIANT | TAG_CLOSURE: n at +12, ptrs at +16..
-    c.local_get(2);
-    c.i32_const(TAG_VARIANT);
-    c.op(OP_I32_EQ);
-    c.local_get(2);
-    c.i32_const(TAG_CLOSURE);
-    c.op(OP_I32_EQ);
-    c.op(OP_I32_OR);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 12);
-        c.local_set(3);
-        c.i32_const(0);
-        c.local_set(4);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(4);
-        c.local_get(3);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(0);
-        c.local_get(4);
-        c.i32_const(2);
-        c.op(OP_I32_SHL);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD, 2, 16);
-        c.call(self_idx);
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(4);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.local_get(0);
-        c.call(free_idx);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // TAG_MAP: drop live (key, val) entries, free entries_ptr and buckets_ptr, then header
-    c.local_get(2);
-    c.i32_const(TAG_MAP);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 24);
-        c.local_tee(5);
-        c.if_(TY_VOID);
-        {
-            c.local_get(0);
-            c.load(OP_I32_LOAD, 2, 12);
-            c.local_set(3);
-            c.i32_const(0);
-            c.local_set(4);
-            c.block(TY_VOID);
-            c.loop_(TY_VOID);
-            c.local_get(4);
-            c.local_get(3);
-            c.op(OP_I32_GE_S);
-            c.br_if(1);
-            c.local_get(5);
-            c.local_get(4);
-            c.i32_const(4);
-            c.op(OP_I32_SHL);
-            c.op(OP_I32_ADD);
-            c.local_tee(6);
-            c.load(OP_I32_LOAD, 2, 12);
-            c.if_(TY_VOID);
-            {
-                c.local_get(6);
-                c.load(OP_I32_LOAD, 2, 0);
-                c.call(self_idx);
-                c.local_get(6);
-                c.load(OP_I32_LOAD, 2, 4);
-                c.call(self_idx);
-            }
-            c.op(OP_END);
-            c.local_get(4);
-            c.i32_const(1);
-            c.op(OP_I32_ADD);
-            c.local_set(4);
-            c.br(0);
-            c.op(OP_END);
-            c.op(OP_END);
-            c.local_get(5);
-            c.call(free_idx);
-        }
-        c.op(OP_END);
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 28);
-        c.local_tee(5);
-        c.if_(TY_VOID);
-        c.local_get(5);
-        c.call(free_idx);
-        c.op(OP_END);
-        c.local_get(0);
-        c.call(free_idx);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // TAG_TASK: if done, drop result_ptr (+12); if pending, drop n_args (+20) at +40..
-    c.local_get(2);
-    c.i32_const(TAG_TASK);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.if_(TY_VOID);
-        {
-            c.local_get(0);
-            c.load(OP_I32_LOAD, 2, 12);
-            c.call(self_idx);
-        }
-        c.op(OP_ELSE);
-        {
-            c.local_get(0);
-            c.load(OP_I32_LOAD, 2, 20);
-            c.local_set(3);
-            c.i32_const(0);
-            c.local_set(4);
-            c.block(TY_VOID);
-            c.loop_(TY_VOID);
-            c.local_get(4);
-            c.local_get(3);
-            c.op(OP_I32_GE_S);
-            c.br_if(1);
-            c.local_get(0);
-            c.local_get(4);
-            c.i32_const(2);
-            c.op(OP_I32_SHL);
-            c.op(OP_I32_ADD);
-            c.load(OP_I32_LOAD, 2, 40);
-            c.call(self_idx);
-            c.local_get(4);
-            c.i32_const(1);
-            c.op(OP_I32_ADD);
-            c.local_set(4);
-            c.br(0);
-            c.op(OP_END);
-            c.op(OP_END);
-        }
-        c.op(OP_END);
-        c.local_get(0);
-        c.call(free_idx);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    c.local_get(0);
-    c.call(free_idx);
-    c.finish_body(&[(6, TY_I32)])
-}
-
 fn build_memcpy_body() -> Vec<u8> {
     // params: 0: dst, 1: src, 2: len -> ()
     // local: 3: i
@@ -1394,8 +1111,9 @@ pub(super) fn emit_opt_some_ptr(c: &mut Code, alloc: u32, tmp: u32, ptr_local: u
     c.local_get(tmp);
 }
 
-fn build_box_i64_body(alloc_idx: u32) -> Vec<u8> {
-    // param 0: val (i64) -> i32 (TAG_BOX ptr)
+/// A function that puts a number in a box with `tag`.
+fn build_box_body(alloc_idx: u32, tag: i32, store: u8) -> Vec<u8> {
+    // param 0: the number -> i32 (the box)
     // local 1: ptr
     let mut c = Code::new();
     c.i32_const(16);
@@ -1404,11 +1122,11 @@ fn build_box_i64_body(alloc_idx: u32) -> Vec<u8> {
     c.i32_const(1);
     c.store(OP_I32_STORE, 2, 0);
     c.local_get(1);
-    c.i32_const(TAG_BOX);
+    c.i32_const(tag);
     c.store(OP_I32_STORE, 2, 4);
     c.local_get(1);
     c.local_get(0);
-    c.store(OP_I64_STORE, 3, 8);
+    c.store(store, 3, 8);
     c.local_get(1);
     c.finish_body(&[(1, TY_I32)])
 }
@@ -3034,7 +2752,7 @@ fn build_list_range_body(list_alloc_idx: u32) -> Vec<u8> {
 }
 
 /// Reads element `idx` from any list (flat or boxed) and returns a `Value` ptr (dupped if `LK_VAL`).
-fn build_list_get_boxed_body(box_i64_idx: u32, dup_idx: u32) -> Vec<u8> {
+fn build_list_get_boxed_body(box_i64_idx: u32, box_f64_idx: u32, dup_idx: u32) -> Vec<u8> {
     // params: 0: list, 1: idx (i32) -> i32 (Value ptr)
     // locals: 2: ek, 3: data
     let mut c = Code::new();
@@ -3059,25 +2777,24 @@ fn build_list_get_boxed_body(box_i64_idx: u32, dup_idx: u32) -> Vec<u8> {
         c.op(OP_RETURN);
     }
     c.op(OP_END);
-    c.local_get(2);
-    c.i32_const(LK_I64);
-    c.op(OP_I32_EQ);
-    c.local_get(2);
-    c.i32_const(LK_F64);
-    c.op(OP_I32_EQ);
-    c.op(OP_I32_OR);
-    c.if_(TY_VOID);
-    {
+    for (kind, load, boxed) in [
+        (LK_I64, OP_I64_LOAD, box_i64_idx),
+        (LK_F64, OP_F64_LOAD, box_f64_idx),
+    ] {
+        c.local_get(2);
+        c.i32_const(kind);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
         c.local_get(3);
         c.local_get(1);
         c.i32_const(3);
         c.op(OP_I32_SHL);
         c.op(OP_I32_ADD);
-        c.load(OP_I64_LOAD, 3, 0);
-        c.call(box_i64_idx);
+        c.load(load, 3, 0);
+        c.call(boxed);
         c.op(OP_RETURN);
+        c.op(OP_END);
     }
-    c.op(OP_END);
     c.local_get(2);
     c.i32_const(LK_I32);
     c.op(OP_I32_EQ);
@@ -5250,290 +4967,8 @@ fn build_hex_of_bytes_body(alloc_idx: u32) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// Value equality & hashing
+// Value hashing
 // ---------------------------------------------------------------------------
-
-fn build_val_eq_body(
-    self_idx: u32,
-    cmp_text_idx: u32,
-    list_get_boxed_idx: u32,
-    drop_idx: u32,
-) -> Vec<u8> {
-    // params: 0: a, 1: b -> i32 (0 or 1)
-    // locals: 2: ta, 3: tb, 4: n, 5: i, 6: ea, 7: eb, 8: eq
-    let mut c = Code::new();
-    c.local_get(0);
-    c.local_get(1);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    c.i32_const(1);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-    c.local_get(0);
-    c.op(OP_I32_EQZ);
-    c.local_get(1);
-    c.op(OP_I32_EQZ);
-    c.op(OP_I32_OR);
-    c.if_(TY_VOID);
-    c.i32_const(0);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 4);
-    c.local_tee(2);
-    c.local_get(1);
-    c.load(OP_I32_LOAD, 2, 4);
-    c.local_tee(3);
-    c.op(OP_I32_NE);
-    c.if_(TY_VOID);
-    c.i32_const(0);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    // TAG_TEXT
-    c.local_get(2);
-    c.i32_const(TAG_TEXT);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    c.local_get(0);
-    c.local_get(1);
-    c.call(cmp_text_idx);
-    c.op(OP_I32_EQZ);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    // TAG_BOX
-    c.local_get(2);
-    c.i32_const(TAG_BOX);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    c.local_get(0);
-    c.load(OP_I64_LOAD, 3, 8);
-    c.local_get(1);
-    c.load(OP_I64_LOAD, 3, 8);
-    c.op(OP_I64_EQ);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    // TAG_LIST
-    c.local_get(2);
-    c.i32_const(TAG_LIST);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.local_tee(4);
-        c.local_get(1);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.op(OP_I32_NE);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(5);
-        c.local_get(4);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(0);
-        c.local_get(5);
-        c.call(list_get_boxed_idx);
-        c.local_tee(6);
-        c.local_get(1);
-        c.local_get(5);
-        c.call(list_get_boxed_idx);
-        c.local_tee(7);
-        c.call(self_idx);
-        c.local_set(8);
-        c.local_get(6);
-        c.call(drop_idx);
-        c.local_get(7);
-        c.call(drop_idx);
-        c.local_get(8);
-        c.op(OP_I32_EQZ);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.local_get(5);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(5);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.i32_const(1);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // TAG_RECORD
-    c.local_get(2);
-    c.i32_const(TAG_RECORD);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.local_tee(4);
-        c.local_get(1);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.op(OP_I32_NE);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(5);
-        c.local_get(4);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(0);
-        c.local_get(5);
-        c.i32_const(2);
-        c.op(OP_I32_SHL);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD, 2, 16);
-        c.local_get(1);
-        c.local_get(5);
-        c.i32_const(2);
-        c.op(OP_I32_SHL);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD, 2, 16);
-        c.call(self_idx);
-        c.op(OP_I32_EQZ);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.local_get(5);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(5);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.i32_const(1);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // TAG_VARIANT
-    c.local_get(2);
-    c.i32_const(TAG_VARIANT);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.local_get(1);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.op(OP_I32_NE);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 12);
-        c.local_tee(4);
-        c.local_get(1);
-        c.load(OP_I32_LOAD, 2, 12);
-        c.op(OP_I32_NE);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(5);
-        c.local_get(4);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(0);
-        c.local_get(5);
-        c.i32_const(2);
-        c.op(OP_I32_SHL);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD, 2, 16);
-        c.local_get(1);
-        c.local_get(5);
-        c.i32_const(2);
-        c.op(OP_I32_SHL);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD, 2, 16);
-        c.call(self_idx);
-        c.op(OP_I32_EQZ);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.local_get(5);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(5);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.i32_const(1);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // TAG_BYTES
-    c.local_get(2);
-    c.i32_const(TAG_BYTES);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.local_tee(4);
-        c.local_get(1);
-        c.load(OP_I32_LOAD, 2, 8);
-        c.op(OP_I32_NE);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(5);
-        c.local_get(4);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 20);
-        c.local_get(5);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD8_U, 0, 0);
-        c.local_get(1);
-        c.load(OP_I32_LOAD, 2, 20);
-        c.local_get(5);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD8_U, 0, 0);
-        c.op(OP_I32_NE);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.local_get(5);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(5);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.i32_const(1);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    c.i32_const(0);
-    c.finish_body(&[(7, TY_I32)])
-}
 
 /// The hash of a map key: the low half of SipHash-1-3 of its bytes, as in `src/hash.rs`,
 /// under a key that the module reads from `random_get` the first time it hashes. A module
@@ -5769,7 +5204,7 @@ fn build_map_empty_body(alloc_idx: u32) -> Vec<u8> {
     c.finish_body(&[(1, TY_I32)])
 }
 
-fn build_map_find_body(val_eq_idx: u32) -> Vec<u8> {
+fn build_map_find_body(eq_at_idx: u32) -> Vec<u8> {
     // params: 0: m, 1: key, 2: hash -> i32 (entry index or -1)
     // locals: 3: bcap, 4: mask, 5: slot, 6: bptr, 7: eptr, 8: eidx, 9: eoff
     let mut c = Code::new();
@@ -5831,7 +5266,8 @@ fn build_map_find_body(val_eq_idx: u32) -> Vec<u8> {
                 c.local_get(9);
                 c.load(OP_I32_LOAD, 2, 0); // entry.key
                 c.local_get(1);
-                c.call(val_eq_idx);
+                c.i32_const(0); // A key holds no container.
+                c.call(eq_at_idx);
                 c.if_(TY_VOID);
                 c.local_get(8);
                 c.op(OP_RETURN);

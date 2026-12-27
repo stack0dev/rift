@@ -1,10 +1,12 @@
-//! `==`, drops, and JSON text of nested and of very deep values in compiled programs.
+//! `==`, drops, and JSON text of nested and of very deep values in compiled programs
+//! and in WebAssembly modules.
 
 mod common;
 #[path = "common/compiled.rs"]
 mod compiled;
 
-use compiled::{agree_with_bytecode, compile, has_cc};
+use compiled::{RIFT, agree_with_bytecode, compile, has_cc, output};
+use std::process::Command;
 
 fn agree(name: &str, source: &str) {
     if has_cc() {
@@ -12,6 +14,32 @@ fn agree(name: &str, source: &str) {
         compile(&dir, source);
         agree_with_bytecode(&dir, source);
     }
+}
+
+/// Runs the program as a WebAssembly module in Node.js, and compares what it prints with
+/// what `rift run` prints.
+fn agree_in_wasm(name: &str, source: &str) {
+    let node = Command::new("node").arg("-v").output();
+    if !node.is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let dir = common::TestDir::new(name);
+    std::fs::write(dir.join("main.rift"), source).unwrap();
+    let run = |program: &str, args: &[&str]| {
+        let out = output(Command::new(program).current_dir(&*dir).args(args));
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{errors}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(RIFT, &["build", "--wasm", "main.rift", "-o", "main.wasm"]);
+    let start = "const { WASI } = require('node:wasi');
+        const wasi = new WASI({ version: 'preview1' });
+        WebAssembly.instantiate(require('fs').readFileSync('main.wasm'), wasi.getImportObject())
+            .then(m => wasi.start(m.instance));";
+    assert_eq!(
+        run("node", &["-e", start]),
+        run(RIFT, &["run", "main.rift"])
+    );
 }
 
 /// Values whose parts come from few choices, so that many are equal, in another order of
@@ -88,8 +116,9 @@ function main() -> Unit effects { io } {
 "#;
 
 #[test]
-fn compiled_programs_find_the_same_values_equal_as_bytecode() {
+fn compiled_programs_and_modules_find_the_same_values_equal_as_bytecode() {
     agree("compiled_equality", PAIRS);
+    agree_in_wasm("wasm_equality", PAIRS);
 }
 
 /// Each chain is far deeper than a stack has room for.
@@ -101,11 +130,6 @@ type Chain = union {
 }
 
 type Row = record { n: I64, next: Option<Row> }
-
-type Mail = union {
-  Last
-  Next(Channel<Mail>)
-}
 
 function chain(n: I64) -> Chain {
   var c = Chain.End
@@ -131,16 +155,6 @@ function maps(n: I64) -> Json {
   return j
 }
 
-function channels(n: I64) -> Mail {
-  var m = Mail.Last
-  for _ in list_range(0, n) {
-    const c = channel<Mail>(1)
-    send(c, m)
-    m = Mail.Next(c)
-  }
-  return m
-}
-
 function in_task(n: I64) -> Bool {
   return chain(n) == chain(n)
 }
@@ -159,7 +173,35 @@ function main() -> Unit effects { io } {
   print(text_of_int(text_length(json_text(lists(n)))))
   print(text_of_int(text_length(json_text(maps(n)))))
   show(wait(spawn in_task(n)))
-  match channels(n) {
+}
+"#;
+
+#[test]
+fn compiled_programs_and_modules_drop_and_compare_and_write_values_of_any_depth() {
+    agree("compiled_deep", DEEP);
+    agree_in_wasm("wasm_deep", DEEP);
+}
+
+/// A chain through channels, which a WebAssembly module does not have.
+const CHANNELS: &str = r#"module main
+
+type Mail = union {
+  Last
+  Next(Channel<Mail>)
+}
+
+function channels(n: I64) -> Mail {
+  var m = Mail.Last
+  for _ in list_range(0, n) {
+    const c = channel<Mail>(1)
+    send(c, m)
+    m = Mail.Next(c)
+  }
+  return m
+}
+
+function main() -> Unit effects { io } {
+  match channels(400000) {
     Mail.Last => print("last")
     Mail.Next(_) => print("next")
   }
@@ -167,8 +209,8 @@ function main() -> Unit effects { io } {
 "#;
 
 #[test]
-fn compiled_programs_drop_and_compare_and_write_values_of_any_depth() {
-    agree("compiled_deep", DEEP);
+fn compiled_programs_drop_a_chain_of_channels_of_any_length() {
+    agree("compiled_channels", CHANNELS);
 }
 
 const JSON: &str = r#"module main
