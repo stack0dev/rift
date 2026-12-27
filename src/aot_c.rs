@@ -547,7 +547,8 @@ static inline RiftVal rift_val_some(RiftVal inner) {
 #else
 #define RIFT_THREAD_LOCAL __thread
 #define rift_retain(p) __atomic_fetch_add(&(p)->rc, 1, __ATOMIC_RELAXED)
-#define rift_last(p) (__atomic_fetch_sub(&(p)->rc, 1, __ATOMIC_ACQ_REL) == 1)
+/* Most values have one holder: then no other thread can add one, and nothing is written. */
+#define rift_last(p) (rift_count(p) == 1 || __atomic_fetch_sub(&(p)->rc, 1, __ATOMIC_ACQ_REL) == 1)
 #define rift_count(p) __atomic_load_n(&(p)->rc, __ATOMIC_ACQUIRE)
 #endif
 /* Keeps what is computed from v behind the branch it was written behind. */

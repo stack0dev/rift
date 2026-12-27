@@ -1449,16 +1449,33 @@ impl<const L: u32> Below<'_, L> {
     /// Drops `v`, a value of a container this drop frees: a container by recursion
     /// while the depth is below `L`, then on the work list; any other value right away,
     /// since dropping it frees no container.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn drop(&mut self, v: Value) {
         if !is_container(&v) {
+            // The drop of a value is a call, and one that owns no memory needs none.
+            if matches!(
+                v,
+                Value::Unit
+                    | Value::Bool(_)
+                    | Value::Int(_)
+                    | Value::F64(_)
+                    | Value::Variant(_, None)
+            ) {
+                std::mem::forget(v);
+            }
             return;
         }
         if self.depth < L {
             free::<L>(v, self.depth + 1, self.work);
         } else {
-            self.work.push(v);
+            self.later(v);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn later(&mut self, v: Value) {
+        self.work.push(v);
     }
 }
 
@@ -1466,13 +1483,28 @@ impl<const L: u32> Below<'_, L> {
 /// to `Below::drop` at that depth. The count (`Thin::release_each`, `Items::release_each`,
 /// `One::into_inner`, `Arc::into_inner`) decides whether this drop frees it, so of
 /// two threads that give up the last two references at once, exactly one frees it.
+#[inline(always)]
 fn free<const L: u32>(v: Value, depth: u32, work: &mut Vec<Value>) {
+    match v {
+        Value::Record(f) | Value::Variant(_, Some(f)) => free_nested::<L>(f, depth, work),
+        other => free_other::<L>(other, depth, work),
+    }
+}
+
+/// `free` of a record or a case, which most containers in a container are.
+#[inline(never)]
+fn free_nested<const L: u32>(f: Fields, depth: u32, work: &mut Vec<Value>) {
+    #[cfg(test)]
+    tests::note_stack();
+    f.release_each(|c| Below::<L> { depth, work }.drop(c));
+}
+
+/// `free` of any other container.
+#[inline(never)]
+fn free_other<const L: u32>(v: Value, depth: u32, work: &mut Vec<Value>) {
     #[cfg(test)]
     tests::note_stack();
     match v {
-        Value::Record(f) | Value::Variant(_, Some(f)) => {
-            f.release_each(|c| Below::<L> { depth, work }.drop(c))
-        }
         Value::List(l) => free_list::<L>(l, depth, work),
         Value::Map(m) => free_map::<L>(m, depth, work),
         Value::Func(f) => free_func::<L>(f, depth, work),

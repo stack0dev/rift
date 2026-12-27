@@ -192,6 +192,11 @@ fn add_one(count: &AtomicUsize) {
 /// As for `add`.
 #[inline(always)]
 pub unsafe fn sub(at: *const AtomicUsize, back: GiveBack) -> bool {
+    // SAFETY: the caller's contract.
+    if unsafe { &*at }.load(Ordering::Relaxed) == 1 {
+        // As in `sub_threaded`, and most values have one holder.
+        return true;
+    }
     if threaded() {
         // SAFETY: the caller's contract.
         return unsafe { sub_threaded(at, back) };

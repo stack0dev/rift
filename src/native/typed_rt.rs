@@ -883,13 +883,35 @@ impl SlotPtr {
     #[inline]
     unsafe fn take_fields(self, count: usize) -> Fields {
         // SAFETY: Each arm takes each slot in 0..count exactly once.
-        let take = |i| unsafe { self.at(i).take() };
-        match count {
-            1 => Fields::from([take(0)]),
-            2 => Fields::from([take(0), take(1)]),
-            3 => Fields::from([take(0), take(1), take(2)]),
-            4 => Fields::from([take(0), take(1), take(2), take(3)]),
-            _ => Fields::from_exact((0..count).map(take)),
+        unsafe {
+            match count {
+                1 => Fields::from(self.take_array::<1>()),
+                2 => Fields::from(self.take_array::<2>()),
+                3 => Fields::from(self.take_array::<3>()),
+                4 => Fields::from(self.take_array::<4>()),
+                _ => Fields::from_exact((0..count).map(|i| self.at(i).take())),
+            }
+        }
+    }
+
+    /// Takes the values of `N` contiguous slots at once: one at a time, the compiler
+    /// moves the parts of each value on their own.
+    ///
+    /// # Safety
+    ///
+    /// Each of the next `N` slots must meet the requirements of `take`.
+    #[inline(always)]
+    unsafe fn take_array<const N: usize>(self) -> [Value; N] {
+        // SAFETY: the slots are contiguous, and each is read once and then holds `Unit`.
+        unsafe {
+            for i in 0..N {
+                self.at(i).check();
+            }
+            let values = self.0.cast::<[Value; N]>().read();
+            for i in 0..N {
+                self.at(i).0.write(Value::Unit);
+            }
+            values
         }
     }
 
@@ -3112,6 +3134,10 @@ unsafe extern "C" fn rt_make_pair(
         with_context(raw, |cx| {
             let second = values.at(1);
             let pairs = &mut cx.rust.scratch().pairs;
+            if pairs.is_full() {
+                out.put(Value::Variant(tag as u16, Some(values.take_fields(2))));
+                return;
+            }
             let fields = match pairs.find(values.borrow(), second.borrow()) {
                 Some(fields) => {
                     clear(values.borrow_mut());
