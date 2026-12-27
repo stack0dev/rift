@@ -113,10 +113,9 @@ function play(count, wide = 1280n, high = 720n) {
 }
 
 play(2);
-// Three shadows, the world, six steps of the glow down and five up, and the screen.
-const last_frame = frames.at(-1);
-assert.equal(last_frame.passes, 16);
-assert.ok(last_frame.corners > 1e6);
+// The first frame has three shadows, the world, six steps of the glow down and five up, and the screen. On a phone, no later
+// frame draws all three shadows.
+assert.equal(frames[0].passes, 16);
 
 // W walks, and Shift runs further in the same time. A small traveller goes slower.
 function gone(run) {
@@ -131,6 +130,11 @@ function gone(run) {
 const [walked, ran] = [gone(false), gone(true)];
 assert.ok(walked > 2.2 && walked < 3.6, `two seconds of walking go ${walked} m`);
 assert.ok(ran > 6 && ran < 9, `two seconds of running go ${ran} m`);
+const most = Math.max(...frames.map((f) => f.corners));
+const mean = frames.reduce((sum, f) => sum + f.corners, 0) / frames.length;
+assert.ok(frames.slice(1).every((f) => f.passes === 14 || f.passes === 15));
+assert.ok(frames.filter((f) => f.passes === 15).length <= 64, "the shadows are kept");
+assert.ok(mean > 2e5 && mean < 2.5e6 && most < 4e6, `a frame for a phone has ${Math.round(mean / 1000)} thousand corners, and the largest one ${Math.round(most / 1000)} thousand`);
 
 // Each step is heard once. A run has more steps than a walk, and every level can be played.
 const { instantiate: sounds } = await import(pathToFileURL(`${folder}/sound-app.mjs`));
@@ -186,4 +190,4 @@ assert.equal(app.memory.buffer.byteLength, memory);
 
 fails = true;
 assert.deepEqual(app.draw(app.$give(s), 1280n, 720n), { ok: false, error: "the device is gone" });
-console.log(`The world passed: ${walked.toFixed(1)} m walked and ${ran.toFixed(1)} m run in two seconds, ${Math.round(last_frame.corners / 3000)} thousand triangles in a frame.`);
+console.log(`The world passed: ${walked.toFixed(1)} m walked and ${ran.toFixed(1)} m run in two seconds, ${Math.round(mean / 3000)} thousand triangles in a frame, and ${Math.round(most / 3000)} thousand in the largest one.`);

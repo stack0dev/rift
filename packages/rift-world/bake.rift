@@ -9,6 +9,7 @@ import land
 import pack
 import place
 import shape
+import simple
 
 // What the files of all worlds have in common. A world in `worlds` makes its land, its meshes, and its traveller with
 // these functions, and writes them into one file.
@@ -54,8 +55,18 @@ function land_parts(near: land.Heights, far: land.Heights) -> List<pack.Part> {
 
 function floats(name: Text, values: List<F64>) -> pack.Part { return pack.raw(name, bytes_pack_f32_le(values)) }
 
-function mesh_parts(name: Text, m: shape.Mesh) -> List<pack.Part> {
-  return [pack.numbers(name, 12, corners(m, 12)), pack.index(name + " index", shape.index_bytes(m))]
+/// The corners of a mesh and its index, and an index with fewer triangles for each of `goals`.
+function mesh_parts(name: Text, m: shape.Mesh, width: I64, goals: List<I64>) -> List<pack.Part> {
+  const all = list_concat([m.index], simple.indexes(m.corners, m.index, width, goals))
+  return list_concat([pack.numbers(name, width, corners(m, width))], list_map(list_range(0, list_length(all)), fn(i: I64) -> pack.Part {
+    return pack.index(f"{name} index {i}", shape.index_bytes(all[i]))
+  }))
+}
+
+/// How many triangles the simpler forms of a solid mesh have. A small mesh has none.
+function goals_of(m: shape.Mesh) -> List<I64> {
+  const count = list_length(m.index) / 3
+  return if count > 600 { [int_max(400, count / 4), int_max(240, count / 16)] } else { [] }
 }
 
 /// A kind of thing with its meshes, the full one first. A list with one mesh has it for every distance.
@@ -69,8 +80,9 @@ function kind_parts(kinds: List<Kind>) -> List<pack.Part> {
   var parts = [floats("kinds", list_flat_map(kinds, fn(k: Kind) -> List<F64> { return place.numbers_of_kind(k.how) }))]
   for i in list_range(0, list_length(kinds)) {
     const k = kinds[i]
-    for j in list_range(0, list_length(k.solid)) { parts = list_concat(parts, mesh_parts(f"solid {i} {j}", k.solid[j])) }
-    for j in list_range(0, list_length(k.leaves)) { parts = list_concat(parts, mesh_parts(f"leaves {i} {j}", k.leaves[j])) }
+    for j in list_range(0, list_length(k.solid)) { parts = list_concat(parts, mesh_parts(f"solid {i} {j}", k.solid[j], 12, goals_of(k.solid[j]))) }
+    for j in list_range(0, list_length(k.leaves)) { parts = list_concat(parts, mesh_parts(f"leaves {i} {j}", k.leaves[j], 12, [])) }
+    if list_length(k.leaves) > 0 { parts = list_concat(parts, mesh_parts(f"thin {i}", simple.thinned(k.leaves[list_length(k.leaves) - 1]), 12, [])) }
   }
   return parts
 }
@@ -96,16 +108,13 @@ function thing(x: F64, y: F64, z: F64, turn: F64, size: F64, kind: I64, one: F64
 }
 
 function cover_part(all: List<place.Cover>) -> pack.Part {
-  return floats("cover", list_flat_map(all, fn(c: place.Cover) -> List<F64> { return [if c.grass { 1.0 } else { 0.0 }, f64_of_int(c.corners), f64_of_int(c.across)] }))
+  return floats("cover", list_flat_map(all, fn(c: place.Cover) -> List<F64> { return [if c.grass { 1.0 } else { 0.0 }, f64_of_int(c.corners), c.size, c.reach] }))
 }
 
 /// The traveller: the clothes, the fur, and the movements.
 function traveller_parts(body: dress.Body, movements: List<F64>) -> List<pack.Part> {
-  return [
-    pack.numbers("cloth", 20, corners(body.cloth, 20)), pack.index("cloth index", shape.index_bytes(body.cloth)),
-    pack.numbers("fur", 20, corners(body.fur, 20)), pack.index("fur index", shape.index_bytes(body.fur)),
-    pack.numbers("movements", 12, movements),
-  ]
+  const fur = mesh_parts("fur", body.fur, 20, [list_length(body.fur.index) / 9])
+  return list_concat(mesh_parts("cloth", body.cloth, 20, [45000, 10000]), list_push(fur, pack.numbers("movements", 12, movements)))
 }
 
 /// The sounds. `ground` gives the byte of `hear.ground_byte` for a point.

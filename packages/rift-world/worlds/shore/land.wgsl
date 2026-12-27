@@ -122,8 +122,8 @@ fn land_color(in: Ground) -> @location(0) vec4f {
 fn loose_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
   // The first grid has the small stones, and the third one the large ones, which are seen from farther away.
   let large = (k >> 20u) == 2u;
-  let size = select(0.42, 1.05, large);
-  let cell = cell_of(k & 0xfffffu, across_of(select(72, 66, large)), size);
+  let size = size_of(k);
+  let cell = cell_of(k);
   let a = chance2(cell, select(701, 703, large));
   let b = chance2(cell, select(702, 704, large));
   let rank = select(0.78 * a.z, 0.78 + 0.22 * a.z, large);
@@ -163,8 +163,8 @@ fn loose_color(in: Bit) -> @location(0) vec4f {
 @vertex
 fn grass_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
   // An instance is a tuft of 9 blades, and a blade has two parts.
-  let size = 0.62;
-  let cell = cell_of(k & 0xfffffu, across_of(84), size);
+  let size = size_of(k);
+  let cell = cell_of(k);
   let a = chance2(cell, 711);
   let blade = i32(i / 9u);
   let b = chance3(vec3i(cell, 720 + blade));

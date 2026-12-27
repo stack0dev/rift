@@ -4,6 +4,7 @@ import bones
 import dress
 import figure
 import film
+import grow
 import hear
 import land
 import pack
@@ -11,6 +12,7 @@ import place
 import render
 import shape
 import shore
+import simple
 import sound
 import view
 import walk
@@ -97,7 +99,7 @@ function the_camera_stays_above_the_land_and_the_water(p: walk.Place) -> Bool {
 function tiles_cover_the_land_once(p: walk.Place) -> Bool {
   return list_all(list_range(0, 8), fn(k: I64) -> Bool {
     const c = view.camera(walk.begin(p, 12.0, -6.0, f64_of_int(k) * 0.7854), 1.7)
-    const tiles = view.tiles(c)
+    const tiles = view.tiles(c, p.near)
     return list_all(list_range(0, 400), fn(i: I64) -> Bool {
       const far = 2.0 + f64_of_int(i / 20) * f64_of_int(i / 20) * 3.0
       const side = (f64_of_int(i % 20) / 9.5 - 1.0) * c.wide * far
@@ -111,6 +113,69 @@ function tiles_cover_the_land_once(p: walk.Place) -> Bool {
   })
 }
 
+/// Each point of the land that the camera sees within the reach of a grid is in one block, and in one only.
+function blocks_cover_the_land_once(p: walk.Place) -> Bool {
+  return list_all(list_range(0, 16), fn(k: I64) -> Bool {
+    const w = walk.begin(p, 12.0, -6.0, f64_of_int(k) * 0.3927)
+    const c = view.camera(walk.turned(w, 0.0, f64_of_int(k % 4) * 0.35 - 0.5), if k % 2 == 0 { 1.7 } else { 0.46 })
+    const reach = 40.0
+    const blocks = view.blocks(c, p.near, 0.5, reach)
+    var seen = 0
+    for i in list_range(0, 4000) {
+      const x = c.at.x + (land.chance(i, 1, 5) * 2.0 - 1.0) * reach
+      const z = c.at.z + (land.chance(i, 2, 5) * 2.0 - 1.0) * reach
+      const far = f64_sqrt((x - c.at.x) * (x - c.at.x) + (z - c.at.z) * (z - c.at.z))
+      if far > reach || !view.sees(c, shape.point(x, land.at(p.near, x, z) + 0.7, z), 0.7) { continue }
+      seen += 1
+      const on = list_filter(list_range(0, list_length(blocks) / 4), fn(b: I64) -> Bool {
+        const i0 = blocks[b * 4] * 0.5
+        const j0 = blocks[b * 4 + 1] * 0.5
+        return x >= i0 && x < i0 + 4.0 && z >= j0 && z < j0 + 4.0
+      })
+      if list_length(on) != 1 { return false }
+    }
+    // The blocks behind the camera are left out.
+    return seen > 5 && list_length(blocks) / 4 < 130
+  })
+}
+
+/// Every way from the camera to a point of its picture is in one of the parts of the net of the water.
+function sectors_have_the_picture(p: walk.Place) -> Bool {
+  return list_all(list_range(0, 60), fn(k: I64) -> Bool {
+    const w = walk.turned(walk.begin(p, 12.0, 0.0, f64_of_int(k) * 0.41), 0.0, f64_of_int(k % 5) * 0.4 - 0.8)
+    const c = view.camera(w, if k % 2 == 0 { 2.1 } else { 0.46 })
+    const s = view.sectors(c)
+    const part = 6.283185307 / f64_of_int(view.around())
+    return s[0] >= 0 && s[1] > 4 && s[1] <= view.around() && list_all(list_range(0, 121), fn(i: I64) -> Bool {
+      const x = (f64_of_int(i % 11) / 5.0 - 1.0) * c.wide
+      const y = (f64_of_int(i / 11) / 5.0 - 1.0) * c.high
+      const way = shape.plus(c.ahead, shape.plus(shape.times(c.right, x), shape.times(c.up, y)))
+      const n = int_of_f64(f64_floor(f64_atan2(way.z, way.x) / part)) + 2 * view.around()
+      return (n - s[0]) % view.around() < s[1]
+    })
+  })
+}
+
+/// Six times the room inside a mesh.
+function room(m: shape.Mesh, index: List<I64>) -> F64 {
+  const at = fn(i: I64) -> shape.Point { return shape.point(m.corners[index[i] * 12], m.corners[index[i] * 12 + 1], m.corners[index[i] * 12 + 2]) }
+  return f64_abs(list_fold(list_range(0, list_length(index) / 3), 0.0, fn(sum: F64, t: I64) -> F64 { return sum + shape.dot(at(t * 3), shape.cross(at(t * 3 + 1), at(t * 3 + 2))) }))
+}
+
+/// A rock with fewer triangles is still closed and has nearly the same form.
+function a_simpler_rock_is_the_same_rock() -> Bool {
+  const rock = grow.rock(3, 4, 0.72)
+  const forms = simple.indexes(rock.corners, rock.index, 12, [1280, 320])
+  const count = shape.count(rock)
+  const like = fn(index: List<I64>, most: I64, off: F64) -> Bool {
+    const edges = simple.edges(index)
+    const closed = list_length(edges) % 2 == 0 && list_all(list_range(0, list_length(edges) / 2), fn(i: I64) -> Bool { return edges[i * 2] == edges[i * 2 + 1] })
+    const whole = room(rock, rock.index)
+    return list_length(index) <= most * 3 && list_length(index) > most * 2 && closed && list_all(index, fn(i: I64) -> Bool { return i >= 0 && i < count }) && f64_abs(room(rock, index) - whole) < whole * off
+  }
+  return list_length(rock.index) == 5120 * 3 && list_length(forms) == 2 && like(forms[0], 1280, 0.01) && like(forms[1], 320, 0.04)
+}
+
 /// The plants of a picture are those that the camera sees, in the group of its kind and its distance. A plant that goes over
 /// from the full mesh to the simple one is in both groups.
 function plants_are_in_their_groups(p: walk.Place) -> Bool {
@@ -121,7 +186,7 @@ function plants_are_in_their_groups(p: walk.Place) -> Bool {
   // Something is in the buffer before them.
   var things = list_map(list_range(0, 24), fn(_: I64) -> F64 { return 9.0 })
   const kinds = list_map(list_range(0, 4), fn(_: I64) -> place.Kind { return place.Kind { high: 14.0, radius: 8.4, near: 34.0, far: 120.0, surface: 0 } })
-  const starts = render.placed(inout things, plants, kinds, c, c.at, render.Choice { nearer: 1.0, blend: 0.35, far: 9000.0, least: 0.7 * 8.4 })
+  const starts = render.placed(inout things, plants, kinds, c, c.at, render.Choice { nearer: 1.0, blend: 0.35, far: 9000.0, least: 0.7 * 8.4, form: 0, thin: false })
   var ok = list_length(starts) == 9 && starts[0] == 3 && starts[8] == list_length(things) / 8 && starts[8] > 40
   var over = 0
   for group in list_range(0, 8) {
@@ -261,6 +326,9 @@ effects { io }
     Check { name: "sounds come from their side", ok: sounds_come_from_their_side(p, e) },
     Check { name: "steps sound as the ground", ok: steps_sound_as_the_ground(p, e) },
     Check { name: "tiles cover the land once", ok: tiles_cover_the_land_once(p) },
+    Check { name: "blocks cover the land once", ok: blocks_cover_the_land_once(p) },
+    Check { name: "sectors have the picture", ok: sectors_have_the_picture(p) },
+    Check { name: "a simpler rock is the same rock", ok: a_simpler_rock_is_the_same_rock() },
     Check { name: "plants are in their groups", ok: plants_are_in_their_groups(p) },
     Check { name: "a pose between movements is their mean", ok: a_pose_between_movements_is_their_mean() },
     Check { name: "a small person stands on the ground", ok: a_small_person_stands_on_the_ground() },

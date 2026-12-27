@@ -105,8 +105,8 @@ const PETAL = array<vec2f, 6>(vec2f(0.0, 0.10), vec2f(-0.42, 0.72), vec2f(0.42, 
 /// A flower: a stem of 6 corners, 6 petals of 6, and a middle of 6.
 @vertex
 fn loose_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
-  let size = 0.46;
-  let cell = cell_of(k, across_of(80), size);
+  let size = size_of(k);
+  let cell = cell_of(k);
   let a = chance2(cell, 701);
   let b = chance2(cell, 702);
   let p = (vec2f(cell) + a.xy) * size;
@@ -177,8 +177,8 @@ fn loose_color(in: Bit) -> @location(0) vec4f {
 @vertex
 fn grass_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
   let near = (k >> 20u) == 1u;
-  let size = select(0.86, 0.30, near);
-  let cell = cell_of(k & 0xfffffu, across_of(select(118, 104, near)), size);
+  let size = size_of(k);
+  let cell = cell_of(k);
   let a = chance2(cell, select(713, 711, near));
   let blade = i32(i / 9u);
   let b = chance3(vec3i(cell, 720 + blade));

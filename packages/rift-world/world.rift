@@ -45,9 +45,9 @@ effects { ffi }
 {
   const parts = pack.parts_of(file)?
   const quality = if small {
-    render.Quality { skins: 512, shade: 1536, sky: 2048, fur: 12, motes: 900, lush: 0.7 }
+    render.Quality { skins: 512, shade: 1536, sky: 2048, fur: 8, motes: 900, lush: 0.7, form: 1, nearer: 0.7, taps: 5, steady: true }
   } else {
-    render.Quality { skins: 1024, shade: 2048, sky: 4096, fur: 24, motes: 2600, lush: 1.0 }
+    render.Quality { skins: 1024, shade: 2048, sky: 4096, fur: 24, motes: 2600, lush: 1.0, form: 0, nearer: 1.0, taps: 9, steady: false }
   }
   const facts = place.facts_of(render.numbers(map_get_or(parts, "facts", b""))?)?
   const own = place_of(parts, facts)?
@@ -93,8 +93,8 @@ effects { ffi }
 {
   const own = s.value
   const renderer = render.sized(own.renderer, wide, high)
-  render.draw(renderer, own.walker, walk.pose(own.place, own.movements, 48, own.walker), own.time)?
-  return Ok(Kept<Session> { value: Session { ..own, renderer: renderer } })
+  const drawn = render.draw(renderer, own.walker, own.place.near, walk.pose(own.place, own.movements, 48, own.walker), own.time)?
+  return Ok(Kept<Session> { value: Session { ..own, renderer: drawn } })
 }
 
 /// Where the traveller is: x, y, z, and the turn of the camera.

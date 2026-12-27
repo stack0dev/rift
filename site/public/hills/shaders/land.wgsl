@@ -1,7 +1,8 @@
 // The land: square tiles that are finer near the camera. The world has their colours, and the loose things and the grass
 // on them.
 
-// x, z, the side, and the distance at which the tile has gone over into the next coarser one.
+// For the land: x, z, the side, and the distance at which the tile has gone over into the next coarser one. After those
+// tiles are the blocks of the grids of loose things and grass.
 @group(1) @binding(1) var<storage, read> tiles: array<vec4f>;
 
 const PARTS = 16.0;
@@ -42,13 +43,18 @@ const SIDES = array<u32, 60>(
   0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
   3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1);
 
-/// How many cells a grid has on a side here.
-fn across_of(all: i32) -> i32 { return i32(f32(all) * frame.more.x); }
+/// How many cells a block of a grid has on a side, as in view.rift.
+const BLOCK = 8u;
 
-/// The cell of a grid around the camera that has the number `k`.
-fn cell_of(k: u32, across: i32, size: f32) -> vec2i {
-  let middle = vec2i(floor((frame.eye.xz + frame.ahead.xz * size * f32(across) * 0.36) / size));
-  return middle + vec2i(i32(k) % across, i32(k) / across) - across / 2;
+/// The block of the thing `k`: its first cell and the side of a cell. The high bits of `k` have the number of the grid.
+fn block_of(k: u32) -> vec4f { return tiles[(k & 0xfffffu) / (BLOCK * BLOCK)]; }
+
+fn size_of(k: u32) -> f32 { return block_of(k).z; }
+
+/// The cell of a grid that has the thing `k`.
+fn cell_of(k: u32) -> vec2i {
+  let n = k % (BLOCK * BLOCK);
+  return vec2i(block_of(k).xy) + vec2i(vec2u(n % BLOCK, n / BLOCK));
 }
 // The ground of the green hills: meadows, paths, the earth of the woods, rock, and far fields. And flowers and grass on it.
 
@@ -157,8 +163,8 @@ const PETAL = array<vec2f, 6>(vec2f(0.0, 0.10), vec2f(-0.42, 0.72), vec2f(0.42, 
 /// A flower: a stem of 6 corners, 6 petals of 6, and a middle of 6.
 @vertex
 fn loose_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
-  let size = 0.46;
-  let cell = cell_of(k, across_of(80), size);
+  let size = size_of(k);
+  let cell = cell_of(k);
   let a = chance2(cell, 701);
   let b = chance2(cell, 702);
   let p = (vec2f(cell) + a.xy) * size;
@@ -229,8 +235,8 @@ fn loose_color(in: Bit) -> @location(0) vec4f {
 @vertex
 fn grass_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
   let near = (k >> 20u) == 1u;
-  let size = select(0.86, 0.30, near);
-  let cell = cell_of(k & 0xfffffu, across_of(select(118, 104, near)), size);
+  let size = size_of(k);
+  let cell = cell_of(k);
   let a = chance2(cell, select(713, 711, near));
   let blade = i32(i / 9u);
   let b = chance3(vec3i(cell, 720 + blade));

@@ -6,7 +6,9 @@ struct Wet {
   @location(1) deep: f32,
 }
 
+// The parts of the net around the camera and away from it, as in view.rift.
 const AROUND = 180u;
+const RINGS = 190u;
 
 fn swell(p: vec2f) -> f32 {
   let t = frame.eye.w;
@@ -14,12 +16,12 @@ fn swell(p: vec2f) -> f32 {
 }
 
 @vertex
-fn water_corner(@builtin(vertex_index) i: u32) -> Wet {
+fn water_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) first: u32) -> Wet {
   let cell = i / 6u;
   let steps = array<vec2u, 6>(vec2u(0, 0), vec2u(0, 1), vec2u(1, 0), vec2u(1, 0), vec2u(0, 1), vec2u(1, 1));
   let s = steps[i % 6u];
-  let ring = f32(cell / AROUND + s.x);
-  let a = f32(cell % AROUND + s.y) / f32(AROUND) * 2.0 * PI;
+  let ring = f32(cell % RINGS + s.x);
+  let a = f32(cell / RINGS + first + s.y) / f32(AROUND) * 2.0 * PI;
   let r = 0.32 * (pow(1.062, ring) - 1.0) / 0.062 + max(0.0, ring - 150.0) * 60.0;
   let p = frame.eye.xz + vec2f(cos(a), sin(a)) * r;
   let ground = land_height(p);
