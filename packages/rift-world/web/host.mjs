@@ -10,7 +10,8 @@ export function hasWebGpu() {
 
 /** Starts WebGPU on a canvas. `shaders` has the text of each file by its name.
  * `onError` gets the errors of the device. With
- * `measure`, `spent()` has the time that each pass of the last measured frame took on the GPU. */
+ * `measure`, `spent()` has the time that each pass of the last measured frame took on the GPU, and `timeWithout()` draws
+ * the last frames again. */
 export async function createHost({ canvas, shaders, onError, measure = false }) {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) throw new Error("This computer has no GPU that WebGPU can use.");
@@ -90,6 +91,88 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
     }, () => {});
   }
 
+  // The commands of the last frames. The shadow maps take turns, and `FRAMES` frames have each of them in its share.
+  const FRAMES = 4;
+  const frames = [];
+
+  /** Gives a list of commands to the GPU. The draws of the vertex shaders in `without` are left out. */
+  function submit(c, without = new Set()) {
+    const encoder = device.createCommandEncoder();
+    const timed = timer && !timer.busy;
+    let count = 0;
+    let pass = null;
+    let drawn = true; // whether the draws of the pipeline in use are done
+    for (let i = 0; i < c.length; ) {
+      switch (c[i]) {
+        case COMMAND.pass: {
+          const { colorAttachments, ...how } = get(c[i + 1]);
+          pass = encoder.beginRenderPass({
+            ...how,
+            colorAttachments: colorAttachments.map((a) => ({ ...a, view: target(a.view), resolveTarget: a.resolveTarget && target(a.resolveTarget) })),
+            ...(timed && count < PASSES && {
+              timestampWrites: { querySet: timer.queries, beginningOfPassWriteIndex: count * 2, endOfPassWriteIndex: count++ * 2 + 1 },
+            }),
+          });
+          i += 2;
+          break;
+        }
+        case COMMAND.compute:
+          pass = encoder.beginComputePass();
+          i += 1;
+          break;
+        case COMMAND.pipeline: {
+          const pipeline = get(c[i + 1]);
+          drawn = !without.has(pipeline.label);
+          pass.setPipeline(pipeline);
+          i += 2;
+          break;
+        }
+        case COMMAND.group:
+          pass.setBindGroup(c[i + 1], get(c[i + 2]));
+          i += 3;
+          break;
+        case COMMAND.draw:
+          if (drawn) pass.draw(c[i + 1], c[i + 2], 0, c[i + 3]);
+          i += 4;
+          break;
+        case COMMAND.index:
+          pass.setIndexBuffer(get(c[i + 1]), "uint32");
+          i += 2;
+          break;
+        case COMMAND.drawIndexed:
+          if (drawn) pass.drawIndexed(c[i + 1], c[i + 2], 0, 0, c[i + 3]);
+          i += 4;
+          break;
+        case COMMAND.dispatch:
+          pass.dispatchWorkgroups(c[i + 1], c[i + 2], c[i + 3]);
+          i += 4;
+          break;
+        case COMMAND.end:
+          pass.end();
+          i += 1;
+          break;
+        default:
+          throw new Error(`There is no command ${c[i]}.`);
+      }
+    }
+    if (count > 0) {
+      encoder.resolveQuerySet(timer.queries, 0, count * 2, timer.resolved, 0);
+      encoder.copyBufferToBuffer(timer.resolved, 0, timer.read, 0, PASSES * 16);
+    }
+    device.queue.submit([encoder.finish()]);
+    if (count > 0) readTimer(count);
+  }
+
+  /** The mean milliseconds that the GPU needs for one of the last frames, without the draws of some vertex shaders. */
+  async function timeWithout(names, turns) {
+    const without = new Set(names);
+    await device.queue.onSubmittedWorkDone();
+    const begun = performance.now();
+    for (let i = 0; i < turns; i++) for (const commands of frames) submit(commands, without);
+    await device.queue.onSubmittedWorkDone();
+    return (performance.now() - begun) / (turns * frames.length);
+  }
+
   const librift_gpu = {
     gp_buffer(kind, bytes, _length) {
       const buffer = device.createBuffer({ size: Math.ceil(bytes.length / 4) * 4, usage: BUFFER[kind] });
@@ -131,7 +214,7 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
       const layout = device.createPipelineLayout({ bindGroupLayouts: layouts.map(get) });
       if (compute) return keep(device.createComputePipeline({ layout, compute: { module, entryPoint: compute } }));
       return keep(device.createRenderPipeline({
-        label: `${shader} ${vertex}`,
+        label: vertex,
         layout,
         vertex: { module, entryPoint: vertex },
         ...(fragment && {
@@ -154,67 +237,12 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
     /** Does the commands of a frame. */
     gp_submit(bytes, _length) {
       if (failed) return false;
-      const c = new Float32Array(bytes.slice().buffer);
-      const encoder = device.createCommandEncoder();
-      const timed = timer && !timer.busy;
-      let count = 0;
-      let pass = null;
-      for (let i = 0; i < c.length; ) {
-        switch (c[i]) {
-          case COMMAND.pass: {
-            const { colorAttachments, ...how } = get(c[i + 1]);
-            pass = encoder.beginRenderPass({
-              ...how,
-              colorAttachments: colorAttachments.map((a) => ({ ...a, view: target(a.view), resolveTarget: a.resolveTarget && target(a.resolveTarget) })),
-              ...(timed && count < PASSES && {
-                timestampWrites: { querySet: timer.queries, beginningOfPassWriteIndex: count * 2, endOfPassWriteIndex: count++ * 2 + 1 },
-              }),
-            });
-            i += 2;
-            break;
-          }
-          case COMMAND.compute:
-            pass = encoder.beginComputePass();
-            i += 1;
-            break;
-          case COMMAND.pipeline:
-            pass.setPipeline(get(c[i + 1]));
-            i += 2;
-            break;
-          case COMMAND.group:
-            pass.setBindGroup(c[i + 1], get(c[i + 2]));
-            i += 3;
-            break;
-          case COMMAND.draw:
-            pass.draw(c[i + 1], c[i + 2], 0, c[i + 3]);
-            i += 4;
-            break;
-          case COMMAND.index:
-            pass.setIndexBuffer(get(c[i + 1]), "uint32");
-            i += 2;
-            break;
-          case COMMAND.drawIndexed:
-            pass.drawIndexed(c[i + 1], c[i + 2], 0, 0, c[i + 3]);
-            i += 4;
-            break;
-          case COMMAND.dispatch:
-            pass.dispatchWorkgroups(c[i + 1], c[i + 2], c[i + 3]);
-            i += 4;
-            break;
-          case COMMAND.end:
-            pass.end();
-            i += 1;
-            break;
-          default:
-            throw new Error(`There is no command ${c[i]}.`);
-        }
+      const commands = new Float32Array(bytes.slice().buffer);
+      if (measure) {
+        frames.push(commands);
+        if (frames.length > FRAMES) frames.shift();
       }
-      if (count > 0) {
-        encoder.resolveQuerySet(timer.queries, 0, count * 2, timer.resolved, 0);
-        encoder.copyBufferToBuffer(timer.resolved, 0, timer.read, 0, PASSES * 16);
-      }
-      device.queue.submit([encoder.finish()]);
-      if (count > 0) readTimer(count);
+      submit(commands);
       return true;
     },
     gp_error: () => failed,
@@ -223,6 +251,7 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
     libraries: { librift_gpu },
     /** The milliseconds of each pass on the GPU. */
     spent: () => timer?.spent ?? [],
+    timeWithout,
     /** Waits until the GPU did all that it got. */
     finished: () => device.queue.onSubmittedWorkDone(),
     destroy: () => device.destroy(),
