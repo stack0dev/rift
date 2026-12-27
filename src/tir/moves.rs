@@ -10,6 +10,10 @@
 //! `TakeField`, which leaves `Unit` in its place, so the instruction that changes it has
 //! the one reference and changes it in place.
 //!
+//! A text is a part too: `xs = list_set(xs, i, xs[i] + t)` moves the text out, so the `+`
+//! has its one reference and adds to its end (`Func::drops_next`). A `+` borrows its texts,
+//! so the first one is given up right after it.
+//!
 //! The words below: the *holder* is the list, map, or record; the *put* is the `list_set`,
 //! `map_set`, or record update that puts a part in it; the *change* is the instruction
 //! before the put that takes the copy of the part that was there. What makes a move right:
@@ -159,11 +163,20 @@ fn places(op: &Op) -> Vec<(Val, Place)> {
     }
 }
 
-/// The holder and the place that `v` is an owned copy of.
+/// The holder and the place that `v` is a copy of, or is borrowed from.
 fn copied(facts: &Facts, v: Val) -> Option<(Val, Place)> {
     match facts.def(v)? {
         &Op::Index { list, index } => Some((list, Place::Element(index))),
         &Op::Field { record, index } => Some((record, Place::Field(index))),
+        // Only a `+` that is a change reads one of these (`grown`).
+        &Op::Borrow {
+            holder,
+            part: Part::Element(index),
+        } => Some((holder, Place::Element(index))),
+        &Op::Borrow {
+            holder,
+            part: Part::Field(index),
+        } => Some((holder, Place::Field(index))),
         Op::CallExtern {
             builtin: Some(Builtin::MapGetOr),
             args,
@@ -198,6 +211,19 @@ fn taken(op: &Op) -> Vec<Val> {
         .filter(|&(_, how)| how == Use::Take)
         .map(|(v, _)| v)
         .collect()
+}
+
+/// The first text of the `+` that is instruction `at` of block `block`, when nothing reads
+/// the text after it but the `Drop` that gives it up, or it is borrowed.
+fn grown(f: &Func, facts: &Facts, block: usize, at: usize) -> Option<Val> {
+    let Op::Concat { a, .. } = f.blocks[block].insts[at].op else {
+        return None;
+    };
+    (is_borrow(facts, a) || f.drops_next(block, at, a)).then_some(a)
+}
+
+fn is_borrow(facts: &Facts, v: Val) -> bool {
+    matches!(facts.def(v), Some(Op::Borrow { .. }))
 }
 
 /// Whether `op` may read or write `place` of `holder`.
@@ -236,9 +262,24 @@ struct Move {
     holder: Val,
     /// The place, by the operands of the put.
     place: Place,
-    /// The number of the change in `block`, when the take is written before it. Else the
-    /// read of the part is the take.
-    late: Option<usize>,
+    /// The number of the change in `block`.
+    change: usize,
+    /// Whether the take is written before the change. Else the read of the part is the
+    /// take.
+    late: bool,
+    /// Whether the change only borrows the part, which is given up after it.
+    lent: Lent,
+}
+
+/// How a change has the part.
+#[derive(Clone, Copy, PartialEq)]
+enum Lent {
+    /// It takes the copy.
+    No,
+    /// It is a `+`, and a `Drop` after it gives the copy up.
+    Dropped,
+    /// It is a `+`, and the copy is borrowed from the holder.
+    Borrowed,
 }
 
 impl Move {
@@ -260,26 +301,33 @@ impl Move {
                 if !changes(f, &inst.op) {
                     continue;
                 }
-                let copy = taken(&inst.op).into_iter().find(|&v| {
+                let grown = grown(f, &facts, block, change);
+                let copy = taken(&inst.op).into_iter().chain(grown).find(|&v| {
                     copied(&facts, v).is_some_and(|(h, p)| h == holder && p.is(&facts, place))
                 });
                 let Some(copy) = copy else {
                     continue;
                 };
-                let is_read = !matches!(facts.def(copy), Some(Op::Payload { .. }));
-                let late = if is_read && at(copy).is_some_and(|read| read + 1 >= free) {
-                    None
-                } else if free <= change {
-                    Some(change)
-                } else {
-                    continue;
+                let lent = match grown {
+                    None => Lent::No,
+                    Some(_) if is_borrow(&facts, copy) => Lent::Borrowed,
+                    Some(_) => Lent::Dropped,
                 };
+                // What else reads a borrowed part needs it where it is.
+                let is_read = !matches!(facts.def(copy), Some(Op::Payload { .. }))
+                    && (lent != Lent::Borrowed || facts.uses[copy.0 as usize] == 1);
+                let late = !(is_read && at(copy).is_some_and(|read| read + 1 >= free));
+                if late && free > change {
+                    continue;
+                }
                 return Some(Move {
                     block,
                     copy,
                     holder,
                     place,
+                    change,
                     late,
+                    lent,
                 });
             }
         }
@@ -288,44 +336,56 @@ impl Move {
 
     fn apply(&self, f: &Func) -> Func {
         let mut out = f.clone();
-        let Some(change) = self.late else {
-            let insts = &mut out.blocks[self.block].insts;
+        let part = if self.late {
+            out.kinds.push(Kind::Value);
+            Val(out.kinds.len() as u32 - 1)
+        } else {
+            self.copy
+        };
+        let insts = &mut out.blocks[self.block].insts;
+        let span = insts[self.change].span;
+        let give_up = |a| Inst {
+            dst: None,
+            op: Op::Drop { a },
+            span,
+        };
+        if self.lent == Lent::Borrowed {
+            insts.insert(self.change + 1, give_up(part));
+        }
+        if !self.late {
             let read = (insts.iter_mut())
                 .find(|i| i.dst == Some(self.copy))
                 .expect("`find` found the read");
             // By the operands of the read, which are known there.
-            read.op = match &read.op {
-                &Op::Index { list, index } => Place::Element(index).take(list, self.copy),
-                &Op::Field { record, index } => Place::Field(index).take(record, self.copy),
-                Op::CallExtern { args, .. } => Place::Key(args[1]).take(args[0], args[2]),
-                _ => unreachable!("`copied` names no other read of a part"),
+            let facts = Facts::collect(f);
+            let (holder, place) = copied(&facts, self.copy).expect("`find` found the place");
+            let default = match &read.op {
+                Op::CallExtern { args, .. } => args[2],
+                _ => self.copy,
             };
+            read.op = place.take(holder, default);
             return out;
-        };
-        let part = Val(out.kinds.len() as u32);
-        out.kinds.push(Kind::Value);
-        let insts = &mut out.blocks[self.block].insts;
-        insts[change].op.each_operand_mut(|v| {
-            if *v == self.copy {
-                *v = part;
-            }
-        });
-        let mut before = Vec::new();
-        let span = insts[change].span;
-        // `MapTakeAt` takes the copy as its default, so it gives it up itself.
-        if !matches!(self.place, Place::Key(_)) {
-            before.push(Inst {
-                dst: None,
-                op: Op::Drop { a: self.copy },
-                span,
-            });
         }
-        before.push(Inst {
+        // The change reads the part, and so does the `Drop` after a `+`.
+        for i in &mut insts[self.change..] {
+            i.op.each_operand_mut(|v| {
+                if *v == self.copy {
+                    *v = part;
+                }
+            });
+            if self.lent != Lent::Dropped || matches!(i.op, Op::Drop { a } if a == part) {
+                break;
+            }
+        }
+        let take = Inst {
             dst: Some(part),
             op: self.place.take(self.holder, self.copy),
             span,
-        });
-        insts.splice(change..change, before);
+        };
+        // `MapTakeAt` takes the copy as its default, so it gives it up itself.
+        let owned = self.lent != Lent::Borrowed && !matches!(self.place, Place::Key(_));
+        let before = owned.then(|| give_up(self.copy)).into_iter().chain([take]);
+        insts.splice(self.change..self.change, before);
         out
     }
 }
@@ -430,9 +490,12 @@ type S = record {{
   xs: List<I64>
   g: List<List<I64>>
   n: I64
+  name: Text
 }}
 
-function f(g: List<List<I64>>, m: Map<Text, List<I64>>, s: S, i: I64, k: Text) -> List<List<I64>> {{
+function print_all(ts: List<Text>) -> Unit {{ }}
+
+function f(g: List<List<I64>>, m: Map<Text, List<I64>>, s: S, ts: List<Text>, names: Map<Text, Text>, i: I64, k: Text) -> List<List<I64>> {{
 {body}
 }}
 "
@@ -483,6 +546,40 @@ function f(g: List<List<I64>>, m: Map<Text, List<I64>>, s: S, i: I64, k: Text) -
   }",
             &["map_take_at"],
         );
+        // A text that a `+` adds to.
+        let text = "map_values<Text, List<I64>>(m)";
+        moves(
+            &format!(
+                "const t = list_set<Text>(ts, i, ts[i] + k + k)\n  print_all(t)\n  return {text}"
+            ),
+            list,
+        );
+        moves(
+            &format!(
+                "const t = map_set<Text, Text>(names, k, map_get_or<Text, Text>(names, k, k) + k)\n  print_all(map_values<Text, Text>(t))\n  return {text}"
+            ),
+            &["map_take_at"],
+        );
+        moves(
+            &format!(
+                "const t = S {{ ..s, name: s.name + k }}\n  print_all([t.name])\n  return {text}"
+            ),
+            &["take_field"],
+        );
+        // The map is read after the text, so the take comes right before the `+`.
+        moves(
+            &format!(
+                "const old = map_get_or<Text, Text>(names, k, k)\n  const n = list_length<Text>(map_values<Text, Text>(names))\n  const t = map_set<Text, Text>(names, k, old + text_of_int(n))\n  print_all(map_values<Text, Text>(t))\n  return {text}"
+            ),
+            &["map_take_at"],
+        );
+        // The text is read again for what is added.
+        moves(
+            &format!(
+                "const t = list_set<Text>(ts, i, ts[i] + text_of_int(text_length(ts[i])))\n  print_all(t)\n  return {text}"
+            ),
+            list,
+        );
         // A row of a list in a field: both are moved out.
         moves(
             "const t = S { ..s, g: list_set<List<I64>>(s.g, i, list_push<I64>(s.g[i], s.n)) }
@@ -503,6 +600,9 @@ function f(g: List<List<I64>>, m: Map<Text, List<I64>>, s: S, i: I64, k: Text) -
             "const row = list_push<I64>(g[i], 1)
   const n = list_length<I64>(g[i])
   return list_set<List<I64>>(g, i, list_push<I64>(row, n))",
+            // The text is the second one of the `+`, or is another element's.
+            "const t = list_set<Text>(ts, i, k + ts[i])\n  print_all(t)\n  return g",
+            "const t = list_set<Text>(ts, i, ts[i + 1] + k)\n  print_all(t)\n  return g",
             // The element is only read.
             "return list_set<List<I64>>(g, i, [g[i][0]])",
         ] {
