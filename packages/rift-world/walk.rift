@@ -33,6 +33,8 @@ type Walker = record {
   /// The part of two steps that is done, and of the slow movement while standing.
   step: F64
   rest: F64
+  /// How many times a foot came down.
+  feet: I64
   /// The camera: its turn, how far it looks down, and how far it is from the traveller.
   yaw: F64
   pitch: F64
@@ -107,7 +109,7 @@ function pace(p: Place) -> F64 { return f64_sqrt(p.tall) }
 
 function begin(p: Place, x: F64, z: F64, yaw: F64) -> Walker {
   const at = shape.point(x, floor_at(p, x, z), z)
-  const w = Walker { at: at, turn: yaw, speed: 0.0, step: 0.1, rest: 0.0, yaw: yaw, pitch: 0.13, far: 3.6 * p.tall, eye: at, look: look_over(p, at), prints: [] }
+  const w = Walker { at: at, turn: yaw, speed: 0.0, step: 0.1, rest: 0.0, feet: 0, yaw: yaw, pitch: 0.13, far: 3.6 * p.tall, eye: at, look: look_over(p, at), prints: [] }
   return Walker { ..w, eye: eye_of(p, w) }
 }
 
@@ -175,9 +177,11 @@ function advance(p: Place, w: Walker, wish: Wish, seconds: F64) -> Walker {
   const floor = floor_at(p, next.x, next.z)
   const y = w.at.y + (floor - w.at.y) * eased(14.0, seconds)
   const step = w.step + gone / stride(p, real)
-  var prints = w.prints
   // A foot comes down at the start of each of the two steps.
-  if real > 0.3 && int_of_f64(f64_floor(step * 2.0)) != int_of_f64(f64_floor(w.step * 2.0)) && f64_abs(floor - land.at(p.near, next.x, next.z)) < 0.01 {
+  const falls = real > 0.3 && int_of_f64(f64_floor(step * 2.0)) != int_of_f64(f64_floor(w.step * 2.0))
+  var prints = w.prints
+  // On the land, a foot leaves a print.
+  if falls && f64_abs(floor - land.at(p.near, next.x, next.z)) < 0.01 {
     const side = if int_of_f64(f64_floor(step * 2.0)) % 2 == 0 { 1.0 } else { -1.0 }
     const at = shape.plus(next, shape.around(shape.times(shape.point(0.105 * side, 0.0, 0.2 + 0.05 * real), p.tall), turn))
     prints = list_concat(prints, [at.x, at.z, turn, side])
@@ -185,7 +189,7 @@ function advance(p: Place, w: Walker, wish: Wish, seconds: F64) -> Walker {
   }
   const at = shape.point(next.x, y, next.z)
   const look = shape.plus(w.look, shape.times(shape.minus(look_over(p, at), w.look), eased(12.0, seconds)))
-  const moved = Walker { ..w, at: at, turn: turn, speed: speed, step: step - f64_floor(step), rest: w.rest + seconds / 8.0, look: look, prints: prints }
+  const moved = Walker { ..w, at: at, turn: turn, speed: speed, step: step - f64_floor(step), rest: w.rest + seconds / 8.0, feet: if falls { w.feet + 1 } else { w.feet }, look: look, prints: prints }
   return Walker { ..moved, eye: eye_of(p, moved) }
 }
 

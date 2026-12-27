@@ -98,11 +98,14 @@ const started = app.start(file, true);
 assert.ok(started.ok, started.error);
 let s = started.value;
 let time = 0;
+let heard = []; // what the traveller heard in each frame
 const call = (name, ...args) => { s = app[name](app.$give(s), ...args); };
 function play(count, wide = 1280n, high = 720n) {
   frames = [];
+  heard = [];
   for (let i = 0; i < count; i++) {
     call("advance", (time += 1 / 60));
+    heard.push(app.heard(s));
     const drawn = app.draw(app.$give(s), wide, high);
     assert.ok(drawn.ok, drawn.error);
     s = drawn.value;
@@ -128,6 +131,45 @@ function gone(run) {
 const [walked, ran] = [gone(false), gone(true)];
 assert.ok(walked > 2.2 && walked < 3.6, `two seconds of walking go ${walked} m`);
 assert.ok(ran > 6 && ran < 9, `two seconds of running go ${ran} m`);
+
+// Each step is heard once. A run has more steps than a walk, and every level can be played.
+const { instantiate: sounds } = await import(pathToFileURL(`${folder}/sound-app.mjs`));
+const maker = await sounds(readFileSync(`${folder}/sound.wasm`));
+const [loops, steps] = [Number(maker.loops()), Number(maker.step(maker.grounds(), 0n))];
+function footfalls(run) {
+  gone(run);
+  let count = 0;
+  for (const { loops: levels, events } of heard) {
+    assert.equal(levels.length, loops * 3);
+    assert.equal(events.length % 5, 0);
+    for (let i = 0; i < levels.length; i += 3) assert.ok(levels[i] >= 0 && levels[i] <= 1 && Math.abs(levels[i + 1]) <= 1, `a level and a side: ${levels}`);
+    for (let i = 0; i < events.length; i += 5) {
+      const [number, level, side, speed] = events.slice(i, i + 5);
+      assert.ok(level > 0 && level <= 1 && Math.abs(side) <= 1 && speed > 0.8 && speed < 1.4, `an event: ${events}`);
+      if (number >= loops && number < steps) count++;
+    }
+  }
+  return count;
+}
+const [walks, runs] = [footfalls(false), footfalls(true)];
+assert.ok(walks >= 3 && walks <= 6 && runs > walks && runs <= 11, `two seconds have ${walks} steps of a walk and ${runs} of a run`);
+
+// The sounds are whole: finite, not too loud, and with no jump where a sound begins again.
+const needs = app.sounds(s).map(Number);
+assert.ok(needs.includes(Number(app.echo())));
+assert.equal(new Set(needs).size, needs.length);
+for (const number of needs) {
+  const samples = new Float32Array(maker.sound(BigInt(number)).slice().buffer);
+  assert.ok(samples.length > maker.rate() * 0.3, `sound ${number} is long enough`);
+  let [top, jump] = [0, 0];
+  samples.forEach((v, i) => {
+    top = Math.max(top, Math.abs(v));
+    if (i > 0) jump = Math.max(jump, Math.abs(v - samples[i - 1]));
+  });
+  assert.ok(samples.every(Number.isFinite) && top > 0.01 && top <= 0.951, `sound ${number} goes up to ${top}`);
+  const seam = Math.abs(samples[0] - samples.at(-1));
+  assert.ok(number < loops ? seam <= jump : seam < 0.01, `sound ${number} ends ${seam} from its start`);
+}
 
 // Another size makes new pictures and frees the old ones.
 play(1, 640n, 360n);

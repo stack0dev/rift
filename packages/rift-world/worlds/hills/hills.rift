@@ -4,6 +4,7 @@ import act
 import bake
 import dress
 import grow
+import hear
 import hills_models
 import human
 import land
@@ -11,6 +12,7 @@ import model
 import pack
 import place
 import shape
+import sound
 import wanderer
 
 // Green hills on a bright morning: a village of round houses in a ring of earth, a lake with a house on an island, a ring
@@ -192,6 +194,30 @@ function marks_band(from: I64, to: I64, lights: List<F64>) -> Bytes {
 function marks_picture(lights: List<F64>) -> Bytes {
   const parts = list_map(list_range(0, 16), fn(k: I64) -> Task<Bytes> { return spawn marks_band(marks_side() * k / 16, marks_side() * (k + 1) / 16, lights) })
   return list_fold(parts, b"", fn(out: Bytes, t: Task<Bytes>) -> Bytes { return bytes_concat(out, wait(t)) })
+}
+
+// --- What is heard ---
+
+/// The ground under a foot, and the leaves around. In open land, the grass sounds a little.
+function ground(x: F64, z: F64) -> U8 {
+  const mark = marks(x, z, paths(), [])
+  const stone = away(ring(), x, z) < 4.0 || away(tomb(), x, z) < 4.5 || away(tower(), x, z) < 5.0
+  const gravel = mark[0] > 0.4 || mark[3] > 0.4 || from_lake(x, z) < 1.8
+  const own = if stone { sound.on_stone() } else if gravel { sound.on_gravel() } else { sound.on_grass() }
+  return hear.ground_byte(own, 0.2 + 0.8 * mark[1])
+}
+
+/// The sounds of this world. `bake.ear_parts` takes the ground from `ground`.
+function ears() -> hear.Ears {
+  const v = village()
+  return hear.Ears {
+    ground: b"", water: sound.lake(), reach: 8.0, birds: list_concat([1.8, 7.5], list_map(sound.songs(), f64_of_int)),
+    fixed: [
+      f64_of_int(sound.fire()), v.x, v.z, 4.0, 0.9,
+      f64_of_int(sound.hum()), ring().x, ring().z, 7.0, 0.4,
+      f64_of_int(sound.hum()), tomb().x, tomb().z, 4.0, 0.3,
+    ],
+  }
 }
 
 // --- What stands on it ---
@@ -485,6 +511,7 @@ effects { fs, io, env }
     bake.floats("round", round_things(things)), bake.floats("walls", boxes(all_walls)),
     bake.floats("floors", place.numbers_of_box(box(crossing(), 0.0, bridge_long() * 0.5 - 0.05, 0.95, bridge_long() * 0.5 + 0.05), deck() + 0.025)),
   ])
+  parts = list_concat(parts, bake.ear_parts(ears(), ground))
   parts = list_concat(parts, bake.kind_parts(all_kinds))
   parts = list_concat(parts, bake.leaf_parts(hills_models.leaves(1024, 512), 1024, 512))
   return bake.save(list_concat(parts, bake.traveller_parts(body, dress.movements(m, b, wanderer.build(), fn(time: F64) -> model.Pose { return act.pose(b, act.stands(time, 1.0)) }, [act.walk(), act.run()]))))

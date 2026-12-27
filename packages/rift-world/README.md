@@ -2,14 +2,14 @@
 
 Worlds that you can walk around in a web page. Rift makes the land, the plants, the rocks, the
 buildings, the traveller, and their movements. Rift also decides what each frame draws, and WebGPU
-draws it. There are two worlds:
+draws it, and it makes every sound. There are two worlds:
 
 - `shore`, a snowy shore at sunset, live at [rift.stack0.app/shore](https://rift.stack0.app/shore)
 - `hills`, green hills with a village at a lake, a ring of standing stones, a tomb, a tower, and an
   old wood, live at [rift.stack0.app/hills](https://rift.stack0.app/hills)
 
 W, A, S, D or the arrow keys walk, Shift runs, a drag looks around, and the wheel moves the camera
-nearer. A page on a phone has a stick.
+nearer. M or the button at the top turns the sound on or off. A page on a phone has a stick.
 
 ## Build it
 
@@ -30,7 +30,7 @@ wherever Rift runs.
 | --- | --- |
 | `small` | uses the smaller shadows, textures, and fur, as on a phone |
 | `scale=1` | sets how many pixels are drawn for each point of the page |
-| `plain` | hides the help |
+| `plain` | hides the help and the sound button |
 | `speed` | shows the frames in a second and the size of the picture |
 | `measure` | measures the time of each pass on the GPU, which `world.spent()` gives |
 
@@ -52,15 +52,17 @@ BAKE=1 sh packages/rift-world/build_web.sh hills site/public/hills
 | `bake.rift`, `pack.rift` | write all of these into `world.bin`, with numbers in steps of 1/4096 |
 | `walk.rift` | walking, what is in the way, footprints, the pose, and the camera behind the traveller |
 | `view.rift` | the camera, the three cameras of the sun, and the tiles of the land |
+| `sound.rift`, `web/sound-worker.mjs` | makes the sounds from noise and sines, in a worker beside the page |
+| `hear.rift`, `web/sound.mjs` | what the traveller hears in each frame and from which side, and the player |
 | `render.rift` | the pipelines and the passes of a frame |
 | `gpu.rift`, `web/host.mjs` | the calls of WebGPU, and the library that does them in a page |
 | `world.rift`, `web/world.mjs` | the functions that the page calls, and the loop, the keys, and the stick |
 | `shaders/` | the parts of the shaders that both worlds use |
 | `worlds/` | a folder for each world, below |
 
-One Wasm program runs both worlds. What only one world has is in its folder in `worlds/`: a module that
+One Wasm program runs both worlds, and a second one makes the sounds. What only one world has is in its folder in `worlds/`: a module that
 makes the land, the places, and the plants and writes the baked file, a module with its models, a
-module with its traveller, the light, the colours, and the materials in WGSL, and `page.sh` with the
+module with its traveller, the ground and the birds that are heard, the light, the colours, and the materials in WGSL, and `page.sh` with the
 words of the page. A new world is a new folder.
 
 `gpu.rift` and `web/host.mjs` do not depend on the worlds, so another program can use them. Rift
@@ -77,6 +79,17 @@ list of numbers.
 
 When frames take longer than 22 ms, the page draws fewer pixels, down to 0.6 of `scale` on each side.
 
+## Sound
+
+There are no recordings. `sound.rift` makes wind, leaves, a lake, the sea, a fire, the hum of the old
+stones, birds, and four steps for each of six grounds, which takes less than a second on a Mac.
+`ear_parts` in `bake.rift` writes into the file of a world what the ground is at each square metre, how many leaves are
+around, and which sounds have a place. A step sounds as the ground under it: grass, stone, gravel, snow,
+wood, or water.
+
+A browser starts sound only after a key, a click, or a tap. The choice of the button is kept for the
+next visit, and a page in the background is silent.
+
 ## Test it
 
 ```sh
@@ -84,5 +97,5 @@ sh packages/rift-world/test.sh shore
 sh packages/rift-world/test.sh hills
 ```
 
-It checks the walker, the camera, and the land in Rift. Then it builds the page and walks in the
-world in Node.js, with a library in place of the GPU that checks every command.
+It checks the walker, the camera, the land, and what is heard in Rift. Then it builds the page and walks in the
+world in Node.js, with a library in place of the GPU that checks every command. It also makes each sound and checks its samples.

@@ -3,6 +3,7 @@ module bake
 import act
 import dress
 import grow
+import hear
 import human
 import land
 import pack
@@ -105,6 +106,23 @@ function traveller_parts(body: dress.Body, movements: List<F64>) -> List<pack.Pa
     pack.numbers("fur", 20, corners(body.fur, 20)), pack.index("fur index", shape.index_bytes(body.fur)),
     pack.numbers("movements", 12, movements),
   ]
+}
+
+/// The sounds. `ground` gives the byte of `hear.ground_byte` for a point.
+function ear_parts(ears: hear.Ears, ground: fn(F64, F64) -> U8) -> List<pack.Part> {
+  const count = hear.ground_side()
+  const half = f64_of_int(count) * 0.5
+  const rows = list_map(list_range(0, 16), fn(k: I64) -> Task<Bytes> { return spawn ground_band(count, count * k / 16, count * (k + 1) / 16, half, ground) })
+  const all = list_fold(rows, b"", fn(out: Bytes, t: Task<Bytes>) -> Bytes { return bytes_concat(out, wait(t)) })
+  return [pack.raw("ground", all), floats("ears", hear.numbers_of(ears))]
+}
+
+function ground_band(count: I64, from: I64, to: I64, half: F64, ground: fn(F64, F64) -> U8) -> Bytes {
+  var out = b""
+  for j in list_range(from, to) {
+    for i in list_range(0, count) { out = bytes_push(out, ground(f64_of_int(i) + 0.5 - half, f64_of_int(j) + 0.5 - half)) }
+  }
+  return out
 }
 
 /// The metres that two steps of a gait take.
