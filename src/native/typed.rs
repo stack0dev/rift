@@ -4470,6 +4470,9 @@ impl<'g> FnGen<'g> {
                 };
                 self.write_x(out(), r);
             }
+            &Op::EntryAt {
+                first, index, size, ..
+            } => self.entry_at(span, out(), first, index, size),
             Op::EntryNumber { map, entry } => self.entry_number(out(), *map, *entry),
             Op::EntrySet {
                 map,
@@ -4759,6 +4762,32 @@ impl<'g> FnGen<'g> {
             self.a.bind(back);
         }
         self.check_borrowed(v);
+    }
+
+    /// `EntryAt` at `span`, which defines `v`: the address `ENTRY_SIZE * index` bytes after
+    /// `first`. One unsigned compare with `size` finds every index outside, negative ones
+    /// too; `index` counts up to `size`, so none stops a program that lowering made.
+    fn entry_at(&mut self, span: crate::span::Span, v: Val, first: Val, index: Val, size: Val) {
+        let i = self.read_x(index, T2);
+        let len = self.read_x(size, T1);
+        self.a.cmp(i, len);
+        let fail = self.a.label();
+        let site = self.site(span, SiteKind::BytesIndex);
+        self.cold.push((
+            fail,
+            Cold::StopWords {
+                site,
+                words: [i, len],
+                early: 0,
+            },
+        ));
+        self.a.b_cond(Cond::Hs, fail);
+        let base = self.read_x(first, T0);
+        let r = self.dst_x(v, T1);
+        const { assert!(crate::map::ENTRY_SIZE == 5 * 8) };
+        self.a.add_lsl(T2, i, i, 2);
+        self.a.add_lsl(r, base, T2, 3);
+        self.write_x(v, r);
     }
 
     /// `EntryNumber`, which defines `v`: the number at the address `entry`, that of the

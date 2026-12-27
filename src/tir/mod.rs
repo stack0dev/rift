@@ -80,6 +80,7 @@ pub(crate) mod fill;
 pub(crate) mod inline;
 pub(crate) mod late;
 mod lend;
+pub(crate) mod listed;
 mod live;
 pub(crate) mod loops;
 mod lower;
@@ -741,6 +742,17 @@ pub enum Op {
         map: Val,
         entry: Val,
     },
+    /// Defines the address of the key or the value of entry `index` of `map`, which
+    /// `Builtin::MapListed` gave: `first`, from `Builtin::MapFirst` of the map, is that of
+    /// entry 0, and `size`, from `Builtin::MapSize` of it, is the number of entries. It
+    /// stops the program for an index outside them. `EntryNumber` and `Part::Entry` read
+    /// from the address. Only the private copies of machine code have it (`listed`).
+    EntryAt {
+        map: Val,
+        first: Val,
+        index: Val,
+        size: Val,
+    },
     /// Writes `values` as the value of an entry of `map`, at the address `entry` as in
     /// `EntryNumber`, and defines whether it did. With `record`, the value there is a
     /// record with one field for each of `values`, in order, and its fields are written;
@@ -1184,6 +1196,16 @@ impl Op {
                     f(*d, Borrow);
                 }
             }
+            Op::EntryAt {
+                map,
+                first,
+                index,
+                size,
+            } => {
+                for v in [map, first, index, size] {
+                    f(*v, Borrow);
+                }
+            }
             Op::EntryNumber { map, entry } => {
                 f(*map, Borrow);
                 f(*entry, Borrow);
@@ -1426,6 +1448,16 @@ impl Op {
                 f(a);
                 f(inverse);
                 remainder.iter_mut().for_each(f);
+            }
+            Op::EntryAt {
+                map,
+                first,
+                index,
+                size,
+            } => {
+                for v in [map, first, index, size] {
+                    f(v);
+                }
             }
             Op::EntryNumber { map, entry } => {
                 f(map);

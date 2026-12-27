@@ -872,6 +872,8 @@ pub enum Builtin {
     ListEmptied,
     Leave,
     MapFindNear,
+    MapListed,
+    MapFirst,
     MapGetOrNear,
     ListPart,
 }
@@ -1084,6 +1086,8 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("split.field", B::SplitField, &[R, I, I], VALUE, OK),
         rust("map.find", B::MapFind, &[R, R], INT, OK),
         rust("map.find_near", B::MapFindNear, &[R, R, I], INT, OK),
+        rust("map.listed", B::MapListed, &[R, I], VALUE, OK),
+        rust("map.first", B::MapFirst, &[R, I], INT, OK),
         rust("map.get_or_near", B::MapGetOrNear, &[R, R, T, I], VALUE, OK),
         rust("list.fill", B::ListFill, &[T, I], VALUE, OK),
         rust("list.emptied", B::ListEmptied, &[T], VALUE, OK),
@@ -2105,6 +2109,8 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         Builtin::MapSize => Value::Int(map_size(args.read(0))),
         Builtin::MapGet => map_get(args.read(0), args.read(1)),
         Builtin::MapFind => Value::Int(map_find(args.read(0), args.read(1))),
+        Builtin::MapListed => map_listed(args.read(0), int(args, 1)),
+        Builtin::MapFirst => Value::Int(map_first(args.read(0), int(args, 1))),
         Builtin::MapFindNear => Value::Int(map_find_near(args.read(0), args.read(1), int(args, 2))),
         Builtin::MapGetOrNear => {
             let default = args.take(2);
@@ -3281,6 +3287,50 @@ pub(crate) fn map_find(map: &Value, key: &Value) -> i64 {
 /// `map_find`, which looks at entry `near` first (`tir::positions`).
 pub(crate) fn map_find_near(map: &Value, key: &Value, near: i64) -> i64 {
     entry_address(map.as_map().value_near(near, key))
+}
+
+/// What a loop over the entries of `map` reads of each.
+pub(crate) const LIST_KEYS: i64 = 0;
+pub(crate) const LIST_VALUES: i64 = 1;
+
+/// The map that a loop over the keys or the values of `map` reads (`tir::listed`): `map`
+/// itself, or a copy of its entries when a removed key left a gap. A loop over the keys
+/// must not keep the values alive when giving one up can be seen, as the end of a
+/// connection is, so it gets a copy of the keys when the values may hold a handle. The
+/// first value shows that: values of one type have one tag but for the cases of a union.
+pub(crate) fn map_listed(map: &Value, what: i64) -> Value {
+    let data = map.as_map();
+    let values = what == LIST_VALUES;
+    if data.is_dense() && (values || data.first().is_none_or(|(_, v)| holds_no_handle(v))) {
+        return map.clone();
+    }
+    Value::Map(Map::from_data(data.listed(values)))
+}
+
+/// Whether no value of the type of `v` holds a handle, by its tag and those of its fields.
+fn holds_no_handle(v: &Value) -> bool {
+    let plain = |v: &Value| {
+        matches!(
+            v,
+            Value::Unit
+                | Value::Bool(_)
+                | Value::Int(_)
+                | Value::F64(_)
+                | Value::Text(_)
+                | Value::Bytes(_)
+        )
+    };
+    match v {
+        Value::Record(fields) => fields.iter().all(plain),
+        v => plain(v),
+    }
+}
+
+/// The address of the key or the value of the first entry of `map`, which `map_listed`
+/// gave, or 0 when it is empty.
+pub(crate) fn map_first(map: &Value, what: i64) -> i64 {
+    let part = |(key, value)| if what == LIST_VALUES { value } else { key };
+    entry_address(map.as_map().first().map(part))
 }
 
 fn entry_address(value: Option<&Value>) -> i64 {
@@ -6770,6 +6820,27 @@ mod tests {
     use super::*;
     use crate::host::LiveHost;
     use std::ffi::OsStr;
+
+    #[test]
+    fn a_loop_over_keys_keeps_no_value_that_can_hold_a_handle() {
+        use crate::map::MapData;
+        let listed = |value: Value, what| {
+            let mut data = MapData::default();
+            data.insert(Key(Value::Int(1)), value);
+            let map = Value::Map(Map::from_data(data));
+            let listed = map_listed(&map, what);
+            let same = std::ptr::eq::<MapData>(&**map.as_map(), &**listed.as_map());
+            assert_eq!(listed.as_map().len(), 1);
+            same
+        };
+        let list = || Value::List([Value::Int(1)].into_iter().collect());
+        let record = |field| Value::Record(Fields::from_exact([Value::Int(1), field]));
+        assert!(listed(Value::text("a"), LIST_KEYS));
+        assert!(listed(record(Value::text("a")), LIST_KEYS));
+        assert!(!listed(list(), LIST_KEYS));
+        assert!(!listed(record(list()), LIST_KEYS));
+        assert!(listed(list(), LIST_VALUES));
+    }
 
     #[test]
     fn a_split_with_no_separator_shares_the_input_until_a_write() {

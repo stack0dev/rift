@@ -4697,6 +4697,25 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 }
                 self.store_int(dst.unwrap(), RAX);
             }
+            // As `FnGen::entry_at` in `typed.rs`.
+            Op::EntryAt {
+                first, index, size, ..
+            } => {
+                self.load_int(RSI, *index);
+                self.load_int(RDX, *size);
+                self.a.mov_mr(CX, cx_off(OPERANDS), RSI);
+                self.a.mov_mr(CX, cx_off(OPERANDS + 1), RDX);
+                self.a.cmp_rr(RSI, RDX);
+                self.emit_stop_branch(Cond::Ae, span, SiteKind::BytesIndex, 0);
+                const { assert!(crate::map::ENTRY_SIZE == 5 * 8) };
+                self.a.mov_rr(RAX, RSI);
+                self.a.shl_imm(RAX, 2);
+                self.a.add_rr(RAX, RSI);
+                self.a.shl_imm(RAX, 3);
+                self.load_int(RSI, *first);
+                self.a.add_rr(RAX, RSI);
+                self.store_int(dst.unwrap(), RAX);
+            }
             Op::EntryNumber { map, entry } => {
                 let d = dst.unwrap();
                 let kind = self.func.kind(d);

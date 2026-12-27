@@ -51,6 +51,43 @@ impl Plan {
         }
     }
 
+    /// Reads the entries of a map in place of the list that a loop goes over
+    /// (`tir::listed`). The name of the list is that of the map it reads.
+    pub(super) fn listed(&mut self, f: &Func, facts: &Facts) {
+        for l in tir::listed::loops(f, facts) {
+            let reads: Vec<(Val, &Op, Val)> = (f.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(|i| {
+                    let (list, index) = tir::listed::element(&i.op)?;
+                    (list == l.list).then_some((i.dst?, &i.op, index))
+                })
+                .collect();
+            let mut results = [l.list, l.length]
+                .into_iter()
+                .chain(reads.iter().map(|r| r.0));
+            if results.any(|v| self.code.contains_key(&v)) {
+                continue;
+            }
+            let (list, map, length) = (l.list, l.map, l.length);
+            let values = l.what == vm::LIST_VALUES;
+            self.code
+                .insert(list, format!("{list} = rift_map_listed({map}, {values});"));
+            self.code.insert(
+                length,
+                format!("{length} = ((RiftMap *){list}.data.p)->entries_len;"),
+            );
+            for (d, op, index) in reads {
+                let part = if values { "val" } else { "key" };
+                let read = format!("rift_map_entry({list}, {index})->{part}");
+                let read = match op {
+                    Op::Index { .. } => format!("rift_dup({read})"),
+                    Op::ListGet { .. } => unbox_expr(f.kind(d), &read),
+                    _ => read,
+                };
+                self.code.insert(d, format!("{d} = {read};"));
+            }
+        }
+    }
+
     /// Looks for a key from `map_keys` of the same map at its position there first
     /// (`tir::positions`), and takes its hash from there. `map_update` can have written the
     /// read already.

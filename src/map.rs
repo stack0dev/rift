@@ -107,6 +107,14 @@ impl Entry {
     }
 }
 
+/// The bytes from an entry to the next. Machine code reads the entries of a map that a loop
+/// goes over (`Op::EntryAt`).
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) const ENTRY_SIZE: usize = std::mem::size_of::<Entry>();
+
 /// A map's entries in insertion order, and their index once there are more than
 /// `SMALL` (see the module's notes).
 #[derive(Clone, Default)]
@@ -648,6 +656,35 @@ impl MapData {
             .iter()
             .filter(|e| !e.is_gap())
             .map(|e| (&e.key.0, &e.value))
+    }
+
+    /// Whether entry `i` is the key at position `i`: no gap is left by a removed key.
+    pub(crate) fn is_dense(&self) -> bool {
+        self.entries.len() == self.len as usize
+    }
+
+    /// The entries in insertion order with no gap and no index, for a loop over them. With
+    /// `values` false each value is `Unit`.
+    pub(crate) fn listed(&self, values: bool) -> MapData {
+        let live = self.entries.iter().filter(|e| !e.is_gap());
+        let entries: Vec<Entry> = live
+            .map(|e| Entry {
+                hash: e.hash,
+                key: Key(e.key.0.clone()),
+                value: if values { e.value.clone() } else { Value::Unit },
+            })
+            .collect();
+        MapData {
+            len: self.len,
+            entries,
+            ..MapData::default()
+        }
+    }
+
+    /// The key and the value of the first entry, which is not a gap in a dense map. Those
+    /// of entry `i` are `ENTRY_SIZE * i` bytes after them.
+    pub(crate) fn first(&self) -> Option<(&Value, &Value)> {
+        self.entries.first().map(|e| (&e.key.0, &e.value))
     }
 
     /// The values, moved out in insertion order, for a drop that frees the map. The keys

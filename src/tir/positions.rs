@@ -115,7 +115,7 @@ impl<'a> Sources<'a> {
     }
 
     /// The value whose contents `v` has: a copy and a boxed number have those of their source.
-    fn copied(&self, mut v: Val) -> Val {
+    pub(crate) fn copied(&self, mut v: Val) -> Val {
         while let Some(&(Op::Dup { a } | Op::Box { a })) = self.facts.def(v) {
             v = a;
         }
@@ -123,7 +123,7 @@ impl<'a> Sources<'a> {
     }
 
     /// Whether `map` is `listed`, or a later value of the same variable.
-    fn comes_from(&self, map: Val, listed: Val) -> bool {
+    pub(crate) fn comes_from(&self, map: Val, listed: Val) -> bool {
         let mut seen = BTreeSet::new();
         let mut pending = vec![map];
         while let Some(v) = pending.pop() {
