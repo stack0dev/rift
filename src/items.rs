@@ -1098,24 +1098,32 @@ impl Bytes {
         if extra == 0 {
             return;
         }
-        self.reserve(extra);
+        // One slice alone (`N` is 0) keeps the calls of `reserve` and `memcpy`: `json_text`
+        // writes many of them and got slower with the tests in place.
+        if N == 0 || !self.0.is_unique() || extra > self.0.cap() - self.0.len() {
+            self.reserve(extra);
+        }
         let mut len = self.0.len();
-        // SAFETY: reserve made this allocation unique and left room for the
-        // checked sum of all lengths. A slice from a shared handle still
-        // reads the old allocation. Each copy starts after the previous one.
-        // Publish the new length only after every byte has been written.
+        // SAFETY: this allocation is unique, or reserve made it so, and it has
+        // room for the checked sum of all lengths. A slice from a shared handle
+        // still reads the old allocation. Each copy starts after the previous
+        // one. Publish the new length only after every byte has been written.
         unsafe {
             let data = self.0.data();
-            for part in parts.into_iter().chain([separator]) {
-                // Joined parts are mostly short words. One slice alone goes to `memcpy`:
-                // `json_text` got slower with the test of the length in place.
+            let mut put = |part: &[u8]| {
+                // Joined parts are mostly short words.
                 if N > 0 {
                     crate::thin::copy(part.as_ptr(), data.add(len), part.len());
                 } else {
                     ptr::copy_nonoverlapping(part.as_ptr(), data.add(len), part.len());
                 }
                 len += part.len();
+            };
+            // Not one loop over all of them, which the compiler does not unroll.
+            for part in parts {
+                put(part);
             }
+            put(separator);
             self.0.set_len(len);
         }
     }
