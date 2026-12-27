@@ -182,10 +182,11 @@ stops the daemon; it also stops after an hour without a client.
 
 The [scorecard](docs/scorecard.md) compares agent tasks, run times, and memory.
 It separates ahead-of-time builds from `rift run`. It also shows the effect of
-tuning the Rust and Go implementations. On 2026-12-26, programs built with `--aot-c`
+tuning the Rust and Go implementations. On 2026-12-27, programs built with `--aot-c`
 used less CPU time than Rust on 9 of the 10 core programs, and about the same on the
 other one (`loop`). Eight of the Rust programs are tuned versions. The Rift programs
-used less memory on 4 and more on 6. See the
+used less memory on 4 and more on 6. `rift run`, whose time includes compiling, used less
+CPU time than Rust on 2 (`sort` and `strings`) and than Go on 7. See the
 [method and requirements](bench/lang/README.md) to reproduce the results on macOS or Linux.
 
 ```sh
