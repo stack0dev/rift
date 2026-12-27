@@ -11,10 +11,13 @@
   canvas { position: fixed; inset: 0; width: 100%; height: 100dvh; display: block; outline: none; touch-action: none; cursor: grab; }
   canvas:active { cursor: grabbing; }
   #notice { position: fixed; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; font: 14px/20px system-ui, sans-serif; color: #e8e2da; background: #18201a; }
-  #notice[hidden], #stick[hidden], #help[hidden], #speed[hidden] { display: none; }
+  #notice[hidden], #stick[hidden], #help[hidden], #speed[hidden], #test[hidden] { display: none; }
   #help { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 10px; white-space: nowrap; font: 13px/18px system-ui, sans-serif; color: #fff; background: rgb(20 20 28 / 0.55); transition: opacity 600ms; pointer-events: none; }
   #help.gone { opacity: 0; }
   #speed { position: fixed; bottom: calc(28px + env(safe-area-inset-bottom)); right: calc(16px + env(safe-area-inset-right)); margin: 0; padding: 6px 10px; border-radius: 8px; font: 13px/18px ui-monospace, monospace; color: #fff; background: rgb(20 20 28 / 0.55); pointer-events: none; }
+  #test { position: fixed; left: 50%; top: calc(72px + env(safe-area-inset-top)); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); box-sizing: border-box; padding: 12px 16px; border-radius: 12px; font: 13px/20px system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #fff; background: rgb(20 20 28 / 0.8); }
+  #test th { padding: 0 24px 0 0; text-align: left; font-weight: 400; }
+  #test td { text-align: right; white-space: nowrap; }
   #stick { display: none; position: fixed; left: calc(24px + env(safe-area-inset-left)); bottom: calc(28px + env(safe-area-inset-bottom)); width: 132px; height: 132px; box-sizing: border-box; place-content: center; border-radius: 50%; background: rgb(255 255 255 / 0.1); border: 1px solid rgb(255 255 255 / 0.25); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   #sound { position: fixed; top: calc(16px + env(safe-area-inset-top)); right: calc(16px + env(safe-area-inset-right)); width: 44px; height: 44px; display: grid; place-content: center; padding: 0; border: 0; border-radius: 12px; color: #fff; background: rgb(20 20 28 / 0.45); cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   #sound[hidden] { display: none; }
@@ -34,11 +37,12 @@
 </button>
 <p id="help" hidden></p>
 <p id="speed" hidden></p>
+<div id="test" role="status" hidden>The test starts. Do not touch the screen.</div>
 <div id="notice" role="status">Loading…</div>
 <script type="module">
-  import { hasWebGpu } from "./host.mjs?v=896694795";
-  import { runWorld } from "./world.mjs?v=896694795";
-  import { instantiate } from "./world-app.mjs?v=896694795";
+  import { hasWebGpu } from "./host.mjs?v=1047390226";
+  import { runWorld } from "./world.mjs?v=1047390226";
+  import { instantiate } from "./world-app.mjs?v=1047390226";
 
   const el = (id) => document.getElementById(id);
   function show(text) {
@@ -55,7 +59,7 @@
     const small = asked.has("small") || finger;
     try {
       window.world = await runWorld({
-        canvas: el("world"), stick: el("stick"), thumb: el("thumb"), instantiate, small, measure: asked.has("measure"),
+        canvas: el("world"), stick: el("stick"), thumb: el("thumb"), instantiate, small, measure: asked.has("measure") || asked.has("test"),
         scale: Number(asked.get("scale")) || Math.min(devicePixelRatio, small ? 1.25 : 1.5),
         onSound: (on) => el("sound").setAttribute("aria-pressed", on),
         onFail(e) {
@@ -68,6 +72,15 @@
       el("help").hidden = asked.has("plain");
       el("sound").hidden = asked.has("plain");
       el("sound").addEventListener("click", () => window.world.turnSound());
+      if (asked.has("test")) {
+        const { testSpeed } = await import("./speed.mjs?v=1047390226");
+        el("help").hidden = true;
+        el("test").hidden = false;
+        const rows = await testSpeed(window.world, (part) => {
+          el("test").textContent = `The test runs. Do not touch the screen. ${Math.round(part * 100)}%`;
+        });
+        el("test").innerHTML = `<table>${rows.map(([name, value]) => `<tr><th scope="row">${name}</th><td>${value}</td></tr>`).join("")}</table>`;
+      }
       if (asked.has("speed")) {
         el("speed").hidden = false;
         setInterval(() => {

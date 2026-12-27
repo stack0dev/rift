@@ -32,6 +32,7 @@ wherever Rift runs.
 | `scale=1` | sets how many pixels are drawn for each point of the page |
 | `plain` | hides the help and the sound button |
 | `speed` | shows the frames in a second and the size of the picture |
+| `test` | tests the speed of the device and shows the time of each part of the picture |
 | `measure` | measures the time of each pass on the GPU, which `world.spent()` gives |
 
 The website keeps a build of each world in `site/public`, so build into those folders after a change:
