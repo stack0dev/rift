@@ -48,20 +48,18 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
             }
         }
     }
-    if let Some(body) =
-        crate::tir::stream::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-    {
-        optimized = Some(body);
-    }
-    if let Some(body) =
-        crate::tir::shared::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-    {
-        optimized = Some(body);
-    }
-    if let Some(body) =
-        crate::tir::entries::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
-    {
-        optimized = Some(body);
+    // `edges` is last: the passes before it find loops and conditions in the shapes that
+    // lowering gives them.
+    for pass in [
+        crate::tir::stream::lower,
+        crate::tir::shared::lower,
+        crate::tir::entries::lower,
+        crate::tir::divide::lower,
+        crate::tir::edges::lower,
+    ] {
+        if let Some(body) = pass(optimized.as_ref().unwrap_or(original), ws.audits_proofs()) {
+            optimized = Some(body);
+        }
     }
     optimized
 }
@@ -235,6 +233,7 @@ impl Copies {
                     .then(|| crate::tir::inline::lower(&body, form, false))
                     .flatten()
                     .unwrap_or(body);
+                let body = crate::tir::divide::lower(&body, ws.audits_proofs()).unwrap_or(body);
                 if copies.is_empty() {
                     copies.push(caller.clone());
                 }
@@ -375,6 +374,29 @@ effects { io }
         };
         assert_eq!(calls(&funcs[0]), 0);
         assert_eq!(calls(typed_form(&ws, id)), 2);
+    }
+
+    #[test]
+    fn a_loop_and_the_loop_of_a_list_function_multiply_to_divide_by_a_constant() {
+        let src = "module demo
+function f(xs: List<I64>) -> I64 {
+  var total = 0
+  for x in xs { total = (total + x) % 1000 }
+  return list_fold<I64, I64>(xs, total, fn(u: I64, x: I64) -> I64 { return (u * 31 + x) % 1000 })
+}
+";
+        let (mut ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);
+        // An audited workspace puts no body in place.
+        ws.no_audit_of_proofs();
+        let id = ws.lookup("demo", "f").unwrap();
+        let mut copies = Copies::default();
+        copies.add(&ws, Unit::Func(id), optimized(&ws, Unit::Func(id)));
+        for f in &copies.units[&id][..2] {
+            let multiplies = (f.blocks.iter().flat_map(|b| &b.insts))
+                .filter(|i| matches!(i.op, Op::DivideBy { .. }))
+                .count();
+            assert_eq!(multiplies, 1, "{f}");
+        }
     }
 
     #[test]

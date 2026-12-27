@@ -1199,6 +1199,26 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*a, Kind::Value)?;
             Some(Kind::Bool)
         }
+        Op::DivideBy {
+            a,
+            inverse,
+            shift,
+            remainder,
+            ..
+        } => {
+            let k = match kind(*a) {
+                Kind::Int(k) if k != IntKind::U64 => Kind::Int(k),
+                other => return Err(format!("a {other} is divided by an inverse")),
+            };
+            expect(*inverse, Kind::Int(IntKind::I64))?;
+            if let Some(d) = remainder {
+                expect(*d, k)?;
+            }
+            if *shift > 62 {
+                return Err(format!("an inverse shifts by {shift}"));
+            }
+            Some(k)
+        }
         Op::EntryNumber { map, entry } => {
             expect(*map, Kind::Value)?;
             expect(*entry, Kind::Int(IntKind::I64))?;

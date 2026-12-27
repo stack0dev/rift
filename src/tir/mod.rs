@@ -52,7 +52,17 @@ mod borrow;
     any(target_os = "macos", target_os = "linux")
 ))]
 pub(crate) mod direct;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod divide;
 pub(crate) mod dominance;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod edges;
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
@@ -729,6 +739,18 @@ pub enum Op {
         values: Vec<Val>,
         record: bool,
     },
+    /// `a` divided by a constant from 3 that is no power of two, as a multiplication by
+    /// `inverse`, a constant that `divide::Inverse` makes from the divisor with `shift`
+    /// and `adds`. The result is the quotient, or the remainder when `remainder` has the
+    /// divisor. `a` is of a kind whose word is the number as a signed one: any but `U64`.
+    /// It cannot stop. Only the private copies of machine code have it (`divide`).
+    DivideBy {
+        a: Val,
+        inverse: Val,
+        shift: u32,
+        adds: bool,
+        remainder: Option<Val>,
+    },
     /// Counts one step. Stops the program when the run is out of steps. Placed where the
     /// bytecode interpreter counts: before every call and at every jump back to the
     /// start of a loop.
@@ -1136,6 +1158,18 @@ impl Op {
                     f(*index, Borrow);
                 }
             }
+            Op::DivideBy {
+                a,
+                inverse,
+                remainder,
+                ..
+            } => {
+                f(*a, Borrow);
+                f(*inverse, Borrow);
+                if let Some(d) = remainder {
+                    f(*d, Borrow);
+                }
+            }
             Op::EntryNumber { map, entry } => {
                 f(*map, Borrow);
                 f(*entry, Borrow);
@@ -1357,6 +1391,16 @@ impl Op {
             | Op::MakeRecord { fields: args }
             | Op::MakeVariant { values: args, .. }
             | Op::MakeClosure { captures: args, .. } => args.iter_mut().for_each(f),
+            Op::DivideBy {
+                a,
+                inverse,
+                remainder,
+                ..
+            } => {
+                f(a);
+                f(inverse);
+                remainder.iter_mut().for_each(f);
+            }
             Op::EntryNumber { map, entry } => {
                 f(map);
                 f(entry);

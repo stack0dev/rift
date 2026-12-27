@@ -528,6 +528,13 @@ impl Asm {
         self.modrm_rr(dst.0, src.0);
     }
 
+    /// Signed 64-bit widening multiply `rdx:rax = rax * src`.
+    pub fn imul_r(&mut self, src: Reg) {
+        self.rex(true, 0, 0, src.0);
+        self.emit(0xF7);
+        self.modrm_rr(5, src.0);
+    }
+
     /// Unsigned 64-bit widening multiply `rdx:rax = rax * src` (sets OF/CF if `rdx != 0`).
     pub fn mul_r(&mut self, src: Reg) {
         self.rex(true, 0, 0, src.0);
@@ -813,6 +820,15 @@ mod tests {
         assert_eq!(&bytes[11..15], &[0x4C, 0x89, 0x7D, 0xF8]); // mov [rbp-8], r15
         assert_eq!(bytes[15], 0x5D); // pop rbp
         assert_eq!(bytes[16], 0xC3); // ret
+    }
+
+    #[test]
+    fn encodes_a_widening_signed_multiplication() {
+        let mut a = Asm::with_capacity(16);
+        a.imul_r(RCX);
+        a.imul_r(R12);
+        let bytes = a.finish().unwrap();
+        assert_eq!(bytes, [0x48, 0xF7, 0xE9, 0x49, 0xF7, 0xEC]); // imul rcx; imul r12
     }
 
     #[test]

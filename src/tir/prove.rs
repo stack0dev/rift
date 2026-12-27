@@ -255,7 +255,8 @@ fn removable(op: &Op) -> bool {
         | Op::FieldNumber { .. }
         | Op::TagIs { .. }
         | Op::Payload { .. }
-        | Op::PayloadNumber { .. } => true,
+        | Op::PayloadNumber { .. }
+        | Op::DivideBy { .. } => true,
         Op::IntArith {
             kind, op, proved, ..
         } => proved.all(*kind, *op),
@@ -379,7 +380,7 @@ fn through(func: &Func, t: &Target) -> Option<BlockId> {
 
 /// Removes the blocks no path from the first block reaches, which a removed branch
 /// left, and numbers the others again in their order.
-fn drop_unreached(func: &mut Func) {
+pub(super) fn drop_unreached(func: &mut Func) {
     let mut reached = vec![false; func.blocks.len()];
     let mut todo = vec![0usize];
     reached[0] = true;

@@ -3868,6 +3868,7 @@ impl<'g> FnGen<'g> {
             | Op::IntNeg { .. }
             | Op::IntBit { .. }
             | Op::IntNot { .. }
+            | Op::DivideBy { .. }
             | Op::F64Neg { .. }
             | Op::Compare { .. }
             | Op::Not { .. }
@@ -4265,6 +4266,42 @@ impl<'g> FnGen<'g> {
             }
             Op::PayloadNumber { a, index } => {
                 self.part_number(out(), *a, *index, typed_rt::PartAccess::Payload);
+            }
+            Op::DivideBy {
+                a,
+                inverse,
+                shift,
+                adds,
+                remainder,
+            } => {
+                let x = self.read_x(*a, T0);
+                let m = self.read_x(*inverse, T1);
+                self.a.smulh(T2, x, m);
+                if *adds {
+                    self.a.add_lsl(T2, T2, x, 0);
+                }
+                if *shift > 0 {
+                    self.a.asr(T2, T2, *shift);
+                }
+                // One more for a negative number: the shift rounds down. The sign has an
+                // instruction of its own, which runs beside the multiplication; an `add`
+                // that shifts takes two cycles after it.
+                self.a.lsr(T3, x, 63);
+                let r = match remainder {
+                    None => {
+                        let r = self.dst_x(out(), T2);
+                        self.a.add_lsl(r, T2, T3, 0);
+                        r
+                    }
+                    Some(d) => {
+                        self.a.add_lsl(T2, T2, T3, 0);
+                        let d = self.read_x(*d, T1);
+                        let r = self.dst_x(out(), T3);
+                        self.a.msub(r, T2, d, x);
+                        r
+                    }
+                };
+                self.write_x(out(), r);
             }
             Op::EntryNumber { map, entry } => self.entry_number(out(), *map, *entry),
             Op::EntrySet {
