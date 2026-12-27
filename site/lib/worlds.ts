@@ -27,8 +27,8 @@ export const HILLS: World = {
   name: "Green hills",
   called: "the hills",
   description: "Walk through green hills with standing stones and a village at a lake, in your browser. Rift makes the land and the traveller, and WebGPU draws them.",
-  lede: "Follow the paths to a village at a lake, a ring of standing stones, a tomb, a tower and an old wood. Rift makes the land, the plants, the houses, the traveller and each movement. WebGPU draws them.",
-  alt: "A traveller in a green cape with a round shield looks across a lake. A bridge goes to an island with a round thatched house. Mountains are behind it.",
+  lede: "You are one of the small people of the Irish stories. Follow the paths to a village at a lake, a ring of standing stones, a tomb, a tower and an old wood. Rift makes the land, the plants, the houses, the traveller and each movement. WebGPU draws them.",
+  alt: "A small person with wild red hair and long pointed ears looks across a lake. They wear a green cape and a round shield. A bridge goes to an island with a round thatched house. Mountains are behind it.",
   megabytes: 7,
   other: { href: "/shore", label: "see the snowy shore" },
 };

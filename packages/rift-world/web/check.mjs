@@ -115,7 +115,7 @@ const last_frame = frames.at(-1);
 assert.equal(last_frame.passes, 16);
 assert.ok(last_frame.corners > 1e6);
 
-// W walks, and Shift runs further in the same time.
+// W walks, and Shift runs further in the same time. A small traveller goes slower.
 function gone(run) {
   call("go_to", ...open);
   const [x, , z] = app.where_now(s);
@@ -126,7 +126,7 @@ function gone(run) {
   return Math.hypot(u - x, v - z);
 }
 const [walked, ran] = [gone(false), gone(true)];
-assert.ok(walked > 2.4 && walked < 3.6, `two seconds of walking go ${walked} m`);
+assert.ok(walked > 2.2 && walked < 3.6, `two seconds of walking go ${walked} m`);
 assert.ok(ran > 6 && ran < 9, `two seconds of running go ${ran} m`);
 
 // Another size makes new pictures and frees the old ones.

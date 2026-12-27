@@ -430,7 +430,7 @@ function kinds() -> List<bake.Kind> {
     plant(4.6, 3.6, 32.0, 420.0, twice(fn(d: I64) -> grow.Tree { return hills_models.thorn(41, d) })),
     plant(1.5, 1.4, 24.0, 260.0, twice(fn(d: I64) -> grow.Tree { return hills_models.gorse(47, d) })),
   ], list_concat(list_map([0, 1, 2], fn(i: I64) -> bake.Kind {
-    return solid(1.6, 0.96, 24.0, 300.0, 2, list_map([4, 2], fn(parts: I64) -> shape.Mesh { return grow.rock(3 + i * 5, parts, 0.72) }))
+    return solid(1.6, 0.96, 24.0, 300.0, 2, list_map([4, 3], fn(parts: I64) -> shape.Mesh { return grow.rock(3 + i * 5, parts, 0.72) }))
   }), [
     plant(0.7, 0.8, 14.0, 62.0, twice(fn(d: I64) -> grow.Tree { return hills_models.fern(53, d) })),
     solid(3.4, 2.6, 40.0, once, 1, [hills_models.mushroom(5, 2.9, 1.75, 0.0, 0), hills_models.mushroom(5, 2.9, 1.75, 0.0, 1)]),
@@ -473,7 +473,7 @@ effects { fs, io, env }
   const facts = place.Facts {
     sun: shape.unit(shape.point(-0.80, 0.52, 0.42)), x: start.x, z: start.z, yaw: start.turn,
     fire: shape.point(v.x, land.at(near, v.x, v.z) + 0.55, v.z), lamp: at_home(0, 1.0, shape.point(0.0, 1.0, 2.9)), lamp_strong: 0.6,
-    chimney: at_home(0, 1.0, shape.point(0.0, hills_models.roof_top(), 0.0)), walk: bake.stride(b, act.walk()), run: bake.stride(b, act.run()),
+    chimney: at_home(0, 1.0, shape.point(0.0, hills_models.roof_top(), 0.0)), walk: bake.stride(b, act.walk()), run: bake.stride(b, act.run()), tall: wanderer.build().tall,
   }
   const cover = [
     place.Cover { grass: false, corners: 48, across: 80 }, place.Cover { grass: true, corners: 81, across: 104 }, place.Cover { grass: true, corners: 63, across: 118 },
@@ -487,5 +487,5 @@ effects { fs, io, env }
   ])
   parts = list_concat(parts, bake.kind_parts(all_kinds))
   parts = list_concat(parts, bake.leaf_parts(hills_models.leaves(1024, 512), 1024, 512))
-  return bake.save(list_concat(parts, bake.traveller_parts(body, dress.movements(m, b, fn(time: F64) -> model.Pose { return act.pose(b, act.stands(time, 1.0)) }, [act.walk(), act.run()]))))
+  return bake.save(list_concat(parts, bake.traveller_parts(body, dress.movements(m, b, wanderer.build(), fn(time: F64) -> model.Pose { return act.pose(b, act.stands(time, 1.0)) }, [act.walk(), act.run()]))))
 }

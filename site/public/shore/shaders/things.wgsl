@@ -1,7 +1,7 @@
 // What stands on the land: trees, rocks, what somebody built, and the traveller. The world has their colours.
 
 @group(1) @binding(0) var<storage, read> corners: array<f32>;
-// Two for each thing: its place and turn; its size, its kind, and two chances. For the traveller, three for each bone.
+// Two for each thing: its place and turn; its size, its share, and two chances. For the traveller, three for each bone.
 @group(1) @binding(1) var<storage, read> things: array<vec4f>;
 
 struct Solid {
@@ -45,9 +45,21 @@ fn solid_shade(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -
   return frame.view * vec4f(placed(i, k).place, 1.0);
 }
 
+/// Leaves out pixels of a thing that goes over between its full mesh and its simple one, or that is at the end of its reach.
+/// `placed` in render.rift gives the share of the pixels that the mesh has.
+fn in_share(in: Solid) {
+  if (dither(in.at.xy) >= in.thing.y) { discard; }
+}
+
+/// The same for leaves, whose alpha says how many of the four samples of a pixel they cover.
+fn share_of(cover: f32, in: Solid) -> f32 {
+  if (in.thing.y >= 1.0) { return cover; }
+  return cover * saturate(in.thing.y + (dither(in.at.xy) - 0.5) * 0.25);
+}
+
 /// Leaves out the parts of a tree that are close to the camera, or stand between it and the traveller.
 fn clear_view(in: Solid) {
-  let way = frame.body.xyz + vec3f(0.0, 1.25, 0.0) - frame.eye.xyz;
+  let way = frame.body.xyz + vec3f(0.0, 1.25 * frame.more.z, 0.0) - frame.eye.xyz;
   let to = in.place - frame.eye.xyz;
   let along = dot(to, way) / dot(way, way);
   if (along > 0.88) { return; }
@@ -199,6 +211,7 @@ fn fur_color(in: Hair) -> @location(0) vec4f {
 
 @fragment
 fn bark_color(in: Solid) -> @location(0) vec4f {
+  in_share(in);
   clear_view(in);
   let n = normalize(in.own_normal);
   let turn = atan2(in.own.z, in.own.x) / (2.0 * PI);
@@ -218,6 +231,7 @@ fn bark_color(in: Solid) -> @location(0) vec4f {
 
 @fragment
 fn built_color(in: Solid) -> @location(0) vec4f {
+  in_share(in);
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);
@@ -265,6 +279,7 @@ fn built_color(in: Solid) -> @location(0) vec4f {
 
 @fragment
 fn rock_color(in: Solid) -> @location(0) vec4f {
+  in_share(in);
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);
@@ -307,7 +322,7 @@ fn branch_color(in: Solid, @builtin(front_facing) front: bool) -> @location(0) v
   look.soft = 0.45;
   look.through = mix(vec3f(0.12, 0.13, 0.045), vec3f(0.5, 0.45, 0.42), snow) * in.color.a;
   let c = finished(look, in, n);
-  return vec4f(c.rgb, cover);
+  return vec4f(c.rgb, share_of(cover, in));
 }
 
 @fragment

@@ -71,7 +71,7 @@ list of numbers.
 
 1. Three shadow maps, which reach 8, 34, and 170 metres.
 2. The world in HDR with 4 samples for each pixel. Near trees and rocks have full meshes, and far
-   ones have about an eighth of the triangles.
+   ones have fewer triangles. In between, a thing goes over slowly from one mesh to the other.
 3. The glow around bright things, in six steps down and five up.
 4. The colours for the screen.
 

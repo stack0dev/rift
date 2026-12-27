@@ -2,6 +2,7 @@
 
 @fragment
 fn bark_color(in: Solid) -> @location(0) vec4f {
+  in_share(in);
   clear_view(in);
   let n = normalize(in.own_normal);
   let turn = atan2(in.own.z, in.own.x) / (2.0 * PI);
@@ -21,6 +22,7 @@ fn bark_color(in: Solid) -> @location(0) vec4f {
 
 @fragment
 fn built_color(in: Solid) -> @location(0) vec4f {
+  in_share(in);
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);
@@ -68,6 +70,7 @@ fn built_color(in: Solid) -> @location(0) vec4f {
 
 @fragment
 fn rock_color(in: Solid) -> @location(0) vec4f {
+  in_share(in);
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);
@@ -110,7 +113,7 @@ fn branch_color(in: Solid, @builtin(front_facing) front: bool) -> @location(0) v
   look.soft = 0.45;
   look.through = mix(vec3f(0.12, 0.13, 0.045), vec3f(0.5, 0.45, 0.42), snow) * in.color.a;
   let c = finished(look, in, n);
-  return vec4f(c.rgb, cover);
+  return vec4f(c.rgb, share_of(cover, in));
 }
 
 @fragment
