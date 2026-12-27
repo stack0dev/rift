@@ -5,10 +5,10 @@
     "": {
       "name": "rift-site",
       "dependencies": {
-        "@pylonsync/client": "^0.22.107",
-        "@pylonsync/functions": "^0.22.107",
-        "@pylonsync/react": "^0.22.107",
-        "@pylonsync/sdk": "^0.22.107",
+        "@pylonsync/client": "^0.22.108",
+        "@pylonsync/functions": "^0.22.108",
+        "@pylonsync/react": "^0.22.108",
+        "@pylonsync/sdk": "^0.22.108",
         "@tabler/icons-react": "^3.57.0",
         "@tailwindcss/cli": "^4.3.0",
         "react": "^19.0.0",
@@ -16,7 +16,7 @@
         "tailwindcss": "^4.3.0",
       },
       "devDependencies": {
-        "@pylonsync/cli": "^0.22.107",
+        "@pylonsync/cli": "^0.22.108",
         "@types/node": "^22.0.0",
         "@types/react": "^19.2.10",
         "@types/react-dom": "^19.0.0",
@@ -63,25 +63,25 @@
 
     "@parcel/watcher-win32-x64": ["@parcel/watcher-win32-x64@2.6.0", "", { "os": "win32", "cpu": "x64" }, "sha512-cA+/pXV2YkfxlIcXOQ5fSWqAzzPyD78/x5qbK/I0vUkrlYHA8TIz+MXjAbGouguKVSI4bOmkTSJ1/poVSsgt+A=="],
 
-    "@pylonsync/cli": ["@pylonsync/cli@0.22.107", "", { "optionalDependencies": { "@pylonsync/cli-darwin-arm64": "0.22.107", "@pylonsync/cli-linux-x64": "0.22.107", "@pylonsync/cli-win32-x64": "0.22.107" }, "bin": { "pylon": "bin/pylon.js" } }, "sha512-8NT9EgvLyLEXAowZrsWtaCx6Hgkgzjfhi7fIE9LAB63GBIyx9tMngWLMXfKBKk9S3e9fQKfq3nG32qCpLS5h4A=="],
+    "@pylonsync/cli": ["@pylonsync/cli@0.22.108", "", { "optionalDependencies": { "@pylonsync/cli-darwin-arm64": "0.22.108", "@pylonsync/cli-linux-x64": "0.22.108", "@pylonsync/cli-win32-x64": "0.22.108" }, "bin": { "pylon": "bin/pylon.js" } }, "sha512-Nvb9svV9eqPh+ADk4AxCCFqlWhpng8U/2BO3WGk7v8di0zibLgavJfX614co7jhAm1aFtbEZD1sUbdG1Cd5obQ=="],
 
-    "@pylonsync/cli-darwin-arm64": ["@pylonsync/cli-darwin-arm64@0.22.107", "", { "os": "darwin", "cpu": "arm64" }, "sha512-paiKNpSsOz5vGhMnLlu2sJ2jHpjQ3gfXvTCepgEL5fivdNNmXdnTdqcLzRfEJrCEFBBOWZGQPl6C1kaicdKAzw=="],
+    "@pylonsync/cli-darwin-arm64": ["@pylonsync/cli-darwin-arm64@0.22.108", "", { "os": "darwin", "cpu": "arm64" }, "sha512-oeNbq9F9oyoK1YvOODc2sCxfz6Reqdvcy+smZbF5drIolgqiRJvPBoGEhPyeVZD8TR95HBgziEVA0hja/3zTiA=="],
 
-    "@pylonsync/cli-linux-x64": ["@pylonsync/cli-linux-x64@0.22.107", "", { "os": "linux", "cpu": "x64" }, "sha512-H9IJMZi/Z2AmoY86jSygGen9HmO7oKd92M/RVp2ULrfb3ta4+jYHVZn26N9NE3Sybwzt70lR1wsQnNOWq3Rkgw=="],
+    "@pylonsync/cli-linux-x64": ["@pylonsync/cli-linux-x64@0.22.108", "", { "os": "linux", "cpu": "x64" }, "sha512-CxFiA7m8R72KZUU0wjUELoH0oQIipk1K+r3TPWh6lJ+2F/rlP2EY/gwqP6w8utjrnwf0ZxftZZ0QM8YdiUC5Pw=="],
 
-    "@pylonsync/cli-win32-x64": ["@pylonsync/cli-win32-x64@0.22.107", "", { "os": "win32", "cpu": "x64" }, "sha512-GhU1uj17iMH0ml2gKhkkqY0zjdsfnGZCljW/JMm6xJCbPc1SryIo0O+Ln2tMbyTtN8GF0EKCscHoa84S+KiZ2Q=="],
+    "@pylonsync/cli-win32-x64": ["@pylonsync/cli-win32-x64@0.22.108", "", { "os": "win32", "cpu": "x64" }, "sha512-vuYnN73eLOjJlF5S+JwPQiIsNas/1j+T/GgG6bi8aQIK1NwBAovfXSciwltXCEPm7c8+om+SSiksD4JYP3CCzw=="],
 
-    "@pylonsync/client": ["@pylonsync/client@0.22.107", "", { "dependencies": { "@pylonsync/react": "0.22.107", "@pylonsync/sync": "0.22.107", "clsx": "^2.1.1" }, "peerDependencies": { "react": ">=19.0.0" } }, "sha512-AIBF9j5lgJtH8MEQdfXTXs+/3aSDmjQIw+TV1j+n5Y7T3mbgOnd5gdx7mfpdpovhPO+1lUS08pA8r6JtJsUZOA=="],
+    "@pylonsync/client": ["@pylonsync/client@0.22.108", "", { "dependencies": { "@pylonsync/react": "0.22.108", "@pylonsync/sync": "0.22.108", "clsx": "^2.1.1" }, "peerDependencies": { "react": ">=19.0.0" } }, "sha512-j+p9FNYNgkRv00VCAGERaWoeITIqI/3X4Gj8Dkj33vsRoBfdXet15w4M/Q4bdd5RH1pKJi2ErvQExL6aIWIwJA=="],
 
-    "@pylonsync/functions": ["@pylonsync/functions@0.22.107", "", { "dependencies": { "@resvg/resvg-wasm": "^2.6.2", "satori": "^0.65.0", "typescript": "^5.5" }, "peerDependencies": { "bun-types": "*" }, "optionalPeers": ["bun-types"], "bin": { "pylon-functions-runtime": "src/runtime.ts" } }, "sha512-mFE5GsOKw4NksqdPaQfSrlEX1vTiy4Ps9G6iix4mnJlXRUMAJKpNQucifvSuIG9OvvclL1mtgTj2oD3fNYqeIg=="],
+    "@pylonsync/functions": ["@pylonsync/functions@0.22.108", "", { "dependencies": { "@resvg/resvg-wasm": "^2.6.2", "satori": "^0.65.0", "typescript": "^5.5" }, "peerDependencies": { "bun-types": "*" }, "optionalPeers": ["bun-types"], "bin": { "pylon-functions-runtime": "src/runtime.ts" } }, "sha512-U++l1UB5HJAGPyjU5q+31ajbkiSHHBAPM8h3JedCnDxcI3WN7ULJhqEBiytQGK6GJkcte3gXUf9mtgbpMKEF2A=="],
 
-    "@pylonsync/react": ["@pylonsync/react@0.22.107", "", { "dependencies": { "@pylonsync/realtime": "0.22.107", "@pylonsync/sdk": "0.22.107", "@pylonsync/sync": "0.22.107" }, "peerDependencies": { "react": ">=19.0.0" } }, "sha512-qDr+RS5xeLm3tBUEKpewJCDbgvVMKnmPKZdbTq3YtkLXYSLyLjqfSeJH5cb8qgp5ixMFZDB/bQtS/NXOq8ISjA=="],
+    "@pylonsync/react": ["@pylonsync/react@0.22.108", "", { "dependencies": { "@pylonsync/realtime": "0.22.108", "@pylonsync/sdk": "0.22.108", "@pylonsync/sync": "0.22.108" }, "peerDependencies": { "react": ">=19.0.0" } }, "sha512-wpViLedSrSrvLNni6oOUhJh5Q8wmzkUPN7VYuXsk4GZW1gk6tMIlOpHZ1pXqg25la4oGoS+qTJqOuOe26iAY4w=="],
 
-    "@pylonsync/realtime": ["@pylonsync/realtime@0.22.107", "", { "dependencies": { "@msgpack/msgpack": "^3.1.3" } }, "sha512-C6EdeNhxibKEBbQBX+B+C63TO5teQQKXcL2fRI610ZRsdmJmnhg8oSbb/HndehWRdJPk0RB1gyMwiPNDgnrqDw=="],
+    "@pylonsync/realtime": ["@pylonsync/realtime@0.22.108", "", { "dependencies": { "@msgpack/msgpack": "^3.1.3" } }, "sha512-48GzWqK8I4/iBDNfEnJkvHYXx9F4NHK1MMD4ScSGIHV02dzhfTrX63sYdj6Z0O8zyp4IT5BazfmHuW3vHXxOXg=="],
 
-    "@pylonsync/sdk": ["@pylonsync/sdk@0.22.107", "", {}, "sha512-owroLtIKLdG3Snv1n7nmq4ogdI7TXovJBGGiP4Iq8KGY7l1UX7We4YxLKT+4EgY+/3K0ar8TH7WN4oSxe5Zq2Q=="],
+    "@pylonsync/sdk": ["@pylonsync/sdk@0.22.108", "", {}, "sha512-HJmRl/ruOZNpV5amT+zummGvpC6K+OwTS3X1tutHMDEekSxmoc8eMHfFcCasg0faUwuhlyC+E6oEc0NWBHzs6w=="],
 
-    "@pylonsync/sync": ["@pylonsync/sync@0.22.107", "", {}, "sha512-DY6QDx9/Vr16BZjlgI9vQgh0TM2kv5CeOZq+p1LKR5LudCWhWRVSC7NHhqeHp07V1tMFcFx/DH2XTgOWvD9vPw=="],
+    "@pylonsync/sync": ["@pylonsync/sync@0.22.108", "", {}, "sha512-TrCZ+lt+yCthJIKuL4oryzcRNeJDbGjbWNg58nkXVQmCPENZLqx3Mcl1tyzIfBojjcpmPcZcqIHfnkXXlZtCZw=="],
 
     "@resvg/resvg-wasm": ["@resvg/resvg-wasm@2.6.2", "", {}, "sha512-FqALmHI8D4o6lk/LRWDnhw95z5eO+eAa6ORjVg09YRR7BkcM6oPHU9uyC0gtQG5vpFLvgpeU4+zEAz2H8APHNw=="],
 
