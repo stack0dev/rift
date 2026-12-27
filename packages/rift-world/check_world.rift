@@ -105,7 +105,8 @@ function tiles_cover_the_land_once(p: walk.Place) -> Bool {
   })
 }
 
-/// The plants of a picture are those that the camera sees, each once, in the group of its kind and its distance.
+/// The plants of a picture are those that the camera sees, in the group of its kind and its distance. A plant that goes over
+/// from the full mesh to the simple one is in both groups.
 function plants_are_in_their_groups(p: walk.Place) -> Bool {
   const c = view.camera(walk.begin(p, 0.0, -20.0, 2.0), 1.7)
   const plants = list_flat_map(list_range(0, 900), fn(i: I64) -> List<F64> {
@@ -114,16 +115,30 @@ function plants_are_in_their_groups(p: walk.Place) -> Bool {
   // Something is in the buffer before them.
   var things = list_map(list_range(0, 24), fn(_: I64) -> F64 { return 9.0 })
   const kinds = list_map(list_range(0, 4), fn(_: I64) -> place.Kind { return place.Kind { high: 14.0, radius: 8.4, near: 34.0, far: 120.0, surface: 0 } })
-  const starts = render.placed(inout things, plants, kinds, c, c.at, 1.0, 9000.0, 0.7 * 8.4)
+  const starts = render.placed(inout things, plants, kinds, c, c.at, render.Choice { nearer: 1.0, blend: 0.35, far: 9000.0, least: 0.7 * 8.4 })
   var ok = list_length(starts) == 9 && starts[0] == 3 && starts[8] == list_length(things) / 8 && starts[8] > 40
+  var over = 0
   for group in list_range(0, 8) {
     for i in list_range(starts[group], starts[group + 1]) {
       const dx = things[i * 8] - c.at.x
       const dz = things[i * 8 + 2] - c.at.z
       const size = things[i * 8 + 4]
-      const is_far = dx * dx + dz * dz >= 34.0 * 34.0 * size
-      ok = ok && things[i * 8 + 5] == f64_of_int(group / 2) && is_far == (group % 2 == 1) && size >= 0.7
+      const away = f64_sqrt((dx * dx + dz * dz) / size) / 34.0
+      const near_enough = if group % 2 == 0 { away < 1.35 } else { away >= 1.0 }
+      ok = ok && int_of_f64(things[i * 8 + 7]) * 7 % 4 == group / 2 && near_enough && size >= 0.7
+      // Where a plant goes over from one mesh to the other, one of the two has all of its pixels.
+      if away > 1.0 && away < 1.35 && f64_sqrt(dx * dx + dz * dz) < 100.0 {
+        const part = (away - 1.0) / 0.35
+        ok = ok && f64_abs(things[i * 8 + 5] - f64_min(1.0, 2.0 * (if group % 2 == 0 { 1.0 - part } else { part }))) < 0.000001
+        over = over + 1
+      }
     }
+  }
+  const goes_over = fn(i: I64) -> Bool {
+    const dx = plants[i * 8] - c.at.x
+    const dz = plants[i * 8 + 2] - c.at.z
+    const away = f64_sqrt((dx * dx + dz * dz) / plants[i * 8 + 4]) / 34.0
+    return away > 1.0 && away < 1.35
   }
   const seen = list_filter(list_range(0, 900), fn(i: I64) -> Bool {
     const k = i * 8
@@ -133,7 +148,7 @@ function plants_are_in_their_groups(p: walk.Place) -> Bool {
   })
   const all = things
   const drawn = list_sort(list_map(list_range(3, starts[8]), fn(i: I64) -> I64 { return int_of_f64(all[i * 8 + 7]) }))
-  return ok && drawn == seen
+  return ok && over > 0 && drawn == list_sort(list_flat_map(seen, fn(i: I64) -> List<I64> { return if goes_over(i) { [i, i] } else { [i] } }))
 }
 
 function a_pose_between_movements_is_their_mean() -> Bool {

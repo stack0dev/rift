@@ -1,7 +1,7 @@
 // What stands on the land: trees, rocks, what somebody built, and the traveller. The world has their colours.
 
 @group(1) @binding(0) var<storage, read> corners: array<f32>;
-// Two for each thing: its place and turn; its size, its kind, and two chances. For the traveller, three for each bone.
+// Two for each thing: its place and turn; its size, its share, and two chances. For the traveller, three for each bone.
 @group(1) @binding(1) var<storage, read> things: array<vec4f>;
 
 struct Solid {
@@ -43,6 +43,18 @@ fn solid_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) 
 @vertex
 fn solid_shade(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> @builtin(position) vec4f {
   return frame.view * vec4f(placed(i, k).place, 1.0);
+}
+
+/// Leaves out pixels of a thing that goes over between its full mesh and its simple one, or that is at the end of its reach.
+/// `placed` in render.rift gives the share of the pixels that the mesh has.
+fn in_share(in: Solid) {
+  if (dither(in.at.xy) >= in.thing.y) { discard; }
+}
+
+/// The same for leaves, whose alpha says how many of the four samples of a pixel they cover.
+fn share_of(cover: f32, in: Solid) -> f32 {
+  if (in.thing.y >= 1.0) { return cover; }
+  return cover * saturate(in.thing.y + (dither(in.at.xy) - 0.5) * 0.25);
 }
 
 /// Leaves out the parts of a tree that are close to the camera, or stand between it and the traveller.
