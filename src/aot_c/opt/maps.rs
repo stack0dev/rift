@@ -24,7 +24,7 @@ impl Plan {
         if ops.len() < 2 {
             return;
         }
-        let jumps_to = |from: &Vec<(usize, _)>| from.iter().map(|&(b, _)| b).collect();
+        let jumps_to = |from: &[(usize, _)]| from.iter().map(|&(b, _)| b).collect();
         let preds: Vec<Vec<usize>> = facts.incoming.iter().map(jumps_to).collect();
         let Ok(dominance) = Dominance::new(f, &preds) else {
             return;

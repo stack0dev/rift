@@ -161,7 +161,7 @@ pub fn verify(func: &Func, audited: bool) -> Result<(), String> {
     }
     proved_checks(func, audited)?;
     ownership(func, &dominance.order)?;
-    borrows(func, &dominance.order)
+    borrows(func, &dominance)
 }
 
 /// Checks the flag of each `Check` (plan 097). A `proved` check is one the modes may
@@ -446,9 +446,10 @@ fn held_are_live(
 /// valid there; one of an owned holder needs it owned, which `ownership` checks.
 ///
 /// The valid values at the start of each block are those valid at the end of every path
-/// into it, found by repeating the blocks in reverse postorder until no set changes. The
-/// sets only shrink, from all values at an unvisited block, so this ends.
-fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
+/// into it, found by repeating the blocks in reverse postorder until no set that a block
+/// read before it changed does. Only a jump back changes one, so a function with no loop
+/// is read once. The sets only shrink, from all values at an unvisited block, so this ends.
+fn borrows(func: &Func, dominance: &Dominance) -> Result<(), String> {
     let borrowed = func.borrowed();
     if borrowed.iter().next().is_none() {
         return Ok(());
@@ -497,22 +498,24 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
     }
     valid_in[0] = Some(entry);
     let mut operands = Vec::new();
+    // By root: the values that end with it.
+    let mut held_by = vec![Vec::new(); values];
+    for b in borrowed.iter().chain(entries.keys().copied()) {
+        if let Some(r) = root[b.0 as usize] {
+            held_by[r.0 as usize].push(b);
+        }
+    }
     // Ends the values whose root `v` is, when `how` takes or writes it.
     let end_root = |valid: &mut Held, v: Val, how: Use| {
-        if how == Use::Borrow || borrowed.contains(v) {
-            return;
-        }
-        for b in borrowed.iter().chain(entries.keys().copied()) {
-            if root[b.0 as usize] == Some(v) {
-                valid.remove(b);
-            }
+        if how != Use::Borrow && !borrowed.contains(v) {
+            held_by[v.0 as usize].iter().for_each(|&b| valid.remove(b));
         }
     };
     // `check` is false while the sets are found, and true for the pass that checks the
     // uses against them.
     let mut pass = |check: bool, valid_in: &mut Vec<Option<Held>>| -> Result<bool, String> {
         let mut changed = false;
-        for &b in order {
+        for &b in &dominance.order {
             let block = &func.blocks[b];
             let Some(mut valid) = valid_in[b].clone() else {
                 continue;
@@ -607,11 +610,11 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
                 }
                 let to = t.block.0 as usize;
                 match &mut valid_in[to] {
-                    None => {
-                        valid_in[to] = Some(out);
-                        changed = true;
+                    None => valid_in[to] = Some(out),
+                    Some(before) => {
+                        let shrunk = before.keep_common(&out);
+                        changed |= shrunk && dominance.rank(to) <= dominance.rank(b);
                     }
-                    Some(before) => changed |= before.keep_common(&out),
                 }
             }
         }
@@ -709,9 +712,9 @@ impl Held {
     /// The values in the set, in order.
     fn iter(&self) -> impl Iterator<Item = Val> + '_ {
         self.0.iter().enumerate().flat_map(|(w, &bits)| {
-            (0..64)
-                .filter(move |b| bits & (1 << b) != 0)
-                .map(move |b| Val((w * 64) as u32 + b))
+            let rest = |left: u64| (left != 0).then_some(left);
+            std::iter::successors(rest(bits), move |&left| rest(left & (left - 1)))
+                .map(move |left| Val((w * 64) as u32 + left.trailing_zeros()))
         })
     }
 

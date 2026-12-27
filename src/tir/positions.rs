@@ -88,7 +88,7 @@ pub(crate) struct Sources<'a> {
 impl<'a> Sources<'a> {
     pub(crate) fn new(f: &Func, facts: &'a Facts<'a>) -> Self {
         let mut passed = vec![Vec::new(); f.kinds.len()];
-        for (block, incoming) in f.blocks.iter().zip(&facts.incoming) {
+        for (block, incoming) in f.blocks.iter().zip(facts.incoming.iter()) {
             for (_, target) in incoming {
                 for (&param, &arg) in block.params.iter().zip(&target.args) {
                     passed[param.0 as usize].push(arg);

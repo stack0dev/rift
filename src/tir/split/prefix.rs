@@ -23,7 +23,7 @@ impl Fields {
                     if block == entry {
                         return true;
                     }
-                    let [(pred, _)] = facts.incoming[block].as_slice() else {
+                    let [(pred, _)] = &facts.incoming[block] else {
                         return false;
                     };
                     block = *pred;

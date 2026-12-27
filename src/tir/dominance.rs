@@ -29,6 +29,9 @@ impl Dominance {
         }
         let mut idom: Vec<Option<usize>> = vec![None; n];
         idom[0] = Some(0);
+        // Without a loop, every block that jumps to a block comes before it, and one pass
+        // finds each dominator.
+        let loops = (preds.iter().enumerate()).any(|(b, p)| p.iter().any(|&p| rank[p] >= rank[b]));
         let mut changed = true;
         while changed {
             changed = false;
@@ -56,7 +59,7 @@ impl Dominance {
                 }
                 if new.is_some() && idom[b] != new {
                     idom[b] = new;
-                    changed = true;
+                    changed = loops;
                 }
             }
         }

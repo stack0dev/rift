@@ -119,7 +119,7 @@ impl Plan {
         if back.block.0 as usize != bi {
             return None;
         }
-        let [x, y] = facts.incoming[bi].as_slice() else {
+        let [x, y] = &facts.incoming[bi] else {
             return None;
         };
         let initial = if x.0 == last { y.1 } else { x.1 };
