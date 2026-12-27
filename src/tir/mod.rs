@@ -83,6 +83,7 @@ mod lend;
 mod live;
 pub(crate) mod loops;
 mod lower;
+pub(crate) mod moves;
 mod own;
 mod print;
 pub(crate) mod prove;

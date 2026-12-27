@@ -6029,3 +6029,29 @@ function busy(n: I64) -> I64 {{
         )) > 0
     );
 }
+
+#[test]
+fn aot_c_a_part_that_is_changed_and_put_back_moves_and_matches_bytecode() {
+    let mut rng = common::numbers::Rng(0xc0de_2026);
+    let mut source = common::parts::START.replace("module t", "module moved_parts");
+    let mut calls = String::new();
+    let mut kept = 0;
+    while kept < 120 {
+        let name = format!("run{kept}");
+        let function = common::parts::function(&mut rng, &name);
+        // A program that stops at an index outside a list has no output to compare.
+        let alone = format!("{}{function}", common::parts::START);
+        let ws = common::build(&[("t.rift", &alone)]);
+        let entry = ws.lookup("t", &name).unwrap();
+        let off = rift::vm::Native::Off;
+        let (out, _) = common::modes::run_entry(&ws, entry, Vec::new(), off, None);
+        if out.result.is_ok() {
+            source += &function;
+            calls += &format!("  {name}()\n");
+            kept += 1;
+        }
+    }
+    source += &format!("\nfunction main() -> Unit\neffects {{ io }}\n{{\n{calls}}}\n");
+    let code = compare_aot_with_bytecode("moved_parts", &source);
+    assert!(code.matches("= rift_map_take_at(").count() > 20);
+}
