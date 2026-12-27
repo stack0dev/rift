@@ -480,46 +480,55 @@ function f(x: I64) -> I64 {{ var t = x\n{calls} return t }}"
         assert_eq!(g.inlined.len(), before - after);
     }
 
-    /// `t.f` of the module body `src` after `direct` and `lower`.
-    fn with_function_values(src: &str) -> Func {
-        let (ws, _) = Workspace::build(vec![("t.rift".into(), format!("module t\n{src}"))], 1);
-        let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
-        let direct = crate::tir::direct::lower(f);
-        let f = direct.as_ref().unwrap_or(f);
-        lower(f, |s| ws.typed(s).ok(), false).unwrap_or_else(|| f.clone())
-    }
+    // `direct` is only for the machines that have machine code.
+    #[cfg(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    mod function_values {
+        use super::*;
 
-    #[test]
-    fn a_function_value_with_a_name_goes_in_place_of_its_calls_and_has_no_code() {
-        let g = with_function_values(
-            "function f(xs: List<I64>, k: I64) -> I64 {
+        /// `t.f` of the module body `src` after `direct` and `lower`.
+        fn with_function_values(src: &str) -> Func {
+            let (ws, _) = Workspace::build(vec![("t.rift".into(), format!("module t\n{src}"))], 1);
+            let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+            let direct = crate::tir::direct::lower(f);
+            let f = direct.as_ref().unwrap_or(f);
+            lower(f, |s| ws.typed(s).ok(), false).unwrap_or_else(|| f.clone())
+        }
+
+        #[test]
+        fn a_function_value_with_a_name_goes_in_place_of_its_calls_and_has_no_code() {
+            let g = with_function_values(
+                "function f(xs: List<I64>, k: I64) -> I64 {
   const at = fn(i: I64) -> I64 { return xs[i] * k }
   return at(0) + at(1)
 }",
-        );
-        let ops = || g.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.op);
-        assert!(!ops().any(|o| matches!(o, Op::CallLambda { .. } | Op::MakeClosure { .. })));
-        assert_eq!(ops().filter(|o| matches!(o, Op::Enter(_))).count(), 2);
-        assert!(g.inlined.iter().all(|i| i.func.is_none()));
-        assert!(!g.lambdas[0].has_code());
-    }
+            );
+            let ops = || g.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.op);
+            assert!(!ops().any(|o| matches!(o, Op::CallLambda { .. } | Op::MakeClosure { .. })));
+            assert_eq!(ops().filter(|o| matches!(o, Op::Enter(_))).count(), 2);
+            assert!(g.inlined.iter().all(|i| i.func.is_none()));
+            assert!(!g.lambdas[0].has_code());
+        }
 
-    #[test]
-    fn a_function_value_with_a_loop_or_one_that_is_passed_on_keeps_its_code() {
-        for body in [
-            "  const sum = fn(n: I64) -> I64 {
+        #[test]
+        fn a_function_value_with_a_loop_or_one_that_is_passed_on_keeps_its_code() {
+            for body in [
+                "  const sum = fn(n: I64) -> I64 {
     var t = 0
     for i in list_range(0, n) { t = t + i }
     return t
   }
   return sum(k) + sum(2)",
-            "  const add = fn(x: I64) -> I64 { return x + k }
+                "  const add = fn(x: I64) -> I64 { return x + k }
   return add(1) + list_length<I64>(list_map<I64, I64>(xs, add))",
-        ] {
-            let g = with_function_values(&format!(
-                "function f(xs: List<I64>, k: I64) -> I64 {{\n{body}\n}}"
-            ));
-            assert!(g.lambdas[0].has_code(), "{body}");
+            ] {
+                let g = with_function_values(&format!(
+                    "function f(xs: List<I64>, k: I64) -> I64 {{\n{body}\n}}"
+                ));
+                assert!(g.lambdas[0].has_code(), "{body}");
+            }
         }
     }
 }
