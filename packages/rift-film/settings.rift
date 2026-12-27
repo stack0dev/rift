@@ -107,9 +107,8 @@ function pairs(path: Text, value: Json) -> Result<List<Setting>, Text> {
           Some(Json.Int(n)) => text_of_int(n)
           Some(Json.Float(x)) => text_of_f64(x)
           Some(Json.Bool(b)) => if b { "yes" } else { "no" }
-          _ => ""
+          _ => { return Err(f"{path}: {name} is not a text, a number, or true or false") }
         }
-        if text == "" { return Err(f"{path}: {name} is not a text, a number, or true or false") }
         out = list_push(out, words(name, text))
       }
       return Ok(out)

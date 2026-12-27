@@ -440,14 +440,25 @@ function faded(sound: List<F64>) -> List<F64> {
 
 // --- What is kept ---
 
-/// The name of the folder of a reading. A recording that was made again is another reading.
+/// The name of the folder of a reading. A recording that was made again is another reading, and so is one
+/// by other models of `speakers/qwen.py`.
 function key(speaker: Speaker, lines: List<Line>) -> Result<Text, Text>
-effects { fs }
+effects { env, fs }
 {
+  const named = fn(names: List<Text>) -> List<Text> effects { env } {
+    var out: List<Text> = []
+    for name in names {
+      match env_get(name) {
+        Some(value) => { out = list_push(out, f"{name}={value}") }
+        None => {}
+      }
+    }
+    return out
+  }
   const who = match speaker {
     Speaker.Mac(voice) => ["mac", voice]
-    Speaker.Model(m) => list_concat(m.program, [m.style, f"{m.take} {m.takes}"])
-    Speaker.Recording(r) => list_concat(r.program, [hex_of_bytes(sha256(file_read_bytes(r.path)?))])
+    Speaker.Model(m) => list_concat(list_concat(m.program, [m.style, f"{m.take} {m.takes}"]), named(["RIFT_SPEAKER_VOICE", "RIFT_SPEAKER_EARS"]))
+    Speaker.Recording(r) => list_concat(list_concat(r.program, [hex_of_bytes(sha256(file_read_bytes(r.path)?))]), named(["RIFT_SPEAKER_EARS"]))
   }
   const all = list_concat(who, list_flat_map(lines, fn(l: Line) -> List<Text> { return [l.name, said(l.text)] }))
   return Ok(text_slice(hex_of_bytes(sha256(bytes_of_text(json_text(texts(all))))), 0, 16))
@@ -457,14 +468,19 @@ function texts(all: List<Text>) -> Json {
   return Json.Array(list_map(all, fn(t: Text) -> Json { return Json.Text(t) }))
 }
 
-function kept(t: Told) -> Json {
-  const word = fn(w: Word) -> Json { return Json.Array([Json.Float(w.from), Json.Float(w.to)]) }
-  const spoken = fn(s: Spoken) -> Json { return Json.Array([Json.Text(s.name), Json.Float(s.seconds), Json.Array(list_map(s.words, word))]) }
-  return Json.Array([Json.Array(list_map(t.lines, spoken)), texts(t.doubts)])
+/// The lines with the times of their words, and what is said for each word.
+function kept(t: Told, lines: List<Line>) -> Json {
+  const spoken = fn(i: I64) -> Json {
+    const s = t.lines[i]
+    const all = units(lines[i].text)
+    const word = fn(j: I64) -> Json { return Json.Array([Json.Float(s.words[j].from), Json.Float(s.words[j].to), Json.Text(all[j].said)]) }
+    return Json.Array([Json.Text(s.name), Json.Float(s.seconds), Json.Array(list_map(list_range(0, list_length(all)), word))])
+  }
+  return Json.Array([Json.Array(list_map(list_range(0, list_length(lines)), spoken)), texts(t.doubts)])
 }
 
 /// The lines as they were kept. The text comes from the script, so that a change of what is shown or
-/// strong needs no new reading.
+/// strong needs no new reading. Other words together, as in `{AB|a b} c` and `a {BC|b c}`, have other times.
 function again(value: Json, lines: List<Line>, folder: Text) -> Option<Told> {
   const top = items(value)
   if list_length(top) != 2 || list_length(items(top[0])) != list_length(lines) { return None }
@@ -474,17 +490,34 @@ function again(value: Json, lines: List<Line>, folder: Text) -> Option<Told> {
     if list_length(parts) != 3 { return None }
     const at = items(parts[2])
     const all = units(lines[i].text)
-    if list_length(at) != list_length(all) || list_any(at, fn(p: Json) -> Bool { return list_length(items(p)) != 2 }) { return None }
+    if list_length(at) != list_length(all) { return None }
+    for j in list_range(0, list_length(all)) {
+      const word = items(at[j])
+      if list_length(word) != 3 || word[2] != Json.Text(all[j].said) { return None }
+    }
     const own = list_map(list_range(0, list_length(all)), fn(j: I64) -> Word { return Word { text: all[j].shown, strong: all[j].strong, from: number(items(at[j])[0]), to: number(items(at[j])[1]) } })
     out = list_push(out, Spoken { name: lines[i].name, path: f"{folder}/{lines[i].name}.wav", seconds: number(parts[1]), words: own })
   }
   return Some(Told { lines: out, doubts: list_flat_map(items(top[1]), fn(j: Json) -> List<Text> { return match j { Json.Text(t) => [t], _ => [] } }) })
 }
 
+/// The reading of a file, or none when the file is not there, is not whole, or has other lines.
+function remembered(list: Text, lines: List<Line>, folder: Text) -> Option<Told>
+effects { fs }
+{
+  match file_read(list) {
+    Ok(text) => match json_parse(text) {
+      Ok(value) => return again(value, lines, folder)
+      Err(_) => return None
+    }
+    Err(_) => return None
+  }
+}
+
 /// Has the lines read, or takes the reading that `folder` has of the same words by the same voice.
 /// Each reading has a folder of its own in it. Call it in `main`, before the scenes.
 function tell(folder: Text, speaker: Speaker, lines: List<Line>) -> Result<Told, Text>
-effects { ffi, fs, io, process }
+effects { env, ffi, fs, io, process }
 {
   if lines == [] { return Err("a script needs a line") }
   for i in list_range(0, list_length(lines)) {
@@ -495,11 +528,9 @@ effects { ffi, fs, io, process }
   }
   const own = f"{folder}/{key(speaker, lines)?}"
   const list = f"{own}/lines.json"
-  if file_exists(list) {
-    match again(json_parse(file_read(list)?)?, lines, own) {
-      Some(t) => return Ok(t)
-      None => {}
-    }
+  match remembered(list, lines, own) {
+    Some(t) => return Ok(t)
+    None => {}
   }
   dir_create(own)?
   print(f"reading {list_length(lines)} lines into {own}")
@@ -519,7 +550,7 @@ effects { ffi, fs, io, process }
     }
     Speaker.Recording(r) => asked(r.program, map_set(map_empty(), "recording", Json.Text(r.path)), 1, lines, own)?
   }
-  file_write(list, json_text(kept(told)))?
+  file_write(list, json_text(kept(told, lines)))?
   for d in told.doubts { print(f"listen to {d}") }
   return Ok(told)
 }

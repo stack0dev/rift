@@ -21,7 +21,8 @@ before=
 while [ "$count" -gt 0 ]; do
   next=$1
   case $1 in /* | --*) relative=no ;; *.png | *.mp4 | *.json) relative=yes ;; *) relative=no ;; esac
-  test "$before" != --set || relative=no
+  # The file of --settings can have any name.
+  case $before:$1 in --set:*) relative=no ;; --settings:/*) relative=no ;; --settings:*) relative=yes ;; esac
   if test $relative = yes; then set -- "$@" "$here/$1"; else set -- "$@" "$1"; fi
   shift
   before=$next
