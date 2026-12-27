@@ -296,6 +296,23 @@ fn replace_val_everywhere(f: &mut Func, from: Val, to: Val) {
     }
 }
 
+/// Replaces the first value of each pair by the second in `f`. The second can be the first
+/// of another pair: the number in a box can come out of a box itself.
+fn replace_all(f: &mut Func, pairs: &[(Val, Val)]) {
+    let to: HashMap<Val, Val> = pairs.iter().copied().collect();
+    let new = |v: &mut Val| {
+        while let Some(&next) = to.get(v) {
+            *v = next;
+        }
+    };
+    for blk in &mut f.blocks {
+        for inst in &mut blk.insts {
+            inst.op.each_operand_mut(new);
+        }
+        blk.end.each_operand_mut(new);
+    }
+}
+
 enum DefKind {
     MakeClosure { index: u32, captures: Vec<Val> },
     FuncRef(SymbolId),
@@ -560,12 +577,17 @@ fn specialize_body(
             let spec_ret = spec_fn.ret;
             let spec_name = spec_fn.name.clone();
 
-            // Build the new argument list for the specialized call:
-            // non-callable args (with unboxed raw values where specialized) + appended captures.
+            // The arguments of the specialized call, in the order of its parameters
+            // (`build_specialized`): the captures of a function value stand where the
+            // function value stood, and an unboxed argument is passed raw.
             let mut new_args: Vec<Val> = Vec::with_capacity(spec_fn.params.len());
+            let mut pre_insts: Vec<Inst> = Vec::new();
             for (i, &arg) in call_args.iter().enumerate() {
                 match arg_specs[i] {
-                    ArgSpec::Keep => new_args.push(arg),
+                    ArgSpec::Keep => {
+                        new_args.push(arg);
+                        continue;
+                    }
                     ArgSpec::Unbox(_) => {
                         if let Some(&(_, _, raw)) = boxed_args.iter().find(|x| x.0 == i) {
                             new_args.push(raw);
@@ -575,17 +597,18 @@ fn specialize_body(
                         } else {
                             new_args.push(arg);
                         }
+                        continue;
                     }
                     ArgSpec::Callable { .. } => {}
                 }
-            }
-            let mut pre_insts: Vec<Inst> = Vec::new();
-            let mut cap_param_cursor = new_args.len();
-            for &(orig_i, clo_val, ref caps, only_this_call) in &capture_groups {
+                let Some(&(_, clo_val, ref caps, only_this_call)) =
+                    capture_groups.iter().find(|x| x.0 == i)
+                else {
+                    unreachable!("a callable argument has its captures");
+                };
                 let mut owned_caps: Vec<Val> = Vec::new();
                 for &c in caps {
-                    let want_k = spec_fn.kind(spec_fn.params[cap_param_cursor]);
-                    cap_param_cursor += 1;
+                    let want_k = spec_fn.kind(spec_fn.params[new_args.len()]);
                     let have_k = caller.kind(c);
                     if have_k == Kind::Value && want_k != Kind::Value {
                         if let Some(DefKind::Box { raw, kind }) = defs.get(&c)
@@ -616,7 +639,7 @@ fn specialize_body(
                     }
                 }
                 if only_this_call {
-                    if call_borrows.has(orig_i) {
+                    if call_borrows.has(i) {
                         // Caller still has `Op::Drop { a: clo_val }`: replace that drop
                         // with drops of any owned captures.
                         dead_closures.insert(clo_val, owned_caps);
@@ -1445,9 +1468,7 @@ fn try_unbox_params_and_loops(f: &mut Func, unboxed_params: &HashMap<Val, Kind>)
         }
         blk.insts = kept;
     }
-    for (from, to) in replacements {
-        replace_val_everywhere(f, from, to);
-    }
+    replace_all(f, &replacements);
 
     // Keep the declared return kind until try_unbox_return can change every
     // return together. A generic default can be raw while a case payload
@@ -1503,9 +1524,7 @@ fn cancel_box_unbox(f: &mut Func) -> bool {
         blk.insts
             .retain(|i| !i.dst.is_some_and(|d| deleted.contains(&d)));
     }
-    for (from, to) in replacements {
-        replace_val_everywhere(f, from, to);
-    }
+    replace_all(f, &replacements);
     true
 }
 
@@ -1630,9 +1649,7 @@ fn fuse_list_get(f: &mut Func) -> bool {
             }
             blk.insts = kept;
         }
-        for (from, to) in replacements {
-            replace_val_everywhere(f, from, to);
-        }
+        replace_all(f, &replacements);
         any = true;
     }
     any

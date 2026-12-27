@@ -4371,6 +4371,57 @@ effects {{ io }}
 }
 
 #[test]
+fn aot_c_function_values_in_any_parameter_pass_their_captures_in_order() {
+    compare_aot_with_bytecode(
+        "captures-in-order",
+        r#"module captures_in_order
+
+function first(f: fn(I64) -> I64, n: I64) -> I64 {
+  var total = 0
+  for i in list_range(0, n) { total = total + f(i) }
+  return total
+}
+
+function middle(a: I64, f: fn(I64) -> I64, b: I64) -> I64 {
+  return a * 1000 + f(a) * 10 + b
+}
+
+function two(f: fn(I64) -> I64, n: I64, g: fn(I64) -> Text, name: Text) -> Text {
+  return name + g(f(n)) + text_of_int(n)
+}
+
+function pick<T>(f: fn(T) -> Bool, xs: List<T>, other: T) -> T {
+  for x in xs {
+    if f(x) { return x }
+  }
+  return other
+}
+
+function twice(x: I64) -> I64 {
+  return x * 2
+}
+
+function main() -> Unit
+effects { io }
+{
+  const xs = [5, 6, 7]
+  for k in list_range(1, 4) {
+    const j = k * 7
+    const word = "w" + text_of_int(k)
+    print(text_of_int(first(fn(i: I64) -> I64 { return i * 100 + k }, 5)))
+    print(text_of_int(first(fn(i: I64) -> I64 { return xs[i % 3] * j + k }, 4)))
+    print(text_of_int(middle(k, fn(i: I64) -> I64 { return i * j - k }, 9)))
+    print(two(fn(i: I64) -> I64 { return i + j }, k, fn(i: I64) -> Text { return word + text_of_int(i * k) }, "n"))
+    print(two(twice, k, fn(i: I64) -> Text { return word + text_of_int(i) }, word))
+    print(text_of_int(pick<I64>(fn(x: I64) -> Bool { return x > k + 4 }, xs, 0 - k)))
+    print(pick<Text>(fn(t: Text) -> Bool { return t == word }, ["w2", "w3"], "none"))
+  }
+}
+"#,
+    );
+}
+
+#[test]
 fn aot_c_records_that_stay_in_one_function_make_no_allocation_and_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "private_records",
