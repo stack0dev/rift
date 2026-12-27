@@ -255,7 +255,8 @@ fn removable(op: &Op) -> bool {
         | Op::FieldNumber { .. }
         | Op::TagIs { .. }
         | Op::Payload { .. }
-        | Op::PayloadNumber { .. } => true,
+        | Op::PayloadNumber { .. }
+        | Op::DivideBy { .. } => true,
         Op::IntArith {
             kind, op, proved, ..
         } => proved.all(*kind, *op),

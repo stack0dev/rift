@@ -1138,6 +1138,7 @@ fn goes_on(op: &Op) -> bool {
         | Op::Compare { .. }
         | Op::Not { .. }
         | Op::IntNot { .. }
+        | Op::DivideBy { .. }
         | Op::F64Neg { .. }
         | Op::ListLen { .. }
         | Op::BytesLen { .. }

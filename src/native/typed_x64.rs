@@ -2043,6 +2043,7 @@ fn step_slot_facts(
         | Op::Check { .. }
         | Op::IntArith { .. }
         | Op::IntBit { .. }
+        | Op::DivideBy { .. }
         | Op::F64Arith { .. }
         | Op::F64Neg { .. }
         | Op::Compare { .. }
@@ -4638,6 +4639,34 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         _ => unreachable!(),
                     }
                 }
+            }
+            Op::DivideBy {
+                a,
+                inverse,
+                shift,
+                adds,
+                remainder,
+            } => {
+                self.load_int(RCX, *a);
+                self.load_int(RAX, *inverse);
+                self.a.imul_r(RCX);
+                if *adds {
+                    self.a.add_rr(RDX, RCX);
+                }
+                if *shift > 0 {
+                    self.a.sar_imm(RDX, *shift as u8);
+                }
+                // One more for a negative number: the shift rounds down.
+                self.a.mov_rr(RAX, RCX);
+                self.a.shr_imm(RAX, 63);
+                self.a.add_rr(RAX, RDX);
+                if let Some(d) = remainder {
+                    self.load_int(RDX, *d);
+                    self.a.imul_rr(RAX, RDX);
+                    self.a.sub_rr(RCX, RAX);
+                    self.a.mov_rr(RAX, RCX);
+                }
+                self.store_int(dst.unwrap(), RAX);
             }
             Op::EntryNumber { map, entry } => {
                 let d = dst.unwrap();
