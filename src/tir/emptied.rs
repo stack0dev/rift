@@ -64,7 +64,7 @@ pub(crate) fn find(f: &Func, facts: &Facts, ordinary: impl Fn(Val, Val) -> bool)
 /// the same variable of the program.
 fn later_values(f: &Func, facts: &Facts) -> Vec<Vec<Val>> {
     let mut next = vec![Vec::new(); f.kinds.len()];
-    for (block, incoming) in f.blocks.iter().zip(&facts.incoming) {
+    for (block, incoming) in f.blocks.iter().zip(facts.incoming.iter()) {
         for (_, target) in incoming {
             for (&arg, &param) in target.args.iter().zip(&block.params) {
                 next[arg.0 as usize].push(param);

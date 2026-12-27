@@ -33,13 +33,15 @@
 //! widened (after the later ones): every bound the pass did not keep is dropped for
 //! good. After `MAX_PASSES` passes without a stable head, the head is the state before
 //! the loop without any fact about a local the loop assigns, which holds on every pass
-//! by construction. Sites are recorded only in the pass over the final head.
+//! by construction. Only the sites of the pass over the final head are kept, and that is
+//! the pass that found the head to hold, so its body is not read again (`Engine::looping`).
 //!
 //! The bound on work: `BUDGET` expressions and statements per definition, counting
 //! every pass, and `MAX_TERMS` terms at once. Past the first, every site not yet
 //! decided is `open`. Past the second, a local gets no term: it is known by its range
 //! when it was last assigned.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -598,6 +600,24 @@ struct Seen {
     condition: Option<String>,
     gave_up: bool,
     in_task: bool,
+}
+
+impl Seen {
+    /// Adds what a later pass over the site found.
+    fn add(&mut self, later: Seen) {
+        self.bounded_remainder = match (self.bounded_remainder, later.bounded_remainder) {
+            (Some(a), Some(b)) => Some(a && b),
+            (a, b) => a.or(b),
+        };
+        self.reached |= later.reached;
+        self.proved &= later.proved;
+        self.fails &= later.fails;
+        self.gave_up |= later.gave_up;
+        self.in_task |= later.in_task;
+        if self.condition.is_none() {
+            self.condition = later.condition;
+        }
+    }
 }
 
 type Key = (u32, u32, Kind, u16);
@@ -2872,9 +2892,15 @@ impl<'a> Engine<'a> {
         let mut head = entry.clone();
         let mut stable = entry.is_dead();
         if !stable && !self.gave_up {
-            self.quiet += 1;
+            // The sites of a pass are kept when its head holds. The first head seldom
+            // does, so that pass records none.
+            let records = self.quiet == 0;
             for pass in 0..MAX_PASSES {
-                let (back, _) = self.pass(&head, cond, &var, body);
+                let before = (records && pass > 0).then(|| std::mem::take(&mut self.sites));
+                self.quiet += u32::from(before.is_none());
+                let (back, exit) = self.pass(&head, cond, &var, body);
+                self.quiet -= u32::from(before.is_none());
+                let found = before.map(|before| std::mem::replace(&mut self.sites, before));
                 if self.gave_up {
                     break;
                 }
@@ -2882,7 +2908,12 @@ impl<'a> Engine<'a> {
                 next.join(&back);
                 if next.within(&head) {
                     stable = true;
-                    break;
+                    if (records && found.is_none()) || mutant(19) {
+                        break;
+                    }
+                    self.keep_sites(found.unwrap_or_default());
+                    *s = exit;
+                    return;
                 }
                 if pass == 0 {
                     head.join(&next);
@@ -2890,7 +2921,6 @@ impl<'a> Engine<'a> {
                     head.widen(&next);
                 }
             }
-            self.quiet -= 1;
         }
         if !stable {
             // No head was found that holds on every pass: take the state before the
@@ -2912,6 +2942,17 @@ impl<'a> Engine<'a> {
             head = entry;
         }
         *s = self.pass(&head, cond, &var, body).1;
+    }
+
+    fn keep_sites(&mut self, found: BTreeMap<Key, Seen>) {
+        for (key, seen) in found {
+            match self.sites.entry(key) {
+                Entry::Vacant(e) => {
+                    e.insert(seen);
+                }
+                Entry::Occupied(mut e) => e.get_mut().add(seen),
+            }
+        }
     }
 
     /// One pass over a loop from `head`: the state at the end of the body (and at each

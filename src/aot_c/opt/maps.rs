@@ -24,7 +24,7 @@ impl Plan {
         if ops.len() < 2 {
             return;
         }
-        let jumps_to = |from: &Vec<(usize, _)>| from.iter().map(|&(b, _)| b).collect();
+        let jumps_to = |from: &[(usize, _)]| from.iter().map(|&(b, _)| b).collect();
         let preds: Vec<Vec<usize>> = facts.incoming.iter().map(jumps_to).collect();
         let Ok(dominance) = Dominance::new(f, &preds) else {
             return;
@@ -103,12 +103,15 @@ impl Plan {
             let (dst, map) = (op.dst, op.map);
             let boxed = |v: Val| box_expr(f.kind(v), v);
             let key = boxed(op.key);
-            let own_hash = format!("rift_hash_near({map}, {key}, {near})");
+            // Only a hash that another operation shares is needed when the entry is there.
             if let Some(code) = self.hash_code.get_mut(&dst) {
-                *code = format!("{} = {own_hash};", self.hashes[&dst]);
+                let hash = &self.hashes[&dst];
+                *code = format!("{hash} = rift_hash_near({map}, {key}, {near});");
             }
-            let hash = self.hashes.get(&dst).unwrap_or(&own_hash);
-            let at = format!("rift_map_find_near({map}, {key}, {hash}, {near})");
+            let at = match self.hashes.get(&dst) {
+                Some(hash) => format!("rift_map_find_near({map}, {key}, {hash}, {near})"),
+                None => format!("rift_map_seek_near({map}, {key}, {near})"),
+            };
             let read = match op.value {
                 Some(default) => {
                     let read = format!("rift_map_lookup({map}, {at}, {})", boxed(default));

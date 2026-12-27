@@ -167,7 +167,7 @@ fn counter(
     index: Val,
 ) -> Option<(usize, usize, Val)> {
     let j = f.blocks[bi].params.iter().position(|&v| v == index)?;
-    let [x, y] = facts.incoming[bi].as_slice() else {
+    let [x, y] = &facts.incoming[bi] else {
         return None;
     };
     let ((entry, init), (tail, back)) = if facts.int(x.1.args[j]) == Some(0) {

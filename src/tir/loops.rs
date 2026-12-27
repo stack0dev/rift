@@ -7,16 +7,62 @@ use crate::vm;
 pub(crate) struct Facts<'a> {
     pub(crate) defs: Vec<Option<&'a Op>>,
     pub(crate) uses: Vec<usize>,
-    pub(crate) incoming: Vec<Vec<(usize, &'a Target)>>,
+    pub(crate) incoming: Incoming<'a>,
+}
+
+/// The jumps to each block: the block that jumps, and the side of its end that does.
+/// `incoming[b]` is those to block `b`, in the order of the blocks they come from.
+pub(crate) struct Incoming<'a> {
+    jumps: Vec<(usize, &'a Target)>,
+    /// Where the jumps to each block start in `jumps`, and the count of all of them.
+    starts: Vec<usize>,
+}
+
+impl<'a> Incoming<'a> {
+    fn of(f: &'a Func) -> Self {
+        let each = || {
+            (f.blocks.iter().enumerate())
+                .flat_map(|(from, b)| b.end.each_target().map(move |t| (from, t)))
+        };
+        // While the jumps are placed, `starts[b + 1]` is where the next jump to `b` goes, and
+        // after that it is where the jumps to `b + 1` start.
+        let mut starts = vec![0; f.blocks.len() + 2];
+        for (_, t) in each() {
+            starts[t.block.0 as usize + 2] += 1;
+        }
+        for b in 1..starts.len() {
+            starts[b] += starts[b - 1];
+        }
+        let mut jumps: Vec<(usize, &Target)> = each().collect();
+        for jump in each() {
+            let next = &mut starts[jump.1.block.0 as usize + 1];
+            jumps[*next] = jump;
+            *next += 1;
+        }
+        starts.pop();
+        Self { jumps, starts }
+    }
+
+    /// The jumps to each block, the first block first.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &[(usize, &'a Target)]> {
+        (0..self.starts.len() - 1).map(|b| &self[b])
+    }
+}
+
+impl<'a> std::ops::Index<usize> for Incoming<'a> {
+    type Output = [(usize, &'a Target)];
+
+    fn index(&self, block: usize) -> &Self::Output {
+        &self.jumps[self.starts[block]..self.starts[block + 1]]
+    }
 }
 
 impl<'a> Facts<'a> {
     pub(crate) fn collect(f: &'a Func) -> Self {
         let mut defs = vec![None; f.kinds.len()];
         let mut uses = vec![0; f.kinds.len()];
-        let mut incoming = vec![Vec::new(); f.blocks.len()];
         let mut count = |v: Val, _| uses[v.0 as usize] += 1;
-        for (i, b) in f.blocks.iter().enumerate() {
+        for b in &f.blocks {
             for inst in &b.insts {
                 if let Some(d) = inst.dst {
                     defs[d.0 as usize] = Some(&inst.op);
@@ -24,14 +70,11 @@ impl<'a> Facts<'a> {
                 inst.op.each_operand(&mut count);
             }
             b.end.each_operand(&mut count);
-            for t in b.end.each_target() {
-                incoming[t.block.0 as usize].push((i, t));
-            }
         }
         Self {
             defs,
             uses,
-            incoming,
+            incoming: Incoming::of(f),
         }
     }
 
@@ -108,7 +151,7 @@ impl<'a> Loop<'a> {
             }
             (increment, edge)
         };
-        let [left, right] = facts.incoming[bi].as_slice() else {
+        let [left, right] = &facts.incoming[bi] else {
             return None;
         };
         let &(entry, init) = if left.0 == from { right } else { left };

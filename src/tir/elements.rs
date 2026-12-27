@@ -129,7 +129,7 @@ impl Update {
         while once(record) && facts.def(record).is_none() {
             let place = (f.blocks.iter().enumerate())
                 .find_map(|(bi, b)| Some((bi, b.params.iter().position(|&p| p == record)?)))?;
-            let &[(_, target)] = facts.incoming[place.0].as_slice() else {
+            let &[(_, target)] = &facts.incoming[place.0] else {
                 return None;
             };
             passed.push(place);

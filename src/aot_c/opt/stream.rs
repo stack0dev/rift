@@ -28,7 +28,7 @@ impl Plan {
             if back.block.0 as usize != bi || facts.incoming[body].len() != 1 {
                 continue;
             }
-            let [x, y] = facts.incoming[bi].as_slice() else {
+            let [x, y] = &facts.incoming[bi] else {
                 continue;
             };
             let init = if x.0 == body { y.1 } else { x.1 };
@@ -452,7 +452,7 @@ impl Plan {
         let End::Jump(back) = &f.blocks[latch].end else {
             return None;
         };
-        let [a, b] = facts.incoming[bi].as_slice() else {
+        let [a, b] = &facts.incoming[bi] else {
             return None;
         };
         let &(entry, init) = if a.0 == latch { b } else { a };

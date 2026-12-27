@@ -2087,6 +2087,12 @@ static inline int64_t rift_map_find_near(RiftVal mv, RiftVal key, uint64_t h, in
   return at >= 0 ? at : rift_map_find(mv.data.p, key, h);
 }
 
+/* The same without a hash, which only a key that is elsewhere needs. */
+static inline int64_t rift_map_seek_near(RiftVal mv, RiftVal key, int64_t position) {
+  int64_t at = rift_map_near(mv, key, position);
+  return at >= 0 ? at : rift_map_find(mv.data.p, key, rift_hash_val(key));
+}
+
 static RiftVal rift_map_get(RiftVal mv, RiftVal key, uint64_t h) {
   RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
   if (!m || m->len == 0) return rift_val_variant_unit(1);

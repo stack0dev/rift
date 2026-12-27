@@ -125,7 +125,9 @@ fn compiled_loops_over_the_keys_of_changing_maps_agree_with_bytecode() {
         let dir = common::TestDir::new("key_positions");
         let source = program(seed);
         let c = compile(&dir, &source);
-        lookups += c.matches(", rift_map_find_near(v").count();
+        for lookup in [", rift_map_find_near(v", ", rift_map_seek_near(v"] {
+            lookups += c.matches(lookup).count();
+        }
         agree_with_bytecode(&dir, &source);
     }
     assert!(lookups > 0, "no lookup takes a position");

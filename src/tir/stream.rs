@@ -32,7 +32,7 @@ pub(crate) fn lower(f: &Func, audit: bool) -> Option<Func> {
         if back.block.0 as usize != bi || facts.incoming[body].len() != 1 {
             continue;
         }
-        let [x, y] = facts.incoming[bi].as_slice() else {
+        let [x, y] = &facts.incoming[bi] else {
             continue;
         };
         let (entry, init) = if x.0 == body { *y } else { *x };
