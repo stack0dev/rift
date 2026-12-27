@@ -1208,6 +1208,10 @@ fn build_specialized(
 /// `list_fold`. `try_unbox_params_and_loops` then finds only numbers of `kind` in the
 /// parameter of the loop. The start has the type of the callback's results, so it is a
 /// number of `kind` on every call. `None` when there is no such parameter.
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 fn unbox_starts(base: &Func, kind: Kind) -> Option<Func> {
     let called: HashSet<Val> = (base.blocks.iter().flat_map(|b| &b.insts))
         .filter(|i| matches!(i.op, Op::CallValue { .. }))
