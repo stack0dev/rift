@@ -2671,7 +2671,10 @@ impl<'g> FnGen<'g> {
 
     /// Return a constant before making a frame for a scalar or borrowed
     /// argument. Neither path can have a step, a check or an owned argument
-    /// to drop. No jump targets block zero. The caller still counts the call.
+    /// to drop. No jump targets block zero. The caller still counts the call. The same
+    /// for any comparison and for a parameter returned made `fib` run 14% fewer
+    /// instructions and take 6% to 14% more cycles on an M3 Ultra, in each of three
+    /// layouts, so only these two tests are written here.
     fn constant_case(&mut self) -> Option<Label> {
         let entry = &self.f.blocks[0];
         let [param] = self.f.params.as_slice() else {
