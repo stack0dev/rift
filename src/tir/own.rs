@@ -378,6 +378,7 @@ fn replace_take(op: &mut Op, v: Val, copy: Val) {
         Op::CallValue { f, args, .. } => {
             std::iter::once(f).chain(args.iter_mut()).find(|a| **a == v)
         }
+        Op::ElementUpdate { list, .. } => Some(list).filter(|a| **a == v),
         Op::ListPutAt { list, value, .. } => [list, value].into_iter().find(|a| **a == v),
         Op::Channel {
             value: Some(value), ..

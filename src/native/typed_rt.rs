@@ -3338,6 +3338,72 @@ unsafe extern "C" fn rt_list_put_at(
     done.is_none() as u64
 }
 
+/// `ElementUpdate`: takes the list at `list`, writes the values from `values`, which are
+/// numbers, at the fields that update `update` names of the record at `index`, and writes
+/// the list to `out`. The list and the record are copied first when something else refers
+/// to them (`vm::list_take_at`, `vm::update_record`). Returns 0, or 1 after a panic.
+///
+/// `list` and `out` may be one slot (see `SlotPtr`). The list is taken into a local first,
+/// so the slot holds `Unit` until `put` writes the result there.
+unsafe extern "C" fn rt_update_element(
+    raw: *mut RawContext,
+    update: u64,
+    list: SlotPtr,
+    index: i64,
+    values: SlotPtr,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_update_record`: the slots from `values`, one for each position of
+    // the update, are the argument area, apart from `list` and `out`, which are owned
+    // slots, two or one, and each is used once, `list` by `take` and then `out` by `put`.
+    let done = unsafe {
+        with_context(raw, |cx| {
+            let positions = cx.rust.tables.positions(update);
+            let mut list = list.take();
+            let record = vm::list_take_at(&mut list, index)
+                .expect("the element was read at this index of the list");
+            let values = (0..positions.len()).map(|i| values.at(i).take());
+            let record = vm::update_record(record, values, positions);
+            vm::list_put_at(&mut list, index, record);
+            out.put(list);
+        })
+    };
+    done.is_none() as u64
+}
+
+/// Checks, in a debug build, through the interfaces of `Items` and `Value`, what the
+/// inline code of `ElementUpdate` relies on: element `index` of the list at `list` is a
+/// record with one reference whose field `field` has tag `tag`, or any when it is
+/// `ANY_TAG`. Returns 0, or 1 after a panic, which a failed check is.
+unsafe extern "C" fn rt_check_element(
+    raw: *mut RawContext,
+    list: SlotPtr,
+    index: i64,
+    field: u64,
+    tag: u64,
+) -> u64 {
+    // SAFETY: as in `rt_dup`.
+    let done = unsafe {
+        with_context(raw, |_| {
+            let Value::List(items) = list.borrow() else {
+                panic!("an element update of a value that is not a list");
+            };
+            // Not `get`, whose copy would be a second reference.
+            let elements = items.as_values().expect("a list of kind `KIND_VALUES`");
+            let Some(Value::Record(fields)) = elements.get(index as usize) else {
+                panic!("an element update at {index}, which is no record");
+            };
+            assert_eq!(fields.count(), 1, "the inline code writes a shared record");
+            let found = u64::from(tag_byte(&fields[field as usize]));
+            assert!(
+                tag == ANY_TAG || found == tag,
+                "field {field} has tag {found}"
+            );
+        })
+    };
+    done.is_none() as u64
+}
+
 /// `MapTakeAt`: moves the value of the map at `map` for the key at `key` out to `out`,
 /// which leaves `Unit` in its place, or takes the value at `default` there when the key
 /// is new (`vm::map_take_at`). The map changes in its slot, copied first when something
@@ -3573,6 +3639,14 @@ pub fn field_address() -> u64 {
 
 pub fn take_field_address() -> u64 {
     rt_take_field as *const () as u64
+}
+
+pub fn update_element_address() -> u64 {
+    rt_update_element as *const () as u64
+}
+
+pub fn check_element_address() -> u64 {
+    rt_check_element as *const () as u64
 }
 
 pub fn update_record_address() -> u64 {

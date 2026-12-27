@@ -710,6 +710,41 @@ function f(p0: P, n: I64) -> P {
     }
 }
 
+#[test]
+fn a_pass_that_updates_a_record_in_a_list_moves_nothing_to_the_frame() {
+    // A debug build adds the calls of its checks to the pass.
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let src = "module t
+
+type P = record {
+  x: F64
+  n: I64
+  name: Text
+}
+
+function f(ps0: List<P>, n: I64) -> List<P> {
+  var ps = ps0
+  var i = 0
+  while i < n {
+    ps = list_set<P>(ps, i, P { ..ps[i], x: ps[i].x * 2.0, n: i })
+    i = i + 1
+  }
+  return ps
+}
+";
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
+    let id = ws.lookup("t", "f").unwrap();
+    let f = crate::tir::elements::lower(ws.typed(id).unwrap(), false).expect("an update");
+    let g = generate_graph(&[&f], &[], false).unwrap();
+    let start = g.starts[&(id, None)];
+    let words = first_copy(g, start);
+    let (start, end) = loops_by_length(&words)[0];
+    let pass = &words[start..=end];
+    assert!(!pass.iter().any(|&w| stores_to_frame(w)), "{pass:08x?}");
+}
+
 /// The instructions of one pass of the inner loop of `bench/lang/rift/sieve.rift` in a
 /// release build, counted in the listing of `RIFT_DUMP_CODE=sieve.main`: the step of the
 /// pass and the step of the test (two each), the load of the list's address from its

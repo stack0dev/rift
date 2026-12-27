@@ -261,9 +261,10 @@ fn is_real_call(op: &Op) -> bool {
 /// The owned container operand changed in place by `op` (may share its slot with `dst`).
 fn in_place_container(op: &Op) -> Option<Val> {
     match op {
-        Op::ListSet { list, .. } | Op::ListPush { list, .. } | Op::ListPutAt { list, .. } => {
-            Some(*list)
-        }
+        Op::ListSet { list, .. }
+        | Op::ListPush { list, .. }
+        | Op::ListPutAt { list, .. }
+        | Op::ElementUpdate { list, .. } => Some(*list),
         Op::UpdateRecord { base, .. } => Some(*base),
         Op::MapPutAt { map, .. } => Some(*map),
         _ => None,
@@ -308,7 +309,7 @@ impl Frame {
                     Op::MakeVariant { values, .. } => {
                         max_arg_area = max_arg_area.max(values.len() as u32);
                     }
-                    Op::UpdateRecord { values, .. } => {
+                    Op::UpdateRecord { values, .. } | Op::ElementUpdate { values, .. } => {
                         max_arg_area = max_arg_area.max(values.len() as u32);
                     }
                     Op::MakeClosure { captures, .. } => {
@@ -1794,9 +1795,10 @@ fn list_access(f: &Func, inst: &Inst) -> Option<(Val, u8)> {
     let (list, value) = match inst.op {
         Op::ListGet { list, .. } => (list, inst.dst?),
         Op::ListSet { list, value, .. } | Op::ListPush { list, value } => (list, value),
-        Op::ListTakeAt { list, .. } | Op::ListPutAt { list, .. } | Op::Index { list, .. } => {
-            return Some((list, layout::KIND_VALUES));
-        }
+        Op::ListTakeAt { list, .. }
+        | Op::ListPutAt { list, .. }
+        | Op::ElementUpdate { list, .. }
+        | Op::Index { list, .. } => return Some((list, layout::KIND_VALUES)),
         Op::Borrow {
             holder,
             part: Part::Element(_),
@@ -2143,8 +2145,10 @@ fn step_slot_facts(
                 entry.taken_values = Some(*index);
             }
         }
-        Op::ListPutAt { list, index, value } => {
-            if let Some(vk) = slot_key(frame, *value) {
+        Op::ListPutAt { list, index, .. } | Op::ElementUpdate { list, index, .. } => {
+            if let Op::ListPutAt { value, .. } = op
+                && let Some(vk) = slot_key(frame, *value)
+            {
                 facts.remove(&vk);
             }
             let lk = slot_key(frame, *list);
@@ -3066,6 +3070,38 @@ impl<'a, 'f> FnGen<'a, 'f> {
             }
             self.a.bind(slow);
             true
+        }
+    }
+
+    /// Writes the number `v` to the field at `elem_off` of the record at `RDI`. Uses `RAX`.
+    fn store_number(&mut self, v: Val, elem_off: i32) {
+        match self.func.kind(v) {
+            Kind::Unit => {
+                self.a.mov_mi(RDI, elem_off + TAG_OFF, 0);
+            }
+            Kind::Bool => {
+                self.load_int(RAX, v);
+                self.a.shl_imm(RAX, BOOL_SHIFT);
+                self.a.add_ri(RAX, layout::TAG_BOOL as i32);
+                self.a.mov_mr(RDI, elem_off + TAG_OFF, RAX);
+            }
+            Kind::Int(_) => {
+                self.a
+                    .mov_mi(RDI, elem_off + TAG_OFF, layout::TAG_INT as i32);
+                let rv = self.read_int(v, RAX);
+                self.a.mov_mr(RDI, elem_off + PAYLOAD_OFF, rv);
+            }
+            Kind::F64 => {
+                self.a
+                    .mov_mi(RDI, elem_off + TAG_OFF, layout::TAG_F64 as i32);
+                if let ValLoc::Xmm(xv) = self.frame.loc(v) {
+                    self.a.movsd_mx(RDI, elem_off + PAYLOAD_OFF, xv);
+                } else {
+                    self.load_word_bits(RAX, v);
+                    self.a.mov_mr(RDI, elem_off + PAYLOAD_OFF, RAX);
+                }
+            }
+            Kind::Value => unreachable!("a number is written"),
         }
     }
 
@@ -4463,31 +4499,6 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     for (&pos, &v) in positions.iter().zip(values) {
                         let elem_off = THIN_DATA_OFF + (pos as i32) * (VALUE_SIZE as i32);
                         match self.func.kind(v) {
-                            Kind::Unit => {
-                                self.a.mov_mi(RDI, elem_off + TAG_OFF, 0);
-                            }
-                            Kind::Bool => {
-                                self.load_int(RAX, v);
-                                self.a.shl_imm(RAX, BOOL_SHIFT);
-                                self.a.add_ri(RAX, layout::TAG_BOOL as i32);
-                                self.a.mov_mr(RDI, elem_off + TAG_OFF, RAX);
-                            }
-                            Kind::Int(_) => {
-                                self.a
-                                    .mov_mi(RDI, elem_off + TAG_OFF, layout::TAG_INT as i32);
-                                let rv = self.read_int(v, RAX);
-                                self.a.mov_mr(RDI, elem_off + PAYLOAD_OFF, rv);
-                            }
-                            Kind::F64 => {
-                                self.a
-                                    .mov_mi(RDI, elem_off + TAG_OFF, layout::TAG_F64 as i32);
-                                if let ValLoc::Xmm(xv) = self.frame.loc(v) {
-                                    self.a.movsd_mx(RDI, elem_off + PAYLOAD_OFF, xv);
-                                } else {
-                                    self.load_word_bits(RAX, v);
-                                    self.a.mov_mr(RDI, elem_off + PAYLOAD_OFF, RAX);
-                                }
-                            }
                             Kind::Value => {
                                 let val_off = self.frame.slot_off(v);
                                 let tmp_off = self.frame.arg_off(replaced);
@@ -4504,6 +4515,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                                 self.a.mov_mi(RSP, val_off + TAG_OFF, 0);
                                 replaced += 1;
                             }
+                            _ => self.store_number(v, elem_off),
                         }
                     }
                     self.copy_slot(base_off, dst_off, true);
@@ -5217,6 +5229,62 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.lea(RDX, RSP, list_off);
                 self.a.lea(R8, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::list_take_at_address());
+                self.a.call_r(RAX);
+                self.a.test_rr(RAX, RAX);
+                self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
+            }
+            Op::ElementUpdate {
+                list,
+                index,
+                values,
+                positions,
+            } => {
+                let list_off = self.frame.slot_off(*list);
+                let dst_off = self.frame.slot_off(dst.unwrap());
+                let slow = self.list_slow_label();
+                let done = self.a.label();
+                self.load_payload_into(RDI, *list);
+                self.list_kind_check(*list, RDI, layout::KIND_VALUES, slow);
+                if !self.fact_unique(*list) {
+                    self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
+                    self.a.cmp_ri(RAX, 1);
+                    self.a.jcc(Cond::Ne, slow);
+                }
+                self.load_int(RSI, *index);
+                if !self.fact_inside(*list, *index) {
+                    self.list_length(*list, RDX, RDI);
+                    self.a.cmp_rr(RSI, RDX);
+                    self.a.jcc(Cond::Ae, slow);
+                }
+                self.debug_check_list(*list, typed_rt::ListAccess::Set, layout::KIND_VALUES, true);
+                self.a.shl_imm(RSI, 4);
+                self.a.add_rr(RDI, RSI);
+                self.a.mov_rm(RDI, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
+                self.a.mov_rm(RAX, RDI, THIN_COUNT_OFF);
+                self.a.cmp_ri(RAX, 1);
+                self.a.jcc(Cond::Ne, slow);
+                for (&pos, &v) in positions.iter().zip(values) {
+                    self.store_number(v, THIN_DATA_OFF + i32::from(pos) * VALUE_SIZE as i32);
+                }
+                self.copy_slot(list_off, dst_off, true);
+
+                if !self.emit_list_slow_path(slow, done, true) {
+                    return;
+                }
+                for (i, &v) in values.iter().enumerate() {
+                    self.put_boxed(v, self.frame.arg_off(i as u32), true);
+                }
+                let update = self.positions_index(positions.clone());
+                self.emit_save_caller_regs();
+                self.load_int(RCX, *index);
+                self.a.mov_rr(RDI, CX);
+                self.a.mov_imm(RSI, update);
+                self.a.lea(RDX, RSP, list_off);
+                self.a.lea(R8, RSP, self.frame.arg_off(0));
+                self.a.lea(R9, RSP, dst_off);
+                self.a.mov_imm(RAX, typed_rt::update_element_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);

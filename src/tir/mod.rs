@@ -67,6 +67,11 @@ pub(crate) mod edges;
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
+pub(crate) mod elements;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 pub(crate) mod entries;
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
@@ -705,6 +710,17 @@ pub enum Op {
         index: Val,
         value: Val,
     },
+    /// Defines `list` with each of `values`, which are numbers, written at field
+    /// `positions[i]` of the record at `index`. The list and the record change in place
+    /// when each has one reference; else a copy changes. An instruction before it read the
+    /// element at `index` of the list, so the index is inside it, and it cannot stop. Only
+    /// the private copies of machine code have it (`elements`).
+    ElementUpdate {
+        list: Val,
+        index: Val,
+        values: Vec<Val>,
+        positions: Box<[u16]>,
+    },
     /// The first half of `map_update`: defines the value of `map` for `key`, moved out,
     /// which leaves `Unit` in its place, or `default` when the key is new, as the
     /// bytecode's `MapTakeAt` does. `map` follows the rule of `ListTakeAt`.
@@ -1241,6 +1257,18 @@ impl Op {
                     f(*v, Take);
                 }
             }
+            Op::ElementUpdate {
+                list,
+                index,
+                values,
+                ..
+            } => {
+                f(*list, Take);
+                f(*index, Borrow);
+                for &a in values {
+                    f(a, Borrow);
+                }
+            }
             Op::UpdateRecord { base, values, .. } => {
                 f(*base, Take);
                 for &a in values {
@@ -1410,6 +1438,16 @@ impl Op {
             } => {
                 f(map);
                 f(entry);
+                values.iter_mut().for_each(f);
+            }
+            Op::ElementUpdate {
+                list,
+                index,
+                values,
+                ..
+            } => {
+                f(list);
+                f(index);
                 values.iter_mut().for_each(f);
             }
             Op::UpdateRecord { base, values, .. } => {
