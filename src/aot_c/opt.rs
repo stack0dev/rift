@@ -17,7 +17,6 @@ mod split;
 mod stream;
 mod trees;
 pub(super) use bounded::Bounded;
-pub(super) use exit::last_functions;
 
 /// Code for a jump from one block to another, before and after its moves.
 #[derive(Default)]

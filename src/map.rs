@@ -192,7 +192,7 @@ pub fn hash_of(key: &Value) -> u64 {
 fn same_key(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x == y,
-        (Value::Text(x), Value::Text(y)) => x == y,
+        (Value::Text(x), Value::Text(y)) => crate::text::same(x.as_str(), y.as_str()),
         (Value::Bool(x), Value::Bool(y)) => x == y,
         _ => false,
     }

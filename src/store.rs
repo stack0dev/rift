@@ -474,6 +474,14 @@ pub struct Workspace {
     /// Whether runs keep every check and report a stop at a proved site as a defect of
     /// Rift (`rift run --audit-proofs`, `audit_proofs`).
     audit: bool,
+    /// See `process_ends_with`.
+    last_entry: Option<SymbolId>,
+    /// The functions of `tir::ending` for `last_entry`.
+    #[cfg(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    last_functions: OnceLock<BTreeSet<SymbolId>>,
     /// How each definition's forms use their parameters (`tir::param_uses`), found the
     /// first time an answer of `lending` needs it, and dropped with the bytecode.
     /// Allocated lazily on first run.
@@ -1003,6 +1011,12 @@ impl Workspace {
             typed: OnceLock::new(),
             analysed: OnceLock::new(),
             audit: audit_from_env(),
+            last_entry: None,
+            #[cfg(all(
+                any(target_arch = "aarch64", target_arch = "x86_64"),
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            last_functions: OnceLock::new(),
             uses: OnceLock::new(),
             bodies: OnceLock::new(),
             lending: tir::Lending::default(),
@@ -2073,6 +2087,25 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn no_audit_of_proofs(&mut self) {
         self.set_audit(false);
+    }
+
+    /// Says that the only run of this workspace is one of `entry`, after which the process
+    /// ends, so its machine code gives nothing up at the end (`tir::ending`). Call it before
+    /// the run. A workspace that runs more than once would lose that memory in each run.
+    pub fn process_ends_with(&mut self, entry: SymbolId) {
+        self.last_entry = Some(entry);
+    }
+
+    /// The functions whose machine code gives nothing up at their end.
+    #[cfg(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    pub(crate) fn last_functions(&self) -> &BTreeSet<SymbolId> {
+        self.last_functions.get_or_init(|| {
+            self.last_entry
+                .map_or_else(BTreeSet::new, |entry| tir::ending::of_entry(self, entry))
+        })
     }
 
     /// Sets whether runs of this workspace audit proofs. The typed forms and the code

@@ -1935,6 +1935,8 @@ entries! {
         vm::list_remove(items, index);
     ListPart => rt_list_part(|_, _| items: read, start: int, end: int) -> value fails =
         vm::list_part(items, start, end);
+    Leave => rt_leave(|_, _| value: take) -> int ok = vm::leave(value);
+    ListEmptied => rt_list_emptied(|_, _| items: take) -> value ok = vm::list_emptied(items);
     ListFill => rt_list_fill(|_, _| value: take, n: int) -> value ok =
         vm::list_fill(value, n);
     RangeLength => rt_range_length(|_, _| start: int, end: int) -> int fails =

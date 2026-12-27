@@ -157,8 +157,9 @@ pub(crate) fn split_end(s: &Value, start: i64, sep: i64) -> i64 {
 }
 
 /// The separator must occur inside this row. Return an absolute byte
-/// offset so field reads can keep using the original text.
-#[inline]
+/// offset so field reads can keep using the original text. Always inline: a loop over the
+/// parts of a text runs this once for each part.
+#[inline(always)]
 pub(crate) fn split_bound(s: &Value, start: i64, limit: i64, sep: i64) -> i64 {
     if start < limit
         && let Some(n) = crate::search::find_byte(

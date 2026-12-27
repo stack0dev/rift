@@ -869,6 +869,8 @@ pub enum Builtin {
     IntRemoving,
     RangeLength,
     ListFill,
+    ListEmptied,
+    Leave,
     ListPart,
 }
 
@@ -1080,6 +1082,8 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("split.field", B::SplitField, &[R, I, I], VALUE, OK),
         rust("map.find", B::MapFind, &[R, R], INT, OK),
         rust("list.fill", B::ListFill, &[T, I], VALUE, OK),
+        rust("list.emptied", B::ListEmptied, &[T], VALUE, OK),
+        rust("leave", B::Leave, &[T], INT, OK),
         rust("list.part", B::ListPart, &[R, I, I], VALUE, FAILS),
         rust("range.length", B::RangeLength, &[I, I], INT, FAILS),
         rust("int.removing", B::IntRemoving, &[R, R], VALUE, OK),
@@ -1964,6 +1968,8 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         Builtin::JsonPush => stream::json_push(args.take(0), args.take(1)),
         Builtin::JsonFinish => stream::json_finish(args.read(0)),
         Builtin::ListFill => list_fill(args.take(0), int(args, 1)),
+        Builtin::ListEmptied => list_emptied(args.take(0)),
+        Builtin::Leave => Value::Int(leave(args.take(0))),
         Builtin::ListPart => list_part(args.read(0), int(args, 1), int(args, 2))?,
         Builtin::RangeLength => Value::Int(range_length(int(args, 0), int(args, 1))?),
         Builtin::IntRemoving => text::optional_int(text::int_removing(args.read(0), args.read(1))),
@@ -3176,6 +3182,21 @@ pub(crate) fn list_remove(items: Value, index: i64) -> Result<Value, String> {
     let i = in_list(index, list.len())?;
     list.remove(i);
     Ok(Value::List(list))
+}
+
+/// Leaves `value` where it is, for the end of the process to take its memory back.
+pub(crate) fn leave(value: Value) -> i64 {
+    std::mem::forget(value);
+    0
+}
+
+/// Gives `list` up and returns an empty list, in the memory of the old one when nothing else
+/// holds it (`Items::emptied`).
+pub(crate) fn list_emptied(list: Value) -> Value {
+    match list {
+        Value::List(items) => Value::List(items.emptied()),
+        other => panic!("a list was emptied, and it is {other:?}"),
+    }
 }
 
 pub(crate) fn list_fill(value: Value, n: i64) -> Value {

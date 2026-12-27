@@ -100,6 +100,9 @@ struct Head {
 
 /// The offset of the first element, after the header padded to 8 bytes.
 pub(crate) const DATA: usize = 32;
+/// The most bytes of elements that `Items::emptied` keeps the memory of. A list that stays
+/// short after a long one holds at most this much for nothing.
+const MOST_KEPT: usize = 512;
 /// Every allocation is aligned to 8, the largest alignment of an element and the header.
 const ALIGN: usize = 8;
 /// The capacity of the first allocation of a list that grows by one element.
@@ -679,6 +682,17 @@ impl Items {
                 ));
             }
         }
+    }
+
+    /// Gives this list up and returns an empty one of the same element type: this one without
+    /// its elements when nothing else holds it and its elements take at most `MOST_KEPT`
+    /// bytes, else one without an allocation.
+    pub(crate) fn emptied(mut self) -> Items {
+        if !self.is_unique() || self.cap() * self.kind().size() > MOST_KEPT {
+            return Items::new();
+        }
+        self.truncate(0);
+        self
     }
 
     /// Adds the elements of `other` at the end.
@@ -1835,6 +1849,38 @@ pub(crate) mod tests {
         let r = f();
         MIXING.with(|m| m.set(false));
         r
+    }
+
+    #[test]
+    fn an_emptied_list_keeps_its_memory_when_it_is_small_and_not_shared() {
+        let text = |n: i64| Value::text(&n.to_string());
+        let makes: [fn(i64) -> Value; 4] = [
+            Value::Int,
+            |n| Value::F64(n as f64),
+            |n| Value::Bool(n % 2 == 0),
+            text,
+        ];
+        for make in makes {
+            let filled = |n: i64| {
+                let mut list = Items::new();
+                (0..n).for_each(|i| list.push(make(i)));
+                list
+            };
+            let list = filled(20);
+            let at = list.as_ptr();
+            let mut list = list.emptied();
+            assert_eq!((list.len(), list.as_ptr()), (0, at));
+            list.push(make(7));
+            assert_eq!((list.as_ptr(), list.get(0)), (at, Some(make(7))));
+
+            let held = list.clone();
+            let fresh = list.emptied();
+            assert_eq!((fresh.len(), fresh.kind()), (0, Kind::Empty));
+            assert_eq!((held.len(), held.get(0)), (1, Some(make(7))));
+
+            assert_eq!(filled(600).emptied().kind(), Kind::Empty);
+            assert_eq!(filled(0).emptied().kind(), Kind::Empty);
+        }
     }
 
     #[test]
