@@ -537,7 +537,7 @@ function main() -> Unit effects {{ io }} {{
             if start == "4" && stops && has_cc() {
                 let dir = common::TestDir::new("large-factors");
                 compile(&dir, &src);
-                let ran = std::process::Command::new(dir.join("t")).output().unwrap();
+                let ran = compiled::output(&mut std::process::Command::new(dir.join("t")));
                 let errors = String::from_utf8_lossy(&ran.stderr);
                 assert!(!ran.status.success(), "{src}");
                 assert!(errors.contains("integer overflow"), "{errors}\n{src}");
@@ -661,5 +661,92 @@ fn compiled_sums_match_bytecode() {
         let dir = common::TestDir::new("late-remainders");
         compile(&dir, src);
         agree_with_bytecode(&dir, src);
+    }
+}
+
+/// A function with two to five loops, each with up to three of: a sum, a hash, a list of
+/// integers, a list of floats, and a record with a sum and a list. A change of one loop
+/// must leave the code of the others right.
+fn many_loops(rng: &mut Rng, name: usize) -> String {
+    let mut pick = |from: &[&str]| from[rng.below(from.len() as u64) as usize].to_string();
+    let mut src = format!("function f{name}(xs: List<I64>, m: I64) -> I64 {{\n  var total = 0\n");
+    for i in 0..pick(&["2", "3", "4", "5"]).parse().unwrap() {
+        let over = pick(&["xs", "xs", "list_range(0, 1)", "list_range(0, 13)"]);
+        let modulus = pick(&["7", "13", "1009", "1000003"]);
+        let term = pick(&["x", "x * m", "x + total", "x * 3 + 1"]);
+        let (mut body, mut results) = (String::new(), String::new());
+        for j in 0..pick(&["1", "2", "3"]).parse().unwrap() {
+            let v = format!("v{i}_{j}");
+            let start = pick(&["0", "5", "m", "total"]);
+            let (made, next, result) = match pick(&["sum", "hash", "ints", "floats", "record"])
+                .as_str()
+            {
+                "sum" => (
+                    format!("{v} = {start}"),
+                    format!("({v} + {term}) % {modulus}"),
+                    v.clone(),
+                ),
+                "hash" => (
+                    format!("{v} = {start}"),
+                    format!("({v} * 31 + {term}) % {modulus}"),
+                    v.clone(),
+                ),
+                "ints" => (
+                    format!("{v}: List<I64> = []"),
+                    format!("list_push({v}, {term})"),
+                    format!(
+                        "list_fold({v}, 1, fn(a: I64, b: I64) -> I64 {{ return (a + b) % 1009 }})"
+                    ),
+                ),
+                "floats" => (
+                    format!("{v}: List<F64> = []"),
+                    format!("list_push({v}, f64_of_int({term}))"),
+                    format!("list_length({v})"),
+                ),
+                _ => (
+                    format!("{v} = R {{ n: 4, xs: [] }}"),
+                    format!(
+                        "R {{ ..{v}, n: ({v}.n + {term}) % {modulus}, xs: list_push({v}.xs, x) }}"
+                    ),
+                    format!("{v}.n + list_length({v}.xs)"),
+                ),
+            };
+            let _ = writeln!(src, "  var {made}");
+            let _ = writeln!(body, "    {v} = {next}");
+            let _ = write!(results, " + {result}");
+        }
+        let _ = writeln!(src, "  for x in {over} {{\n{body}  }}");
+        let _ = writeln!(src, "  total = (total{results}) % 100003");
+    }
+    src + "  return total\n}\n"
+}
+
+#[test]
+fn compiled_functions_with_many_loops_match_bytecode() {
+    if !has_cc() {
+        return;
+    }
+    let mut rng = Rng(0x10095);
+    for _ in 0..6 {
+        let mut src = "module t\ntype R = record { n: I64, xs: List<I64> }\n".to_string();
+        let mut calls = String::new();
+        for name in 0..8 {
+            src += &many_loops(&mut rng, name);
+            for m in [-9, 3, 41] {
+                let list: Vec<String> = (0..rng.below(12))
+                    .map(|_| written(rng.below(2000) as i64 - 400))
+                    .collect();
+                let (list, m) = (list.join(", "), written(m));
+                let _ = writeln!(calls, "  print(text_of_int(f{name}([{list}], {m})))");
+            }
+        }
+        let _ = write!(
+            src,
+            "function main() -> Unit effects {{ io }} {{\n{calls}}}\n"
+        );
+        let dir = common::TestDir::new("many-loops");
+        compile(&dir, &src);
+        agree_with_bytecode(&dir, &src);
+        agree_at(&built(&src), None, &src);
     }
 }

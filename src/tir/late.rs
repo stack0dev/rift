@@ -48,7 +48,7 @@
 //! # Slow passes
 //!
 //! `left` bounds what a list of many negative numbers costs: each of them takes a second
-//! remainder and a branch that is hard to predict. After `SLOW_PASSES` of them the loop
+//! remainder and a branch that is hard to predict. After `SLOW_PASSES` and one of them the loop
 //! does what it did before, with a branch that always goes one way.
 
 use super::loops::Facts;
@@ -66,17 +66,24 @@ const MOST_PRODUCT: i64 = 1 << 62;
 const MOST_SUMS: usize = 8;
 
 /// `f` with its running sums changed, or `None` when it has none.
-#[cfg(all(
-    any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "macos", target_os = "linux")
+#[cfg(any(
+    test,
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    )
 ))]
 pub(crate) fn lower(f: &Func) -> Option<Func> {
-    lower_except(f, |_| false)
+    lower_except(f, |_| false).map(|(changed, _)| changed)
 }
 
 /// As `lower`, but for each sum whose remainder `keeps` names: the caller has a cheaper
-/// form for it.
-pub(crate) fn lower_except(f: &Func, keeps: impl Fn(Val) -> bool) -> Option<Func> {
+/// form for it. Also gives, for each value of the changed function, the value of `f` that
+/// it was.
+pub(crate) fn lower_except(
+    f: &Func,
+    keeps: impl Fn(Val) -> bool,
+) -> Option<(Func, Vec<Option<Val>>)> {
     let remainder = |i: &Inst| {
         matches!(
             i.op,
@@ -91,6 +98,7 @@ pub(crate) fn lower_except(f: &Func, keeps: impl Fn(Val) -> bool) -> Option<Func
         return None;
     }
     let mut out: Option<Func> = None;
+    let mut origin: Vec<Option<Val>> = (0..f.kinds.len() as u32).map(|v| Some(Val(v))).collect();
     let mut from = 0;
     for _ in 0..MOST_SUMS {
         let g = out.as_ref().unwrap_or(f);
@@ -98,14 +106,26 @@ pub(crate) fn lower_except(f: &Func, keeps: impl Fn(Val) -> bool) -> Option<Func
         let next = (from..g.blocks.len())
             .flat_map(|header| (0..g.blocks[header].params.len()).map(move |j| (header, j)))
             .filter_map(|(header, j)| Some((header, Sum::find(g, &facts, header, j)?)))
-            .filter(|(_, sum)| !g.blocks[sum.body].insts[sum.rem].dst.is_some_and(&keeps))
+            .filter(|(_, sum)| {
+                let rem = g.blocks[sum.body].insts[sum.rem].dst;
+                !rem.and_then(|v| origin[v.0 as usize]).is_some_and(&keeps)
+            })
             .map(|(header, sum)| (header, sum.put(g)))
             // A read of the sum that the end of the loop does not come before.
-            .find(|(_, g)| super::verify(g, false).is_ok());
-        let Some((header, next)) = next else { break };
-        (out, from) = (Some(next), header);
+            .find(|(_, (g, _))| super::verify(g, false).is_ok());
+        let Some((header, (next, number))) = next else {
+            break;
+        };
+        let mut moved = vec![None; next.kinds.len()];
+        // The values that the change added come after those that have an origin.
+        for (new, &old) in number.iter().zip(&origin) {
+            if let Some(new) = new {
+                moved[new.0 as usize] = old;
+            }
+        }
+        (out, origin, from) = (Some(next), moved, header);
     }
-    out
+    out.map(|changed| (changed, origin))
 }
 
 /// The number whose remainder block `b` computes, when it does nothing else and passes the
@@ -281,7 +301,8 @@ impl Sum {
         })
     }
 
-    fn put(&self, f: &Func) -> Func {
+    /// `f` with this sum changed, and the new number of each value.
+    fn put(&self, f: &Func) -> (Func, Vec<Option<Val>>) {
         let mut f = f.clone();
         let s = f.blocks[self.header].params[self.param];
         let total = f.blocks[self.body].insts[self.add].clone();
@@ -501,8 +522,8 @@ impl Sum {
             b.insts.iter_mut().for_each(|i| i.op.each_operand_mut(new));
             b.end.each_operand_mut(new);
         }
-        super::own::compact(&mut f);
-        f
+        let number = super::own::compact(&mut f);
+        (f, number)
     }
 
     /// The test before a product. The body ends where the product was: its last

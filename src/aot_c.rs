@@ -8669,11 +8669,11 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
             let reduced = |v| plan.as_ref().is_some_and(|p| p.has_code(v));
             tir::late::lower_except(f, reduced)
         };
-        if let Some(changed) = &late {
+        if let Some((changed, origin)) = &late {
             f = changed;
             plan = plan.map(|before| {
                 let mut plan = opt::Plan::new(f, id, &funcs, audit);
-                plan.keep_reserved(&before);
+                plan.keep_reserved(&before, origin);
                 plan
             });
         }

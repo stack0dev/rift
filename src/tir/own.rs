@@ -118,8 +118,8 @@ fn moves(func: &mut Func) {
 }
 
 /// Numbers the values of `func` again, in their order, without the values that nothing
-/// defines.
-pub(crate) fn compact(func: &mut Func) {
+/// defines. Gives the new number of each value, by its number before.
+pub(crate) fn compact(func: &mut Func) -> Vec<Option<Val>> {
     let n = func.kinds.len();
     let mut defined = vec![false; n];
     for &p in &func.params {
@@ -133,16 +133,16 @@ pub(crate) fn compact(func: &mut Func) {
             defined[d.0 as usize] = true;
         }
     }
-    let mut number = vec![Val(u32::MAX); n];
+    let mut number = vec![None; n];
     let mut kinds = Vec::with_capacity(n);
     for (i, &k) in func.kinds.iter().enumerate() {
         if defined[i] {
-            number[i] = Val(kinds.len() as u32);
+            number[i] = Some(Val(kinds.len() as u32));
             kinds.push(k);
         }
     }
     func.kinds = kinds;
-    let new = |v: &mut Val| *v = number[v.0 as usize];
+    let new = |v: &mut Val| *v = number[v.0 as usize].expect("a value that is read is defined");
     func.params.iter_mut().for_each(new);
     for b in &mut func.blocks {
         b.params.iter_mut().for_each(new);
@@ -154,6 +154,7 @@ pub(crate) fn compact(func: &mut Func) {
         }
         b.end.each_operand_mut(new);
     }
+    number
 }
 
 /// Rewrites the instructions of one block: copies before taking uses of values used
