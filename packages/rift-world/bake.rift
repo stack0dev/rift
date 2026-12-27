@@ -1,0 +1,168 @@
+module bake
+
+import act
+import grow
+import human
+import land
+import pack
+import shape
+import traveller
+
+// Makes everything of the shore that does not change while it runs, and writes it into one file: the heights of the
+// land, the meshes, the movements of the traveller, and where the trees and the rocks stand.
+// Run it as `rift run --entry bake.main ... -- shore.bin`.
+
+/// Where the things that are there once stand: x, z, and how they are turned.
+type Site = record {
+  x: F64
+  z: F64
+  turn: F64
+}
+
+function hut_site() -> Site { return Site { x: -58.0, z: land.coast(-58.0) - 17.0, turn: 0.62 } }
+
+function fire_site() -> Site { return Site { x: 12.0, z: land.coast(12.0) - 17.0, turn: -0.5 } }
+
+function pier_site() -> Site { return Site { x: -39.0, z: land.coast(-39.0) - 5.0, turn: 0.5 } }
+
+/// Some rows of a map of heights.
+function band(count: I64, step: F64, from: I64, to: I64) -> List<F64> {
+  const half = f64_of_int(count - 1) * 0.5
+  var all: List<F64> = []
+  for j in list_range(from, to) {
+    for i in list_range(0, count) { all = list_push(all, levelled((f64_of_int(i) - half) * step, (f64_of_int(j) - half) * step)) }
+  }
+  return all
+}
+
+function heights(count: I64, step: F64) -> land.Heights {
+  const parts = list_map(list_range(0, 16), fn(k: I64) -> Task<List<F64>> { return spawn band(count, step, count * k / 16, count * (k + 1) / 16) })
+  return land.Heights { count: count, step: step, heights: list_flat_map(parts, fn(t: Task<List<F64>>) -> List<F64> { return wait(t) }) }
+}
+
+/// The land, flat where the hut and the fire are.
+function levelled(x: F64, z: F64) -> F64 {
+  var h = land.height(x, z)
+  const sites = [hut_site(), fire_site()]
+  for i in [0, 1] {
+    const s = sites[i]
+    const far = f64_sqrt((x - s.x) * (x - s.x) + (z - s.z) * (z - s.z))
+    if far < 14.0 {
+      const middle = [2.1, 1.75][i]
+      const most = [5.0, 2.4][i]
+      h = land.mix(middle, h, land.soft(most, most + 8.0, far))
+    }
+  }
+  return h
+}
+
+/// Whether a point is free of the things that are there once, with some space.
+function free(x: F64, z: F64, space: F64) -> Bool {
+  return !list_any([hut_site(), fire_site(), pier_site()], fn(s: Site) -> Bool { return (x - s.x) * (x - s.x) + (z - s.z) * (z - s.z) < space * space })
+}
+
+/// The trees: x, y, z, turn, size, kind, and two chances for each.
+function trees(near: land.Heights) -> List<F64> {
+  var out: List<F64> = []
+  const cell = 5.2
+  for j in list_range(-48, 48) {
+    for i in list_range(-48, 48) {
+      const a = land.chance(i, j, 501)
+      const b = land.chance(i, j, 502)
+      const x = (f64_of_int(i) + a) * cell
+      const z = (f64_of_int(j) + b) * cell
+      const inland = land.coast(x) - z
+      if inland < 26.0 || !free(x, z, 13.0) { continue }
+      const slope = land.rise(near, x, z)
+      if slope[0] * slope[0] + slope[1] * slope[1] > 0.62 { continue }
+      // The trees stand in groups, with open snow between them.
+      const wood = 0.5 + 0.9 * land.rough(x / 58.0, z / 58.0, 3, 91)
+      const much = land.soft(26.0, 75.0, inland) * land.soft(0.28, 0.72, wood)
+      if land.chance(i, j, 503) > 0.05 + 0.8 * much { continue }
+      const size = 0.62 + 0.55 * land.chance(i, j, 504) - (if land.chance(i, j, 505) < 0.16 { 0.35 } else { 0.0 })
+      out = list_concat(out, [x, land.at(near, x, z) - 0.05, z, land.chance(i, j, 506) * 6.283, size, f64_floor(land.chance(i, j, 507) * 3.999), land.chance(i, j, 508), wood])
+    }
+  }
+  return out
+}
+
+/// The rocks, in the same way. Most of them lie at the water.
+function rocks(near: land.Heights) -> List<F64> {
+  var out: List<F64> = []
+  const cell = 3.1
+  for j in list_range(-80, 80) {
+    for i in list_range(-80, 80) {
+      const x = (f64_of_int(i) + land.chance(i, j, 601)) * cell
+      const z = (f64_of_int(j) + land.chance(i, j, 602)) * cell
+      const inland = land.coast(x) - z
+      if !free(x, z, 5.5) { continue }
+      const group = 0.5 + 0.9 * land.noise(x / 13.0, z / 13.0, 93)
+      const shore = land.soft(-34.0, -4.0, inland) * land.soft(13.0, 3.0, inland)
+      const wild = land.soft(30.0, 60.0, inland)
+      const lot = land.chance(i, j, 603)
+      if lot > 0.3 * shore * land.soft(0.4, 0.8, group) + 0.02 * wild { continue }
+      const big = land.chance(i, j, 604)
+      const size = 0.16 + 0.55 * big * big + 1.5 * f64_pow(big, 12.0) + 0.5 * wild * big
+      const y = land.at(near, x, z)
+      if y < -1.6 { continue }
+      out = list_concat(out, [x, y + size * 0.12, z, land.chance(i, j, 605) * 6.283, size, f64_floor(land.chance(i, j, 606) * 3.999), land.chance(i, j, 607), 0.0])
+    }
+  }
+  return out
+}
+
+function mesh_parts(name: Text, m: shape.Mesh) -> List<pack.Part> {
+  return [pack.numbers(name, 12, m.corners), pack.index(name + " index", shape.index_bytes(m))]
+}
+
+function main() -> Result<Unit, Text>
+effects { fs, io, env }
+{
+  const args = program_args()
+  if list_length(args) != 1 { return Err("the argument is the file to write") }
+  const near = heights(land.near_count(), land.near_step())
+  const far = heights(land.far_count(), land.far_step())
+  print("the land is made")
+  var parts = [pack.numbers("near", 1, near.heights), pack.numbers("far", 1, far.heights)]
+  const sites = list_flat_map([hut_site(), fire_site(), pier_site()], fn(s: Site) -> List<F64> { return [s.x, land.at(near, s.x, s.z), s.z, s.turn] })
+  parts = list_push(parts, pack.raw("sites", bytes_pack_f32_le(sites)))
+  const all_trees = trees(near)
+  const all_rocks = rocks(near)
+  parts = list_push(parts, pack.numbers("trees", 8, all_trees))
+  parts = list_push(parts, pack.numbers("rocks", 8, all_rocks))
+  print(f"{list_length(all_trees) / 8} trees and {list_length(all_rocks) / 8} rocks")
+  const forms = [[11.5, 0.2, 2.5], [14.0, 0.34, 2.3], [9.0, 0.08, 2.35], [12.5, 0.27, 2.0]]
+  for i in list_range(0, 4) {
+    for detail in [0, 1] {
+      const t = grow.pine(11 + i * 7, forms[i][0], forms[i][1], forms[i][2], detail)
+      parts = list_concat(parts, list_concat(mesh_parts(f"wood {i} {detail}", t.wood), mesh_parts(f"branches {i} {detail}", t.branches)))
+      print(f"tree {i}, detail {detail}: {(list_length(t.wood.index) + list_length(t.branches.index)) / 3} triangles")
+    }
+    for detail in [0, 1] { parts = list_concat(parts, mesh_parts(f"rock {i} {detail}", grow.rock(3 + i * 5, 4 - 2 * detail, 0.72))) }
+  }
+  parts = list_concat(parts, list_concat(mesh_parts("hut", grow.hut()), list_concat(mesh_parts("hearth", grow.hearth()), mesh_parts("pier", grow.pier(17.0)))))
+  var picture = grow.needles(1024, 512)
+  var wide = 1024
+  var high = 512
+  for mip in list_range(0, 7) {
+    parts = list_push(parts, pack.raw(f"needles {mip}", picture))
+    picture = grow.smaller(picture, wide, high)
+    wide = wide / 2
+    high = high / 2
+  }
+  print("the plants, the rocks, and the buildings are made")
+  const m = traveller.skeleton()
+  const b = human.of(m, map_empty())?
+  const body = traveller.body()
+  parts = list_push(parts, pack.numbers("cloth", 20, body.cloth.corners))
+  parts = list_push(parts, pack.index("cloth index", shape.index_bytes(body.cloth)))
+  parts = list_push(parts, pack.numbers("fur", 20, body.fur.corners))
+  parts = list_push(parts, pack.index("fur index", shape.index_bytes(body.fur)))
+  parts = list_push(parts, pack.numbers("movements", 12, traveller.movements(m, b)))
+  parts = list_push(parts, pack.raw("speeds", bytes_pack_f32_le([act.speed(b, traveller.strolls()), act.speed(b, act.run()), traveller.strolls().steps, act.run().steps])))
+  print(f"the traveller: {list_length(body.cloth.index) / 3} triangles, and {list_length(body.fur.index) / 3} for the fur")
+  const file = pack.file_of(parts)?
+  file_write_bytes(args[0], file)?
+  print(f"{args[0]}: {bytes_length(file) / 1024} KB")
+  return Ok(())
+}

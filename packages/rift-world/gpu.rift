@@ -1,0 +1,274 @@
+module gpu
+
+// WebGPU for a renderer in Rift. `web/host.mjs` has the functions. What is made has a number, and is described as JSON
+// with the names of WebGPU. The commands of a frame are numbers in one list.
+
+extern "C" "librift_gpu" function gp_buffer(kind: Text, bytes: Bytes, length: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_write(buffer: I64, bytes: Bytes, length: I64) -> Unit
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_texture(how: Text) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_texture_write(texture: I64, bytes: Bytes, length: I64, mip: I64, row: I64) -> Unit
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_sampler(how: Text) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_layout(entries: Text) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_group(layout: I64, entries: Text) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_pipeline(how: Text) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_pass(how: Text) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_free(id: I64) -> Unit
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_submit(commands: Bytes, length: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_error() -> Text
+effects { ffi }
+
+/// `kind` is `uniform`, `storage`, or `index`.
+function buffer(kind: Text, bytes: Bytes) -> I64
+effects { ffi }
+{
+  return gp_buffer(kind, bytes, bytes_length(bytes))
+}
+
+function write(buffer: I64, bytes: Bytes) -> Unit
+effects { ffi }
+{
+  gp_write(buffer, bytes, bytes_length(bytes))
+}
+
+/// A texture of `wide` times `high` pixels. `usage` has some of `sample`, `draw`, `store`, and `write`.
+type Texture = record {
+  wide: I64
+  high: I64
+  layers: I64
+  mips: I64
+  samples: I64
+  format: Text
+  usage: List<Text>
+}
+
+function plain(wide: I64, high: I64, format: Text, usage: List<Text>) -> Texture {
+  return Texture { wide: wide, high: high, layers: 1, mips: 1, samples: 1, format: format, usage: usage }
+}
+
+function texture(t: Texture) -> I64
+effects { ffi }
+{
+  const usage = text_join(list_map(t.usage, fn(u: Text) -> Text { return f"\"{u}\"" }), ",")
+  return gp_texture(f"{{\"size\":[{t.wide},{t.high},{t.layers}],\"mipLevelCount\":{t.mips},\"sampleCount\":{t.samples},\"format\":\"{t.format}\",\"usage\":[{usage}]}}")
+}
+
+/// Fills one of the sizes of a texture. Its rows have `row` bytes.
+function fill(texture: I64, mip: I64, row: I64, bytes: Bytes) -> Unit
+effects { ffi }
+{
+  gp_texture_write(texture, bytes, bytes_length(bytes), mip, row)
+}
+
+/// `repeat` or `clamp-to-edge` beyond the edges of a picture. A smooth sampler goes from pixel to pixel and from size to
+/// size.
+function smooth_sampler(beyond: Text, slant: I64) -> I64
+effects { ffi }
+{
+  return gp_sampler(f"{{\"addressModeU\":\"{beyond}\",\"addressModeV\":\"{beyond}\",\"magFilter\":\"linear\",\"minFilter\":\"linear\",\"mipmapFilter\":\"linear\",\"maxAnisotropy\":{slant}}}")
+}
+
+/// Says how much of a point is nearer than what a shadow map has.
+function shade_sampler() -> I64
+effects { ffi }
+{
+  return gp_sampler("{\"compare\":\"less-equal\",\"magFilter\":\"linear\",\"minFilter\":\"linear\"}")
+}
+
+// --- What a shader reads ---
+
+type Slot = union {
+  Uniform
+  Storage
+  /// A texture with this sample type and this dimension.
+  Seen(Text, Text)
+  /// A texture with this format and this dimension that a shader writes.
+  Stored(Text, Text)
+  Sampler(Text)
+}
+
+/// The slots of a group, whose numbers are their places in the list.
+function layout(slots: List<Slot>) -> I64
+effects { ffi }
+{
+  const entry = fn(i: I64) -> Text {
+    const what = match slots[i] {
+      Slot.Uniform => "\"buffer\":{\"type\":\"uniform\"}"
+      Slot.Storage => "\"buffer\":{\"type\":\"read-only-storage\"}"
+      Slot.Seen(kind, view) => f"\"texture\":{{\"sampleType\":\"{kind}\",\"viewDimension\":\"{view}\"}}"
+      Slot.Stored(format, view) => f"\"storageTexture\":{{\"access\":\"write-only\",\"format\":\"{format}\",\"viewDimension\":\"{view}\"}}"
+      Slot.Sampler(kind) => f"\"sampler\":{{\"type\":\"{kind}\"}}"
+    }
+    return f"{{\"binding\":{i},{what}}}"
+  }
+  return gp_layout("[" + text_join(list_map(list_range(0, list_length(slots)), entry), ",") + "]")
+}
+
+/// What goes into a slot.
+type Item = union {
+  Buffer(I64)
+  /// A texture, and whether it is `2d` or `2d-array`.
+  Texture(I64, Text)
+  /// One layer of a texture, and which of its sizes.
+  Layer(I64, I64, I64)
+  Sampler(I64)
+}
+
+function view_of(item: Item) -> Text {
+  return match item {
+    Item.Texture(id, view) => f"{{\"texture\":{id},\"dimension\":\"{view}\"}}"
+    Item.Layer(id, layer, mip) => f"{{\"texture\":{id},\"dimension\":\"2d\",\"baseArrayLayer\":{layer},\"arrayLayerCount\":1,\"baseMipLevel\":{mip},\"mipLevelCount\":1}}"
+    Item.Buffer(id) => f"{id}"
+    Item.Sampler(id) => f"{id}"
+  }
+}
+
+function group(layout: I64, items: List<Item>) -> I64
+effects { ffi }
+{
+  const entry = fn(i: I64) -> Text {
+    const name = match items[i] {
+      Item.Buffer(_) => "buffer"
+      Item.Sampler(_) => "sampler"
+      _ => "texture"
+    }
+    return f"{{\"binding\":{i},\"{name}\":{view_of(items[i])}}}"
+  }
+  return gp_group(layout, "[" + text_join(list_map(list_range(0, list_length(items)), entry), ",") + "]")
+}
+
+// --- Pipelines and passes ---
+
+/// How triangles are drawn. The depth is 1 at the camera and 0 far away.
+type Draws = record {
+  shader: Text
+  vertex: Text
+  fragment: Text
+  layouts: List<I64>
+  /// The format of the picture, or an empty text for a pass that has only a depth.
+  target: Text
+  /// `none`, `over` for colours that are multiplied by their alpha, or `add`.
+  blend: Text
+  /// The depth format, or an empty text.
+  depth: Text
+  compare: Text
+  writes_depth: Bool
+  cull: Text
+  samples: I64
+  /// Whether the alpha says which of the samples are covered.
+  cutout: Bool
+  strip: Bool
+  /// How far a shadow goes away from its light.
+  bias: I64
+  slope: F64
+}
+
+function draws(shader: Text, vertex: Text, fragment: Text, layouts: List<I64>) -> Draws {
+  return Draws { shader: shader, vertex: vertex, fragment: fragment, layouts: layouts, target: "rgba16float", blend: "none", depth: "depth32float", compare: "greater", writes_depth: true, cull: "back", samples: 4, cutout: false, strip: false, bias: 0, slope: 0.0 }
+}
+
+function ids(all: List<I64>) -> Text {
+  return text_join(list_map(all, text_of_int), ",")
+}
+
+function pipeline(d: Draws) -> I64
+effects { ffi }
+{
+  const part = fn(from: Text, to: Text) -> Text { return f"{{\"srcFactor\":\"{from}\",\"dstFactor\":\"{to}\",\"operation\":\"add\"}}" }
+  const mixed = fn(p: Text) -> Text { return f",\"blend\":{{\"color\":{p},\"alpha\":{p}}}" }
+  const blend = match d.blend {
+    "over" => mixed(part("one", "one-minus-src-alpha"))
+    "add" => mixed(part("one", "one"))
+    _ => ""
+  }
+  const color = if d.fragment == "" { "" } else { f",\"fragment\":\"{d.fragment}\",\"targets\":[" + (if d.target == "" { "" } else { f"{{\"format\":\"{d.target}\"{blend}}}" }) + "]" }
+  const depth = if d.depth == "" { "" } else { f",\"depthStencil\":{{\"format\":\"{d.depth}\",\"depthCompare\":\"{d.compare}\",\"depthWriteEnabled\":{d.writes_depth},\"depthBias\":{d.bias},\"depthBiasSlopeScale\":{d.slope}}}" }
+  const topology = if d.strip { "triangle-strip" } else { "triangle-list" }
+  return gp_pipeline(f"{{\"shader\":\"{d.shader}\",\"layouts\":[{ids(d.layouts)}],\"vertex\":\"{d.vertex}\"{color}{depth},\"primitive\":{{\"topology\":\"{topology}\",\"cullMode\":\"{d.cull}\"}},\"multisample\":{{\"count\":{d.samples},\"alphaToCoverageEnabled\":{d.cutout}}}}}")
+}
+
+function compute(shader: Text, entry: Text, layouts: List<I64>) -> I64
+effects { ffi }
+{
+  return gp_pipeline(f"{{\"shader\":\"{shader}\",\"layouts\":[{ids(layouts)}],\"compute\":\"{entry}\"}}")
+}
+
+/// The picture of the page.
+function screen() -> Item {
+  return Item.Texture(0, "2d")
+}
+
+/// A pass that draws to `color`. With `samples` it draws there first.
+function pass(color: Item, samples: Option<Item>, depth: Option<Item>) -> I64
+effects { ffi }
+{
+  const drawn = match samples {
+    Some(s) => f"\"view\":{view_of(s)},\"resolve\":{view_of(color)},\"storeOp\":\"discard\""
+    None => f"\"view\":{view_of(color)},\"storeOp\":\"store\""
+  }
+  const deep = match depth {
+    Some(d) => f",\"depth\":{{\"view\":{view_of(d)},\"depthLoadOp\":\"clear\",\"depthClearValue\":0,\"depthStoreOp\":\"discard\"}}"
+    None => ""
+  }
+  return gp_pass(f"{{\"colors\":[{{{drawn},\"loadOp\":\"clear\",\"clearValue\":[0,0,0,1]}}]{deep}}}")
+}
+
+/// A pass that has only a depth, for shadows.
+function depth_pass(depth: Item) -> I64
+effects { ffi }
+{
+  return gp_pass(f"{{\"colors\":[],\"depth\":{{\"view\":{view_of(depth)},\"depthLoadOp\":\"clear\",\"depthClearValue\":1,\"depthStoreOp\":\"store\"}}}}")
+}
+
+// --- The commands of a frame ---
+
+function begin(inout frame: List<F64>, pass: I64) -> Unit { add(inout frame, [1, pass]) }
+
+function use_pipeline(inout frame: List<F64>, pipeline: I64) -> Unit { add(inout frame, [2, pipeline]) }
+
+function use_group(inout frame: List<F64>, slot: I64, group: I64) -> Unit { add(inout frame, [3, slot, group]) }
+
+/// Draws `corners` corners `times` times. The first of them has the number `first`.
+function draw(inout frame: List<F64>, corners: I64, times: I64, first: I64) -> Unit { add(inout frame, [4, corners, times, first]) }
+
+function end(inout frame: List<F64>) -> Unit { add(inout frame, [5]) }
+
+function begin_compute(inout frame: List<F64>) -> Unit { add(inout frame, [6]) }
+
+function dispatch(inout frame: List<F64>, x: I64, y: I64, z: I64) -> Unit { add(inout frame, [7, x, y, z]) }
+
+function use_index(inout frame: List<F64>, buffer: I64) -> Unit { add(inout frame, [8, buffer]) }
+
+function draw_indexed(inout frame: List<F64>, corners: I64, times: I64, first: I64) -> Unit { add(inout frame, [9, corners, times, first]) }
+
+function add(inout frame: List<F64>, numbers: List<I64>) -> Unit {
+  for n in numbers { frame = list_push(frame, f64_of_int(n)) }
+}
+
+function submit(frame: List<F64>) -> Result<Unit, Text>
+effects { ffi }
+{
+  const bytes = bytes_pack_f32_le(frame)
+  return if gp_submit(bytes, bytes_length(bytes)) { Ok(()) } else { Err(gp_error()) }
+}
