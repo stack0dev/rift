@@ -15,10 +15,7 @@ fn mossy(place: vec3f, n: vec3f, h: f32) -> f32 {
 
 fn moss_color(place: vec3f) -> vec3f { return mix(vec3f(0.055, 0.105, 0.014), vec3f(0.135, 0.175, 0.024), 0.5 + 0.9 * noise3(place * 5.0)); }
 
-@fragment
-fn bark_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
-  clear_view(in);
+fn bark(in: Solid) -> vec4f {
   let n = normalize(in.own_normal);
   // The bark lies on the wood from three sides, because the limbs of an oak go to all sides.
   let s = wrapped(BARK, in.own, dpdx(in.own), dpdy(in.own), n, 1.1, 1.5);
@@ -54,9 +51,7 @@ fn spirals(p: vec2f) -> f32 {
   return much;
 }
 
-@fragment
-fn built_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
+fn built(in: Solid) -> vec4f {
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);
@@ -159,9 +154,7 @@ fn built_color(in: Solid) -> @location(0) vec4f {
   return done(looks(color, bent, s.rough, in.color.a * s.shade), in, n);
 }
 
-@fragment
-fn rock_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
+fn rock(in: Solid) -> vec4f {
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);

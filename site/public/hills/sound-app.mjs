@@ -259,7 +259,7 @@ export async function instantiate(source = new URL("sound.wasm", import.meta.url
     return out;
   }
 
-  function writeRec_2838(obj) {
+  function writeRec_2839(obj) {
     const _f0 = __rift_box_i64(BigInt(obj["state"]));
     const p = __rift_alloc(20);
     const view = dv();
@@ -270,7 +270,7 @@ export async function instantiate(source = new URL("sound.wasm", import.meta.url
     view.setInt32(p + 16, _f0, true);
     return p;
   }
-  function readRec_2838(ptr) {
+  function readRec_2839(ptr) {
     return {
       "state": dv().getBigInt64((dv().getInt32(ptr + 16, true)) + 8, true),
     };
@@ -379,13 +379,13 @@ export async function instantiate(source = new URL("sound.wasm", import.meta.url
       const _a0 = BigInt(seed);
       const $res = raw["chance"](_a0);
       try {
-        return readRec_2838($res);
+        return readRec_2839($res);
       } finally {
         __rift_drop($res);
       }
     },
     "roll"(c, low, high) {
-      const _a0 = writeRec_2838(c);
+      const _a0 = writeRec_2839(c);
       const _a1 = Number(low);
       const _a2 = Number(high);
       const $res = raw["roll"](_a0, _a1, _a2);
@@ -555,7 +555,7 @@ export async function instantiate(source = new URL("sound.wasm", import.meta.url
       }
     },
     "pebble"(c) {
-      const _a0 = writeRec_2838(c);
+      const _a0 = writeRec_2839(c);
       const $res = raw["pebble"](_a0);
       try {
         return readList($res, 2, false, (_ep) => dv().getFloat64((_ep) + 8, true));

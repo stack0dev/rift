@@ -75,6 +75,40 @@ fn finished(look: Look, in: Solid, face: vec3f) -> vec4f {
   return vec4f(through_air(lit(own, in.place, sun), in.place), 1.0);
 }
 
+// --- Solid things ---
+
+// The world has `bark`, `built`, and `rock`. A shader with `discard` keeps a phone from skipping what is hidden, and small
+// triangles then cost many times as much. So only the things that need holes, which `placed` in render.rift finds, are
+// drawn with the shaders that make them.
+
+@fragment
+fn bark_color(in: Solid) -> @location(0) vec4f { return bark(in); }
+
+@fragment
+fn built_color(in: Solid) -> @location(0) vec4f { return built(in); }
+
+@fragment
+fn rock_color(in: Solid) -> @location(0) vec4f { return rock(in); }
+
+@fragment
+fn bark_part(in: Solid) -> @location(0) vec4f {
+  in_share(in);
+  clear_view(in);
+  return bark(in);
+}
+
+@fragment
+fn built_part(in: Solid) -> @location(0) vec4f {
+  in_share(in);
+  return built(in);
+}
+
+@fragment
+fn rock_part(in: Solid) -> @location(0) vec4f {
+  in_share(in);
+  return rock(in);
+}
+
 // --- Branches ---
 
 fn swaying(i: u32, k: u32) -> Solid {
@@ -224,10 +258,7 @@ fn mossy(place: vec3f, n: vec3f, h: f32) -> f32 {
 
 fn moss_color(place: vec3f) -> vec3f { return mix(vec3f(0.055, 0.105, 0.014), vec3f(0.135, 0.175, 0.024), 0.5 + 0.9 * noise3(place * 5.0)); }
 
-@fragment
-fn bark_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
-  clear_view(in);
+fn bark(in: Solid) -> vec4f {
   let n = normalize(in.own_normal);
   // The bark lies on the wood from three sides, because the limbs of an oak go to all sides.
   let s = wrapped(BARK, in.own, dpdx(in.own), dpdy(in.own), n, 1.1, 1.5);
@@ -263,9 +294,7 @@ fn spirals(p: vec2f) -> f32 {
   return much;
 }
 
-@fragment
-fn built_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
+fn built(in: Solid) -> vec4f {
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);
@@ -368,9 +397,7 @@ fn built_color(in: Solid) -> @location(0) vec4f {
   return done(looks(color, bent, s.rough, in.color.a * s.shade), in, n);
 }
 
-@fragment
-fn rock_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
+fn rock(in: Solid) -> vec4f {
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);

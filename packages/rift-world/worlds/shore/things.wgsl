@@ -1,9 +1,6 @@
 // The surfaces of the shore: pines, rocks, and wood with snow on them, and the clothes of the traveller.
 
-@fragment
-fn bark_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
-  clear_view(in);
+fn bark(in: Solid) -> vec4f {
   let n = normalize(in.own_normal);
   let turn = atan2(in.own.z, in.own.x) / (2.0 * PI);
   // The seam of the angle must not change which size of the picture is used.
@@ -20,9 +17,7 @@ fn bark_color(in: Solid) -> @location(0) vec4f {
   return finished(looks(color, turned, 0.92, s.shade * 0.8), in, normalize(in.normal));
 }
 
-@fragment
-fn built_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
+fn built(in: Solid) -> vec4f {
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);
@@ -68,9 +63,7 @@ fn built_color(in: Solid) -> @location(0) vec4f {
   return finished(looks(color, normalize(mix(bent, n, snow)), s.rough, in.color.a * s.shade), in, n);
 }
 
-@fragment
-fn rock_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
+fn rock(in: Solid) -> vec4f {
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);

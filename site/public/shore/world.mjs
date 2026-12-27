@@ -1,16 +1,16 @@
 // Runs a world in a web page, on WebGPU. The module that `rift build --wasm --js --entry world` made has the walker and
 // the renderer. This file has the loop, the keyboard, the mouse, and the controls for a finger.
 
-import { createHost } from "./host.mjs?v=4044543419";
-import { createSound } from "./sound.mjs?v=4044543419";
+import { createHost } from "./host.mjs?v=2410490753";
+import { createSound } from "./sound.mjs?v=2410490753";
 
-const BUILD = "4044543419"; // build_web.sh writes a number here that changes with the files
+const BUILD = "2410490753"; // build_web.sh writes a number here that changes with the files
 const SHADERS = ["common", "paint", "land", "things", "water", "air", "after"];
 const KEYS = {
   KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1],
   KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0],
 };
-const SLOW = 22; // milliseconds: with frames that take longer, the page draws fewer pixels
+const SLOW = 18; // milliseconds: with frames that take longer, the page draws fewer pixels
 const LEAST = 0.6; // the smallest part of the asked scale
 const STICK = 48; // the distance in points that a thumb moves the stick
 
@@ -47,6 +47,7 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
   let broken = null; // the error that ended the world
   const stop = new view.AbortController();
   const times = [];
+  let frames = 0;
   let work = 0;
   let part = 1; // the part of `scale` that is in use
   let fits = true; // whether slow frames change `part`
@@ -123,6 +124,7 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
     session = drawn.value;
     work += (performance.now() - begun - work) * 0.05;
     times.push(time);
+    frames++;
     if (times.length > 121) times.shift();
     frame = view.requestAnimationFrame((next) => guarded(() => draw(next)));
   }
@@ -259,6 +261,8 @@ export async function runWorld({ canvas, stick, thumb, instantiate, small, scale
     pause,
     /** The mean number of frames in a second, over the last 120 frames. */
     rate: () => (times.length < 2 ? 0 : ((times.length - 1) * 1000) / (times.at(-1) - times[0])),
+    /** How many frames there were since the start. */
+    frames: () => frames,
     /** The mean number of milliseconds that Rift and the browser need to prepare a frame. */
     work: () => work,
     goTo: (x, z, yaw) => guarded(() => call("go_to", x, z, yaw)),

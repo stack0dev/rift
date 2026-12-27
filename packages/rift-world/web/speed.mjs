@@ -30,8 +30,11 @@ export async function testSpeed(world, onStep) {
   let done = 0;
   const step = () => onStep(++done / steps);
 
-  await wait(4000);
-  const rate = world.rate();
+  await wait(1500);
+  const first = world.frames();
+  const begun = performance.now();
+  await wait(3000);
+  const rate = ((world.frames() - first) * 1000) / (performance.now() - begun);
   const work = world.work();
   const size = world.size();
   step();
