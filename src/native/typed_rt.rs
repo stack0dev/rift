@@ -3388,7 +3388,9 @@ unsafe extern "C" fn rt_check_element(
             let Value::List(items) = list.borrow() else {
                 panic!("an element update of a value that is not a list");
             };
-            let Some(Value::Record(fields)) = items.get(index as usize) else {
+            // Not `get`, whose copy would be a second reference.
+            let elements = items.as_values().expect("a list of kind `KIND_VALUES`");
+            let Some(Value::Record(fields)) = elements.get(index as usize) else {
                 panic!("an element update at {index}, which is no record");
             };
             assert_eq!(fields.count(), 1, "the inline code writes a shared record");
