@@ -1,5 +1,5 @@
-// The land: square tiles that are finer near the camera, with snow, rock, and the pebbles of the beach. And the small
-// things on it: loose stones and dry grass.
+// The land: square tiles that are finer near the camera. The world has their colours, and the loose things and the grass
+// on them.
 
 // x, z, the side, and the distance at which the tile has gone over into the next coarser one.
 @group(1) @binding(1) var<storage, read> tiles: array<vec4f>;
@@ -23,6 +23,34 @@ fn land_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -
   let place = vec3f(p.x, land_height(p), p.y);
   return Ground(frame.view * vec4f(place, 1.0), place);
 }
+
+// --- Loose things and grass, which stand around the camera ---
+
+struct Bit {
+  @builtin(position) at: vec4f,
+  @location(0) place: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) @interpolate(flat) kind: vec4f,
+  @location(3) own: vec3f,
+}
+
+const BALL = array<vec3f, 12>(
+  vec3f(-0.526, 0.851, 0.0), vec3f(0.526, 0.851, 0.0), vec3f(-0.526, -0.851, 0.0), vec3f(0.526, -0.851, 0.0),
+  vec3f(0.0, -0.526, 0.851), vec3f(0.0, 0.526, 0.851), vec3f(0.0, -0.526, -0.851), vec3f(0.0, 0.526, -0.851),
+  vec3f(0.851, 0.0, -0.526), vec3f(0.851, 0.0, 0.526), vec3f(-0.851, 0.0, -0.526), vec3f(-0.851, 0.0, 0.526));
+const SIDES = array<u32, 60>(
+  0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+  3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1);
+
+/// How many cells a grid has on a side here.
+fn across_of(all: i32) -> i32 { return i32(f32(all) * frame.more.x); }
+
+/// The cell of a grid around the camera that has the number `k`.
+fn cell_of(k: u32, across: i32, size: f32) -> vec2i {
+  let middle = vec2i(floor((frame.eye.xz + frame.ahead.xz * size * f32(across) * 0.36) / size));
+  return middle + vec2i(i32(k) % across, i32(k) / across) - across / 2;
+}
+// The ground of the shore: snow, rock, and the pebbles of the beach. And loose stones and dry grass on it.
 
 /// The prints of the boots in the snow: the slope they add and how deep they are.
 fn printed(p: vec2f) -> vec3f {
@@ -142,40 +170,16 @@ fn land_color(in: Ground) -> @location(0) vec4f {
   return vec4f(through_air(c, p), 1.0);
 }
 
-// --- Loose stones and dry grass, which stand around the camera ---
-
-struct Bit {
-  @builtin(position) at: vec4f,
-  @location(0) place: vec3f,
-  @location(1) normal: vec3f,
-  @location(2) @interpolate(flat) kind: vec4f,
-  @location(3) own: vec3f,
-}
-
-const BALL = array<vec3f, 12>(
-  vec3f(-0.526, 0.851, 0.0), vec3f(0.526, 0.851, 0.0), vec3f(-0.526, -0.851, 0.0), vec3f(0.526, -0.851, 0.0),
-  vec3f(0.0, -0.526, 0.851), vec3f(0.0, 0.526, 0.851), vec3f(0.0, -0.526, -0.851), vec3f(0.0, 0.526, -0.851),
-  vec3f(0.851, 0.0, -0.526), vec3f(0.851, 0.0, 0.526), vec3f(-0.851, 0.0, -0.526), vec3f(-0.851, 0.0, 0.526));
-const SIDES = array<u32, 60>(
-  0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
-  3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1);
-
-/// The cell of a grid around the camera that has the number `k`.
-fn cell_of(k: u32, across: i32, size: f32) -> vec2i {
-  let middle = vec2i(floor((frame.eye.xz + frame.ahead.xz * size * f32(across) * 0.36) / size));
-  return middle + vec2i(i32(k) % across, i32(k) / across) - across / 2;
-}
-
 @vertex
-fn stone_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
+fn loose_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
   let size = 0.42;
-  let cell = cell_of(k, 72, size);
+  let cell = cell_of(k, across_of(72), size);
   let a = chance2(cell, 701);
   let b = chance2(cell, 702);
   let p = (vec2f(cell) + a.xy) * size;
   let ground = land_height(p);
   let far = distance(p, frame.eye.xz);
-  var big = (0.025 + 0.085 * pow(a.z, 5.0)) * smoothstep(24.0, 18.0, far);
+  var big = (0.025 + 0.085 * pow(a.z, 5.0)) * smoothstep(24.0, 18.0, far / frame.more.x);
   if (ground > 1.25 || ground < -0.6 || b.x > 0.72) { big = 0.0; }
   let own = BALL[SIDES[i]];
   // Each corner of a stone is moved a little, and stones are flat.
@@ -192,7 +196,7 @@ fn stone_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) 
 }
 
 @fragment
-fn stone_color(in: Bit) -> @location(0) vec4f {
+fn loose_color(in: Bit) -> @location(0) vec4f {
   let n = normalize(in.normal);
   let skin = wrapped(ROCK, in.own + in.kind.xyz * 9.0, dpdx(in.own), dpdy(in.own), n, 0.9, 0.35);
   let gray = 0.06 + 0.24 * pow(in.kind.w, 1.5);
@@ -208,7 +212,7 @@ fn stone_color(in: Bit) -> @location(0) vec4f {
 fn grass_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Bit {
   // An instance is a tuft of 9 blades, and a blade has two parts.
   let size = 0.62;
-  let cell = cell_of(k, 84, size);
+  let cell = cell_of(k & 0xfffffu, across_of(84), size);
   let a = chance2(cell, 711);
   let blade = i32(i / 9u);
   let b = chance3(vec3i(cell, 720 + blade));
@@ -220,7 +224,7 @@ fn grass_corner(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) 
   // Grass stands in groups behind the beach.
   let group = noise3(vec3f(middle / 6.5, 3.0)) + 0.6 * noise3(vec3f(middle / 1.9, 8.0));
   let grows = smoothstep(0.02, 0.4, group) * smoothstep(0.55, 1.0, ground) * smoothstep(5.5, 2.4, ground);
-  var tall = (0.16 + 0.36 * b.z) * smoothstep(26.0, 19.0, far) * smoothstep(0.0, 0.5, grows);
+  var tall = (0.16 + 0.36 * b.z) * smoothstep(26.0, 19.0, far / frame.more.x) * smoothstep(0.0, 0.5, grows);
   if (a.z > 0.72 * grows) { tall = 0.0; }
   let turn = d.x * 6.2832;
   let lean = vec2f(cos(turn), sin(turn)) * (0.25 + 0.5 * d.y) + vec2f(0.16, 0.05) * (1.0 + 0.5 * sin(frame.eye.w * 1.9 + middle.x * 0.7 + middle.y * 0.4));

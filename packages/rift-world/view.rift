@@ -41,20 +41,17 @@ function camera(w: walk.Walker, aspect: F64) -> Camera {
   return Camera { matrix: matrix(shape.times(right, 1.0 / wide), shape.times(up, 1.0 / high), nothing, 0.08, ahead, 0.0, w.eye), at: w.eye, right: right, up: up, ahead: ahead, wide: wide, high: high, flat: false }
 }
 
-/// The way to the sun: low over the water.
-function sun() -> shape.Point { return shape.unit(shape.point(-0.79, 0.165, 0.60)) }
-
 /// How far from its middle each camera of the sun sees.
 function reaches() -> List<F64> { return [8.0, 34.0, 170.0] }
 
 function shade_deep() -> F64 { return 190.0 }
 
-/// A camera of the sun. It moves by whole texels, so that the edges of the shadows stay still.
-function shade(w: walk.Walker, k: I64, texels: I64) -> Camera {
+/// A camera of the sun, which is the way to it. It moves by whole texels, so that the edges of the shadows stay still.
+function shade(sun: shape.Point, w: walk.Walker, k: I64, texels: I64) -> Camera {
   const half = reaches()[k]
   const flat = walk.way_of(w.yaw)
   const middle = shape.plus(w.look, shape.times(flat, half * [0.42, 0.62, 0.7][k]))
-  const ahead = shape.times(sun(), -1.0)
+  const ahead = shape.times(sun, -1.0)
   const right = shape.unit(shape.cross(ahead, shape.point(0.0, 1.0, 0.0)))
   const up = shape.cross(right, ahead)
   const texel = 2.0 * half / f64_of_int(texels)
