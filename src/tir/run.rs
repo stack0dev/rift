@@ -1861,7 +1861,7 @@ fn translate<'f>(
                 Op::DivideBy { .. } => {
                     unreachable!("only machine code divides by an inverse")
                 }
-                Op::EntryNumber { .. } | Op::EntrySet { .. } => {
+                Op::EntryAt { .. } | Op::EntryNumber { .. } | Op::EntrySet { .. } => {
                     unreachable!("only machine code reads and writes an entry")
                 }
                 Op::Borrow { holder, part } => {

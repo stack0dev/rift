@@ -883,13 +883,35 @@ impl SlotPtr {
     #[inline]
     unsafe fn take_fields(self, count: usize) -> Fields {
         // SAFETY: Each arm takes each slot in 0..count exactly once.
-        let take = |i| unsafe { self.at(i).take() };
-        match count {
-            1 => Fields::from([take(0)]),
-            2 => Fields::from([take(0), take(1)]),
-            3 => Fields::from([take(0), take(1), take(2)]),
-            4 => Fields::from([take(0), take(1), take(2), take(3)]),
-            _ => Fields::from_exact((0..count).map(take)),
+        unsafe {
+            match count {
+                1 => Fields::from(self.take_array::<1>()),
+                2 => Fields::from(self.take_array::<2>()),
+                3 => Fields::from(self.take_array::<3>()),
+                4 => Fields::from(self.take_array::<4>()),
+                _ => Fields::from_exact((0..count).map(|i| self.at(i).take())),
+            }
+        }
+    }
+
+    /// Takes the values of `N` contiguous slots at once: one at a time, the compiler
+    /// moves the parts of each value on their own.
+    ///
+    /// # Safety
+    ///
+    /// Each of the next `N` slots must meet the requirements of `take`.
+    #[inline(always)]
+    unsafe fn take_array<const N: usize>(self) -> [Value; N] {
+        // SAFETY: the slots are contiguous, and each is read once and then holds `Unit`.
+        unsafe {
+            for i in 0..N {
+                self.at(i).check();
+            }
+            let values = self.0.cast::<[Value; N]>().read();
+            for i in 0..N {
+                self.at(i).0.write(Value::Unit);
+            }
+            values
         }
     }
 
@@ -1947,6 +1969,9 @@ entries! {
         vm::list_concat(first, second);
     MapEmpty => rt_map_empty(|_, _|) -> value ok = vm::map_empty();
     MapSize => rt_map_size(|_, _| map: read) -> int ok = vm::map_size(map);
+    MapListed => rt_map_listed(|_, _| map: read, what: int) -> value ok =
+        vm::map_listed(map, what);
+    MapFirst => rt_map_first(|_, _| map: read, what: int) -> int ok = vm::map_first(map, what);
     MapFindNear => rt_map_find_near(|_, _| map: read, key: read, near: int) -> int ok =
         vm::map_find_near(map, key, near);
     MapGetOrNear => rt_map_get_or_near(|_, _| map: read, key: read, default: take, near: int) -> value ok =
@@ -2590,9 +2615,9 @@ pub fn number_tag(kind: Kind) -> u64 {
 pub const WHOLE_ENTRY: u64 = u64::MAX;
 
 /// Checks, in a debug build, through `MapData`'s interface, what `EntryNumber` and
-/// `EntrySet` rely on: the address `entry`, unless it is 0, is that of a value of the map
-/// at `map`, and that value, or field `field` of it unless that is `WHOLE_ENTRY`, has the
-/// tag byte `tag`. Returns 0, or 1 after a panic, which a failed check is.
+/// `EntrySet` rely on: the address `entry`, unless it is 0, is that of a key or a value of
+/// the map at `map`, and that value, or field `field` of it unless that is `WHOLE_ENTRY`,
+/// has the tag byte `tag`. Returns 0, or 1 after a panic, which a failed check is.
 unsafe extern "C" fn rt_check_entry(
     raw: *mut RawContext,
     map: SlotPtr,
@@ -2607,7 +2632,7 @@ unsafe extern "C" fn rt_check_entry(
                 return;
             }
             let held = (map.borrow().as_map().iter())
-                .map(|(_, v)| v)
+                .flat_map(|(k, v)| [k, v])
                 .find(|v| std::ptr::from_ref(*v) as u64 == entry)
                 .expect("the address is that of an entry of the map");
             let number = match held {
@@ -2749,7 +2774,9 @@ unsafe extern "C" fn rt_check_borrow(
                 },
                 (BORROW_FIELD, Value::Record(fields)) => same_value(&fields[i], v),
                 (BORROW_PAYLOAD, Value::Variant(_, Some(values))) => same_value(&values[i], v),
-                (BORROW_ENTRY, Value::Map(map)) => map.iter().any(|(_, e)| same_value(e, v)),
+                (BORROW_ENTRY, Value::Map(map)) => map
+                    .iter()
+                    .any(|(k, e)| same_value(k, v) || same_value(e, v)),
                 (part, h) => panic!("part {part} of {h:?} is not a borrowed value's holder"),
             };
             assert!(held, "a borrowed value is read after its holder gave it up");
@@ -3112,6 +3139,10 @@ unsafe extern "C" fn rt_make_pair(
         with_context(raw, |cx| {
             let second = values.at(1);
             let pairs = &mut cx.rust.scratch().pairs;
+            if pairs.is_full() {
+                out.put(Value::Variant(tag as u16, Some(values.take_fields(2))));
+                return;
+            }
             let fields = match pairs.find(values.borrow(), second.borrow()) {
                 Some(fields) => {
                     clear(values.borrow_mut());

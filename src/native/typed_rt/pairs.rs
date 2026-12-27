@@ -57,14 +57,18 @@ fn id(v: &Value) -> Option<(u32, u64)> {
 }
 
 impl Pairs {
+    /// Whether the table is not searched any more: the program makes many different pairs.
+    /// Rejected pairs count too, so the linear membership check has a fixed total cost.
+    #[inline(always)]
+    pub(super) fn is_full(&self) -> bool {
+        self.misses == LIMIT
+    }
+
     /// The fields of an earlier pair of the same values, when the table has them. They
     /// hold a reference to what `a` and `b` refer to. Inline: this runs once for each
     /// case with two values.
     #[inline(always)]
     pub(super) fn find(&self, a: &Value, b: &Value) -> Option<Fields> {
-        if self.misses == LIMIT {
-            return None;
-        }
         let (table, id) = (self.table.as_ref()?, PairId::of(a, b)?);
         let mut i = id.slot();
         // A hash match alone never establishes equality, even for two scalar values.
@@ -77,14 +81,9 @@ impl Pairs {
         None
     }
 
-    /// New fields `a` and `b`, a pair that `find` did not find.
+    /// New fields `a` and `b`, a pair that `find` did not find in a table that is not full.
     #[inline(always)]
     pub(super) fn add(&mut self, a: Value, b: Value) -> Fields {
-        // Stop probing on high-cardinality inputs. Count rejected pairs
-        // too, so the linear membership check has a fixed total cost.
-        if self.misses == LIMIT {
-            return Fields::from([a, b]);
-        }
         match PairId::of(&a, &b) {
             Some(id) => self.add_new(id, a, b),
             None => Fields::from([a, b]),
@@ -132,6 +131,7 @@ mod tests {
         /// The fields `a` and `b`, found or added, as `rt_make_pair` makes them.
         fn make(&mut self, a: Value, b: Value) -> Fields {
             match self.find(&a, &b) {
+                _ if self.is_full() => Fields::from([a, b]),
                 Some(fields) => fields,
                 None => self.add(a, b),
             }

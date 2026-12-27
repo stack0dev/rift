@@ -251,6 +251,21 @@ mod blocks {
             self.used.set(self.used.get() + 1);
         }
 
+        /// A block of this page, of class `class`, that was not used since the page got its
+        /// class. A program that frees all it built empties its pages, and fills them from
+        /// here again.
+        #[inline(always)]
+        fn take_unused(&self, class: usize) -> Option<*mut u8> {
+            let block = self.bump.get();
+            if block >= self.end.get() {
+                return None;
+            }
+            // `end` is a whole number of blocks after the start of the page.
+            self.bump.set(block.wrapping_add(class * 16));
+            self.give_out(block);
+            Some(block)
+        }
+
         /// Counts `block` as given back, and says how many blocks are still given out.
         /// Stops the process when `block` is not in use.
         #[inline(always)]
@@ -514,6 +529,9 @@ mod blocks {
                 if !block.is_null() {
                     return unlink(&*heap, &*page, block);
                 }
+                if let Some(block) = (*page).take_unused(class) {
+                    return block;
+                }
             }
             take_slow(&*heap, class)
         }
@@ -562,10 +580,7 @@ mod blocks {
                 if !block.is_null() {
                     return unlink(heap, page, block);
                 }
-                let block = page.bump.get();
-                if block < page.end.get() {
-                    page.bump.set(block.add(class * 16));
-                    page.give_out(block);
+                if let Some(block) = page.take_unused(class) {
                     return block;
                 }
                 // The page is full. Blocks that other threads freed can be in it.

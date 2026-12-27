@@ -547,7 +547,8 @@ static inline RiftVal rift_val_some(RiftVal inner) {
 #else
 #define RIFT_THREAD_LOCAL __thread
 #define rift_retain(p) __atomic_fetch_add(&(p)->rc, 1, __ATOMIC_RELAXED)
-#define rift_last(p) (__atomic_fetch_sub(&(p)->rc, 1, __ATOMIC_ACQ_REL) == 1)
+/* Most values have one holder: then no other thread can add one, and nothing is written. */
+#define rift_last(p) (rift_count(p) == 1 || __atomic_fetch_sub(&(p)->rc, 1, __ATOMIC_ACQ_REL) == 1)
 #define rift_count(p) __atomic_load_n(&(p)->rc, __ATOMIC_ACQUIRE)
 #endif
 /* Keeps what is computed from v behind the branch it was written behind. */
@@ -2194,6 +2195,48 @@ static RiftVal rift_map_keys(RiftVal mv) {
     if (m->entries[i].used) out = rift_list_push_val(out, rift_dup(m->entries[i].key));
   }
   return out;
+}
+
+/* Whether no value of the type of v holds a handle, by its tag and those of its fields. */
+static bool rift_is_plain(RiftVal v) {
+  switch (v.tag) {
+    case RK_UNIT: case RK_BOOL: case RK_INT: case RK_F64: case RK_TEXT: case RK_BYTES: return true;
+    default: return false;
+  }
+}
+
+static bool rift_holds_no_handle(RiftVal v) {
+  if (v.tag != RK_RECORD) return rift_is_plain(v);
+  RiftRecord *r = (RiftRecord *)v.data.p;
+  for (int64_t i = 0; i < r->len; i++) if (!rift_is_plain(r->fields[i])) return false;
+  return true;
+}
+
+/* The map that a loop over the keys or the values of mv reads: mv, or a copy of its
+   entries, with no value when the loop reads the keys, when a removed entry is among
+   them. A loop over the keys must not keep a value alive that may hold a handle. */
+static RiftVal rift_map_listed(RiftVal mv, bool values) {
+  RiftMap *m = (RiftMap *)mv.data.p;
+  if (m && m->len == m->entries_len
+      && (values || m->len == 0 || rift_holds_no_handle(m->entries[0].val))) return rift_dup(mv);
+  RiftMap *n = rift_map_alloc_in(NULL, m ? m->len : 0);
+  for (int64_t i = 0; m && i < m->entries_len; i++) {
+    if (!m->entries[i].used) continue;
+    RiftMapEntry *e = &n->entries[n->entries_len++];
+    e->hash = m->entries[i].hash;
+    e->key = rift_dup(m->entries[i].key);
+    e->val = values ? rift_dup(m->entries[i].val) : rift_val_unit();
+    e->used = 1;
+  }
+  n->len = n->entries_len;
+  return rift_val_map(n);
+}
+
+/* Entry i of a map that rift_map_listed gave. */
+static inline RiftMapEntry *rift_map_entry(RiftVal mv, int64_t i) {
+  RiftMap *m = (RiftMap *)mv.data.p;
+  if ((uint64_t)i >= (uint64_t)m->entries_len) rift_trap("list index out of range");
+  return &m->entries[i];
 }
 
 static RiftVal rift_map_values(RiftVal mv) {
@@ -8993,7 +9036,7 @@ fn emit_inst(
             let _ = writeln!(out, "    {} = {}; }}", vname(dst.unwrap()), vname(*list));
         }
         Op::DivideBy { .. } => unreachable!("only machine code divides by an inverse"),
-        Op::EntryNumber { .. } | Op::EntrySet { .. } => {
+        Op::EntryAt { .. } | Op::EntryNumber { .. } | Op::EntrySet { .. } => {
             unreachable!("only machine code reads and writes an entry")
         }
         Op::Step | Op::Enter(_) | Op::Leave(_) | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}

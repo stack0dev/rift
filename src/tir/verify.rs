@@ -459,17 +459,35 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
     // The addresses of map entries, each with the map it was found in. A take or a write of
     // the map ends the address as it ends a borrowed value.
     let mut entries = HashMap::new();
+    // The number of entries of each map that `EntryAt` reads, as `entries`.
+    let mut sizes = HashMap::new();
     for inst in func.blocks.iter().flat_map(|b| &b.insts) {
-        if let Op::CallExtern {
-            builtin: Some(vm::Builtin::MapFind | vm::Builtin::MapFindNear | vm::Builtin::SplitFind),
-            args,
-            ..
-        } = &inst.op
-            && let Some(d) = inst.dst
-        {
-            entries.insert(d, args[0]);
-            root[d.0 as usize] = Some(root[args[0].0 as usize].unwrap_or(args[0]));
-        }
+        let Some(d) = inst.dst else { continue };
+        let map = match &inst.op {
+            Op::CallExtern {
+                builtin:
+                    Some(
+                        vm::Builtin::MapFind
+                        | vm::Builtin::MapFindNear
+                        | vm::Builtin::SplitFind
+                        | vm::Builtin::MapFirst,
+                    ),
+                args,
+                ..
+            } => args[0],
+            &Op::EntryAt { map, .. } => map,
+            Op::CallExtern {
+                builtin: Some(vm::Builtin::MapSize),
+                args,
+                ..
+            } => {
+                sizes.insert(d, args[0]);
+                continue;
+            }
+            _ => continue,
+        };
+        entries.insert(d, map);
+        root[d.0 as usize] = Some(root[map.0 as usize].unwrap_or(map));
     }
     let mut valid_in: Vec<Option<Held>> = vec![None; n];
     // A parameter the function borrows is valid from the entry on: its caller keeps it.
@@ -507,7 +525,9 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
                         continue;
                     }
                     let at = At::Inst(b, ii);
-                    if how != Use::Borrow || !inst.op.reads_borrowed() {
+                    // A copy of a borrowed value has a reference of its own.
+                    let reads = inst.op.reads_borrowed() || matches!(inst.op, Op::Dup { .. });
+                    if how != Use::Borrow || !reads {
                         return Err(format!(
                             "in `{}`, borrowed value {v} is used by an instruction that may keep or change it, at {at}",
                             func.name
@@ -529,6 +549,20 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
                     } => Some((holder, entry)),
                     Op::EntryNumber { map, entry } | Op::EntrySet { map, entry, .. } => {
                         Some((map, entry))
+                    }
+                    // The address of the first entry must be that of `map` now, and so
+                    // must the number of entries.
+                    Op::EntryAt {
+                        map, first, size, ..
+                    } => {
+                        if check && sizes.get(&size) != Some(&map) {
+                            return Err(format!(
+                                "in `{}`, {size} is not the size of {map}, at {}",
+                                func.name,
+                                At::Inst(b, ii)
+                            ));
+                        }
+                        Some((map, first))
                     }
                     _ => None,
                 };
@@ -1218,6 +1252,18 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
                 return Err(format!("an inverse shifts by {shift}"));
             }
             Some(k)
+        }
+        Op::EntryAt {
+            map,
+            first,
+            index,
+            size,
+        } => {
+            expect(*map, Kind::Value)?;
+            for v in [first, index, size] {
+                expect(*v, Kind::Int(IntKind::I64))?;
+            }
+            Some(Kind::Int(IntKind::I64))
         }
         Op::EntryNumber { map, entry } => {
             expect(*map, Kind::Value)?;
@@ -2722,7 +2768,7 @@ b3(v4: I64):
     }
 
     #[test]
-    fn a_borrowed_value_that_is_kept_copied_or_passed_on_fails() {
+    fn a_borrowed_value_that_is_kept_or_passed_on_fails_and_one_that_is_copied_does_not() {
         // Stored in a list, which takes it.
         let mut f = borrowing();
         let insts = vec![
@@ -2739,17 +2785,14 @@ b3(v4: I64):
             &f,
             "borrowed value v4 is used by an instruction that may keep or change it",
         );
-        // Copied.
+        // Copied: the copy has a reference of its own.
         let mut f = borrowing();
         let insts = vec![
             inst(Some(11), Op::Dup { a: Val(4) }),
             inst(None, Op::Drop { a: Val(11) }),
         ];
         insert(&mut f, 3, 0, insts, &[VALUE]);
-        fails(
-            &f,
-            "borrowed value v4 is used by an instruction that may keep or change it",
-        );
+        assert_eq!(verify(&f, false), Ok(()));
         // Given up.
         let mut f = borrowing();
         insert(&mut f, 3, 0, vec![inst(None, Op::Drop { a: Val(4) })], &[]);

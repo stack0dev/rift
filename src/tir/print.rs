@@ -306,6 +306,12 @@ impl Func {
                 let of = remainder.map_or(String::new(), |d| format!(" remainder {d}"));
                 format!("divide {a} by inverse {inverse} >> {shift}{adds}{of}")
             }
+            Op::EntryAt {
+                map,
+                first,
+                index,
+                size,
+            } => format!("entry_at {map}, {first}[{index} of {size}]"),
             Op::EntryNumber { map, entry } => {
                 let kind = inst.dst.map_or("?", |d| self.kind(d).name());
                 format!("entry.{kind} {map}, {entry}")

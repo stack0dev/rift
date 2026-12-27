@@ -152,6 +152,14 @@ static inline void *rift_unlink(RiftHeap *heap, RiftPage *page, char *block) {
   return rift_give_out(page, block);
 }
 
+/* Takes a block that was not used since the page got its class, which has one left. A
+   program that frees all it built empties its pages, and fills them from here again. */
+static inline void *rift_take_unused(RiftPage *page) {
+  char *block = page->bump;
+  page->bump += page->class * 16;
+  return rift_give_out(page, block);
+}
+
 static void rift_delist(RiftHeap *heap, RiftPage *page) {
   if (page->prev) page->prev->next = page->next;
   else heap->pages[page->class] = page->next;
@@ -446,11 +454,7 @@ static __attribute__((noinline)) void *rift_take_slow(size_t size) {
       continue;
     }
     if (page->free) return rift_unlink(heap, page, page->free);
-    if (page->bump < page->end) {
-      char *block = page->bump;
-      page->bump += class * 16;
-      return rift_give_out(page, block);
-    }
+    if (page->bump < page->end) return rift_take_unused(page);
     /* The page is full. Blocks that other threads freed can be in it. */
     if (!collected) {
       collected = true;
@@ -490,7 +494,10 @@ static __attribute__((noinline, malloc, alloc_size(1))) void *rift_malloc(size_t
   if (size > RIFT_LARGEST) return malloc(size);
   RiftHeap *heap = rift_heap();
   RiftPage *page = heap ? heap->pages[rift_class(size)] : NULL;
-  if (__builtin_expect(page && page->free, 1)) return rift_unlink(heap, page, page->free);
+  if (__builtin_expect(page != NULL, 1)) {
+    if (page->free) return rift_unlink(heap, page, page->free);
+    if (page->bump < page->end) return rift_take_unused(page);
+  }
   return rift_take_slow(size);
 }
 

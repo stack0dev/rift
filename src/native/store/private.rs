@@ -81,6 +81,7 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
         crate::tir::entries::lower,
         crate::tir::elements::lower,
         crate::tir::positions::lower,
+        crate::tir::listed::lower,
         crate::tir::divide::lower,
         crate::tir::edges::lower,
     ] {
