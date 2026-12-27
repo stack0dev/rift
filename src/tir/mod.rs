@@ -76,6 +76,7 @@ pub(crate) mod entries;
 ))]
 pub(crate) mod fill;
 pub(crate) mod inline;
+pub(crate) mod late;
 mod lend;
 mod live;
 pub(crate) mod loops;

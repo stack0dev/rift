@@ -19,15 +19,16 @@
 //!
 //! One source site can be several instructions: the body of a function value is lowered
 //! in place of its call (`Lowerer::inline`) and, past `MAX_INLINED`, as a form of its
-//! own; each copy has the span of its source and gets its flag. Three stopping
-//! instructions have no site and keep their check: the addition of a `for` loop's index,
-//! to which lowering gives the empty span where the loop's list starts, a key no site
-//! has (`Proofs::has` answers false for an empty span, and `Proofs::of` keeps no site
-//! with one); the addition of `x = x + -k`, which is the `overflow` site of the
+//! own; each copy has the span of its source and gets its flag. The addition of a `for`
+//! loop's index has no site: lowering gives it the empty span where the loop's list
+//! starts, a key no site has (`Proofs::has` answers false for an empty span, and
+//! `Proofs::of` keeps no site with one), and the flag, because the header of the loop
+//! found the index below another number of its kind. Two stopping instructions have no
+//! site and keep their check: the addition of `x = x + -k`, which is the `overflow` site of the
 //! expression `x + -k` in the engine, but to which lowering gives the span of the name
 //! `x`, as bytecode reports it (`Lowerer::add_local_span`), where no `overflow` site
 //! is, so a proved one keeps its check too; and every instruction of an `example` line,
-//! which the engine does not read. A law gets no flag at all (plan 098): the engine
+//! which the engine does not read. A law gets no other flag (plan 098): the engine
 //! reads its `requires` lines and its body and decides their sites, for the report and
 //! the verdict of the law, but neither the form of its body (`finish`) nor the forms of
 //! its `requires` lines (`lower_tests`) are marked. `CallBuiltin`, `CallExtern`,
@@ -188,6 +189,10 @@ pub fn mark(ws: &Workspace, func: &mut Func, proofs: &Proofs) {
 fn mark_form(ws: &Workspace, func: &mut Func, proofs: &Proofs) {
     for inst in func.blocks.iter_mut().flat_map(|b| &mut b.insts) {
         let span = inst.span;
+        // The addition of a `for` loop's index, which lowering proves itself.
+        if span.start == span.end {
+            continue;
+        }
         match &mut inst.op {
             Op::IntArith {
                 kind, op, proved, ..

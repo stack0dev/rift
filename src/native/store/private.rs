@@ -33,6 +33,11 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
     // call that puts it back.
     let mut optimized = crate::tir::moves::lower(original, ws.audits_proofs());
     if !ws.audits_proofs() {
+        // Before `inline`, which puts the body of a function value that is called directly in
+        // place. It runs again below for the calls in the bodies of functions.
+        if let Some(body) = crate::tir::direct::lower(optimized.as_ref().unwrap_or(original)) {
+            optimized = Some(body);
+        }
         let form = optimized.as_ref().unwrap_or(original);
         if let Some(body) = crate::tir::inline::lower(form, |id| Some(typed_form(ws, id)), false) {
             // The bodies that were put in place have reads and puts of their own.
@@ -52,6 +57,7 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
             crate::tir::sums::defer,
             crate::tir::series::fold,
             super::remainders::reduce,
+            crate::tir::late::lower,
         ] {
             if let Some(body) = pass(optimized.as_ref().unwrap_or(original)) {
                 optimized = Some(body);
@@ -122,6 +128,7 @@ impl Copies {
         }
         let mut callbacks = HashMap::new();
         let mut boxed = HashMap::new();
+        let mut constants = HashMap::new();
         for inst in caller.blocks.iter().flat_map(|b| &b.insts) {
             match (&inst.op, inst.dst) {
                 (Op::MakeClosure { index, captures }, Some(v)) => {
@@ -132,6 +139,9 @@ impl Copies {
                 }
                 (Op::Box { a }, Some(v)) => {
                     boxed.insert(v, *a);
+                }
+                (&Op::Const(c), Some(v)) => {
+                    constants.insert(v, c);
                 }
                 _ => {}
             }
@@ -205,6 +215,7 @@ impl Copies {
                 else {
                     continue;
                 };
+                let known: Vec<_> = extra.iter().map(|v| constants.get(v).copied()).collect();
                 // A lifted body must never create or call a local lambda
                 // under its private symbol.
                 if named.is_none()
@@ -224,7 +235,7 @@ impl Copies {
                 let Some(body) = crate::tir::specialize::list_callback(
                     base,
                     callback,
-                    extra.len(),
+                    &known,
                     loop_id,
                     named.unwrap_or(lifted_id),
                     ws.audits_proofs(),
@@ -244,6 +255,11 @@ impl Copies {
                     .then(|| crate::tir::inline::lower(&body, form, false))
                     .flatten()
                     .unwrap_or(body);
+                if !ws.audits_proofs()
+                    && let Some(changed) = crate::tir::late::lower(&body)
+                {
+                    body = changed;
+                }
                 for pass in [crate::tir::elements::lower, crate::tir::divide::lower] {
                     if let Some(changed) = pass(&body, ws.audits_proofs()) {
                         body = changed;
@@ -264,7 +280,11 @@ impl Copies {
                 *dest = loop_id;
                 *borrows = body.borrows;
                 extends_lifetimes |= extra.iter().any(|&v| caller.kind(v) == Kind::Value);
-                args.extend(extra);
+                args.extend(
+                    (extra.iter().zip(&known))
+                        .filter(|(_, c)| c.is_none())
+                        .map(|(v, _)| v),
+                );
                 self.owners.push(*func);
                 copies.push(body);
                 if let Some(lifted) = lifted {
@@ -396,8 +416,8 @@ effects { io }
         let src = "module demo
 function f(xs: List<I64>) -> I64 {
   var total = 0
-  for x in xs { total = (total + x) % 1000 }
-  return list_fold<I64, I64>(xs, total, fn(u: I64, x: I64) -> I64 { return (u * 31 + x) % 1000 })
+  for x in xs { total = (total * total + x) % 1000 }
+  return list_fold<I64, I64>(xs, total, fn(u: I64, x: I64) -> I64 { return (u * u + x) % 1000 })
 }
 ";
         let (mut ws, _) = Workspace::build(vec![("demo.rift".into(), src.into())], 1);

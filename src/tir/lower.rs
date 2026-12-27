@@ -2344,16 +2344,20 @@ impl<'a> Lowerer<'a> {
         if self.cur.is_some() {
             let one = self.value(Op::Const(Const::Int(1)), i64, span);
             let index = self.vars[outer].value;
-            // The addition has no site: the engine does not read it. Its span is the
-            // empty one where the list's expression starts, which no site has, so
-            // `prove::mark` can give it no flag (`Proofs::has`).
+            // The header found the index below a number of its own kind, so one more
+            // fits. The engine does not read the addition: its span is the empty one
+            // where the list's expression starts, which no site has, and `prove::mark`
+            // leaves the flag of such an instruction as it is.
             let after = self.value(
                 Op::IntArith {
                     kind: IntKind::I64,
                     op: Arith::Add,
                     a: index,
                     b: one,
-                    proved: Proved::NONE,
+                    proved: Proved {
+                        overflow: true,
+                        ..Proved::NONE
+                    },
                 },
                 i64,
                 Span {

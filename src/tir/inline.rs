@@ -8,6 +8,11 @@
 //! (`Inlined::func`), so a stop reports the frames the call would have. A body of one
 //! block goes into the block of the call, which stays one block.
 //!
+//! The body of a function value that the caller calls by its index (`Op::CallLambda`, which
+//! `direct` makes of the calls of a value with a name) goes in place by the same rules. Its
+//! `Inlined` has no function, as that of a body of `list_update`: its frames have the
+//! definition's name. A function value that nothing names afterwards has no code.
+//!
 //! The ownership rule holds without new copies. A parameter the function takes is the
 //! argument the call gave up. A parameter it borrows is a value the caller holds until
 //! after the call. `verify` checks the result.
@@ -36,13 +41,14 @@ pub(crate) fn lower<'a>(
     form: impl Fn(SymbolId) -> Option<&'a Func>,
     audited: bool,
 ) -> Option<Func> {
-    let mut out = lower_one(f, &form);
+    let mut out = lower_one(f, &f.lambdas, &form);
     for (i, lambda) in f.lambdas.iter().enumerate() {
-        if let Some(lambda) = lower_one(lambda, &form) {
+        if let Some(lambda) = lower_one(lambda, &f.lambdas, &form) {
             out.get_or_insert_with(|| f.clone()).lambdas[i] = lambda;
         }
     }
-    let out = out?;
+    let mut out = out?;
+    drop_unnamed(&mut out);
     for g in std::iter::once(&out).chain(&out.lambdas) {
         if g.has_code() {
             let verified = super::verify(g, audited);
@@ -53,7 +59,28 @@ pub(crate) fn lower<'a>(
     Some(out)
 }
 
-fn lower_one<'a>(f: &Func, form: &impl Fn(SymbolId) -> Option<&'a Func>) -> Option<Func> {
+/// Takes the code from each function value of `f` that no instruction makes or calls.
+fn drop_unnamed(f: &mut Func) {
+    let mut named = vec![false; f.lambdas.len()];
+    for inst in (std::iter::once(&*f).chain(&f.lambdas))
+        .flat_map(|g| &g.blocks)
+        .flat_map(|b| &b.insts)
+    {
+        if let Op::MakeClosure { index, .. } | Op::CallLambda { index, .. } = inst.op {
+            named[index as usize] = true;
+        }
+    }
+    for (lambda, _) in f.lambdas.iter_mut().zip(named).filter(|(_, named)| !named) {
+        lambda.blocks.clear();
+    }
+}
+
+/// `lambdas` are the function values of the definition that `f` is, or is one of.
+fn lower_one<'a>(
+    f: &Func,
+    lambdas: &[Func],
+    form: &impl Fn(SymbolId) -> Option<&'a Func>,
+) -> Option<Func> {
     let mut out: Option<Func> = None;
     let mut left = MOST_ADDED;
     let (mut block, mut from) = (0, 0);
@@ -64,13 +91,18 @@ fn lower_one<'a>(f: &Func, form: &impl Fn(SymbolId) -> Option<&'a Func>) -> Opti
         let found = (g.blocks[block].insts.iter().enumerate()).find_map(|(at, inst)| {
             let context = inside;
             inside = g.context_after(inside, &inst.op);
-            let Op::Call { func, proved, .. } = inst.op else {
-                return None;
-            };
-            if at < from || stays_a_call(g, context, func) {
+            if at < from {
                 return None;
             }
-            let body = Body::of(form(func)?, proved)?;
+            let body = match inst.op {
+                Op::Call { func, proved, .. } if !stays_a_call(g, context, Some(func)) => {
+                    Body::of(form(func)?, Some(func), proved)?
+                }
+                Op::CallLambda { index, .. } if !stays_a_call(g, context, None) => {
+                    Body::of(&lambdas[index as usize], None, false)?
+                }
+                _ => return None,
+            };
             (body.size <= left).then_some((at, context, body))
         });
         let Some((at, context, body)) = found else {
@@ -94,24 +126,26 @@ fn lower_one<'a>(f: &Func, form: &impl Fn(SymbolId) -> Option<&'a Func>) -> Opti
     out
 }
 
-/// Whether a call of `func` in body `at` stays a call: it stands in `func`'s own body, or
-/// in as many bodies as may be nested.
-fn stays_a_call(f: &Func, mut at: u32, func: SymbolId) -> bool {
+/// Whether a call of `func`, or of a function value for `None`, in body `at` stays a call:
+/// it stands in `func`'s own body, or in as many bodies as may be nested.
+fn stays_a_call(f: &Func, mut at: u32, func: Option<SymbolId>) -> bool {
     let mut nested = 0;
     while at != 0 {
         let body = &f.inlined[at as usize - 1];
         nested += 1;
-        if body.func == Some(func) || nested > MOST_NESTED {
+        if (func.is_some() && body.func == func) || nested > MOST_NESTED {
             return true;
         }
         at = body.outer;
     }
-    f.symbol == func
+    func == Some(f.symbol)
 }
 
 /// The body of a function that may be put in place of a call.
 struct Body<'a> {
     func: &'a Func,
+    /// The function, or `None` for a function value of the caller.
+    symbol: Option<SymbolId>,
     /// The side of an `End::Entry` that the call enters.
     proved: bool,
     /// The blocks the call can reach, in order, the entry first.
@@ -123,7 +157,7 @@ struct Body<'a> {
 impl<'a> Body<'a> {
     /// `None` when `func` is not small, has a loop, makes or calls a function value of its
     /// own, or never returns.
-    fn of(func: &'a Func, proved: bool) -> Option<Body<'a>> {
+    fn of(func: &'a Func, symbol: Option<SymbolId>, proved: bool) -> Option<Body<'a>> {
         // A function value's code belongs to the definition it is written in. One lowered
         // in place of its call has no code.
         if func.blocks.len() > 4 * MOST_BLOCKS || func.lambdas.iter().any(Func::has_code) {
@@ -131,6 +165,7 @@ impl<'a> Body<'a> {
         }
         let mut body = Body {
             func,
+            symbol,
             proved,
             blocks: Vec::new(),
             size: 0,
@@ -144,6 +179,11 @@ impl<'a> Body<'a> {
             }
             body.blocks.push(i);
             body.size += b.insts.len() + 1;
+            if (b.insts.iter())
+                .any(|i| matches!(i.op, Op::MakeClosure { .. } | Op::CallLambda { .. }))
+            {
+                return None;
+            }
             cost += (b.insts.iter())
                 .filter(|i| !matches!(i.op, Op::Const(_) | Op::Step))
                 .count();
@@ -178,7 +218,9 @@ fn put(f: &mut Func, at: (usize, usize), context: u32, body: &Body) {
     let before = &mut f.blocks[block];
     let mut rest = before.insts.split_off(at);
     let call = rest.remove(0);
-    let (Op::Call { args, .. }, Some(result), span) = (call.op, call.dst, call.span) else {
+    let (Op::Call { args, .. } | Op::CallLambda { args, .. }, Some(result), span) =
+        (call.op, call.dst, call.span)
+    else {
         unreachable!("`lower_one` found a call, which defines its result");
     };
 
@@ -186,7 +228,7 @@ fn put(f: &mut Func, at: (usize, usize), context: u32, body: &Body) {
     f.inlined.push(Inlined {
         call: span,
         outer: context,
-        func: Some(callee.symbol),
+        func: body.symbol,
     });
     let own = f.inlined.len() as u32;
     f.inlined.extend(callee.inlined.iter().map(|i| Inlined {
@@ -436,5 +478,48 @@ function f(x: I64) -> I64 {{ var t = x\n{calls} return t }}"
         assert_eq!(before, 200);
         assert!(after > 100 && after < 200, "{after}");
         assert_eq!(g.inlined.len(), before - after);
+    }
+
+    /// `t.f` of the module body `src` after `direct` and `lower`.
+    fn with_function_values(src: &str) -> Func {
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), format!("module t\n{src}"))], 1);
+        let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+        let direct = crate::tir::direct::lower(f);
+        let f = direct.as_ref().unwrap_or(f);
+        lower(f, |s| ws.typed(s).ok(), false).unwrap_or_else(|| f.clone())
+    }
+
+    #[test]
+    fn a_function_value_with_a_name_goes_in_place_of_its_calls_and_has_no_code() {
+        let g = with_function_values(
+            "function f(xs: List<I64>, k: I64) -> I64 {
+  const at = fn(i: I64) -> I64 { return xs[i] * k }
+  return at(0) + at(1)
+}",
+        );
+        let ops = || g.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.op);
+        assert!(!ops().any(|o| matches!(o, Op::CallLambda { .. } | Op::MakeClosure { .. })));
+        assert_eq!(ops().filter(|o| matches!(o, Op::Enter(_))).count(), 2);
+        assert!(g.inlined.iter().all(|i| i.func.is_none()));
+        assert!(!g.lambdas[0].has_code());
+    }
+
+    #[test]
+    fn a_function_value_with_a_loop_or_one_that_is_passed_on_keeps_its_code() {
+        for body in [
+            "  const sum = fn(n: I64) -> I64 {
+    var t = 0
+    for i in list_range(0, n) { t = t + i }
+    return t
+  }
+  return sum(k) + sum(2)",
+            "  const add = fn(x: I64) -> I64 { return x + k }
+  return add(1) + list_length<I64>(list_map<I64, I64>(xs, add))",
+        ] {
+            let g = with_function_values(&format!(
+                "function f(xs: List<I64>, k: I64) -> I64 {{\n{body}\n}}"
+            ));
+            assert!(g.lambdas[0].has_code(), "{body}");
+        }
     }
 }
