@@ -176,6 +176,8 @@ function voices(scenes: List<Scene>, from: List<F64>) -> List<film.Voice> {
 function film_of(width: I64, height: I64, rate: I64, scenes: List<Scene>, sound: film.Sound) -> film.Film {
   const from = list_map(starts(scenes), fn(at: F64) -> F64 { return f64_round(at * f64_of_int(rate)) / f64_of_int(rate) })
   const stage = film.stage(width, height)
+  const count = list_length(scenes)
+  const end = if count == 0 { 0.0 } else { from[count - 1] + scenes[count - 1].seconds }
   const all = film.Sound { ..sound, cues: list_concat(sound.cues, cues(scenes, from)), voices: list_concat(sound.voices, voices(scenes, from)) }
-  return film.Film { width: width, height: height, rate: rate, seconds: seconds(scenes), sound: all, marks: from, draw: fn(t: F64) -> film.Frame { return draw(scenes, from, stage, t) } }
+  return film.Film { width: width, height: height, rate: rate, seconds: end, sound: all, marks: from, draw: fn(t: F64) -> film.Frame { return draw(scenes, from, stage, t) } }
 }

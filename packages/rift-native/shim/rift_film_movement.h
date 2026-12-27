@@ -223,7 +223,8 @@ uint64_t rn_film_movement_bytes(void) { return (uint64_t)(uintptr_t)g_film_movem
 
 // --- The frames of a video in grey ---
 
-typedef struct {
+@interface GreyFrames : NSObject {
+@public
     AVAssetReader *reader;
     AVAssetReaderTrackOutput *output;
     uint32_t turns;
@@ -231,20 +232,27 @@ typedef struct {
     NSMutableData *pixels;
     int64_t wide, high;
     double time;
-} GreyFrames;
+}
+@end
+@implementation GreyFrames
+@end
 
-static GreyFrames g_film_grey;
+static GreyFrames *grey_of(uint64_t reader) { return (__bridge GreyFrames *)(void *)(uintptr_t)reader; }
 
-bool rn_film_grey(const char *path, double from, double to, int64_t long_side) {
+uint64_t rn_film_grey(const char *path, double from, double to, int64_t long_side) {
     @autoreleasepool {
-        rn_film_grey_close();
         if (long_side < 16 || long_side > 8192) return fail(@"a grey frame is 16 to 8192 pixels long");
         AVAssetReaderTrackOutput *output;
         uint32_t turns;
         AVAssetReader *reader = read_frames(path, from, to, &output, &turns);
-        if (!reader) return false;
-        g_film_grey = (GreyFrames){.reader = reader, .output = output, .turns = turns, .long_side = (int)long_side, .pixels = [NSMutableData data]};
-        return true;
+        if (!reader) return 0;
+        GreyFrames *g = [GreyFrames new];
+        g->reader = reader;
+        g->output = output;
+        g->turns = turns;
+        g->long_side = (int)long_side;
+        g->pixels = [NSMutableData data];
+        return (uint64_t)(uintptr_t)CFBridgingRetain(g);
     }
 }
 
@@ -280,9 +288,9 @@ static bool read_grey(CVPixelBufferRef pixels, GreyFrames *g) {
     return ok || fail(@"cannot read a frame of the video");
 }
 
-int64_t rn_film_grey_next(void) {
-    GreyFrames *g = &g_film_grey;
-    if (!g->reader) return fail(@"no video is open for its grey frames") - 1;
+int64_t rn_film_grey_next(uint64_t reader) {
+    GreyFrames *g = grey_of(reader);
+    if (!g) return fail(@"no video is open for its grey frames") - 1;
     while (true) {
         @autoreleasepool {
             CMSampleBufferRef sample = [g->output copyNextSampleBuffer];
@@ -299,12 +307,15 @@ int64_t rn_film_grey_next(void) {
     }
 }
 
-double rn_film_grey_time(void) { return g_film_grey.time; }
-int64_t rn_film_grey_width(void) { return g_film_grey.wide; }
-int64_t rn_film_grey_height(void) { return g_film_grey.high; }
-uint64_t rn_film_grey_bytes(void) { return (uint64_t)(uintptr_t)g_film_grey.pixels.bytes; }
+double rn_film_grey_time(uint64_t reader) { return reader ? grey_of(reader)->time : 0; }
+int64_t rn_film_grey_width(uint64_t reader) { return reader ? grey_of(reader)->wide : 0; }
+int64_t rn_film_grey_height(uint64_t reader) { return reader ? grey_of(reader)->high : 0; }
+uint64_t rn_film_grey_bytes(uint64_t reader) { return reader ? (uint64_t)(uintptr_t)grey_of(reader)->pixels.bytes : 0; }
 
-void rn_film_grey_close(void) {
-    [g_film_grey.reader cancelReading];
-    g_film_grey = (GreyFrames){0};
+void rn_film_grey_close(uint64_t reader) {
+    if (!reader) return;
+    @autoreleasepool {
+        GreyFrames *g = CFBridgingRelease((void *)(uintptr_t)reader);
+        [g->reader cancelReading];
+    }
 }

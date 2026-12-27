@@ -119,7 +119,8 @@ still of the clip at the time that you give.
 - `track.shown(f)` is the part of the frames that have the area. `track.calm(f, 2.0)` takes out small
   shakes. Look at `track.marked` in a few stills before you use a track.
 - `track.kept` works a track out once and keeps it in a file. `track.follow` has no file. Ten seconds
-  take about ten seconds.
+  take about ten seconds. Pins are gone after the end of the track, but a track to the end of the clip
+  also has the last frame, which the clip goes on to show.
 
 Solids that stand on a flat area:
 

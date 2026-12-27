@@ -47,25 +47,25 @@ effects { ffi }
 extern "C" "librift_native" function rn_film_movement_bytes() -> U64
 effects { ffi }
 
-extern "C" "librift_native" function rn_film_grey(path: Text, from: F64, to: F64, long_side: I64) -> Bool
+extern "C" "librift_native" function rn_film_grey(path: Text, from: F64, to: F64, long_side: I64) -> U64
 effects { ffi }
 
-extern "C" "librift_native" function rn_film_grey_next() -> I64
+extern "C" "librift_native" function rn_film_grey_next(reader: U64) -> I64
 effects { ffi }
 
-extern "C" "librift_native" function rn_film_grey_time() -> F64
+extern "C" "librift_native" function rn_film_grey_time(reader: U64) -> F64
 effects { ffi }
 
-extern "C" "librift_native" function rn_film_grey_width() -> I64
+extern "C" "librift_native" function rn_film_grey_width(reader: U64) -> I64
 effects { ffi }
 
-extern "C" "librift_native" function rn_film_grey_height() -> I64
+extern "C" "librift_native" function rn_film_grey_height(reader: U64) -> I64
 effects { ffi }
 
-extern "C" "librift_native" function rn_film_grey_bytes() -> U64
+extern "C" "librift_native" function rn_film_grey_bytes(reader: U64) -> U64
 effects { ffi }
 
-extern "C" "librift_native" function rn_film_grey_close() -> Unit
+extern "C" "librift_native" function rn_film_grey_close(reader: U64) -> Unit
 effects { ffi }
 
 extern "C" "librift_native" function rn_film_begin(look: Bytes, length: I64) -> Bool

@@ -910,21 +910,28 @@ function drops_at(places: List<F64>, speed: film.Point) -> Drops {
   return Drops { x: axis(0), y: axis(1), z: axis(2), speed: [filled(count, speed.x), filled(count, speed.y), filled(count, speed.z)], turn: [none, none, none] }
 }
 
-/// The places in the box of a part where a drop can be: 8 in each cell, a little out of order.
-function places_of(part: Part, g: Grid) -> List<film.Point> {
+/// How many drops can be side by side in a length of the box of a part.
+function drops_in(long: F64, g: Grid) -> I64 {
+  return int_max(1, int_of_f64(f64_round(long / (g.cell * 0.5))))
+}
+
+/// The layers of drops that the box of a part can have, one behind the other.
+function layers_of(part: Part, g: Grid) -> List<I64> {
+  return list_range(0, drops_in(part.high.z - part.low.z, g))
+}
+
+/// The places in a layer where a drop can be: 8 in each cell, a little out of order. A box has millions of them, so
+/// they are never all in memory.
+function places_of(part: Part, g: Grid, k: I64) -> List<film.Point> {
   var out: List<film.Point> = []
   const side = g.cell * 0.5
-  const count = fn(long: F64) -> I64 { return int_max(1, int_of_f64(f64_round(long / side))) }
-  const size = film.minus(part.high, part.low)
-  const wide = count(size.x)
-  const high = count(size.y)
-  for k in list_range(0, count(size.z)) {
-    for j in list_range(0, high) {
-      for i in list_range(0, wide) {
-        const n = ((k * high + j) * wide + i) * 3
-        const at = fn(m: I64, axis: I64) -> F64 { return (f64_of_int(m) + 0.5 + 0.3 * noise(n + axis)) * side }
-        out = list_push(out, film.plus(part.low, film.point(at(i, 0), at(j, 1), at(k, 2))))
-      }
+  const wide = drops_in(part.high.x - part.low.x, g)
+  const high = drops_in(part.high.y - part.low.y, g)
+  for j in list_range(0, high) {
+    for i in list_range(0, wide) {
+      const n = ((k * high + j) * wide + i) * 3
+      const at = fn(m: I64, axis: I64) -> F64 { return (f64_of_int(m) + 0.5 + 0.3 * noise(n + axis)) * side }
+      out = list_push(out, film.plus(part.low, film.point(at(i, 0), at(j, 1), at(k, 2))))
     }
   }
   return out
@@ -933,10 +940,35 @@ function places_of(part: Part, g: Grid) -> List<film.Point> {
 /// The drops of a part.
 function drops_of(part: Part, g: Grid, far: List<F64>) -> Drops {
   var places: List<F64> = []
-  for p in places_of(part, g) {
-    if part.form(p) < 0.0 { added(inout places, g, far, p) }
+  for k in layers_of(part, g) {
+    for p in places_of(part, g, k) {
+      if part.form(p) < 0.0 { added(inout places, g, far, p) }
+    }
   }
   return drops_at(places, part.speed)
+}
+
+/// Where a spout is and how fast its liquid is, at two times. Between them both go evenly from one to the other.
+type Flow = record {
+  from: F64
+  until: F64
+  places: List<film.Point>
+  speeds: List<film.Point>
+}
+
+/// The flow of a spout between two times, or none when it is closed. A spout is only asked about times at which it
+/// is open.
+function flow_of(s: Spout, time: F64, later: F64) -> Option<Flow> {
+  const from = f64_max(time, s.from)
+  const until = f64_min(later, s.until - 0.000001)
+  if until < from { return None }
+  return Some(Flow { from: from, until: until, places: [s.at(from), s.at(until)], speeds: [s.speed(from), s.speed(until)] })
+}
+
+/// A place or a speed of a flow at a time.
+function in_flow(f: Flow, of: List<film.Point>, time: F64) -> film.Point {
+  if f.until <= f.from { return of[0] }
+  return film.plus(of[0], film.times(film.minus(of[1], of[0]), clamp((time - f.from) / (f.until - f.from), 0.0, 1.0)))
 }
 
 /// The drops that come out of a spout in a step, from the place `from` with a speed. `out` is how much of a layer
@@ -1027,28 +1059,27 @@ function run(t: Tank, seconds: F64) -> Take {
     const next = if moment < 0 { now } else { things_at(t, g, later) }
     // What the tank says at this moment and at the next one. A step between them goes from one to the other, so
     // that a movement has no more to it than `marked` can see.
-    const between_two = fn(of: fn(F64) -> film.Point) -> fn(F64) -> film.Point {
-      const a = of(time)
-      const b = of(later)
-      return fn(part: F64) -> film.Point { return film.plus(a, film.times(film.minus(b, a), part)) }
-    }
-    const falls_at = between_two(t.falls)
-    const spouts_at = list_map(t.spouts, fn(s: Spout) -> fn(F64) -> film.Point { return between_two(s.at) })
-    const spouts_speed = list_map(t.spouts, fn(s: Spout) -> fn(F64) -> film.Point { return between_two(s.speed) })
+    const falls_now = t.falls(time)
+    const falls_later = t.falls(later)
+    const flows = list_map(t.spouts, fn(s: Spout) -> Option<Flow> { return flow_of(s, time, later) })
     var done = 0.0
     while done < 0.999999 {
-      const falls = falls_at(done)
+      const falls = film.plus(falls_now, film.times(film.minus(falls_later, falls_now), done))
       const fast = fastest(all) + film.long(falls) / rate()
       const part = f64_min(1.0 - done, f64_max(0.1, f64_min(waves, g.cell / f64_max(fast, 0.0001)) * rate()))
       const step = part / rate()
       const things = things_between(now, next, done + part * 0.5, g, t.walls)
       for n in list_range(0, list_length(t.spouts)) {
-        const place = spouts_at[n]
-        const speed = spouts_speed[n]
-        var much = out[n]
         seed += 1
-        all = shared(all, poured(t.spouts[n], place(done), speed(done), g, things.far, time + (later - time) * done, step, inout much, seed))
-        out = list_set(out, n, much)
+        match flows[n] {
+          Some(flow) => {
+            const at = time + (later - time) * done
+            var much = out[n]
+            all = shared(all, poured(t.spouts[n], in_flow(flow, flow.places, at), in_flow(flow, flow.speeds, at), g, things.far, at, step, inout much, seed))
+            out = list_set(out, n, much)
+          }
+          None => {}
+        }
       }
       const drops = all
       const cells = spawn cells_of(drops, g, t.fluid.pull > 0.0)
@@ -1073,7 +1104,7 @@ function run(t: Tank, seconds: F64) -> Take {
 function kept(path: Text, t: Tank, seconds: F64) -> Result<Take, Text>
 effects { fs } {
   // The number goes up with each change to how a liquid moves or looks.
-  const mark = bytes_concat(bytes_of_text("rift liquid 3\n"), bytes_of_text(marked(t, seconds)))
+  const mark = bytes_concat(bytes_of_text("rift liquid 4\n"), bytes_of_text(marked(t, seconds)))
   match file_read_bytes(path) {
     Ok(file) => {
       match unpacked(file, mark) {
@@ -1103,23 +1134,32 @@ function marked(t: Tank, seconds: F64) -> Text {
   }
   var all = [t.fluid.thick * 1000000.0, t.fluid.pull * 1000000.0, t.cell, t.before, seconds, if t.walls { 1.0 } else { 0.0 }]
   all = list_concat(all, list_concat(point(t.low), point(t.high)))
+  // The places at which each part is.
+  var forms = bytes_empty()
   for part in t.parts {
     all = list_concat(all, list_concat([part.time], list_concat(point(part.low), list_concat(point(part.high), point(part.speed)))))
-    for p in places_of(part, g) { all = list_push(all, if part.form(p) < 0.0 { 1.0 } else { 0.0 }) }
+    for k in layers_of(part, g) {
+      forms = sha256(bytes_concat(forms, bytes_of_list(list_map(places_of(part, g, k), fn(p: film.Point) -> U8 { return if part.form(p) < 0.0 { b'1' } else { b'0' } }))))
+    }
   }
   for s in t.spouts { all = list_concat(all, [s.r, s.from, s.until]) }
   const places = some(t.low, t.high)
   for moment in list_range(0, int_of_f64(f64_ceil(seconds * rate())) + 2) {
     const time = f64_of_int(moment) / rate()
     all = list_concat(all, point(t.falls(time)))
-    for s in t.spouts { all = list_concat(all, list_concat(point(s.at(time)), point(s.speed(time)))) }
+    for s in t.spouts {
+      match flow_of(s, time, time + 1.0 / rate()) {
+        Some(flow) => { all = list_concat(all, list_flat_map(list_concat(flow.places, flow.speeds), point)) }
+        None => {}
+      }
+    }
   }
   for quarter in list_range(0, (int_of_f64(f64_ceil(seconds * rate())) + 2) * 4 + 1) {
     for thing in t.things {
       for p in places { all = list_push(all, cloth.far_from(thing, f64_of_int(quarter) * 0.25 / rate(), p) / g.cell) }
     }
   }
-  return hex_of_bytes(sha256(bytes_pack_f32_le(all)))
+  return hex_of_bytes(sha256(bytes_concat(bytes_pack_f32_le(all), forms)))
 }
 
 function packed(moments: List<Skin>, mark: Bytes) -> Bytes {

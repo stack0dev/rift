@@ -524,9 +524,10 @@ function sing(inout out: List<F64>, v: Voice, t: Take, sound: List<F64>) -> Unit
   const right = level * f64_sin((side + 1.0) * score.tau() / 8.0)
   const start = score.place(v.note.at)
   const length = list_length(out) / 2
-  const off = f64_min(v.note.seconds, v.ends)
-  const whole = rise(v, 33)
-  const volume = if v.ends < v.note.seconds + whole.release { Rise { ..whole, release: 0.02 } } else { whole }
+  const off = v.note.seconds
+  const volume = rise(v, 33)
+  // The next note of its kind takes the sound away in 0.02 seconds, from the moment it starts.
+  const heard = fn(time: F64) -> F64 { return loudness(volume, time, off) * f64_pow(10.0, f64_min(0.0, v.ends - time) * 250.0) }
   // The envelopes move on in small parts of 32 samples.
   const each = 32
   const block = f64_of_int(each) / score.rate()
@@ -535,12 +536,12 @@ function sing(inout out: List<F64>, v: Voice, t: Take, sound: List<F64>) -> Unit
   var x2 = 0.0
   var y1 = 0.0
   var y2 = 0.0
-  var now = loudness(volume, 0.0, off)
+  var now = heard(0.0)
   var k = 0
   while start + k * each < length {
     const time = f64_of_int(k) * block
-    const next = loudness(volume, time + block, off)
-    if time > off && next < 0.0001 { return }
+    const next = heard(time + block)
+    if time > f64_min(off, v.ends) && next < 0.0001 { return }
     const more = if bends != 0.0 || opens != 0.0 { opened(second, time, off) } else { 0.0 }
     const swings = if time > sway_after { sways * f64_sin((time - sway_after) * sway_fast * score.tau()) } else { 0.0 }
     const goes = if bends == 0.0 && swings == 0.0 { step } else { step * f64_pow(2.0, (bends * more + swings) / 1200.0) }

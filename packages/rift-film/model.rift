@@ -107,6 +107,21 @@ function whole(j: Json, other: I64) -> I64 {
   }
 }
 
+/// Whether each number that counts or names something fits in an integer. `name` is the
+/// field that the value is in. The numbers of a place or a color can be of any size.
+function countable(j: Json, name: Text) -> Bool
+example !countable(result_unwrap_or(json_parse("{\"scene\": 1e30}"), Json.Null), "")
+example countable(result_unwrap_or(json_parse("{\"scene\": 1, \"max\": [1e30]}"), Json.Null), "")
+{
+  const names = ["scene", "scenes", "nodes", "children", "joints", "mesh", "skin", "material", "mode", "indices", "index", "source", "sampler", "node", "input", "output", "buffer", "bufferView", "byteOffset", "byteLength", "byteStride", "count", "componentType", "texCoord", "inverseBindMatrices", "POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "COLOR_0", "JOINTS_0", "WEIGHTS_0"]
+  return match j {
+    Json.Object(o) => list_all(map_keys(o), fn(k: Text) -> Bool { return k == "extras" || countable(map_get_or(o, k, Json.Null), k) })
+    Json.Array(all) => list_all(all, fn(x: Json) -> Bool { return countable(x, name) })
+    Json.Float(x) => f64_abs(x) < 9000000000000000000.0 || !list_contains(names, name)
+    _ => true
+  }
+}
+
 function text(j: Json) -> Text {
   return match j {
     Json.Text(t) => t
@@ -174,6 +189,7 @@ effects { fs }
     None => { return Err(f"{path} is not a GLB or glTF file") }
   }
   if !text_starts_with(text(part(part(root, "asset"), "version")), "2") { return Err(f"{path} is not a glTF 2.0 file") }
+  if !countable(root, "") { return Err(f"{path} has a number that is too large") }
   for needs in items(part(root, "extensionsRequired")) {
     const name = text(needs)
     if list_contains(known_extensions(), name) { continue }

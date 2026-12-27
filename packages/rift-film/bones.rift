@@ -212,7 +212,8 @@ function reach(s: Skeleton, joints: List<Joint>, top: I64, middle: I64, low: I64
   const middle_now = point_of(then_places[middle])
   const goal = film.plus(a, film.times(ahead, far))
   out = turned_in_whole(s, out, middle, towards(film.minus(point_of(then_places[low]), middle_now), film.minus(goal, middle_now)))
-  const above = turns(s, out)[middle]
+  // A joint that twists can be between the knee and the end.
+  const above = turns(s, out)[s.above[low]]
   return list_set(out, low, Joint { ..out[low], turn: even(then(back(above), kept)) })
 }
 

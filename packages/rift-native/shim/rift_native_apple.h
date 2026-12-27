@@ -30,14 +30,25 @@ static const int64_t MAX_BYTES = 256 << 20;
 
 // ---- Errors ----
 
+// Tasks on other threads can fail too.
+static os_unfair_lock g_error_lock = OS_UNFAIR_LOCK_INIT;
 static NSString *g_error = @"";
 
 static bool fail(NSString *reason) {
-    g_error = reason ?: @"unknown error";
+    os_unfair_lock_lock(&g_error_lock);
+    g_error = [reason copy] ?: @"unknown error";
+    os_unfair_lock_unlock(&g_error_lock);
     return false;
 }
 
-const char *rn_error(void) { return g_error.UTF8String; }
+const char *rn_error(void) {
+    static _Thread_local char text[4096];
+    os_unfair_lock_lock(&g_error_lock);
+    NSString *error = g_error;
+    os_unfair_lock_unlock(&g_error_lock);
+    strlcpy(text, error.UTF8String ?: "", sizeof text);
+    return text;
+}
 
 static bool on_main_thread(void) {
     return pthread_main_np() || fail(@"rift-native must run on the main thread of the process");
@@ -928,7 +939,9 @@ static bool keychain_done(OSStatus status) {
 const char *rn_secret_read(const char *service, const char *account) {
     static NSData *kept;
     @autoreleasepool {
+        os_unfair_lock_lock(&g_error_lock);
         g_error = @"";
+        os_unfair_lock_unlock(&g_error_lock);
         kept = nil;
         NSMutableDictionary *item = secret_item(service, account);
         item[(id)kSecReturnData] = @YES;

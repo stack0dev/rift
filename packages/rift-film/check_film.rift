@@ -462,6 +462,22 @@ effects { io }
   const told_back = human.of(renamed, map_set(map_empty(), "chest", "B2"))?
   ok(list_map(told_back.spine, fn(i: I64) -> Text { return renamed.skeleton.names[i] }) == ["B1", "B2"] && human.joint(told_back, "spine") == human.joint(one, "spine"), "a chest with a name of its own has the joints under it")?
 
+  // A joint that twists is between the knee and the foot.
+  const limb = bones.Skeleton { names: ["hip", "knee", "twist", "foot"], above: [-1, 0, 1, 2] }
+  const bone = fn(y: F64, turn: bones.Turn) -> bones.Joint { return bones.Joint { at: film.point(0.0, y, 0.0), turn: turn, size: film.point(1.0, 1.0, 1.0) } }
+  const leg = [bone(2.0, bones.no_turn()), bone(-1.0, bones.no_turn()), bone(-0.5, bones.around(film.point(0.0, 1.0, 0.0), 90.0)), bone(-0.5, bones.no_turn())]
+  const goes_to = film.point(0.3, 0.5, 0.2)
+  const bent = bones.reach(limb, leg, 0, 1, 3, goes_to, film.point(0.0, 0.0, 1.0))
+  const front = film.point(0.0, 0.0, 1.0)
+  ok(is(bones.point_of(bones.places(limb, bent)[3]), goes_to, 0.0001) && is(bones.apply(bones.turns(limb, bent)[3], front), bones.apply(bones.turns(limb, leg)[3], front), 0.0001), "a foot keeps its turn below a joint that twists")?
+  // Three sides that are almost square to one plane.
+  const slab = fn(x: F64, y: F64, z: F64) -> carve.Side { return carve.Side { out: film.unit(film.point(x, y, z)), far: 0.00003 } }
+  const flat_sides = [slab(1.0, 0.0, 0.0), slab(0.0, 1.0, 0.0), slab(-1.0, -1.0, 0.0005)]
+  const rolled = carve.shortest(flat_sides, 0.00001)
+  ok(list_all(flat_sides, fn(s: carve.Side) -> Bool { return film.dot(s.out, rolled.away) > s.far - 0.00001 }) && f64_abs(film.long(rolled.away) - 0.204853) < 0.0001, "a ball finds its place behind sides that almost meet in a line")?
+
+  const lasts = human.onto(one, model.Clip { ..taken, seconds: 0.51 }, two)
+  ok(f64_abs(lasts.seconds - 0.51) < 0.000001, "a movement on another body is as long as it was")?
   const other = human.onto(one, taken, two)
   ok(is(human.where(two, model.held(large, other, 1.0), "left hand"), film.point(0.17 * 1.6, 1.96 * 1.6, 1.6), 0.02), "a capture goes to a body with another size")?
 
@@ -610,6 +626,18 @@ effects { io }
   ok(near(pitch(half, 0.1, 0.119), 480.0, 60.0) && loudest(half, 0.13, 1.0) == 0.0, "an instrument can change the key, and plays a recording once")?
   ok(near(score.decibels(loudest(play(1, 81, 0.5), 0.1, 0.12) / loudest(half, 0.1, 0.12)), -2.5, 0.2), "the rules of a file say how much a soft note loses")?
 
+  // A note that fades for a second, and the same one when the next one of its kind starts at 0.8 seconds.
+  const fades = map_set(band.voices_of(f, band.Note { by: 0, at: 0.0, seconds: 0.1, key: 69, hard: 1.0 })[0].numbers, 38, 0)
+  const alone = fn(until: F64) -> List<F64> {
+    var out = score.silence(score.place(1.5) * 2)
+    const v = band.Voice { ..band.voices_of(f, band.Note { by: 0, at: 0.0, seconds: 0.1, key: 69, hard: 1.0 })[0], numbers: fades, ends: until }
+    band.sing(inout out, v, f.takes[v.take], band.samples(f, f.takes[v.take]))
+    return out
+  }
+  const free = alone(1000000.0)
+  const held = alone(0.8)
+  const same_until = score.place(0.79) * 2
+  ok(loudest(free, 0.6, 0.7) > 0.0 && list_slice(held, 0, same_until) == list_slice(free, 0, same_until) && loudest(held, 0.83, 1.5) == 0.0, "a note fades as it is, until the next one of its kind starts")?
   const steps = band.tune("[C4 Eb4]:2 | -:0.5 F#3")?
   ok(steps == [band.Step { keys: [60, 63], at: 0.0, beats: 2.0, hard: 1.0 }, band.Step { keys: [54], at: 2.5, beats: 1.0, hard: 1.0 }], "a tune has its keys and its times")?
   ok(error_of(band.tune("C4 H3")) == "\"H3\" is not a key. Write one such as C4, F#3, or Bb2", "a wrong key is an error")?
@@ -694,10 +722,18 @@ effects { ffi, fs, io }
   ok(liquid.run(liquid.Tank { ..quick, falls: between_frames }, 0.1) == liquid.run(quick, 0.1), "what pulls a liquid goes straight from frame to frame")?
   ok(liquid.named([still.moments[0], still.moments[1], still.moments[2], still.moments[3]]).name != liquid.named([still.moments[1], still.moments[0], still.moments[2], still.moments[3]]).name, "each moment of a movement counts for its name")?
 
+  // A spout that has only the places at which it is open.
+  const way_of = [point(0.1, 0.15, 0.1), point(0.1, 0.15, 0.1), point(0.1, 0.15, 0.1), point(0.1, 0.15, 0.1)]
+  const late = liquid.Tank { ..bowl, spouts: [liquid.Spout { ..liquid.spout(way_of[0], point(0.0, -0.6, 0.0), 0.02, 0.05, 0.1), at: fn(t: F64) -> film.Point { return way_of[int_of_f64(f64_floor((t - 0.05) * 60.0 + 0.000001))] } }] }
+  const drips = liquid.run(late, 0.2)
+  ok(liquid.volume(drips, 0.0) == 0.0 && liquid.volume(drips, 0.2) > 0.00001, "a spout is asked only for the times at which it is open")?
+
   const path = f"{folder}/liquid.bin"
   const first = liquid.kept(path, pool, 0.5)?
   const written = file_read_bytes(path)?
   ok(first == still && liquid.kept(path, pool, 0.5)? == still, "a movement comes back from its file")?
+  const spouts = liquid.kept(path, late, 0.2)?
+  ok(spouts == drips, "a spout that opens late has a file too")?
   file_write_bytes(path, bytes_slice(written, 0, bytes_length(written) - 5))?
   ok(liquid.kept(path, pool, 0.5)? == still && file_read_bytes(path)? == written, "a file that is not whole is written again")?
   const last = still.moments[31]
@@ -759,7 +795,17 @@ effects { ffi, fs, io }
   ok(track.calm(whole, 0.0) == whole, "a track can be left as it is")?
   const again = track.kept(f"{folder}/page.track", clip, area, 0.4, 0.0, 1.5)?
   ok(track.shown(again) == track.shown(t) && list_all(again.moments, fn(m: track.Moment) -> Bool { return m.corners == [] || off(m.corners, track.corners_at(t, m.time)) < 0.01 }), "a track comes back from its file")?
+  const file = file_read_bytes(f"{folder}/page.track")?
+  file_write_bytes(f"{folder}/page.track", bytes_slice(file, 0, bytes_length(file) - 36))?
+  ok(track.kept(f"{folder}/page.track", clip, area, 0.4, 0.0, 1.5)? == t && file_read_bytes(f"{folder}/page.track")? == file, "a track that is not whole is worked out again")?
   file_remove(f"{folder}/page.track")?
+  // Two at once, and one that ends before the clip.
+  const second = spawn track.follow(clip, area, 0.4, 0.2, 0.7)
+  const early = track.follow(clip, area, 0.4, 0.0, 0.6)?
+  const later = wait(second)?
+  const good = fn(m: track.Moment) -> Bool { return off(m.corners, edges(page(m.time))) < 1.5 }
+  ok(list_all(early.moments, good) && list_all(later.moments, good) && list_length(early.moments) > 15, "two tracks are worked out at the same time")?
+  ok(track.corners_at(early, 0.6) != [] && track.corners_at(early, 0.9) == [] && track.corners_at(whole, 5.0) != [], "a track ends where it was followed to, and stays on the last frame of a clip")?
 
   // A shot that starts at 0.5 s and is closer.
   const wide_stage = film.stage(1280, 720)
@@ -1240,7 +1286,7 @@ effects { env, ffi, fs, io, process }
   // The second scene starts with a frame, and its voice 0.1 seconds after it.
   const frame = f64_round((first.seconds + 0.5) * 30.0) / 30.0
   ok(all.sound.voices[1].at == frame + 0.1 && all.marks[1] == frame, "a voice starts with the picture of its scene")?
-  ok(list_length(all.sound.voices) == 2 && f64_abs(all.seconds - (first.seconds + second.seconds + 0.6)) < 0.001, "a scene is as long as its line, and has its voice")?
+  ok(list_length(all.sound.voices) == 2 && f64_abs(all.seconds - (frame + second.seconds + 0.1)) < 0.000001, "a scene is as long as its line, and its voice does not end after the film")?
 
   const word = fn(text: Text, from: F64, strong: Bool) -> script.Word { return script.Word { text: text, strong: strong, from: from, to: from + 0.2 } }
   const said = [word("One", 0.0, false), word("two.", 0.2, false), word("Three", 0.4, false), word("four", 0.6, true), word("five", 1.8, true)]

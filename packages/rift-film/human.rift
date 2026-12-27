@@ -360,8 +360,9 @@ function holds(s: Steps, own: List<film.Point>, floor: F64, rate: F64) -> List<f
 /// The movement of one body on another one, such as motion capture on your own model. The legs can have
 /// another length, and the feet stay where they stand. It starts at the middle of the floor.
 function onto(from: Body, c: model.Clip, to: Body) -> model.Clip {
-  const rate = clip_rate(c)
-  const count = int_max(1, int_of_f64(f64_round(c.seconds * rate)))
+  const count = int_max(1, int_of_f64(f64_round(c.seconds * clip_rate(c))))
+  // The last pose is at the end of the clip.
+  const rate = if c.seconds > 0.0 { f64_of_int(count) / c.seconds } else { clip_rate(c) }
   const source = list_map(list_range(0, count + 1), fn(i: I64) -> model.Pose { return model.held(from.model, c, f64_of_int(i) / rate) })
   // From the direction in which the first body looks to that of the second one.
   const over = bones.then(bones.back(to.facing), from.facing)

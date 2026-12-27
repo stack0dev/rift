@@ -362,11 +362,12 @@ function behind_two(a: Side, b: Side) -> film.Point {
   return film.plus(film.times(a.out, (a.far - c * b.far) * by), film.times(b.out, (b.far - c * a.far) * by))
 }
 
-/// The way to the point where three sides meet.
+/// The way to the point where three sides meet. Sides that are square to one plane meet nowhere, and get a
+/// point far away.
 function behind_three(a: Side, b: Side, c: Side) -> film.Point {
   const across = film.cross(b.out, c.out)
   const size = film.dot(a.out, across)
-  const by = 1.0 / (if size < 0.0 { f64_min(size, -0.001) } else { f64_max(size, 0.001) })
+  const by = 1.0 / (if size < 0.0 { f64_min(size, -0.000001) } else { f64_max(size, 0.000001) })
   const sum = film.plus(film.times(across, a.far), film.plus(film.times(film.cross(c.out, a.out), b.far), film.times(film.cross(a.out, b.out), c.far)))
   return film.times(sum, by)
 }
