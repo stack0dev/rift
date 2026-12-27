@@ -365,13 +365,29 @@ function movements(m: model.Model, b: human.Body) -> List<F64> {
   for i in list_range(0, frames()) {
     const t = f64_of_int(i) / f64_of_int(frames())
     // The end goes over into the start.
-    out = add(out, model.mixed(act.standing(b, t * 8.0 + 8.0, 1.0), act.standing(b, t * 8.0, 1.0), motion.soft((t - 0.7) / 0.3)))
+    out = add(out, model.mixed(rests(b, t * 8.0 + 8.0), rests(b, t * 8.0), motion.soft((t - 0.7) / 0.3)))
   }
   for g in [strolls(), act.run()] {
     const clip = act.going(b, g)
     for i in list_range(0, frames()) { out = add(out, model.posed(m, clip, f64_of_int(i) / f64_of_int(frames()) * 2.0 / g.steps)) }
   }
   return out
+}
+
+/// Standing with the weight on the right leg, the left foot in front, and arms that are not alike.
+function rests(b: human.Body, time: F64) -> model.Pose {
+  const s = act.stands(time, 1.0)
+  const foot = act.still().left_foot
+  return act.pose(b, act.Stance {
+    ..s,
+    hips: film.point(s.hips.x - 0.05, s.hips.y - 0.02, s.hips.z),
+    hips_turn: bones.then(bones.turned(0.0, 7.0, -4.0), s.hips_turn),
+    chest: bones.then(bones.turned(3.0, -3.0, 3.0), s.chest),
+    head: bones.then(bones.turned(2.0, 5.0, -2.0), s.head),
+    left_arm: act.Arm { ..s.left_arm, ahead: s.left_arm.ahead + 9.0, bend: s.left_arm.bend + 20.0, across: 22.0 },
+    right_arm: act.Arm { ..s.right_arm, ahead: s.right_arm.ahead - 5.0, out: s.right_arm.out + 2.0, bend: s.right_arm.bend + 8.0 },
+    left_foot: act.Foot { ..foot, at: film.point(0.03, 0.0, 0.15) }, right_foot: act.Foot { ..foot, at: film.point(0.01, 0.0, -0.05) },
+  })
 }
 
 /// A walk through snow: the feet go higher, and the body leans forward.

@@ -165,7 +165,7 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
             const { colorAttachments, ...how } = get(c[i + 1]);
             pass = encoder.beginRenderPass({
               ...how,
-              colorAttachments: colorAttachments.map((a) => ({ ...a, view: target(a.view) })),
+              colorAttachments: colorAttachments.map((a) => ({ ...a, view: target(a.view), resolveTarget: a.resolveTarget && target(a.resolveTarget) })),
               ...(timed && count < PASSES && {
                 timestampWrites: { querySet: timer.queries, beginningOfPassWriteIndex: count * 2, endOfPassWriteIndex: count++ * 2 + 1 },
               }),

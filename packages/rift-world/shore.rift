@@ -1,6 +1,7 @@
 module shore
 
 import land
+import pack
 import render
 import walk
 
@@ -22,28 +23,6 @@ type Session = record {
   time: F64
 }
 
-function damaged() -> Text { return "The file of the shore is damaged." }
-
-/// The parts of the file by their names.
-function parts_of(file: Bytes) -> Result<Map<Text, Bytes>, Text> {
-  if bytes_length(file) < 4 { return Err(damaged()) }
-  var at = 4 + int_of_u32(bytes_u32_le(file, 0))
-  if at > bytes_length(file) { return Err(damaged()) }
-  const list = match text_of_bytes(bytes_slice(file, 4, at)) {
-    Some(text) => text
-    None => { return Err(damaged()) }
-  }
-  var parts: Map<Text, Bytes> = map_empty()
-  for line in text_split(list, "\n") {
-    const words = text_split(line, " ")
-    const size = option_unwrap_or(int_of_text(words[0]), -1)
-    if size < 0 || at + size > bytes_length(file) { return Err(damaged()) }
-    parts = map_set(parts, text_join(list_slice(words, 1, list_length(words)), " "), bytes_slice(file, at, at + size))
-    at += size
-  }
-  return Ok(parts)
-}
-
 function place_of(parts: Map<Text, Bytes>) -> Result<walk.Place, Text> {
   const read = fn(name: Text) -> Result<List<F64>, Text> { return render.numbers(map_get_or(parts, name, b"")) }
   const trees = read("trees")?
@@ -51,7 +30,7 @@ function place_of(parts: Map<Text, Bytes>) -> Result<walk.Place, Text> {
   const sites = read("sites")?
   const speeds = read("speeds")?
   const near = read("near")?
-  if list_length(sites) < 12 || list_length(speeds) < 4 || list_length(near) != land.near_count() * land.near_count() { return Err(damaged()) }
+  if list_length(sites) < 12 || list_length(speeds) < 4 || list_length(near) != land.near_count() * land.near_count() { return Err(pack.damaged()) }
   var round = [sites[4], sites[6], 0.72]
   for i in list_range(0, list_length(trees) / 8) { round = list_concat(round, [trees[i * 8], trees[i * 8 + 2], 0.2 * trees[i * 8 + 4]]) }
   for i in list_range(0, list_length(rocks) / 8) {
@@ -68,7 +47,7 @@ function place_of(parts: Map<Text, Bytes>) -> Result<walk.Place, Text> {
 function start(file: Bytes, small: Bool) -> Result<Kept<Session>, Text>
 effects { ffi }
 {
-  const parts = parts_of(file)?
+  const parts = pack.parts_of(file)?
   const quality = if small {
     render.Quality { skins: 512, shade: 1536, sky: 2048, fur: 12, flakes: 900 }
   } else {

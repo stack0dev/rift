@@ -259,6 +259,19 @@ export default function Home() {
         </Section>
 
         <Section
+          id="shore"
+          title="Snowy shore"
+          layout="stack"
+          caption="Walk on a shore at sunset in your browser. Rift makes the land, the trees and the traveller. WebGPU draws them."
+        >
+          <a href="/shore" aria-label="Open the page of the snowy shore">
+            <img className="shot" src="/showcases/shore.jpg" width={1280} height={720} loading="lazy" decoding="async"
+              alt="A traveller in a red coat stands on a pebble beach with snow. A pier, a hut and mountains are in front of a low sun." />
+          </a>
+          <p className="foot"><a href="/shore">walk on the shore<span className="arrow">→</span></a></p>
+        </Section>
+
+        <Section
           id="packages"
           title="Packages"
           caption={<><code>rift pkg</code> pins each version by content hash. Check signatures and permission changes before you upgrade.</>}

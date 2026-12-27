@@ -4,17 +4,13 @@ import act
 import grow
 import human
 import land
+import pack
 import shape
 import traveller
 
 // Makes everything of the shore that does not change while it runs, and writes it into one file: the heights of the
 // land, the meshes, the movements of the traveller, and where the trees and the rocks stand.
 // Run it as `rift run --entry bake.main ... -- shore.bin`.
-
-type Part = record {
-  name: Text
-  bytes: Bytes
-}
 
 /// Where the things that are there once stand: x, z, and how they are turned.
 type Site = record {
@@ -115,10 +111,8 @@ function rocks(near: land.Heights) -> List<F64> {
   return out
 }
 
-function part(name: Text, bytes: Bytes) -> Part { return Part { name: name, bytes: bytes } }
-
-function mesh_parts(name: Text, m: shape.Mesh) -> List<Part> {
-  return [part(name, shape.corner_bytes(m)), part(name + " index", shape.index_bytes(m))]
+function mesh_parts(name: Text, m: shape.Mesh) -> List<pack.Part> {
+  return [pack.numbers(name, 12, m.corners), pack.index(name + " index", shape.index_bytes(m))]
 }
 
 function main() -> Result<Unit, Text>
@@ -129,13 +123,13 @@ effects { fs, io, env }
   const near = heights(land.near_count(), land.near_step())
   const far = heights(land.far_count(), land.far_step())
   print("the land is made")
-  var parts = [part("near", bytes_pack_f32_le(near.heights)), part("far", bytes_pack_f32_le(far.heights))]
+  var parts = [pack.numbers("near", 1, near.heights), pack.numbers("far", 1, far.heights)]
   const sites = list_flat_map([hut_site(), fire_site(), pier_site()], fn(s: Site) -> List<F64> { return [s.x, land.at(near, s.x, s.z), s.z, s.turn] })
-  parts = list_push(parts, part("sites", bytes_pack_f32_le(sites)))
+  parts = list_push(parts, pack.raw("sites", bytes_pack_f32_le(sites)))
   const all_trees = trees(near)
   const all_rocks = rocks(near)
-  parts = list_push(parts, part("trees", bytes_pack_f32_le(all_trees)))
-  parts = list_push(parts, part("rocks", bytes_pack_f32_le(all_rocks)))
+  parts = list_push(parts, pack.numbers("trees", 8, all_trees))
+  parts = list_push(parts, pack.numbers("rocks", 8, all_rocks))
   print(f"{list_length(all_trees) / 8} trees and {list_length(all_rocks) / 8} rocks")
   const forms = [[11.5, 0.2, 2.5], [14.0, 0.34, 2.3], [9.0, 0.08, 2.35], [12.5, 0.27, 2.0]]
   for i in list_range(0, 4) {
@@ -151,7 +145,7 @@ effects { fs, io, env }
   var wide = 1024
   var high = 512
   for mip in list_range(0, 7) {
-    parts = list_push(parts, part(f"needles {mip}", picture))
+    parts = list_push(parts, pack.raw(f"needles {mip}", picture))
     picture = grow.smaller(picture, wide, high)
     wide = wide / 2
     high = high / 2
@@ -160,25 +154,15 @@ effects { fs, io, env }
   const m = traveller.skeleton()
   const b = human.of(m, map_empty())?
   const body = traveller.body()
-  parts = list_push(parts, part("cloth", bytes_pack_f32_le(body.cloth.corners)))
-  parts = list_push(parts, part("cloth index", shape.index_bytes(body.cloth)))
-  parts = list_push(parts, part("fur", bytes_pack_f32_le(body.fur.corners)))
-  parts = list_push(parts, part("fur index", shape.index_bytes(body.fur)))
-  parts = list_push(parts, part("movements", bytes_pack_f32_le(traveller.movements(m, b))))
-  parts = list_push(parts, part("speeds", bytes_pack_f32_le([act.speed(b, traveller.strolls()), act.speed(b, act.run()), traveller.strolls().steps, act.run().steps])))
+  parts = list_push(parts, pack.numbers("cloth", 20, body.cloth.corners))
+  parts = list_push(parts, pack.index("cloth index", shape.index_bytes(body.cloth)))
+  parts = list_push(parts, pack.numbers("fur", 20, body.fur.corners))
+  parts = list_push(parts, pack.index("fur index", shape.index_bytes(body.fur)))
+  parts = list_push(parts, pack.numbers("movements", 12, traveller.movements(m, b)))
+  parts = list_push(parts, pack.raw("speeds", bytes_pack_f32_le([act.speed(b, traveller.strolls()), act.speed(b, act.run()), traveller.strolls().steps, act.run().steps])))
   print(f"the traveller: {list_length(body.cloth.index) / 3} triangles, and {list_length(body.fur.index) / 3} for the fur")
-  return write_all(args[0], parts)
-}
-
-/// The file has the length of its list, the list with a line for each part (its length and its name), and then the parts.
-function write_all(path: Text, parts: List<Part>) -> Result<Unit, Text>
-effects { fs, io }
-{
-  const head = text_join(list_map(parts, fn(p: Part) -> Text { return f"{bytes_length(p.bytes)} {p.name}" }), "\n")
-  const list = bytes_of_text(head)
-  var out = bytes_concat(bytes_push_u32_le(b"", u32_wrap(bytes_length(list))), list)
-  for p in parts { out = bytes_concat(out, p.bytes) }
-  file_write_bytes(path, out)?
-  print(f"{path}: {bytes_length(out) / 1024} KB")
+  const file = pack.file_of(parts)?
+  file_write_bytes(args[0], file)?
+  print(f"{args[0]}: {bytes_length(file) / 1024} KB")
   return Ok(())
 }

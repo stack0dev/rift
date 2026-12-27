@@ -1,6 +1,7 @@
 module check_world
 
 import land
+import pack
 import render
 import shape
 import view
@@ -121,6 +122,26 @@ function a_pose_between_movements_is_their_mean() -> Bool {
   return at(0.0) == 0.0 && f64_abs(at(1.6) - 1.0) < 0.000001 && f64_abs(at(4.0) - 2.0) < 0.000001 && at(0.7) > 0.0 && at(0.7) < 1.0
 }
 
+function fails<T>(r: Result<T, Text>) -> Bool {
+  return match r {
+    Ok(_) => false
+    Err(_) => true
+  }
+}
+
+/// Numbers come back at the nearest step, and indexes and other bytes as they were.
+function a_packed_file_gives_its_parts_back() -> Bool {
+  const values = [0.0, -1.5, 1000.25, 0.3, -0.0001, -523000.0, 523000.0, -7.125, 3.0]
+  const indexes = list_fold([0, 70000, 3, 4294967295, 5, 65536, 1], b"", fn(b: Bytes, i: I64) -> Bytes { return bytes_push_u32_le(b, u32_wrap(i)) })
+  const file = result_unwrap_or(pack.file_of([pack.numbers("some numbers", 2, values), pack.index("index", indexes), pack.raw("bytes", b"abc")]), b"")
+  const parts = result_unwrap_or(pack.parts_of(file), map_empty())
+  const back = option_unwrap_or(bytes_unpack_f32_le(map_get_or(parts, "some numbers", b"")), [])
+  const near = list_length(back) == list_length(values) && list_all(list_range(0, list_length(back)), fn(i: I64) -> Bool { return f64_abs(back[i] - values[i]) <= 0.5 / pack.steps() })
+  const cut = list_all(list_range(0, bytes_length(file)), fn(n: I64) -> Bool { return fails(pack.parts_of(bytes_slice(file, 0, n))) })
+  const wide = fails(pack.file_of([pack.numbers("wide", 1, [600000.0])]))
+  return near && cut && wide && map_get_or(parts, "index", b"") == indexes && map_get_or(parts, "bytes", b"") == b"abc"
+}
+
 type Check = record {
   name: Text
   ok: Bool
@@ -138,6 +159,7 @@ effects { io }
     Check { name: "tiles cover the land once", ok: tiles_cover_the_land_once(p) },
     Check { name: "plants are in their groups", ok: plants_are_in_their_groups(p) },
     Check { name: "a pose between movements is their mean", ok: a_pose_between_movements_is_their_mean() },
+    Check { name: "a packed file gives its parts back", ok: a_packed_file_gives_its_parts_back() },
   ]
   for c in checks { print(f"{if c.ok { "passed" } else { "FAILED" }}: {c.name}") }
   return if list_all(checks, fn(c: Check) -> Bool { return c.ok }) { Ok(()) } else { Err("A check of the shore failed.") }
