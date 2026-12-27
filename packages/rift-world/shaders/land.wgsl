@@ -71,10 +71,14 @@ fn land_color(in: Ground) -> @location(0) vec4f {
   let s2 = skin(SNOW, q / 11.0, qx / 11.0, qy / 11.0);
   let snow = both(s1, s2, 0.5);
 
-  // Pebbles, and sand between them.
-  let g1 = skin(PEBBLES, p.xz / 2.1, dx / 2.1, dy / 2.1);
-  let g2 = skin(PEBBLES, q / 1.3 + 0.4, qx / 1.3, qy / 1.3);
-  let beach = both(g1, g2, over(g1.height, g2.height, smoothstep(0.38, 0.62, fine.r * 0.5 + broad.g * 0.5), 0.1));
+  // Pebbles, and sand between them. Two layers take turns, and a layer that is not seen moves to another part of the
+  // picture, so that the picture does not repeat.
+  let turns = (broad.g + broad.b * 0.6 + fine.r * 0.25) * 9.0;
+  let even = floor(turns * 0.5 + 0.5) * 2.0;
+  let odd = floor(turns * 0.5) * 2.0 + 1.0;
+  let g1 = skin(PEBBLES, p.xz / 2.1 + fract(even * vec2f(0.754, 0.569)), dx / 2.1, dy / 2.1);
+  let g2 = skin(PEBBLES, q / 1.6 + fract(odd * vec2f(0.754, 0.569)), qx / 1.6, qy / 1.6);
+  let beach = both(g1, g2, over(g1.height, g2.height, smoothstep(0.25, 0.75, abs(turns - even)), 0.1));
 
   // How much snow lies here. None lies where the waves come, and little lies on steep rock.
   let edge = 0.62 + (broad.r - 0.5) * 1.5 + (fine.g - 0.5) * 0.7;

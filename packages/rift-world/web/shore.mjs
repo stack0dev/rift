@@ -36,13 +36,11 @@ export async function runShore({ canvas, stick, thumb, instantiate, small, scale
     ...SHADERS.map((name) => loaded(`shaders/${name}.wgsl`, (r) => r.text())),
   ]);
   const shaders = Object.fromEntries(SHADERS.map((name, i) => [`${name}.wgsl`, texts[i]]));
-  const host = await createHost({ canvas, shaders, measure, onError: (e) => fail(e) });
-  const app = await instantiate(wasm, { libraries: host.libraries });
-  const started = app.start(new Uint8Array(file), small);
-  if (!started.ok) throw new Error(started.error);
-  let session = started.value;
+  let host = null;
   let frame = 0;
   let stopped = false;
+  let running = false;
+  let broken = null; // the error that ended the shore
   const stop = new view.AbortController();
   const times = [];
   let work = 0;
@@ -52,15 +50,36 @@ export async function runShore({ canvas, stick, thumb, instantiate, small, scale
     stopped = true;
     stop.abort();
     view.cancelAnimationFrame(frame);
-    host.destroy();
+    host?.destroy();
   }
 
   /** An error leaves the memory of the module in an unknown state, so nothing runs after it. */
   function fail(error) {
     if (stopped) return;
+    broken = error;
     close();
-    onFail(error);
+    if (running) onFail(error);
   }
+
+  /** Does a part of the start. An error in it, or on the GPU while it runs, closes the shore and goes to the caller. */
+  async function starting(run) {
+    try {
+      const value = await run();
+      if (broken) throw broken;
+      return value;
+    } catch (e) {
+      close();
+      throw broken ?? e;
+    }
+  }
+
+  host = await createHost({ canvas, shaders, measure, onError: fail });
+  const app = await starting(() => instantiate(wasm, { libraries: host.libraries }));
+  let session = await starting(() => {
+    const started = app.start(new Uint8Array(file), small);
+    if (!started.ok) throw new Error(started.error);
+    return started.value;
+  });
 
   function guarded(run) {
     if (stopped) return;
@@ -205,7 +224,8 @@ export async function runShore({ canvas, stick, thumb, instantiate, small, scale
   // A page in the background gets few frames, which say nothing about the speed.
   listen(doc, "visibilitychange", () => { times.length = 0; });
 
-  await host.finished();
+  await starting(host.finished);
+  running = true;
   play();
   return {
     close,

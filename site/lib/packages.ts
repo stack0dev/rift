@@ -283,6 +283,33 @@ web_pg.pool_close(pool)`,
     ],
   },
   {
+    slug: "rift-world",
+    name: "rift-world",
+    summary: "Walk on a snowy shore in a web page.",
+    intro:
+      "A shore at sunset that you can walk on in a browser. Rift makes the land, the trees, the traveller and each movement. It also decides what each frame draws, and WebGPU draws it.",
+    path: "packages/rift-world",
+    parts: [
+      ["land, grow", "Make the heights of the land, the trees, the rocks, the hut and the pier."],
+      ["traveller", "Make the clothes and the movements of the traveller. The figure comes from rift-film."],
+      ["walk", "Move the traveller and the camera. Find what is in the way and leave footprints."],
+      ["render", "Draw the shadows, the shore, the glow and the final colors of a frame."],
+      ["gpu", "Call WebGPU from Rift. This module does not depend on the shore."],
+      ["pack", "Write and read the file with the land, the plants and the traveller."],
+    ],
+    commands: [
+      ["Build the web page", "RIFT=target/release/rift sh packages/rift-world/build_web.sh target/shore-web"],
+      ["Build it and walk on the shore without a GPU", "RIFT=target/release/rift sh packages/rift-world/test.sh"],
+    ],
+    shot: {
+      src: "/showcases/shore.jpg", width: 1280, height: 720,
+      alt: "A traveller in a red coat stands on a pebble beach with snow. A pier, a hut and mountains are in front of a low sun.",
+      text: "One frame of the shore in Chrome.",
+      command: "RIFT=target/release/rift sh packages/rift-world/build_web.sh target/shore-web",
+    },
+    more: { href: "/shore", label: "Walk on the shore" },
+  },
+  {
     slug: "rift-tui",
     name: "rift-tui",
     summary: "Build a terminal interface that an agent can read and control.",

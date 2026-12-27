@@ -9,7 +9,7 @@ export function RiftLogo({ className }: { className?: string }) {
   );
 }
 
-export function SiteHeader({ repo, page = "home" }: { repo: string; page?: "home" | "ml" | "packages" }) {
+export function SiteHeader({ repo, page = "home" }: { repo: string; page?: "home" | "ml" | "packages" | "shore" }) {
   return (
     <header className="topbar">
       <a className="brand" href="/" aria-label="Rift home"><RiftLogo />Rift</a>

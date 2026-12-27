@@ -103,8 +103,9 @@ fn height_in(map: texture_2d<f32>, step: f32, p: vec2f) -> f32 {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-/// How much of a point the coarse map of the mountains has.
-fn farness(p: vec2f) -> f32 { return smoothstep(215.0, 252.0, max(abs(p.x), abs(p.y))); }
+/// How much of a point the coarse map of the mountains has: none where the traveller and the camera can be, because
+/// `walk.rift` reads only the fine map.
+fn farness(p: vec2f) -> f32 { return smoothstep(241.0, 254.0, max(abs(p.x), abs(p.y))); }
 
 fn land_height(p: vec2f) -> f32 {
   let far = farness(p);

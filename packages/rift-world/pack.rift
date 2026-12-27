@@ -1,0 +1,121 @@
+module pack
+
+// The packed file of the shore. A part holds bytes as they are, 32-bit indexes, or numbers in steps of 1/4096.
+// For indexes and numbers, the file has the difference between each value and the one `width` places before it: first the
+// lowest byte of every difference, then the second byte of every one, and so on. gzip makes that less than half as large.
+
+type Kind = union {
+  Raw
+  Index
+  Numbers
+}
+
+type Part = record {
+  name: Text
+  kind: Kind
+  /// How many values a row has. Values in the same place of two rows are close to each other.
+  width: I64
+  /// For numbers, these are the bytes of 32-bit floats.
+  bytes: Bytes
+}
+
+/// How many steps there are in 1.0. In metres, a step is a quarter of a millimetre.
+function steps() -> F64 { return 4096.0 }
+
+function raw(name: Text, bytes: Bytes) -> Part { return Part { name: name, kind: Kind.Raw, width: 1, bytes: bytes } }
+
+function numbers(name: Text, width: I64, values: List<F64>) -> Part {
+  return Part { name: name, kind: Kind.Numbers, width: width, bytes: bytes_pack_f32_le(values) }
+}
+
+function index(name: Text, bytes: Bytes) -> Part { return Part { name: name, kind: Kind.Index, width: 3, bytes: bytes } }
+
+function damaged() -> Text { return "The file of the shore is damaged." }
+
+/// The difference of each value to the one `width` places before it, one byte place after the other.
+function split(values: List<I64>, width: I64) -> Bytes {
+  var out = b""
+  for place in list_range(0, 4) {
+    for i in list_range(0, list_length(values)) {
+      const before = if i < width { 0 } else { values[i - width] }
+      out = bytes_push(out, u8_wrap((values[i] - before) >> (place * 8)))
+    }
+  }
+  return out
+}
+
+/// The values from the bytes of `split`. `signed` is for values that can be below 0.
+function joined(bytes: Bytes, width: I64, signed: Bool) -> List<I64> {
+  const count = bytes_length(bytes) / 4
+  var out: List<I64> = []
+  for i in list_range(0, count) {
+    const by = int_of_u8(bytes[i]) | (int_of_u8(bytes[count + i]) << 8) | (int_of_u8(bytes[count * 2 + i]) << 16) | (int_of_u8(bytes[count * 3 + i]) << 24)
+    const sum = by + (if i < width { 0 } else { out[i - width] })
+    const value = sum & 4294967295
+    out = list_push(out, if signed && value > 2147483647 { value - 4294967296 } else { value })
+  }
+  return out
+}
+
+function packed(p: Part) -> Result<Bytes, Text> {
+  match p.kind {
+    Kind.Raw => { return Ok(p.bytes) }
+    Kind.Index => { return Ok(split(list_map(list_range(0, bytes_length(p.bytes) / 4), fn(i: I64) -> I64 { return int_of_u32(bytes_u32_le(p.bytes, i * 4)) }), p.width)) }
+    Kind.Numbers => {
+      const values = option_unwrap_or(bytes_unpack_f32_le(p.bytes), [])
+      // The bits of a step fit in 32 only below this.
+      if !list_all(values, fn(v: F64) -> Bool { return f64_abs(v) < 524287.0 }) { return Err(f"the part {p.name} has a number that is too large") }
+      return Ok(split(list_map(values, fn(v: F64) -> I64 { return int_of_f64(f64_round(v * steps())) }), p.width))
+    }
+  }
+}
+
+function unpacked(kind: Text, width: I64, bytes: Bytes) -> Result<Bytes, Text> {
+  if kind == "raw" { return Ok(bytes) }
+  if width < 1 || bytes_length(bytes) % 4 != 0 { return Err(damaged()) }
+  if kind == "index" {
+    return Ok(list_fold(joined(bytes, width, false), b"", fn(out: Bytes, v: I64) -> Bytes { return bytes_push_u32_le(out, u32_wrap(v)) }))
+  }
+  if kind != "numbers" { return Err(damaged()) }
+  return Ok(bytes_pack_f32_le(list_map(joined(bytes, width, true), fn(v: I64) -> F64 { return f64_of_int(v) / steps() })))
+}
+
+/// The file has the length of its list, the list with a line for each part (length, kind, width, and name), and then the parts.
+function file_of(parts: List<Part>) -> Result<Bytes, Text> {
+  var lines: List<Text> = []
+  var all = b""
+  for p in parts {
+    const own = packed(p)?
+    const kind = match p.kind {
+      Kind.Raw => "raw"
+      Kind.Index => "index"
+      Kind.Numbers => "numbers"
+    }
+    lines = list_push(lines, f"{bytes_length(own)} {kind} {p.width} {p.name}")
+    all = bytes_concat(all, own)
+  }
+  const list = bytes_of_text(text_join(lines, "\n"))
+  return Ok(bytes_concat(bytes_concat(bytes_push_u32_le(b"", u32_wrap(bytes_length(list))), list), all))
+}
+
+/// The parts of a file by their names.
+function parts_of(file: Bytes) -> Result<Map<Text, Bytes>, Text> {
+  if bytes_length(file) < 4 { return Err(damaged()) }
+  var at = 4 + int_of_u32(bytes_u32_le(file, 0))
+  if at > bytes_length(file) { return Err(damaged()) }
+  const list = match text_of_bytes(bytes_slice(file, 4, at)) {
+    Some(text) => text
+    None => { return Err(damaged()) }
+  }
+  var parts: Map<Text, Bytes> = map_empty()
+  for line in text_split(list, "\n") {
+    const words = text_split(line, " ")
+    if list_length(words) < 4 { return Err(damaged()) }
+    const size = option_unwrap_or(int_of_text(words[0]), -1)
+    if size < 0 || at + size > bytes_length(file) { return Err(damaged()) }
+    const width = option_unwrap_or(int_of_text(words[2]), 0)
+    parts = map_set(parts, text_join(list_slice(words, 3, list_length(words)), " "), unpacked(words[1], width, bytes_slice(file, at, at + size))?)
+    at += size
+  }
+  return Ok(parts)
+}

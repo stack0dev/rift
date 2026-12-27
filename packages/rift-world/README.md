@@ -17,7 +17,7 @@ python3 -m http.server 8080 --directory target/shore-web
 Then open `http://localhost:8080`. A browser gives WebGPU only to `localhost` and to pages with HTTPS,
 so a phone needs the folder on a server with HTTPS.
 
-The first build makes `shore.bin.gz` (about 10 MB), which has the land, the plants, and the traveller.
+The first build makes `shore.bin.gz` (about 5 MB), which has the land, the plants, and the traveller.
 `BAKE=1` makes it again after a change to one of the files that it comes from. This step uses the
 figure and the movements of `rift-film`, whose library builds on macOS. The rest of the build runs
 wherever Rift runs.
@@ -27,7 +27,15 @@ wherever Rift runs.
 | `small` | uses the smaller shadows, textures, and fur, as on a phone |
 | `scale=1` | sets how many pixels are drawn for each point of the page |
 | `plain` | hides the help |
+| `speed` | shows the frames in a second and the size of the picture |
 | `measure` | measures the time of each pass on the GPU, which `shore.spent()` gives |
+
+The page is live at [rift.stack0.app/shore](https://rift.stack0.app/shore). The website keeps a build in
+`site/public/shore`, so build into that folder after a change:
+
+```sh
+BAKE=1 sh packages/rift-world/build_web.sh site/public/shore
+```
 
 ## Files
 
@@ -36,7 +44,7 @@ wherever Rift runs.
 | `land.rift` | the heights of the land, and where the water begins |
 | `shape.rift`, `grow.rift` | points and meshes, and the trees, rocks, hut, pier, and fire |
 | `traveller.rift` | the clothes and the movements of the traveller, on the figure of `rift-film` |
-| `bake.rift` | writes all of these into `shore.bin` |
+| `bake.rift`, `pack.rift` | write all of these into `shore.bin`, with numbers in steps of 1/4096 |
 | `walk.rift` | walking, what is in the way, footprints, the pose, and the camera behind the traveller |
 | `view.rift` | the camera, the three cameras of the sun, and the tiles of the land |
 | `render.rift` | the pipelines and the passes of a frame |
