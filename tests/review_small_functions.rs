@@ -276,6 +276,31 @@ fn small_function_values_in_the_loops_of_list_functions_agree_at_every_limit() {
              print(text_of_int(list_fold<I64, I64>([1, 2, 3], 0, fn(a: I64, x: I64) -> I64 { return a + x * k })))",
             false,
         ),
+        // Captures that are constants of the caller, before, between, and after captures
+        // that are not.
+        (
+            "const k = 7
+             const m = 1000
+             var from = 0
+             for i in list_range(0, 3) {
+               const n = i * 10 + 1
+               from = from + list_fold<I64, I64>([1, 2, 3], from, fn(a: I64, x: I64) -> I64 { return (a * k + x * n) % m })
+             }
+             print(text_of_int(from))",
+            false,
+        ),
+        (
+            "const half = 0.5
+             const flip = true
+             for i in list_range(1, 4) {
+               const word = \"w\" + text_of_int(i * i * i)
+               const g = f64_of_int(i)
+               const ys = list_map<I64, F64>([i, 2], fn(x: I64) -> F64 { return f64_of_int(x) * half + g })
+               const zs = list_map<I64, Text>([i, 2], fn(x: I64) -> Text { return if flip { word } else { text_of_int(x) } })
+               print(text_of_f64(ys[0] + ys[1]) + zs[1])
+             }",
+            false,
+        ),
         (
             "const names = list_map<I64, Text>([1, 2], fn(x: I64) -> Text { return \"n\" + text_of_int(twice(x)) })
              print(text_join(names, \",\"))",
