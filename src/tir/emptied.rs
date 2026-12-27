@@ -6,8 +6,8 @@
 //! the `Drop` ([`lower`]).
 
 use super::loops::Facts;
-use super::{Block, Func, Op, Val};
-use std::collections::BTreeSet;
+use super::{Func, Inst, Op, Val};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many values of one variable are followed, which bounds the work in a large function.
 const MOST_FOLLOWED: usize = 64;
@@ -24,11 +24,30 @@ pub(crate) struct Emptied {
 /// The lists of `f` that the memory of an old one can be given to, each value named once.
 /// `ordinary` says whether the caller can change the two instructions of a pair.
 pub(crate) fn find(f: &Func, facts: &Facts, ordinary: impl Fn(Val, Val) -> bool) -> Vec<Emptied> {
-    let mut found: Vec<Emptied> = Vec::new();
+    let is_empty_list = |i: &Inst| matches!(&i.op, Op::MakeList { items } if items.is_empty());
+    if !f.blocks.iter().flat_map(|b| &b.insts).any(is_empty_list) {
+        return Vec::new();
+    }
+    let next = later_values(f, facts);
+    let mut found = Vec::new();
     for (bi, block) in f.blocks.iter().enumerate() {
-        for (dropped, old, new) in pairs(block) {
-            let used = |e: &Emptied| e.old == old || e.new == new;
-            if !found.iter().any(used) && ordinary(old, new) && becomes(f, facts, new, old) {
+        // The index of the `Drop` of each value given up so far.
+        let mut given_up: BTreeMap<Val, usize> = BTreeMap::new();
+        for (at, inst) in block.insts.iter().enumerate() {
+            if let Op::Drop { a } = inst.op {
+                given_up.insert(a, at);
+            }
+            if given_up.is_empty() || !is_empty_list(inst) {
+                continue;
+            }
+            let Some(new) = inst.dst else { continue };
+            // The first of the lists given up that a loop passes `new` on to.
+            let old = (reached(&next, new).into_iter())
+                .filter_map(|v| Some((*given_up.get(&v)?, v)))
+                .filter(|&(_, old)| ordinary(old, new))
+                .min();
+            if let Some((dropped, old)) = old {
+                given_up.remove(&old);
                 found.push(Emptied {
                     block: bi,
                     dropped,
@@ -41,52 +60,40 @@ pub(crate) fn find(f: &Func, facts: &Facts, ordinary: impl Fn(Val, Val) -> bool)
     found
 }
 
-/// Each value that `block` gives up before a `[]`, with the index of its `Drop`, and that
-/// empty list.
-fn pairs(block: &Block) -> Vec<(usize, Val, Val)> {
-    let mut given_up = Vec::new();
-    let mut pairs = Vec::new();
-    for (at, inst) in block.insts.iter().enumerate() {
-        match (&inst.op, inst.dst) {
-            (&Op::Drop { a }, _) => given_up.push((at, a)),
-            (Op::MakeList { items }, Some(new)) if items.is_empty() => {
-                pairs.extend(given_up.iter().map(|&(at, old)| (at, old, new)));
+/// For each value, the values that one jump or one `ListPush` makes of it: later values of
+/// the same variable of the program.
+fn later_values(f: &Func, facts: &Facts) -> Vec<Vec<Val>> {
+    let mut next = vec![Vec::new(); f.kinds.len()];
+    for (block, incoming) in f.blocks.iter().zip(&facts.incoming) {
+        for (_, target) in incoming {
+            for (&arg, &param) in target.args.iter().zip(&block.params) {
+                next[arg.0 as usize].push(param);
             }
-            _ => {}
+        }
+        for inst in &block.insts {
+            if let (&Op::ListPush { list, .. }, Some(pushed)) = (&inst.op, inst.dst) {
+                next[list.0 as usize].push(pushed);
+            }
         }
     }
-    pairs
+    next
 }
 
-/// Whether a loop passes `new` on to `old`, so that both are one variable of the program.
-fn becomes(f: &Func, facts: &Facts, new: Val, old: Val) -> bool {
+/// Up to `MOST_FOLLOWED` later values of `new`.
+fn reached(next: &[Vec<Val>], new: Val) -> BTreeSet<Val> {
     let mut seen = BTreeSet::from([new]);
     let mut pending = vec![new];
     while let Some(v) = pending.pop() {
-        if v == old {
-            return true;
-        }
-        if seen.len() > MOST_FOLLOWED {
-            return false;
-        }
-        for (to, block) in f.blocks.iter().enumerate() {
-            let params = facts.incoming[to]
-                .iter()
-                .flat_map(|(_, t)| t.args.iter().zip(&block.params))
-                .filter(|&(&arg, _)| arg == v)
-                .map(|(_, &param)| param);
-            let pushed = block.insts.iter().filter_map(|i| match i.op {
-                Op::ListPush { list, .. } if list == v => i.dst,
-                _ => None,
-            });
-            for next in params.chain(pushed) {
-                if seen.insert(next) {
-                    pending.push(next);
-                }
+        for &later in &next[v.0 as usize] {
+            if seen.len() == MOST_FOLLOWED {
+                return seen;
+            }
+            if seen.insert(later) {
+                pending.push(later);
             }
         }
     }
-    false
+    seen
 }
 
 /// `f` with a `Builtin::ListEmptied` in place of the `Drop` of each list that [`find`]

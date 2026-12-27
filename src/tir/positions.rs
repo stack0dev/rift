@@ -27,6 +27,7 @@ pub(crate) fn lower(f: &Func, audited: bool) -> Option<Func> {
         return None;
     }
     let facts = Facts::collect(f);
+    let sources = Sources::new(f, &facts);
     let mut out: Option<Func> = None;
     for (bi, block) in f.blocks.iter().enumerate() {
         for (ii, inst) in block.insts.iter().enumerate() {
@@ -43,7 +44,7 @@ pub(crate) fn lower(f: &Func, audited: bool) -> Option<Func> {
                 Builtin::MapGetOr => Builtin::MapGetOrNear,
                 _ => continue,
             };
-            let Some(position) = position(f, &facts, args[0], args[1]) else {
+            let Some(position) = sources.position(args[0], args[1]) else {
                 continue;
             };
             let g = out.get_or_insert_with(|| f.clone());
@@ -77,63 +78,79 @@ fn keys_of(op: &Op) -> Option<Val> {
     }
 }
 
-/// The position of `key` in the list of the keys of `map`, when it was read from that list.
-pub(crate) fn position(f: &Func, facts: &Facts, map: Val, key: Val) -> Option<Val> {
-    let (list, index) = match *facts.def(source(facts, key))? {
-        Op::Index { list, index }
-        | Op::ListGet { list, index }
-        | Op::Borrow {
-            holder: list,
-            part: Part::Element(index),
-        } => (list, index),
-        _ => return None,
-    };
-    let listed = keys_of(facts.def(source(facts, list))?)?;
-    comes_from(f, facts, map, source(facts, listed)).then_some(index)
+/// Where the values of a function come from.
+pub(crate) struct Sources<'a> {
+    facts: &'a Facts<'a>,
+    /// For each parameter of a block, the values that jumps pass for it.
+    passed: Vec<Vec<Val>>,
 }
 
-/// The value whose contents `v` has: a copy and a boxed number have those of their source.
-fn source(facts: &Facts, mut v: Val) -> Val {
-    while let Some(&(Op::Dup { a } | Op::Box { a })) = facts.def(v) {
-        v = a;
-    }
-    v
-}
-
-/// Whether `map` is `listed`, or a later value of the same variable.
-fn comes_from(f: &Func, facts: &Facts, map: Val, listed: Val) -> bool {
-    let mut seen = BTreeSet::new();
-    let mut pending = vec![map];
-    while let Some(v) = pending.pop() {
-        let v = source(facts, v);
-        if v == listed {
-            return true;
-        }
-        if seen.len() > MOST_FOLLOWED {
-            return false;
-        }
-        if !seen.insert(v) {
-            continue;
-        }
-        match facts.def(v) {
-            Some(Op::CallExtern {
-                builtin: Some(Builtin::MapSet),
-                args,
-                ..
-            }) => pending.push(args[0]),
-            Some(&Op::MapPutAt { map, .. }) => pending.push(map),
-            Some(_) => {}
-            // A parameter of a block.
-            None => {
-                for (block, incoming) in f.blocks.iter().zip(&facts.incoming) {
-                    if let Some(at) = block.params.iter().position(|&p| p == v) {
-                        pending.extend(incoming.iter().map(|(_, t)| t.args[at]));
-                    }
+impl<'a> Sources<'a> {
+    pub(crate) fn new(f: &Func, facts: &'a Facts<'a>) -> Self {
+        let mut passed = vec![Vec::new(); f.kinds.len()];
+        for (block, incoming) in f.blocks.iter().zip(&facts.incoming) {
+            for (_, target) in incoming {
+                for (&param, &arg) in block.params.iter().zip(&target.args) {
+                    passed[param.0 as usize].push(arg);
                 }
             }
         }
+        Self { facts, passed }
     }
-    false
+
+    /// The position of `key` in the list of the keys of `map`, when it was read from that
+    /// list.
+    pub(crate) fn position(&self, map: Val, key: Val) -> Option<Val> {
+        let (list, index) = match *self.facts.def(self.copied(key))? {
+            Op::Index { list, index }
+            | Op::ListGet { list, index }
+            | Op::Borrow {
+                holder: list,
+                part: Part::Element(index),
+            } => (list, index),
+            _ => return None,
+        };
+        let listed = keys_of(self.facts.def(self.copied(list))?)?;
+        self.comes_from(map, self.copied(listed)).then_some(index)
+    }
+
+    /// The value whose contents `v` has: a copy and a boxed number have those of their source.
+    fn copied(&self, mut v: Val) -> Val {
+        while let Some(&(Op::Dup { a } | Op::Box { a })) = self.facts.def(v) {
+            v = a;
+        }
+        v
+    }
+
+    /// Whether `map` is `listed`, or a later value of the same variable.
+    fn comes_from(&self, map: Val, listed: Val) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![map];
+        while let Some(v) = pending.pop() {
+            let v = self.copied(v);
+            if v == listed {
+                return true;
+            }
+            if seen.len() > MOST_FOLLOWED {
+                return false;
+            }
+            if !seen.insert(v) {
+                continue;
+            }
+            match self.facts.def(v) {
+                Some(Op::CallExtern {
+                    builtin: Some(Builtin::MapSet),
+                    args,
+                    ..
+                }) => pending.push(args[0]),
+                Some(&Op::MapPutAt { map, .. }) => pending.push(map),
+                Some(_) => {}
+                // A parameter of a block, or of the function, which has none.
+                None => pending.extend(&self.passed[v.0 as usize]),
+            }
+        }
+        false
+    }
 }
 
 #[cfg(all(

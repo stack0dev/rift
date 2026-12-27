@@ -55,11 +55,12 @@ impl Plan {
     /// (`tir::positions`), and takes its hash from there. `map_update` can have written the
     /// read already.
     pub(super) fn near_keys(&mut self, f: &Func, facts: &Facts) {
+        let sources = tir::positions::Sources::new(f, facts);
         for op in f.blocks.iter().flat_map(|b| &b.insts).filter_map(MapOp::of) {
             if !matches!(op.name, "rift_map_get" | "rift_map_get_or") {
                 continue;
             }
-            let Some(near) = tir::positions::position(f, facts, op.map, op.key) else {
+            let Some(near) = sources.position(op.map, op.key) else {
                 continue;
             };
             let (dst, map) = (op.dst, op.map);

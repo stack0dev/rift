@@ -22,6 +22,7 @@ use super::{Block, BlockId, Const, End, Func, Inst, Kind, Op, Part, Target, Val}
 use crate::check::IntKind;
 use crate::compile::Rel;
 use crate::vm::Builtin;
+use std::collections::BTreeMap;
 
 /// The most changes of one function that are tried. Each costs a copy and a `verify` of
 /// the function.
@@ -56,44 +57,100 @@ fn lower_one(f: &Func, audited: bool) -> Option<Func> {
         return None;
     }
     // The values keep their numbers until the end, so that the lists above stay right.
-    let mut best: Option<Func> = None;
-    let mut left = TRIED;
-    let mut attempt = |change: &dyn Fn(&Func) -> Option<Func>| -> bool {
-        if left == 0 {
-            return false;
-        }
-        let Some(changed) = change(best.as_ref().unwrap_or(f)) else {
-            return false;
-        };
-        left -= 1;
-        let mut compact = changed.clone();
-        super::own::compact(&mut compact);
-        let accepted = super::verify(&compact, audited).is_ok();
-        if accepted {
-            best = Some(changed);
-        }
-        accepted
+    let mut best = Best {
+        changed: None,
+        left: TRIED,
+        audited,
     };
-    for d in results(f, is_get_or) {
-        attempt(&|f| read_entry(f, d));
+    let mut pending = results(f, is_get_or).into_iter();
+    while best.left > 0 && pending.len() > 0 {
+        let now = Body::of(best.changed.as_ref().unwrap_or(f));
+        let Some(changed) = pending.find_map(|d| read_entry(&now, d)) else {
+            break;
+        };
+        best.take(changed);
     }
-    for &d in &sets {
-        // The lookups that `d` may follow: `verify` rejects one that does not reach it.
-        for nth in 0..TRIED {
-            let done = std::cell::Cell::new(true);
-            let written = attempt(&|f| {
-                let changed = write_entry(f, d, nth);
-                done.set(changed.is_none());
-                changed
-            });
-            if written || done.get() {
-                break;
-            }
+    // Each write with the number of the lookup it may follow, the next one last: `verify`
+    // rejects a lookup that does not reach the write.
+    let mut pending: Vec<(Val, usize)> = sets.iter().rev().map(|&d| (d, 0)).collect();
+    while best.left > 0 && !pending.is_empty() {
+        let now = Body::of(best.changed.as_ref().unwrap_or(f));
+        let next = std::iter::from_fn(|| pending.pop())
+            .find_map(|(d, nth)| Some((d, nth, write_entry(&now, d, nth)?)));
+        let Some((d, nth, changed)) = next else {
+            break;
+        };
+        if !best.take(changed) {
+            pending.push((d, nth + 1));
         }
     }
-    let mut best = best?;
+    let mut best = best.changed?;
     super::own::compact(&mut best);
     Some(best)
+}
+
+/// The function with every change that `verify` accepted.
+struct Best {
+    changed: Option<Func>,
+    /// How many more changes are tried.
+    left: usize,
+    audited: bool,
+}
+
+impl Best {
+    /// Keeps `changed` when `verify` accepts it, and says whether it does.
+    fn take(&mut self, changed: Func) -> bool {
+        self.left -= 1;
+        let mut compact = changed.clone();
+        super::own::compact(&mut compact);
+        let accepted = super::verify(&compact, self.audited).is_ok();
+        if accepted {
+            self.changed = Some(changed);
+        }
+        accepted
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread made a [`Body`].
+    static ANALYSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A function with what the search for a change reads for each map operation.
+struct Body<'f> {
+    f: &'f Func,
+    facts: Facts<'f>,
+    /// The results of the `map_set`s and of the lookups for each map and key source.
+    sets: BTreeMap<(Val, Key), Vec<Val>>,
+    finds: BTreeMap<(Val, Key), Vec<Val>>,
+}
+
+impl<'f> Body<'f> {
+    fn of(f: &'f Func) -> Self {
+        #[cfg(test)]
+        ANALYSED.set(ANALYSED.get() + 1);
+        let facts = Facts::collect(f);
+        let (mut sets, mut finds) = (BTreeMap::new(), BTreeMap::new());
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            let (Some((b, args)), Some(dst)) = (builtin(&inst.op), inst.dst) else {
+                continue;
+            };
+            let calls: &mut BTreeMap<_, Vec<Val>> = match b {
+                Builtin::MapSet | Builtin::SplitSet => &mut sets,
+                Builtin::MapFind | Builtin::SplitFind => &mut finds,
+                _ => continue,
+            };
+            let source = Key::of(b, args).source(&facts);
+            calls.entry((args[0], source)).or_default().push(dst);
+        }
+        Self {
+            f,
+            facts,
+            sets,
+            finds,
+        }
+    }
 }
 
 fn is_get_or(b: Builtin) -> bool {
@@ -102,29 +159,6 @@ fn is_get_or(b: Builtin) -> bool {
 
 fn is_set(b: Builtin) -> bool {
     matches!(b, Builtin::MapSet | Builtin::SplitSet)
-}
-
-fn is_find(b: Builtin) -> bool {
-    matches!(b, Builtin::MapFind | Builtin::SplitFind)
-}
-
-/// The calls of the built-ins `wanted` on `map` with the key whose source is `source`.
-fn calls_with<'f>(
-    f: &'f Func,
-    facts: &'f Facts,
-    wanted: fn(Builtin) -> bool,
-    map: Val,
-    source: Key,
-) -> impl Iterator<Item = &'f Inst> {
-    f.blocks
-        .iter()
-        .flat_map(|b| &b.insts)
-        .filter(move |i| match builtin(&i.op) {
-            Some((b, args)) => {
-                wanted(b) && args[0] == map && Key::of(b, args).source(facts) == source
-            }
-            None => false,
-        })
 }
 
 fn builtin(op: &Op) -> Option<(Builtin, &[Val])> {
@@ -176,7 +210,7 @@ fn numbers(f: &Func, facts: &Facts, v: Val) -> Option<Numbers> {
 }
 
 /// The key of a map operation: a value, or the part of a text between two positions.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Val(Val),
     Part(Val, Val, Val),
@@ -312,20 +346,20 @@ impl Reads {
 }
 
 /// `f` with the `map_get_or` that defines `d` as a lookup and a read of the entry.
-fn read_entry(f: &Func, d: Val) -> Option<Func> {
-    let facts = Facts::collect(f);
-    let (at, _) = place(f, d)?;
+fn read_entry(body: &Body, d: Val) -> Option<Func> {
+    let Body { f, facts, .. } = body;
     let (which, args) = builtin(facts.def(d)?)?;
     let (map, default) = (args[0], *args.last()?);
-    let from = numbers(f, &facts, default)?;
-    let Reads { reads, same } = Reads::of(f, &facts, d, &from)?;
+    let from = numbers(f, facts, default)?;
     let key = Key::of(which, args);
-    let source = key.source(&facts);
-    let sets = calls_with(f, &facts, is_set, map, source).count();
+    let source = key.source(facts);
+    let sets = body.sets.get(&(map, source)).map_or(0, Vec::len);
     // A plain number costs as much to read this way as from `map_get_or`.
     if sets == 0 && !from.record {
         return None;
     }
+    let Reads { reads, same } = Reads::of(f, facts, d, &from)?;
+    let (at, _) = place(f, d)?;
     // The text of a part is not needed for the lookup. `write_entry` moves it to where it
     // is, when the lookup and the write are all that use it.
     let looked_up = match key {
@@ -333,7 +367,7 @@ fn read_entry(f: &Func, d: Val) -> Option<Func> {
         key => key,
     };
 
-    let mut g = f.clone();
+    let mut g = (*f).clone();
     take_out(&mut g, &from.made_by);
     let (entry, none, hit) = (
         new_val(&mut g, INT),
@@ -438,14 +472,13 @@ fn read_entry(f: &Func, d: Val) -> Option<Func> {
 
 /// `f` with the `map_set` that defines `d` after a write in place, through the lookup that
 /// is number `nth` of those of the same key in the same map.
-fn write_entry(f: &Func, d: Val, nth: usize) -> Option<Func> {
-    let facts = Facts::collect(f);
-    let (at, _) = place(f, d)?;
+fn write_entry(body: &Body, d: Val, nth: usize) -> Option<Func> {
+    let Body { f, facts, .. } = body;
     let (which, args) = builtin(facts.def(d)?)?;
     let (map, key) = (args[0], Key::of(which, args));
-    let numbers = numbers(f, &facts, *args.last()?)?;
-    let source = key.source(&facts);
-    let entry = calls_with(f, &facts, is_find, map, source).nth(nth)?.dst?;
+    let &entry = body.finds.get(&(map, key.source(facts)))?.get(nth)?;
+    let numbers = numbers(f, facts, *args.last()?)?;
+    let (at, _) = place(f, d)?;
     // What only makes the value and the key moves to the side that needs them.
     let mut moved = numbers.made_by.clone();
     let mut unused = None;
@@ -463,7 +496,7 @@ fn write_entry(f: &Func, d: Val, nth: usize) -> Option<Func> {
         }
     }
 
-    let mut g = f.clone();
+    let mut g = (*f).clone();
     let moved = take_out(&mut g, &moved);
     let written = new_val(&mut g, Kind::Bool);
     let set = new_val(&mut g, Kind::Value);
@@ -595,5 +628,18 @@ function f(given: Map<Text, Row>, counts: Map<Text, I64>, names: Map<Text, Named
         ] {
             assert_eq!(lowered(body), None, "{body}");
         }
+    }
+
+    /// The analysis reads the whole function, so one for each lookup is quadratic work.
+    #[test]
+    fn a_function_is_analysed_once_for_each_change_that_is_tried() {
+        let lookups = "  m = map_remove(m, text_of_int(map_get_or(counts, k, 0)))\n".repeat(200);
+        let before = ANALYSED.get();
+        assert!(lowered(&lookups).is_none());
+        assert_eq!(ANALYSED.get() - before, 1);
+
+        let before = ANALYSED.get();
+        assert!(lowered(&format!("{READ}{WRITE}{lookups}")).is_some());
+        assert!(ANALYSED.get() - before <= 2 * TRIED);
     }
 }

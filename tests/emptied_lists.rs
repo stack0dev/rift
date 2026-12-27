@@ -253,6 +253,22 @@ fn a_loop_that_empties_a_list_allocates_once_for_all_passes() {
     assert_eq!(made(100), made(10_000));
 }
 
+/// Each list that is given up is a candidate for each `[]` after it.
+#[test]
+fn a_function_with_many_empty_lists_compiles_in_linear_time() {
+    common::assert_cpu_linear("empty lists in one function", 700, 9, |n| {
+        let lists: String = (0..n)
+            .map(|i| format!("var x{i}: List<I64> = []\ntotal += list_length(x{i})\n"))
+            .collect();
+        let source = format!(
+            "module t\n\nfunction main() -> I64 {{\nvar total = 0\n{lists}return total\n}}\n"
+        );
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), source)], 1);
+        let whole = run(&ws, "main", &[], Native::Typed, 1_000_000);
+        assert!(whole.result.is_ok(), "{:?}", whole.result);
+    });
+}
+
 /// `RIFT_BUFFER_FUZZ=100 RIFT_BUFFER_FUZZ_FROM=1` runs that many more programs.
 #[test]
 #[ignore = "runs for minutes"]
