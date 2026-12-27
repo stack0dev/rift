@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="color-scheme" content="dark">
+<title>Rift Shore</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23f0a060'/%3E%3C/svg%3E">
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: #1a1d28; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100dvh; display: block; outline: none; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  #notice { position: fixed; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; font: 14px/20px system-ui, sans-serif; color: #e8e2da; background: #1a1d28; }
+  #notice[hidden], #stick[hidden], #help[hidden] { display: none; }
+  #help { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 10px; white-space: nowrap; font: 13px/18px system-ui, sans-serif; color: #fff; background: rgb(20 20 28 / 0.55); transition: opacity 600ms; pointer-events: none; }
+  #help.gone { opacity: 0; }
+  #stick { display: none; position: fixed; left: calc(24px + env(safe-area-inset-left)); bottom: calc(28px + env(safe-area-inset-bottom)); width: 132px; height: 132px; box-sizing: border-box; place-content: center; border-radius: 50%; background: rgb(255 255 255 / 0.1); border: 1px solid rgb(255 255 255 / 0.25); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #thumb { width: 52px; height: 52px; border-radius: 50%; background: rgb(255 255 255 / 0.5); }
+  @media (pointer: coarse) { #stick { display: grid; } #help { bottom: auto; top: calc(16px + env(safe-area-inset-top)); } }
+</style>
+</head>
+<body>
+<canvas id="shore" tabindex="0" role="img" aria-label="A snowy shore at sunset. W, A, S, D or the arrow keys walk. Shift runs. Drag to look around."></canvas>
+<div id="stick" aria-label="Walk"><div id="thumb"></div></div>
+<p id="help" hidden></p>
+<div id="notice" role="status">The shore loads.</div>
+<script type="module">
+  import { hasWebGpu } from "./host.mjs";
+  import { runShore } from "./shore.mjs";
+  import { instantiate } from "./shore-app.mjs";
+
+  const el = (id) => document.getElementById(id);
+  function show(text) {
+    el("notice").textContent = text;
+    el("notice").hidden = false;
+    el("help").hidden = true;
+  }
+  if (!hasWebGpu()) {
+    show("This browser does not have WebGPU. Use a current version of Chrome, Edge, or Safari.");
+  } else {
+    const asked = new URLSearchParams(location.search);
+    const finger = matchMedia("(pointer: coarse)").matches;
+    const small = asked.has("small") || finger;
+    try {
+      window.shore = await runShore({
+        canvas: el("shore"), stick: el("stick"), thumb: el("thumb"), instantiate, small, measure: asked.has("measure"),
+        scale: Number(asked.get("scale")) || Math.min(devicePixelRatio, small ? 1.25 : 1.5),
+        onFail(e) {
+          console.error(e);
+          show("The shore stopped. Load the page again.");
+        },
+      });
+      el("notice").hidden = true;
+      el("help").textContent = finger ? "Use the stick to walk. Drag to look around." : "W, A, S, D to walk. Shift to run. Drag to look around.";
+      el("help").hidden = asked.has("plain");
+      setTimeout(() => el("help").classList.add("gone"), 7000);
+    } catch (e) {
+      console.error(e);
+      show(`The shore cannot start. ${e.message}`);
+    }
+  }
+</script>
+</body>
+</html>
