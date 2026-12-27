@@ -236,9 +236,9 @@ effects { ffi }
     }
     const lines = lines_of(list_concat(layer_marks(frame.layers, frame.view), solid), faces)
     if lines != [] {
-      const shown = pixels(inout s, f, time)?
-      const behind = pixels(inout s, film.Film { ..f, draw: fn(t: F64) -> film.Frame { return without_letters(f.draw(t)) } }, time)?
-      const mask = pixels(inout s, film.Film { ..f, draw: fn(t: F64) -> film.Frame { return only_letters(f.draw(t)) } }, time)?
+      const shown = pixels(inout s, f, time, 1.0)?
+      const behind = pixels(inout s, film.Film { ..f, draw: fn(t: F64) -> film.Frame { return without_letters(f.draw(t)) } }, time, 1.0)?
+      const mask = pixels(inout s, film.Film { ..f, draw: fn(t: F64) -> film.Frame { return only_letters(f.draw(t)) } }, time, 1.0)?
       for l in lines {
         const found = option_unwrap_or(of_line(l, stage, f.width, f.height, shown, behind, mask), 21.0)
         if found < needed(l.size) { hard = noted(hard, l, time, found, each) }
@@ -263,10 +263,11 @@ function noted(hard: List<Hard>, l: Line, time: F64, found: F64, each: F64) -> L
   return list_push(hard, Hard { text: l.text, first: time, last: time, count: 1, least: found, need: needed(l.size) })
 }
 
-function pixels(inout s: studio.Stock, f: film.Film, time: F64) -> Result<Bytes, Text>
+/// The pixels of a frame, `scale` times as large as in the film.
+function pixels(inout s: studio.Stock, f: film.Film, time: F64, scale: F64) -> Result<Bytes, Text>
 effects { ffi }
 {
-  studio.draw_at(inout s, f, time, 0, studio.draft(), 1.0)?
+  studio.draw_at(inout s, f, time, 0, studio.draft(), scale)?
   window.done(studio.rn_film_read())?
   return Ok(window.pixels())
 }

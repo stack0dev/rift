@@ -32,8 +32,20 @@ function outline(face: letters.Face, glyph: I64) -> List<ttf.Edge> {
   return list_map(edges, fn(e: ttf.Edge) -> ttf.Edge { return ttf.Edge { x0: e.x0, y0: 0.0 - e.y0, x1: e.x1, y1: 0.0 - e.y1 } })
 }
 
+/// Where an edge is at a height, or its end when it does not go as far.
 function x_at(e: ttf.Edge, y: F64) -> F64 {
-  return e.x0 + (e.x1 - e.x0) * (y - e.y0) / (e.y1 - e.y0)
+  return e.x0 + (e.x1 - e.x0) * f64_max(0.0, f64_min(1.0, (y - e.y0) / (e.y1 - e.y0)))
+}
+
+/// Sorted heights without those that are at the one before. Bands between them have no gap.
+function apart(levels: List<F64>) -> List<F64>
+example apart([0.0, 0.5, 0.50000000001, 1.0]) == [0.0, 0.5, 1.0]
+{
+  var out: List<F64> = []
+  for y in levels {
+    if out == [] || y - out[list_length(out) - 1] > 0.0000001 { out = list_push(out, y) }
+  }
+  return out
 }
 
 /// Where two edges cross, if they do so away from their ends.
@@ -68,28 +80,26 @@ function bands_by(edges: List<ttf.Edge>, even: Bool) -> List<Band> {
       }
     }
   }
-  levels = list_sort(levels)
+  levels = apart(list_sort(levels))
   var out: List<Band> = []
   for i in list_range(1, list_length(levels)) {
     const low = levels[i - 1]
     const high = levels[i]
-    if high - low > 0.0000001 {
-      const middle = (low + high) * 0.5
-      var here: List<ttf.Edge> = []
-      for e in edges {
-        if (e.y0 < middle) != (e.y1 < middle) { here = list_push(here, e) }
-      }
-      here = list_sort_by(here, fn(a: ttf.Edge, b: ttf.Edge) -> Bool { return x_at(a, middle) < x_at(b, middle) })
-      var winding = 0
-      var start = 0
-      for k in list_range(0, list_length(here)) {
-        const e = here[k]
-        if winding == 0 { start = k }
-        winding = if even { 1 - winding } else if e.y1 > e.y0 { winding + 1 } else { winding - 1 }
-        if winding == 0 {
-          const left = here[start]
-          out = list_push(out, Band { low: low, high: high, left_low: x_at(left, low), left_high: x_at(left, high), right_low: x_at(e, low), right_high: x_at(e, high) })
-        }
+    const middle = (low + high) * 0.5
+    var here: List<ttf.Edge> = []
+    for e in edges {
+      if (e.y0 < middle) != (e.y1 < middle) { here = list_push(here, e) }
+    }
+    here = list_sort_by(here, fn(a: ttf.Edge, b: ttf.Edge) -> Bool { return x_at(a, middle) < x_at(b, middle) })
+    var winding = 0
+    var start = 0
+    for k in list_range(0, list_length(here)) {
+      const e = here[k]
+      if winding == 0 { start = k }
+      winding = if even { 1 - winding } else if e.y1 > e.y0 { winding + 1 } else { winding - 1 }
+      if winding == 0 {
+        const left = here[start]
+        out = list_push(out, Band { low: low, high: high, left_low: x_at(left, low), left_high: x_at(left, high), right_low: x_at(e, low), right_high: x_at(e, high) })
       }
     }
   }
@@ -179,8 +189,7 @@ type Field = record {
   values: List<F64>
 }
 
-function field(edges: List<ttf.Edge>, cell: F64) -> Field {
-  const inside = bands(edges)
+function field(inside: List<Band>, cell: F64) -> Field {
   const line = border(inside)
   var x0 = 1000000000.0
   var y0 = 1000000000.0
@@ -235,8 +244,9 @@ type Front = record {
   edge: Bool
 }
 
-/// The point of the front between two corners of the grid, or at the first with `t` = 0.
-function front(f: Field, i0: I64, j0: I64, i1: I64, j1: I64, t: F64, half: F64, round: F64) -> Front {
+/// The point of the front between two corners of the grid, or at the first with `t` = 0. A point on the
+/// `edge` is on the outline.
+function front(f: Field, i0: I64, j0: I64, i1: I64, j1: I64, t: F64, edge: Bool, half: F64, round: F64) -> Front {
   const slope = fn(i: I64, j: I64, di: I64, dj: I64) -> F64 {
     const i_low = int_max(0, i - di)
     const j_low = int_max(0, j - dj)
@@ -248,7 +258,7 @@ function front(f: Field, i0: I64, j0: I64, i1: I64, j1: I64, t: F64, half: F64, 
   const gy = slope(i0, j0, 0, 1) * (1.0 - t) + slope(i1, j1, 0, 1) * t
   const long = f64_max(f64_sqrt(gx * gx + gy * gy), 0.000000001)
   const d = f.values[j0 * f.wide + i0] * (1.0 - t) + f.values[j1 * f.wide + i1] * t
-  const depth = f64_max(0.0, f64_min(1.0, (round - d) / round))
+  const depth = if edge { 1.0 } else { f64_max(0.0, f64_min(1.0, (round - d) / round)) }
   const up = f64_sqrt(1.0 - depth * depth)
   return Front {
     x: f.x + (f64_of_int(i0) * (1.0 - t) + f64_of_int(i1) * t) * f.cell,
@@ -257,7 +267,7 @@ function front(f: Field, i0: I64, j0: I64, i1: I64, j1: I64, t: F64, half: F64, 
     nx: 0.0 - gx / long * depth,
     ny: 0.0 - gy / long * depth,
     nz: up,
-    edge: t > 0.0,
+    edge: edge,
   }
 }
 
@@ -265,13 +275,13 @@ function place_front(inout mesh: List<F64>, p: Front, side: F64) -> Unit {
   corner(inout mesh, p.x, p.y, p.z * side, p.nx, p.ny, p.nz * side)
 }
 
-/// A solid from an outline: `depth` thick, with edges that are round over `round`. A `round` of
-/// half the depth or more gives a letter like a balloon. The grid has `cells` points for a size
-/// of 1.
-function solid(edges: List<ttf.Edge>, depth: F64, round: F64, cells: I64) -> List<F64> {
+/// A solid from the inside of an outline: `depth` thick, with edges that are round over `round`. A
+/// `round` of half the depth or more gives a letter like a balloon. The points of its grid are `cell`
+/// apart.
+function solid(inside: List<Band>, depth: F64, round: F64, cell: F64) -> List<F64> {
   var mesh: List<F64> = []
-  if list_length(edges) == 0 { return mesh }
-  const f = field(edges, 1.0 / f64_of_int(cells))
+  if inside == [] { return mesh }
+  const f = field(inside, cell)
   const half = f64_max(depth * 0.5, round)
   for j in list_range(0, f.high - 1) {
     for i in list_range(0, f.wide - 1) {
@@ -283,10 +293,10 @@ function solid(edges: List<ttf.Edge>, depth: F64, round: F64, cells: I64) -> Lis
         const j1 = j + (if k == 1 || k == 2 { 1 } else { 0 })
         const d0 = f.values[j0 * f.wide + i0]
         const d1 = f.values[j1 * f.wide + i1]
-        if d0 > 0.0 { around = list_push(around, front(f, i0, j0, i0, j0, 0.0, half, round)) }
-        if (d0 > 0.0) != (d1 > 0.0) {
-          around = list_push(around, front(f, i0, j0, i1, j1, f64_max(0.000001, d0 / (d0 - d1)), half, round))
-        }
+        if d0 > 0.0 { around = list_push(around, front(f, i0, j0, i0, j0, 0.0, false, half, round)) }
+        // From the inside to the outside, so that the two cells at a line of the grid get the same point.
+        if d0 > 0.0 && d1 <= 0.0 { around = list_push(around, front(f, i0, j0, i1, j1, d0 / (d0 - d1), true, half, round)) }
+        if d1 > 0.0 && d0 <= 0.0 { around = list_push(around, front(f, i1, j1, i0, j0, d1 / (d1 - d0), true, half, round)) }
       }
       const n = list_length(around)
       for k in list_range(2, int_max(2, n)) {
@@ -418,6 +428,63 @@ function block(x: F64, y: F64, z: F64, edge: F64) -> List<F64> {
 /// A flat square that looks up, with a half side of 1.
 function ground() -> List<F64> {
   return wrapped(1, 1, fn(u: F64, v: F64) -> Front { return point(u * 2.0 - 1.0, 0.0, 1.0 - v * 2.0, 0.0, 1.0, 0.0) })
+}
+
+/// Paper that lies on a `y` of 0 from `front` to the back, where it curves up with a radius of `bend` to
+/// a wall that ends at `high`.
+function paper(front: F64, back: F64, wide: F64, bend: F64, high: F64) -> List<F64> {
+  const steps = 32
+  return wrapped(1, steps + 2, fn(u: F64, v: F64) -> Front {
+    const x = (u * 2.0 - 1.0) * wide
+    // The first row is the front of the floor, and the last one is the top of the wall.
+    const row = int_of_f64(f64_floor(v * f64_of_int(steps + 2) + 0.5))
+    if row == 0 { return point(x, 0.0, front, 0.0, 1.0, 0.0) }
+    if row == steps + 2 { return point(x, high, 0.0 - back, 0.0, 0.0, 1.0) }
+    const angle = f64_of_int(row - 1) / f64_of_int(steps) * 1.5707963267948966
+    const s = f64_sin(angle)
+    const c = f64_cos(angle)
+    return point(x, bend * (1.0 - c), bend * (1.0 - s) - back, 0.0, c, s)
+  })
+}
+
+/// A surface with a half side of 1 from rows of `across` heights, the top row first. A cell with a height
+/// of 0 or less at a corner is a hole.
+function relief(heights: List<F64>, across: I64, depth: F64) -> Result<List<F64>, Text> {
+  const count = list_length(heights)
+  if across < 2 || count < 2 * across || count % across != 0 { return Err(f"a relief has 2 or more rows of 2 or more heights, and this one has {count} heights in rows of {across}") }
+  const down = count / across
+  const step_x = 2.0 / f64_of_int(across - 1)
+  const step_y = 2.0 / f64_of_int(down - 1)
+  // The slope between the places before and after one, or on one side of it at an edge or a hole.
+  const slope_of = fn(here: F64, before: F64, after: F64, step: F64) -> F64 {
+    if before > 0.0 && after > 0.0 { return (after - before) * depth / (2.0 * step) }
+    if after > 0.0 { return (after - here) * depth / step }
+    if before > 0.0 { return (here - before) * depth / step }
+    return 0.0
+  }
+  // The height at a place, or 0, as for a hole, past an edge.
+  const height = fn(i: I64, j: I64) -> F64 { return if i < 0 || i >= across || j < 0 || j >= down { 0.0 } else { heights[j * across + i] } }
+  const at = fn(i: I64, j: I64) -> Front {
+    const here = height(i, j)
+    const dx = slope_of(here, height(i - 1, j), height(i + 1, j), step_x)
+    const dy = slope_of(here, height(i, j + 1), height(i, j - 1), step_y)
+    const long = f64_sqrt(dx * dx + dy * dy + 1.0)
+    return point(f64_of_int(i) * step_x - 1.0, 1.0 - f64_of_int(j) * step_y, here * depth, 0.0 - dx / long, 0.0 - dy / long, 1.0 / long)
+  }
+  var mesh: List<F64> = []
+  for j in list_range(0, down - 1) {
+    for i in list_range(0, across - 1) {
+      const low = f64_min(f64_min(heights[j * across + i], heights[j * across + i + 1]), f64_min(heights[(j + 1) * across + i], heights[(j + 1) * across + i + 1]))
+      if low <= 0.0 { continue }
+      const a = at(i, j + 1)
+      const b = at(i + 1, j + 1)
+      const c = at(i + 1, j)
+      const d = at(i, j)
+      for p in [a, b, c, a, c, d] { place_front(inout mesh, p, 1.0) }
+    }
+  }
+  if list_length(mesh) == 0 { return Err("a relief has no cell without a hole") }
+  return Ok(mesh)
 }
 
 // --- Tubes ---
@@ -556,4 +623,97 @@ function tube(sections: List<film.Section>, round: F64) -> List<F64> {
     }
   }
   return mesh
+}
+
+/// The rows of each hair of `fur`. The first and the last only bend its ends.
+function hair_rows() -> I64 {
+  return 8
+}
+
+/// The next random number, from which `part` makes one from 0 to 1.
+function shuffled(seed: I64) -> I64 {
+  return (seed * 48271) % 2147483647
+}
+
+function part(seed: I64) -> F64 {
+  return f64_of_int(seed) / 2147483647.0
+}
+
+/// The corner `k` of the triangle `i` of a mesh, or the normal there with an `offset` of 3.
+function row_of(mesh: List<F64>, i: I64, k: I64, offset: I64) -> film.Point {
+  const at = i * 18 + k * 6 + offset
+  return film.point(mesh[at], mesh[at + 1], mesh[at + 2])
+}
+
+function mixed(a: film.Point, b: film.Point, c: film.Point, u: F64, v: F64) -> film.Point {
+  return film.plus(film.times(a, 1.0 - u - v), film.plus(film.times(b, u), film.times(c, v)))
+}
+
+/// The hairs of `film.fur` on a mesh, spread evenly over its surface. Each has `hair_rows` rows of a
+/// place and a radius.
+function fur(mesh: List<F64>, how: film.Fur) -> List<F64> {
+  var out: List<F64> = []
+  const triangles = list_length(mesh) / 18
+  // The surface up to the end of each triangle.
+  var ends: List<F64> = []
+  var all = 0.0
+  for i in list_range(0, triangles) {
+    const a = row_of(mesh, i, 0, 0)
+    all = all + film.long(film.cross(film.minus(row_of(mesh, i, 1, 0), a), film.minus(row_of(mesh, i, 2, 0), a)))
+    ends = list_push(ends, all)
+  }
+  if all <= 0.0 { return out }
+  const pieces = hair_rows() - 3
+  var seed = 20861
+  var i = 0
+  for h in list_range(0, how.hairs) {
+    seed = shuffled(seed)
+    const target = (f64_of_int(h) + part(seed)) / f64_of_int(how.hairs) * all
+    while i < triangles - 1 && ends[i] < target { i = i + 1 }
+    var numbers: List<F64> = []
+    for _ in list_range(0, 7) {
+      seed = shuffled(seed)
+      numbers = list_push(numbers, part(seed))
+    }
+    // A place in the triangle, by the area.
+    const root = f64_sqrt(numbers[0])
+    const u = root * (1.0 - numbers[1])
+    const v = root * numbers[1]
+    const from = mixed(row_of(mesh, i, 0, 0), row_of(mesh, i, 1, 0), row_of(mesh, i, 2, 0), u, v)
+    const normal = film.unit(mixed(row_of(mesh, i, 0, 3), row_of(mesh, i, 1, 3), row_of(mesh, i, 2, 3), u, v))
+    // Hairs close to each other lean the same way, in tufts about as wide as half a hair is long.
+    const close = 6.0 / how.long
+    const tuft = film.point(
+      f64_sin(from.y * close + 1.7 * f64_sin(from.z * close * 0.7)),
+      f64_sin(from.z * close + 1.7 * f64_sin(from.x * close * 0.7 + 2.0)),
+      f64_sin(from.x * close + 1.7 * f64_sin(from.y * close * 0.7 + 4.0)))
+    const own = film.point(numbers[2] * 2.0 - 1.0, numbers[3] * 2.0 - 1.0, numbers[4] * 2.0 - 1.0)
+    const stray = film.times(film.plus(film.times(tuft, 0.5), own), how.wild * 0.6)
+    const length = how.long * (1.0 - how.wild * 0.6 * numbers[5])
+    // The sides of the hair, for its curls.
+    const side = film.unit(film.cross(normal, if f64_abs(normal.y) > 0.9 { film.point(1.0, 0.0, 0.0) } else { film.point(0.0, 1.0, 0.0) }))
+    const front = film.cross(side, normal)
+    var at = film.minus(from, film.times(normal, length * 0.03))
+    var places: List<film.Point> = []
+    for k in list_range(0, pieces + 1) {
+      const along = f64_of_int(k) / f64_of_int(pieces)
+      const angle = (numbers[6] + along * 1.6) * turn()
+      const curled = film.times(film.plus(film.times(side, f64_cos(angle)), film.times(front, f64_sin(angle))), how.curl * 0.16 * length * along)
+      places = list_push(places, film.plus(at, curled))
+      const way = film.unit(film.plus(normal, film.times(film.plus(film.times(how.lean, 2.0), stray), 0.35 + along)))
+      at = film.plus(at, film.times(way, length / f64_of_int(pieces)))
+    }
+    const first = film.minus(film.times(places[0], 2.0), places[1])
+    const last = film.minus(film.times(places[pieces], 2.0), places[pieces - 1])
+    for k in list_range(0, hair_rows()) {
+      const p = if k == 0 { first } else if k > pieces + 1 { last } else { places[k - 1] }
+      const along = f64_clamped(f64_of_int(k - 1) / f64_of_int(pieces))
+      for number in [p.x, p.y, p.z, how.thick * 0.5 * (1.0 - 0.9 * along * along)] { out = list_push(out, number) }
+    }
+  }
+  return out
+}
+
+function f64_clamped(x: F64) -> F64 {
+  return f64_max(0.0, f64_min(1.0, x))
 }

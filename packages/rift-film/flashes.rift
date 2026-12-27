@@ -1,0 +1,312 @@
+module flashes
+
+import contrast
+import film
+import review
+import studio
+
+// Finds flashes that can cause a seizure, by success criterion 2.3.1 of WCAG 2.2. A flash is a change
+// of the light by a tenth and back, where the darker side is under 0.8, or a change from a saturated red
+// to another colour and back. More than three in a second over a quarter of a view of 341 by 256 pixels
+// are too many, when the film fills a screen of 1024 by 768. They count when the same cells flash, and
+// also when one part of the view flashes after another.
+
+/// A square of 16 by 16 pixels of that screen, and the cells of the view and of a quarter of it.
+function cell() -> F64 { return 16.0 }
+
+function view_wide() -> I64 { return 21 }
+
+function view_high() -> I64 { return 16 }
+
+function too_large() -> I64 { return 86 }
+
+/// The changes in a second that three flashes have.
+function most() -> I64 { return 6 }
+
+// --- How often something changes ---
+
+/// The places that changed in each frame of the last second, and how often each one did.
+type Recent = record {
+  frames: List<List<I64>>
+  counts: List<I64>
+}
+
+function no_changes(count: I64) -> Recent {
+  return Recent { frames: [], counts: list_map(list_range(0, count), fn(_: I64) -> I64 { return 0 }) }
+}
+
+/// The changes of one more frame.
+function with_frame(r: Recent, changed: List<I64>, rate: I64) -> Recent {
+  var counts = r.counts
+  for i in changed { counts = list_set(counts, i, counts[i] + 1) }
+  var frames = list_push(r.frames, changed)
+  if list_length(frames) > rate {
+    for i in frames[0] { counts = list_set(counts, i, counts[i] - 1) }
+    frames = list_slice(frames, 1, list_length(frames))
+  }
+  return Recent { frames: frames, counts: counts }
+}
+
+/// The views of a picture of cells, each a cell to the right of the one before or a row under it.
+type Views = record {
+  wide: I64
+  high: I64
+  across: I64
+  down: I64
+}
+
+function views(wide: I64, high: I64) -> Views {
+  return Views { wide: wide, high: high, across: int_min(view_wide(), wide), down: int_min(view_high(), high) }
+}
+
+function view_count(v: Views) -> I64 {
+  return (v.wide - v.across + 1) * (v.high - v.down + 1)
+}
+
+/// How many of some cells are in each view.
+function in_views(v: Views, some: List<I64>) -> List<I64> {
+  // How many are above and to the left of each corner.
+  const row = v.wide + 1
+  var sums = list_map(list_range(0, row * (v.high + 1)), fn(_: I64) -> I64 { return 0 })
+  for i in some {
+    const at = (i / v.wide + 1) * row + i % v.wide + 1
+    sums = list_set(sums, at, 1)
+  }
+  for y in list_range(1, v.high + 1) {
+    for x in list_range(1, row) {
+      const at = y * row + x
+      sums = list_set(sums, at, sums[at] + sums[at - 1] + sums[at - row] - sums[at - row - 1])
+    }
+  }
+  const all = sums
+  const each = v.wide - v.across + 1
+  return list_map(list_range(0, view_count(v)), fn(i: I64) -> I64 {
+    const top = i / each * row + i % each
+    const low = top + v.down * row
+    return all[low + v.across] - all[low] - all[top + v.across] + all[top]
+  })
+}
+
+/// The changes of a film: those of each cell, and those of a large part of each view.
+type Changes = record {
+  views: Views
+  cells: Recent
+  large: Recent
+  /// The cells of each view that changed the same way in the last frames without a stop: more than 0 up,
+  /// and less than 0 down.
+  run: List<I64>
+  /// The last large change of each view: 1 up, -1 down, 0 none yet.
+  way: List<I64>
+}
+
+function changes(v: Views) -> Changes {
+  const count = view_count(v)
+  const zero = list_map(list_range(0, count), fn(_: I64) -> I64 { return 0 })
+  return Changes { views: v, cells: no_changes(v.wide * v.high), large: no_changes(count), run: zero, way: zero }
+}
+
+/// The changes with those of one more frame: the cells that went up, and those that went down.
+function changed(c: Changes, up: List<I64>, down: List<I64>, rate: I64) -> Changes {
+  const ups = in_views(c.views, up)
+  const downs = in_views(c.views, down)
+  var run = c.run
+  var way = c.way
+  var large: List<I64> = []
+  for i in list_range(0, list_length(run)) {
+    const u = ups[i]
+    const d = downs[i]
+    // A thing that moves makes some cells brighter and as many darker, which is no flash of the view.
+    const next = if u > 0 && u >= d * 2 { int_max(run[i], 0) + u } else if d > 0 && d >= u * 2 { int_min(run[i], 0) - d } else { 0 }
+    run = list_set(run, i, next)
+    if next >= too_large() && way[i] != 1 || next <= 0 - too_large() && way[i] != -1 {
+      way = list_set(way, i, if next > 0 { 1 } else { -1 })
+      large = list_push(large, i)
+    }
+  }
+  return Changes { ..c, cells: with_frame(c.cells, list_concat(up, down), rate), large: with_frame(c.large, large, rate), run: run, way: way }
+}
+
+/// Whether some view has too many large flashes, or too many cells that flash too often.
+function dangerous(c: Changes) -> Bool {
+  if list_any(c.large.counts, fn(n: I64) -> Bool { return n > most() }) { return true }
+  const often = list_filter(list_range(0, list_length(c.cells.counts)), fn(i: I64) -> Bool { return c.cells.counts[i] > most() })
+  return list_length(often) >= too_large() && list_any(in_views(c.views, often), fn(n: I64) -> Bool { return n >= too_large() })
+}
+
+// --- Light ---
+
+/// How the light of each cell went up and down.
+type Swings = record {
+  /// The lowest and the highest light since the last change, and whether they count: a change needs one
+  /// side that does.
+  low: List<F64>
+  high: List<F64>
+  /// The last change: 1 up, -1 down, 0 none yet.
+  way: List<I64>
+  changes: Changes
+}
+
+/// The light at the first frame.
+function swings(light: List<F64>, v: Views) -> Swings {
+  return Swings { low: light, high: light, way: list_map(light, fn(_: F64) -> I64 { return 0 }), changes: changes(v) }
+}
+
+/// The light of the next frame.
+function next(s: Swings, light: List<F64>, rate: I64) -> Swings {
+  const by = 0.1
+  const dark = 0.8
+  var low = s.low
+  var high = s.high
+  var way = s.way
+  var up: List<I64> = []
+  var down: List<I64> = []
+  for i in list_range(0, list_length(light)) {
+    const v = light[i]
+    const rises = way[i] != 1 && v - low[i] >= by && low[i] < dark
+    const falls = way[i] != -1 && high[i] - v >= by && v < dark
+    if rises { up = list_push(up, i) }
+    if falls { down = list_push(down, i) }
+    if rises || falls { way = list_set(way, i, if rises { 1 } else { -1 }) }
+    if rises || falls || v < low[i] { low = list_set(low, i, v) }
+    if rises || falls || v > high[i] { high = list_set(high, i, v) }
+  }
+  return Swings { low: low, high: high, way: way, changes: changed(s.changes, up, down, rate) }
+}
+
+// --- Red ---
+
+/// A colour without its light: u' and v' of CIE 1976, and whether it is a saturated red.
+type Hue = record {
+  u: F64
+  v: F64
+  red: Bool
+}
+
+/// The hue of light. What is nearly black has none, so that the last bit of a dark picture is no red.
+function hue(r: F64, g: F64, b: F64) -> Hue
+example hue(0.0, 0.0, 0.0) == hue(0.001, 0.0, 0.0)
+example hue(0.5, 0.0, 0.1).red && !hue(0.5, 0.1, 0.1).red
+{
+  if r + g + b < 0.002 { return Hue { u: 0.0, v: 0.0, red: false } }
+  const x = 0.4124 * r + 0.3576 * g + 0.1805 * b
+  const y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  const z = 0.0193 * r + 0.1192 * g + 0.9505 * b
+  const all = x + 15.0 * y + 3.0 * z
+  return Hue { u: 4.0 * x / all, v: 9.0 * y / all, red: r >= 0.8 * (r + g + b) }
+}
+
+function apart(a: Hue, b: Hue) -> F64 {
+  return f64_sqrt((a.u - b.u) * (a.u - b.u) + (a.v - b.v) * (a.v - b.v))
+}
+
+/// How the hue of each cell went to a saturated red and away from it.
+type Reds = record {
+  /// The most red of the saturated reds since the last change, and the least red of the other colours.
+  red: List<Option<Hue>>
+  other: List<Option<Hue>>
+  changes: Changes
+}
+
+function reds(v: Views) -> Reds {
+  const none = list_map(list_range(0, v.wide * v.high), fn(_: I64) -> Option<Hue> { return None })
+  return Reds { red: none, other: none, changes: changes(v) }
+}
+
+/// The hues of the next frame.
+function next_reds(s: Reds, hues: List<Hue>, rate: I64) -> Reds {
+  const pure = hue(1.0, 0.0, 0.0)
+  var red = s.red
+  var other = s.other
+  var up: List<I64> = []
+  var down: List<I64> = []
+  for i in list_range(0, list_length(hues)) {
+    const h = hues[i]
+    const before = if h.red { other[i] } else { red[i] }
+    const far = match before {
+      Some(b) => apart(h, b) > 0.2
+      None => false
+    }
+    if far {
+      // The other side starts again, so the next change is one back.
+      if h.red {
+        up = list_push(up, i)
+        other = list_set(other, i, None)
+      } else {
+        down = list_push(down, i)
+        red = list_set(red, i, None)
+      }
+    }
+    if h.red {
+      const more = match red[i] {
+        Some(r) => apart(h, pure) < apart(r, pure)
+        None => true
+      }
+      if more { red = list_set(red, i, Some(h)) }
+    } else {
+      const more = match other[i] {
+        Some(o) => apart(h, pure) > apart(o, pure)
+        None => true
+      }
+      if more { other = list_set(other, i, Some(h)) }
+    }
+  }
+  return Reds { red: red, other: other, changes: changed(s.changes, up, down, rate) }
+}
+
+// --- A film ---
+
+/// The light of each cell of a picture, red, green, and blue one after the other.
+function cells(pixels: Bytes, across: I64, down: I64, wide: I64, high: I64, light: List<F64>) -> List<F64> {
+  var sums = list_map(list_range(0, wide * high * 3), fn(_: I64) -> F64 { return 0.0 })
+  var counts = list_map(list_range(0, wide * high), fn(_: I64) -> F64 { return 0.0 })
+  var at = 0
+  for y in list_range(0, down) {
+    const row = y * high / down * wide
+    for x in list_range(0, across) {
+      const c = row + x * wide / across
+      counts = list_set(counts, c, counts[c] + 1.0)
+      for i in list_range(0, 3) { sums = list_set(sums, c * 3 + i, sums[c * 3 + i] + light[int_of_u8(pixels[at + i])]) }
+      at += 4
+    }
+  }
+  const all = counts
+  const whole = sums
+  return list_map(list_range(0, wide * high * 3), fn(i: I64) -> F64 { return whole[i] / f64_max(1.0, all[i / 3]) })
+}
+
+/// The flashes of a film that are too many, for each part of it that has them.
+function found(inout s: studio.Stock, f: film.Film) -> Result<List<Text>, Text>
+effects { ffi }
+{
+  const by = f64_min(1024.0 / f64_of_int(f.width), 768.0 / f64_of_int(f.height))
+  const wide = int_max(1, int_of_f64(f64_round(f64_of_int(f.width) * by / cell())))
+  const high = int_max(1, int_of_f64(f64_round(f64_of_int(f.height) * by / cell())))
+  // Four pixels for each side of a cell.
+  const scale = by * 4.0 / cell()
+  const across = studio.scaled(f.width, scale)
+  const down = studio.scaled(f.height, scale)
+  const light = list_map(list_range(0, 256), fn(i: I64) -> F64 { return film.light(f64_of_int(i) / 255.0) })
+  const every_view = views(wide, high)
+  var general: Option<Swings> = None
+  var red = reds(every_view)
+  var bright: List<I64> = []
+  var reddish: List<I64> = []
+  for i in list_range(0, studio.frames(f)) {
+    const c = cells(contrast.pixels(inout s, f, f64_of_int(i) / f64_of_int(f.rate), scale)?, across, down, wide, high, light)
+    const each = list_range(0, wide * high)
+    const luminance = list_map(each, fn(k: I64) -> F64 { return 0.2126 * c[k * 3] + 0.7152 * c[k * 3 + 1] + 0.0722 * c[k * 3 + 2] })
+    const now = match general {
+      Some(g) => next(g, luminance, f.rate)
+      None => swings(luminance, every_view)
+    }
+    general = Some(now)
+    red = next_reds(red, list_map(each, fn(k: I64) -> Hue { return hue(c[k * 3], c[k * 3 + 1], c[k * 3 + 2]) }), f.rate)
+    if dangerous(now.changes) { bright = list_push(bright, i) }
+    if dangerous(red.changes) { reddish = list_push(reddish, i) }
+  }
+  const told = fn(frames: List<I64>, what: Text) -> List<Text> {
+    if frames == [] { return [] }
+    return [f"{review.spans(frames, f.rate)}: {what} more than 3 times in a second over a large part of the picture. This can cause a seizure"]
+  }
+  return Ok(list_concat(told(bright, "the picture flashes"), told(reddish, "red flashes")))
+}
