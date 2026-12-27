@@ -63,10 +63,6 @@ pub(crate) mod dominance;
     any(target_os = "macos", target_os = "linux")
 ))]
 pub(crate) mod edges;
-#[cfg(all(
-    any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "macos", target_os = "linux")
-))]
 pub(crate) mod elements;
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
@@ -714,7 +710,7 @@ pub enum Op {
     /// `positions[i]` of the record at `index`. The list and the record change in place
     /// when each has one reference; else a copy changes. An instruction before it read the
     /// element at `index` of the list, so the index is inside it, and it cannot stop. Only
-    /// the private copies of machine code have it (`elements`).
+    /// the private copies of machine code and the C backend have it (`elements`).
     ElementUpdate {
         list: Val,
         index: Val,

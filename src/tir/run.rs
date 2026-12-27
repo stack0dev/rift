@@ -1856,7 +1856,7 @@ fn translate<'f>(
                     a: owned_of(*a),
                 },
                 Op::ElementUpdate { .. } => {
-                    unreachable!("only machine code updates a record inside a list")
+                    unreachable!("only machine code and C update a record inside a list")
                 }
                 Op::DivideBy { .. } => {
                     unreachable!("only machine code divides by an inverse")
