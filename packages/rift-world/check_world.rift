@@ -1,0 +1,144 @@
+module check_world
+
+import land
+import render
+import shape
+import view
+import walk
+
+// Checks of the walker, the camera, and the land, for `test.sh`. They need no GPU.
+
+/// The part of the land around the fire and the pier, with a rock and the three sites.
+function place() -> walk.Place {
+  const count = 401
+  const heights = list_map(list_range(0, count * count), fn(k: I64) -> F64 {
+    return land.height(f64_of_int(k % count - count / 2) * 0.5, f64_of_int(k / count - count / 2) * 0.5)
+  })
+  return walk.Place { near: land.Heights { count: count, step: 0.5, heights: heights }, round: [4.0, -14.0, 1.5], sites: [-58.0, land.height(-58.0, 27.0), 27.0, 0.6, 12.0, 1.0, 3.2, 0.0, -39.0, 0.0, 23.0, 0.4], strides: [1.2, 2.0] }
+}
+
+/// Runs forward from a place and gives every moment.
+function run(p: walk.Place, x: F64, z: F64, yaw: F64, count: I64) -> List<walk.Walker> {
+  var w = walk.begin(p, x, z, yaw)
+  var out: List<walk.Walker> = []
+  for _ in list_range(0, count) {
+    w = walk.advance(p, w, walk.Wish { right: 0.0, ahead: 1.0, run: true }, 1.0 / 60.0)
+    out = list_push(out, w)
+  }
+  return out
+}
+
+function water_stops_the_walker(p: walk.Place) -> Bool {
+  // From the fire, toward the sea and along it in many directions.
+  return list_all(list_range(0, 12), fn(k: I64) -> Bool {
+    const all = run(p, 12.0, -2.0, f64_of_int(k) * 0.5236, 600)
+    return list_all(all, fn(w: walk.Walker) -> Bool { return walk.floor_at(p, w.at.x, w.at.z) > -0.421 })
+  })
+}
+
+function a_rock_stops_the_walker(p: walk.Place) -> Bool {
+  const all = run(p, 4.02, -20.0, 0.0, 300)
+  return list_all(all, fn(w: walk.Walker) -> Bool {
+    const dx = w.at.x - 4.0
+    const dz = w.at.z + 14.0
+    return f64_sqrt(dx * dx + dz * dz) > 1.75
+  })
+}
+
+function prints_change_feet_and_have_a_limit(p: walk.Place) -> Bool {
+  const all = run(p, 0.0, -90.0, 1.5708, 1200)
+  const prints = all[list_length(all) - 1].prints
+  const count = list_length(prints) / 4
+  return count == walk.most_prints() && list_all(list_range(1, count), fn(i: I64) -> Bool {
+    const dx = prints[i * 4] - prints[i * 4 - 4]
+    const dz = prints[i * 4 + 1] - prints[i * 4 - 3]
+    const far = f64_sqrt(dx * dx + dz * dz)
+    return prints[i * 4 + 3] == 0.0 - prints[i * 4 - 1] && far > 0.4 && far < 2.0
+  })
+}
+
+function the_camera_stays_above_the_land_and_the_water(p: walk.Place) -> Bool {
+  return list_all(list_range(0, 24), fn(k: I64) -> Bool {
+    const w = walk.turned(walk.begin(p, 12.0, 0.0, f64_of_int(k) * 0.2618), 0.0, -2.0)
+    const at = walk.eye_of(p, w)
+    return at.y >= 0.4499 && at.y >= land.at(p.near, at.x, at.z) + 0.319
+  })
+}
+
+/// Each point of the land that the camera sees is on one tile, and on one only.
+function tiles_cover_the_land_once(p: walk.Place) -> Bool {
+  return list_all(list_range(0, 8), fn(k: I64) -> Bool {
+    const c = view.camera(walk.begin(p, 12.0, -6.0, f64_of_int(k) * 0.7854), 1.7)
+    const tiles = view.tiles(c)
+    return list_all(list_range(0, 400), fn(i: I64) -> Bool {
+      const far = 2.0 + f64_of_int(i / 20) * f64_of_int(i / 20) * 3.0
+      const side = (f64_of_int(i % 20) / 9.5 - 1.0) * c.wide * far
+      const x = c.at.x + c.ahead.x * far + c.right.x * side + 0.013
+      const z = c.at.z + c.ahead.z * far + c.right.z * side + 0.017
+      const on = list_filter(list_range(0, list_length(tiles) / 4), fn(t: I64) -> Bool {
+        return x >= tiles[t * 4] && x < tiles[t * 4] + tiles[t * 4 + 2] && z >= tiles[t * 4 + 1] && z < tiles[t * 4 + 1] + tiles[t * 4 + 2]
+      })
+      return list_length(on) == 1
+    })
+  })
+}
+
+/// The plants of a picture are those that the camera sees, each once, in the group of its kind and its distance.
+function plants_are_in_their_groups(p: walk.Place) -> Bool {
+  const c = view.camera(walk.begin(p, 0.0, -20.0, 2.0), 1.7)
+  const plants = list_flat_map(list_range(0, 900), fn(i: I64) -> List<F64> {
+    return [f64_of_int(i % 30) * 9.0 - 135.0, 1.0, f64_of_int(i / 30) * 9.0 - 135.0, 0.0, 0.6 + 0.8 * land.chance(i, 1, 1), f64_of_int(i * 7 % 4), 0.0, f64_of_int(i)]
+  })
+  // Something is in the buffer before them.
+  var things = list_map(list_range(0, 24), fn(_: I64) -> F64 { return 9.0 })
+  const starts = render.placed(inout things, plants, c, c.at, 14.0, 34.0, 120.0, 0.7)
+  var ok = list_length(starts) == 9 && starts[0] == 3 && starts[8] == list_length(things) / 8 && starts[8] > 40
+  for group in list_range(0, 8) {
+    for i in list_range(starts[group], starts[group + 1]) {
+      const dx = things[i * 8] - c.at.x
+      const dz = things[i * 8 + 2] - c.at.z
+      const size = things[i * 8 + 4]
+      const is_far = dx * dx + dz * dz >= 34.0 * 34.0 * size
+      ok = ok && things[i * 8 + 5] == f64_of_int(group / 2) && is_far == (group % 2 == 1) && size >= 0.7
+    }
+  }
+  const seen = list_filter(list_range(0, 900), fn(i: I64) -> Bool {
+    const k = i * 8
+    const dx = plants[k] - c.at.x
+    const dz = plants[k + 2] - c.at.z
+    return plants[k + 4] >= 0.7 && dx * dx + dz * dz <= 120.0 * 120.0 && view.sees(c, shape.point(plants[k], 1.0 + 7.0 * plants[k + 4], plants[k + 2]), 8.4 * plants[k + 4])
+  })
+  const all = things
+  const drawn = list_sort(list_map(list_range(3, starts[8]), fn(i: I64) -> I64 { return int_of_f64(all[i * 8 + 7]) }))
+  return ok && drawn == seen
+}
+
+function a_pose_between_movements_is_their_mean() -> Bool {
+  // One bone number, four moments: standing is 0, the walk is 1, and the run is 2.
+  const movements = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]
+  const w = walk.begin(walk.Place { near: walk.no_land(), round: [], sites: list_map(list_range(0, 12), fn(_: I64) -> F64 { return 500.0 }), strides: [1.2, 2.0] }, 0.0, 0.0, 0.0)
+  const at = fn(speed: F64) -> F64 { return walk.pose(movements, 4, walk.Walker { ..w, speed: speed })[0] }
+  return at(0.0) == 0.0 && f64_abs(at(1.6) - 1.0) < 0.000001 && f64_abs(at(4.0) - 2.0) < 0.000001 && at(0.7) > 0.0 && at(0.7) < 1.0
+}
+
+type Check = record {
+  name: Text
+  ok: Bool
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  const p = place()
+  const checks = [
+    Check { name: "water stops the walker", ok: water_stops_the_walker(p) },
+    Check { name: "a rock stops the walker", ok: a_rock_stops_the_walker(p) },
+    Check { name: "prints change feet and have a limit", ok: prints_change_feet_and_have_a_limit(p) },
+    Check { name: "the camera stays above the land and the water", ok: the_camera_stays_above_the_land_and_the_water(p) },
+    Check { name: "tiles cover the land once", ok: tiles_cover_the_land_once(p) },
+    Check { name: "plants are in their groups", ok: plants_are_in_their_groups(p) },
+    Check { name: "a pose between movements is their mean", ok: a_pose_between_movements_is_their_mean() },
+  ]
+  for c in checks { print(f"{if c.ok { "passed" } else { "FAILED" }}: {c.name}") }
+  return if list_all(checks, fn(c: Check) -> Bool { return c.ok }) { Ok(()) } else { Err("A check of the shore failed.") }
+}

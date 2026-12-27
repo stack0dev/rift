@@ -1,0 +1,107 @@
+module view
+
+import shape
+import walk
+
+// The camera, the three cameras of the sun, and what each of them sees.
+
+/// The matrix of a camera, column after column, and the numbers that say what is in its picture.
+type Camera = record {
+  matrix: List<F64>
+  at: shape.Point
+  right: shape.Point
+  up: shape.Point
+  ahead: shape.Point
+  /// Half the picture, one metre ahead. For the sun, half of what it sees.
+  wide: F64
+  high: F64
+  /// Whether far things are as large as near ones.
+  flat: Bool
+}
+
+function matrix(right: shape.Point, up: shape.Point, z: shape.Point, z_by: F64, w: shape.Point, w_by: F64, at: shape.Point) -> List<F64> {
+  return [
+    right.x, up.x, z.x, w.x,
+    right.y, up.y, z.y, w.y,
+    right.z, up.z, z.z, w.z,
+    0.0 - shape.dot(right, at), 0.0 - shape.dot(up, at), z_by - shape.dot(z, at), w_by - shape.dot(w, at),
+  ]
+}
+
+/// The camera behind the traveller for a picture whose sides are `aspect` to 1.
+function camera(w: walk.Walker, aspect: F64) -> Camera {
+  const ahead = walk.ahead_of(w)
+  const flat = walk.way_of(w.yaw)
+  const right = shape.point(0.0 - flat.z, 0.0, flat.x)
+  const up = shape.cross(right, ahead)
+  const high = if aspect < 1.0 { 0.62 } else { 0.44 }
+  const wide = high * aspect
+  const nothing = shape.point(0.0, 0.0, 0.0)
+  // The depth is 1 at 8 centimetres, and 0 far away.
+  return Camera { matrix: matrix(shape.times(right, 1.0 / wide), shape.times(up, 1.0 / high), nothing, 0.08, ahead, 0.0, w.eye), at: w.eye, right: right, up: up, ahead: ahead, wide: wide, high: high, flat: false }
+}
+
+/// The way to the sun: low over the water.
+function sun() -> shape.Point { return shape.unit(shape.point(-0.79, 0.165, 0.60)) }
+
+/// How far from its middle each camera of the sun sees.
+function reaches() -> List<F64> { return [8.0, 34.0, 170.0] }
+
+function shade_deep() -> F64 { return 190.0 }
+
+/// A camera of the sun. It moves by whole texels, so that the edges of the shadows stay still.
+function shade(w: walk.Walker, k: I64, texels: I64) -> Camera {
+  const half = reaches()[k]
+  const flat = walk.way_of(w.yaw)
+  const middle = shape.plus(w.look, shape.times(flat, half * [0.42, 0.62, 0.7][k]))
+  const ahead = shape.times(sun(), -1.0)
+  const right = shape.unit(shape.cross(ahead, shape.point(0.0, 1.0, 0.0)))
+  const up = shape.cross(right, ahead)
+  const texel = 2.0 * half / f64_of_int(texels)
+  const snap = fn(x: F64) -> F64 { return f64_floor(x / texel) * texel }
+  const at = shape.plus(shape.plus(shape.times(right, snap(shape.dot(right, middle))), shape.times(up, snap(shape.dot(up, middle)))), shape.times(ahead, shape.dot(ahead, middle)))
+  const deep = shade_deep() + half
+  return Camera { matrix: matrix(shape.times(right, 1.0 / half), shape.times(up, 1.0 / half), shape.times(ahead, 0.5 / deep), 0.5, shape.point(0.0, 0.0, 0.0), 1.0, at), at: at, right: right, up: up, ahead: ahead, wide: half, high: half, flat: true }
+}
+
+/// Whether a ball can be in the picture of a camera.
+function sees(c: Camera, at: shape.Point, r: F64) -> Bool {
+  const d = shape.minus(at, c.at)
+  const x = f64_abs(shape.dot(c.right, d))
+  const y = f64_abs(shape.dot(c.up, d))
+  if c.flat { return x < c.wide + r && y < c.high + r }
+  const z = shape.dot(c.ahead, d)
+  return z > 0.0 - r && x < f64_max(z, 0.0) * c.wide + r * (1.0 + c.wide) && y < f64_max(z, 0.0) * c.high + r * (1.0 + c.high)
+}
+
+// --- The tiles of the land ---
+
+/// The side of the smallest tile, how often it doubles, and how far tiles of the smallest size go.
+function tile() -> F64 { return 6.0 }
+
+function doubles() -> I64 { return 9 }
+
+function fine_far() -> F64 { return 26.0 }
+
+/// The tiles in the picture: x, z, the side, and the distance at which each has become the next coarser one.
+function tiles(c: Camera) -> List<F64> {
+  const side = tile() * f64_of_int(1 << doubles())
+  var out: List<F64> = []
+  for i in [-1.0, 0.0] { for j in [-1.0, 0.0] { split(inout out, c, i * side, j * side, side, doubles()) } }
+  return out
+}
+
+function split(inout out: List<F64>, c: Camera, x: F64, z: F64, side: F64, level: I64) -> Unit {
+  const half = side * 0.5
+  // The mountains are up to 500 metres high.
+  const high = f64_min(260.0, 20.0 + side * 0.6)
+  if !sees(c, shape.point(x + half, f64_min(high * 0.6, 200.0), z + half), half * 1.42 + high) { return }
+  const dx = f64_max(0.0, f64_abs(c.at.x - x - half) - half)
+  const dz = f64_max(0.0, f64_abs(c.at.z - z - half) - half)
+  const finer = fine_far() * f64_of_int(1 << level) * 0.5
+  if level == 0 || dx * dx + dz * dz > finer * finer {
+    for n in [x, z, side, if level == doubles() { 1000000.0 } else { finer * 2.0 }] { out = list_push(out, n) }
+    return
+  }
+  for i in [0.0, half] { for j in [0.0, half] { split(inout out, c, x + i, z + j, half, level - 1) } }
+}

@@ -150,21 +150,37 @@ static void move_between(const MovePicture *a, const MovePicture *b, float *dx, 
     *dy = count < 8 ? 0 : middle_of(ys, count);
 }
 
+// Starts to read the frames of a video from a time to another, and some before and after them. `turns` is how many quarter
+// turns to the right they need.
+static AVAssetReader *read_frames(const char *path, double from, double to, AVAssetReaderTrackOutput **output, uint32_t *turns) {
+    AVURLAsset *video = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path)] options:@{AVURLAssetPreferPreciseDurationAndTimingKey : @YES}];
+    AVAssetTrack *track = first_track(video, AVMediaTypeVideo);
+    NSError *error = nil;
+    AVAssetReader *reader = track ? [AVAssetReader assetReaderWithAsset:video error:&error] : nil;
+    if (!reader) {
+        fail([NSString stringWithFormat:@"%s: %@", path, error ? error.localizedDescription : @"the file has no video"]);
+        return nil;
+    }
+    *output = [AVAssetReaderTrackOutput
+        assetReaderTrackOutputWithTrack:track
+                         outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)}];
+    (*output).alwaysCopiesSampleData = NO;
+    reader.timeRange = CMTimeRangeMake(CMTimeMakeWithSeconds(MAX(from - 0.1, 0), 90000), CMTimeMakeWithSeconds(MAX(to - from, 0) + 0.2, 90000));
+    [reader addOutput:*output];
+    if (![reader startReading]) {
+        fail(reader.error.localizedDescription);
+        return nil;
+    }
+    *turns = turns_of(video);
+    return reader;
+}
+
 int64_t rn_film_movement(const char *path, double from, double to) {
     @autoreleasepool {
-        AVURLAsset *video = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(path)] options:@{AVURLAssetPreferPreciseDurationAndTimingKey : @YES}];
-        AVAssetTrack *track = first_track(video, AVMediaTypeVideo);
-        NSError *error = nil;
-        AVAssetReader *reader = track ? [AVAssetReader assetReaderWithAsset:video error:&error] : nil;
-        if (!reader) return fail([NSString stringWithFormat:@"%s: %@", path, error ? error.localizedDescription : @"the file has no video"]) - 1;
-        AVAssetReaderTrackOutput *output = [AVAssetReaderTrackOutput
-            assetReaderTrackOutputWithTrack:track
-                             outputSettings:@{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)}];
-        output.alwaysCopiesSampleData = NO;
-        reader.timeRange = CMTimeRangeMake(CMTimeMakeWithSeconds(MAX(from - 0.1, 0), 90000), CMTimeMakeWithSeconds(MAX(to - from, 0) + 0.2, 90000));
-        [reader addOutput:output];
-        if (![reader startReading]) return fail(reader.error.localizedDescription) - 1;
-        uint32_t turns = turns_of(video);
+        AVAssetReaderTrackOutput *output;
+        uint32_t turns;
+        AVAssetReader *reader = read_frames(path, from, to, &output, &turns);
+        if (!reader) return -1;
         g_film_movement = [NSMutableData data];
         MovePicture last = {0};
         int64_t count = 0;
@@ -204,3 +220,102 @@ int64_t rn_film_movement(const char *path, double from, double to) {
 }
 
 uint64_t rn_film_movement_bytes(void) { return (uint64_t)(uintptr_t)g_film_movement.bytes; }
+
+// --- The frames of a video in grey ---
+
+@interface GreyFrames : NSObject {
+@public
+    AVAssetReader *reader;
+    AVAssetReaderTrackOutput *output;
+    uint32_t turns;
+    int long_side;
+    NSMutableData *pixels;
+    int64_t wide, high;
+    double time;
+}
+@end
+@implementation GreyFrames
+@end
+
+static GreyFrames *grey_of(uint64_t reader) { return (__bridge GreyFrames *)(void *)(uintptr_t)reader; }
+
+uint64_t rn_film_grey(const char *path, double from, double to, int64_t long_side) {
+    @autoreleasepool {
+        if (long_side < 16 || long_side > 8192) return fail(@"a grey frame is 16 to 8192 pixels long");
+        AVAssetReaderTrackOutput *output;
+        uint32_t turns;
+        AVAssetReader *reader = read_frames(path, from, to, &output, &turns);
+        if (!reader) return 0;
+        GreyFrames *g = [GreyFrames new];
+        g->reader = reader;
+        g->output = output;
+        g->turns = turns;
+        g->long_side = (int)long_side;
+        g->pixels = [NSMutableData data];
+        return (uint64_t)(uintptr_t)CFBridgingRetain(g);
+    }
+}
+
+// The brightness of a frame, each pixel the mean of a square of the video, turned upright.
+static bool read_grey(CVPixelBufferRef pixels, GreyFrames *g) {
+    CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    const uint8_t *from = CVPixelBufferGetBaseAddressOfPlane(pixels, 0);
+    size_t row = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0);
+    int wide = (int)CVPixelBufferGetWidthOfPlane(pixels, 0), high = (int)CVPixelBufferGetHeightOfPlane(pixels, 0);
+    int by = (MAX(wide, high) + g->long_side - 1) / g->long_side, w = wide / by, h = high / by;
+    bool ok = from != NULL && w > 0 && h > 0;
+    if (ok) {
+        g->wide = g->turns & 1 ? h : w;
+        g->high = g->turns & 1 ? w : h;
+        g->pixels.length = (NSUInteger)w * (NSUInteger)h;
+        uint8_t *to = g->pixels.mutableBytes;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                int sum = by * by / 2;
+                for (int j = 0; j < by; j++)
+                    for (int i = 0; i < by; i++) sum += from[(size_t)(y * by + j) * row + (size_t)(x * by + i)];
+                int tx = x, ty = y;
+                switch (g->turns) {
+                    case 1: tx = h - 1 - y; ty = x; break;
+                    case 2: tx = w - 1 - x; ty = h - 1 - y; break;
+                    case 3: tx = y; ty = w - 1 - x; break;
+                    default: break;
+                }
+                to[(size_t)ty * (size_t)g->wide + (size_t)tx] = (uint8_t)(sum / (by * by));
+            }
+    }
+    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    return ok || fail(@"cannot read a frame of the video");
+}
+
+int64_t rn_film_grey_next(uint64_t reader) {
+    GreyFrames *g = grey_of(reader);
+    if (!g) return fail(@"no video is open for its grey frames") - 1;
+    while (true) {
+        @autoreleasepool {
+            CMSampleBufferRef sample = [g->output copyNextSampleBuffer];
+            if (!sample) {
+                if (g->reader.status == AVAssetReaderStatusFailed) return fail(g->reader.error.localizedDescription) - 1;
+                return 0;
+            }
+            CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
+            bool ok = pixels && read_grey(pixels, g);
+            g->time = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample));
+            CFRelease(sample);
+            if (pixels) return ok ? 1 : -1;
+        }
+    }
+}
+
+double rn_film_grey_time(uint64_t reader) { return reader ? grey_of(reader)->time : 0; }
+int64_t rn_film_grey_width(uint64_t reader) { return reader ? grey_of(reader)->wide : 0; }
+int64_t rn_film_grey_height(uint64_t reader) { return reader ? grey_of(reader)->high : 0; }
+uint64_t rn_film_grey_bytes(uint64_t reader) { return reader ? (uint64_t)(uintptr_t)grey_of(reader)->pixels.bytes : 0; }
+
+void rn_film_grey_close(uint64_t reader) {
+    if (!reader) return;
+    @autoreleasepool {
+        GreyFrames *g = CFBridgingRelease((void *)(uintptr_t)reader);
+        [g->reader cancelReading];
+    }
+}

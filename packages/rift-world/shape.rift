@@ -1,0 +1,183 @@
+module shape
+
+// Meshes for the GPU, and the parts that trees, rocks, and buildings are made of. A corner has 12 numbers: its place, its
+// normal, its colour, how much of the sky it sees, and two numbers that say what its surface is.
+
+type Point = record {
+  x: F64
+  y: F64
+  z: F64
+}
+
+function point(x: F64, y: F64, z: F64) -> Point { return Point { x: x, y: y, z: z } }
+
+function plus(a: Point, b: Point) -> Point { return point(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+function minus(a: Point, b: Point) -> Point { return point(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+function times(a: Point, k: F64) -> Point { return point(a.x * k, a.y * k, a.z * k) }
+
+function dot(a: Point, b: Point) -> F64 { return a.x * b.x + a.y * b.y + a.z * b.z }
+
+function cross(a: Point, b: Point) -> Point { return point(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+
+function long(a: Point) -> F64 { return f64_sqrt(dot(a, a)) }
+
+/// The same way with a length of 1.
+function unit(a: Point) -> Point {
+  const l = long(a)
+  return if l < 0.000000001 { point(0.0, 1.0, 0.0) } else { times(a, 1.0 / l) }
+}
+
+function mixed(a: Point, b: Point, t: F64) -> Point {
+  return point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+}
+
+/// A point that turns around the axis up, in radians.
+function around(p: Point, turn: F64) -> Point {
+  const c = f64_cos(turn)
+  const s = f64_sin(turn)
+  return point(p.x * c + p.z * s, p.y, p.z * c - p.x * s)
+}
+
+type Mesh = record {
+  corners: List<F64>
+  index: List<I64>
+}
+
+function mesh() -> Mesh { return Mesh { corners: [], index: [] } }
+
+function count(m: Mesh) -> I64 { return list_length(m.corners) / 12 }
+
+/// Colour, sky, and the two numbers of the surface.
+type Paint = record {
+  color: Point
+  sky: F64
+  u: F64
+  v: F64
+}
+
+function paint(r: F64, g: F64, b: F64) -> Paint { return Paint { color: point(r, g, b), sky: 1.0, u: 0.0, v: 0.0 } }
+
+function corner(inout m: Mesh, p: Point, n: Point, c: Paint) -> Unit {
+  var corners = m.corners
+  for x in [p.x, p.y, p.z, n.x, n.y, n.z, c.color.x, c.color.y, c.color.z, c.sky, c.u, c.v] { corners = list_push(corners, x) }
+  m = Mesh { ..m, corners: corners }
+}
+
+function triangle(inout m: Mesh, a: I64, b: I64, c: I64) -> Unit {
+  m = Mesh { ..m, index: list_push(list_push(list_push(m.index, a), b), c) }
+}
+
+/// Two triangles for each cell of a grid of corners that begins at `first` and has `wide` corners in a row.
+function grid(inout m: Mesh, first: I64, wide: I64, high: I64) -> Unit {
+  for j in list_range(0, high - 1) {
+    for i in list_range(0, wide - 1) {
+      const a = first + j * wide + i
+      triangle(inout m, a, a + 1, a + wide)
+      triangle(inout m, a + 1, a + wide + 1, a + wide)
+    }
+  }
+}
+
+/// A round rod along some points, with a radius at each. Its normals go out of it.
+function rod(inout m: Mesh, points: List<Point>, radius: List<F64>, sides: I64, c: Paint) -> Unit {
+  const first = count(m)
+  const last = list_length(points) - 1
+  var long_so_far = 0.0
+  for j in list_range(0, last + 1) {
+    const way = unit(minus(points[int_min(last, j + 1)], points[int_max(0, j - 1)]))
+    const side = unit(cross(way, if f64_abs(way.x) < 0.8 { point(1.0, 0.0, 0.0) } else { point(0.0, 1.0, 0.0) }))
+    const other = cross(side, way)
+    if j > 0 { long_so_far += long(minus(points[j], points[j - 1])) }
+    for i in list_range(0, sides + 1) {
+      const a = f64_of_int(i) / f64_of_int(sides) * 6.283185307
+      const n = plus(times(side, f64_cos(a)), times(other, f64_sin(a)))
+      corner(inout m, plus(points[j], times(n, radius[j])), n, Paint { ..c, v: if c.u == 0.0 { long_so_far } else { c.v } })
+    }
+  }
+  grid(inout m, first, sides + 1, last + 1)
+  for end in [0, last] {
+    const middle = count(m)
+    const way = unit(minus(points[if end == 0 { 0 } else { last }], points[if end == 0 { 1 } else { last - 1 }]))
+    corner(inout m, points[end], way, c)
+    for i in list_range(0, sides + 1) {
+      const k = (first + end * (sides + 1) + i) * 12
+      corner(inout m, point(m.corners[k], m.corners[k + 1], m.corners[k + 2]), way, c)
+    }
+    for i in list_range(0, sides) { if end == 0 { triangle(inout m, middle, middle + 2 + i, middle + 1 + i) } else { triangle(inout m, middle, middle + 1 + i, middle + 2 + i) } }
+  }
+}
+
+/// A block with round edges around `at`. `x`, `y`, and `z` go from its middle to its sides.
+function block(inout m: Mesh, at: Point, x: Point, y: Point, z: Point, round: F64, c: Paint) -> Unit {
+  const face = fn(n: Point, u: Point, v: Point) -> List<List<Point>> {
+    const lu = long(u)
+    const lv = long(v)
+    const row = fn(l: F64) -> List<F64> { return [-1.0, 0.0 - (l - round) / l, (l - round) / l, 1.0] }
+    return list_flat_map(row(lv), fn(t: F64) -> List<List<Point>> {
+      return list_map(row(lu), fn(s: F64) -> List<Point> {
+        const edge = plus(times(unit(u), if f64_abs(s) > 0.9999 { if s > 0.0 { 1.0 } else { -1.0 } } else { 0.0 }), times(unit(v), if f64_abs(t) > 0.9999 { if t > 0.0 { 1.0 } else { -1.0 } } else { 0.0 }))
+        const on_edge = long(edge) > 0.5
+        const p = plus(plus(at, n), plus(times(u, s), times(v, t)))
+        return [if on_edge { minus(p, times(unit(n), round * 0.42)) } else { p }, unit(plus(unit(n), times(edge, 0.9)))]
+      })
+    })
+  }
+  const sides = [face(x, z, y), face(times(x, -1.0), y, z), face(y, x, z), face(times(y, -1.0), z, x), face(z, y, x), face(times(z, -1.0), x, y)]
+  for side in sides {
+    const first = count(m)
+    for p in side { corner(inout m, p[0], p[1], c) }
+    grid(inout m, first, 4, 4)
+  }
+}
+
+/// A ball of triangles whose corners `move` puts in their place. The normals come from the triangles around a corner.
+function ball(parts: I64, move: fn(Point) -> Point, color: fn(Point) -> Paint) -> Mesh {
+  const g = 1.618033989
+  var points = list_map([point(-1.0, g, 0.0), point(1.0, g, 0.0), point(-1.0, 0.0 - g, 0.0), point(1.0, 0.0 - g, 0.0), point(0.0, -1.0, g), point(0.0, 1.0, g), point(0.0, -1.0, 0.0 - g), point(0.0, 1.0, 0.0 - g), point(g, 0.0, -1.0), point(g, 0.0, 1.0), point(0.0 - g, 0.0, -1.0), point(0.0 - g, 0.0, 1.0)], unit)
+  var index = [0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1]
+  for _ in list_range(0, parts) {
+    var middles: Map<I64, I64> = map_empty()
+    var next: List<I64> = []
+    for t in list_range(0, list_length(index) / 3) {
+      var between: List<I64> = []
+      for k in list_range(0, 3) {
+        const a = index[t * 3 + k]
+        const b = index[t * 3 + (k + 1) % 3]
+        const key = int_min(a, b) * 1000000 + int_max(a, b)
+        if !map_has(middles, key) {
+          middles = map_set(middles, key, list_length(points))
+          points = list_push(points, unit(plus(points[a], points[b])))
+        }
+        between = list_push(between, map_get_or(middles, key, 0))
+      }
+      const a = index[t * 3]
+      const b = index[t * 3 + 1]
+      const c = index[t * 3 + 2]
+      for i in [a, between[0], between[2], b, between[1], between[0], c, between[2], between[1], between[0], between[1], between[2]] { next = list_push(next, i) }
+    }
+    index = next
+  }
+  const placed = list_map(points, move)
+  return smoothed(placed, index, color)
+}
+
+/// A mesh with a normal at each point, which is the mean of the triangles around it.
+function smoothed(points: List<Point>, index: List<I64>, color: fn(Point) -> Paint) -> Mesh {
+  var normals = list_map(points, fn(_: Point) -> Point { return point(0.0, 0.0, 0.0) })
+  for t in list_range(0, list_length(index) / 3) {
+    const a = points[index[t * 3]]
+    const n = cross(minus(points[index[t * 3 + 1]], a), minus(points[index[t * 3 + 2]], a))
+    for k in list_range(0, 3) { normals = list_set(normals, index[t * 3 + k], plus(normals[index[t * 3 + k]], n)) }
+  }
+  var m = mesh()
+  for i in list_range(0, list_length(points)) { corner(inout m, points[i], unit(normals[i]), color(points[i])) }
+  return Mesh { ..m, index: index }
+}
+
+function corner_bytes(m: Mesh) -> Bytes { return bytes_pack_f32_le(m.corners) }
+
+function index_bytes(m: Mesh) -> Bytes {
+  return list_fold(m.index, b"", fn(b: Bytes, i: I64) -> Bytes { return bytes_push_u32_le(b, option_unwrap_or(u32_of_int(i), u32_wrap(0))) })
+}

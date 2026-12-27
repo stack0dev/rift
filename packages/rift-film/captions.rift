@@ -1,0 +1,133 @@
+module captions
+
+import film
+import letters
+import motion
+import script
+import words
+
+// The words of a line on the screen while they are said.
+
+type Style = record {
+  face: letters.Face
+  size: F64
+  color: film.Color
+  /// The colour of the word that is said now, and of the words between `*` in the script.
+  now: film.Color
+  strong: film.Color
+  /// The edge of the letters and its width, 0 for none.
+  edge: film.Color
+  edge_wide: F64
+  /// The widest that a line gets, and the most lines at a time.
+  wide: F64
+  lines: I64
+}
+
+/// White letters with a black edge, as people write on their videos.
+function style(face: letters.Face, size: F64, wide: F64) -> Style {
+  const white = film.gray(1.0)
+  return Style { face: face, size: size, color: white, now: white, strong: film.hex("ffe14a"), edge: film.gray(0.0), edge_wide: size * 0.16, wide: wide, lines: 2 }
+}
+
+/// Words that are on the screen together, in lines.
+type Phrase = record {
+  from: F64
+  /// When the last word ends, and when the next words come, or the same.
+  to: F64
+  lines: List<List<script.Word>>
+}
+
+function ends(w: script.Word) -> Bool {
+  const t = text_trim_set(w.text, "\"'”’)")
+  return text_ends_with(t, ".") || text_ends_with(t, "!") || text_ends_with(t, "?") || text_ends_with(t, ":")
+}
+
+/// How wide some words are in a line.
+function long(s: Style, all: List<script.Word>) -> F64 {
+  return words.width(words.style(s.face, s.size, s.color), text_join(list_map(all, fn(w: script.Word) -> Text { return w.text }), " "))
+}
+
+/// Puts words into lines that are about as wide as each other. None when they need more than `most`.
+function broken(s: Style, all: List<script.Word>, most: I64) -> Option<List<List<script.Word>>> {
+  if long(s, all) <= s.wide || list_length(all) == 1 { return Some([all]) }
+  if most <= 1 { return None }
+  var best: Option<List<List<script.Word>>> = None
+  var least = 1000000000.0
+  for i in list_range(1, list_length(all)) {
+    const first = list_slice(all, 0, i)
+    if long(s, first) > s.wide && i > 1 { break }
+    match broken(s, list_slice(all, i, list_length(all)), most - 1) {
+      Some(rest) => {
+        const widest = list_fold(list_concat([first], rest), 0.0, fn(w: F64, l: List<script.Word>) -> F64 { return f64_max(w, long(s, l)) })
+        if widest < least {
+          least = widest
+          best = Some(list_concat([first], rest))
+        }
+      }
+      None => {}
+    }
+  }
+  return best
+}
+
+/// The phrases of a line. A phrase ends with a sentence, at a pause, or when it is full.
+function phrases(s: Style, all: List<script.Word>) -> List<Phrase> {
+  var out: List<Phrase> = []
+  var now: List<script.Word> = []
+  const close = fn(done: List<Phrase>, group: List<script.Word>) -> List<Phrase> {
+    if group == [] { return done }
+    const lines = option_unwrap_or(broken(s, group, s.lines), [group])
+    return list_push(done, Phrase { from: group[0].from, to: group[list_length(group) - 1].to, lines: lines })
+  }
+  for i in list_range(0, list_length(all)) {
+    const w = all[i]
+    const more = list_push(now, w)
+    const pause = now != [] && w.from - now[list_length(now) - 1].to > 0.45
+    // The words between `*` stand alone: they are the point of the line.
+    const other = now != [] && w.strong != now[list_length(now) - 1].strong
+    if now != [] && (pause || other || ends(now[list_length(now) - 1]) || broken(s, more, s.lines) == None) {
+      out = close(out, now)
+      now = [w]
+    } else {
+      now = more
+    }
+  }
+  out = close(out, now)
+  // A phrase stays until the next one, but not for long.
+  const all_of = out
+  return list_map(list_range(0, list_length(all_of)), fn(i: I64) -> Phrase {
+    const next = if i + 1 < list_length(all_of) { all_of[i + 1].from } else { 1000000.0 }
+    return Phrase { ..all_of[i], to: f64_min(next, all_of[i].to + 0.6) }
+  })
+}
+
+/// The captions of a line at a time since its start. `y` is the middle of them.
+function shown(s: Style, line: script.Spoken, y: F64, time: F64) -> List<film.Layer> {
+  match list_find(phrases(s, line.words), fn(p: Phrase) -> Bool { return time >= p.from - 0.04 && time < p.to - 0.04 }) {
+    Some(p) => return drawn(s, p, y, time)
+    None => return []
+  }
+}
+
+function drawn(s: Style, p: Phrase, y: F64, time: F64) -> List<film.Layer> {
+  const step = s.size * 1.12
+  const top = y + (f64_of_int(list_length(p.lines)) - 1.0) * step * 0.5 - letters.cap_height(s.face) * s.size * 0.5
+  const plain = words.style(s.face, s.size, s.color)
+  var letters_of: List<film.Layer> = []
+  for i in list_range(0, list_length(p.lines)) {
+    const line = p.lines[i]
+    const fitted = words.fit(plain, text_join(list_map(line, fn(w: script.Word) -> Text { return w.text }), " "), s.wide)
+    var x = long(s, line) * fitted.size / s.size * -0.5
+    const space = words.width(fitted, "n n") - words.width(fitted, "nn")
+    for w in line {
+      const said = time >= w.from - 0.04 && time < w.to
+      const color = if w.strong { s.strong } else if said { s.now } else { s.color }
+      letters_of = list_concat(letters_of, words.line(words.Style { ..fitted, color: color }, w.text, x, top - f64_of_int(i) * step, 0.0))
+      x += words.width(fitted, w.text) + space
+    }
+  }
+  const all = if s.edge_wide > 0.0 { list_concat([words.around(letters_of, s.face, s.edge_wide, s.edge)], letters_of) } else { letters_of }
+  // It comes in with a small jump.
+  const size = 0.8 + 0.2 * motion.pop(motion.part(time, p.from - 0.04, 0.2))
+  return film.moved(film.moved(all, film.move(0.0, 0.0 - y, 0.0)), film.spot(0.0, y, size))
+}
