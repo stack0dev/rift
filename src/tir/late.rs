@@ -189,9 +189,10 @@ impl Product {
         MOST_PRODUCT / self.by
     }
 
-    /// Whether three passes fit between two remainders by `m`.
+    /// Whether three passes fit between two remainders by `m`: whether `m * k * k`, which
+    /// can be too large for any integer, is at most the limit.
     fn has_room(&self, m: i64) -> bool {
-        i128::from(m) * i128::from(self.by).pow(2) <= i128::from(self.limit())
+        m <= self.limit() / self.by / self.by
     }
 
     /// How many blocks `Sum::room` and the test after it add to the body.
