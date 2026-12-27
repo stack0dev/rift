@@ -65,7 +65,7 @@ export function createSound({ numbers, echo }) {
     far = new ConvolverNode(audio, { disableNormalization: true });
     far.connect(out);
     out.connect(new DynamicsCompressorNode(audio, { threshold: -9, ratio: 8, attack: 0.004, release: 0.2 })).connect(audio.destination);
-    worker = new Worker(new URL("./sound-worker.mjs?v=1047390226", import.meta.url), { type: "module" });
+    worker = new Worker(new URL("./sound-worker.mjs?v=1109970029", import.meta.url), { type: "module" });
     const fail = (error) => console.error("The page has no sound.", error);
     worker.onmessage = ({ data }) => {
       if (data.error) return fail(data.error);

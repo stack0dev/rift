@@ -54,6 +54,8 @@ type Pipes = record {
   grass: I64
   /// For each surface of a kind: bark, what somebody built, and rock.
   solid: List<I64>
+  /// The same surfaces with holes.
+  parted: List<I64>
   branches: I64
   body: I64
   fur: I64
@@ -206,11 +208,13 @@ effects { ffi }
   const light = fn(vertex: Text, fragment: Text, blend: Text) -> gpu.Draws { return gpu.Draws { ..own("air.wgsl", vertex, fragment), blend: blend, writes_depth: false } }
   const shade = fn(vertex: Text, fragment: Text) -> gpu.Draws { return gpu.Draws { ..own("things.wgsl", vertex, fragment), target: "", compare: "less", samples: 1, bias: 1, slope: 1.5 } }
   const last = fn(fragment: Text, target: Text) -> gpu.Draws { return gpu.Draws { ..gpu.draws("after.wgsl", "corner", fragment, [frame, after]), target: target, depth: "", samples: 1, cull: "none" } }
+  const solid = fn(color: Text) -> I64 effects { ffi } { return gpu.pipeline(own("things.wgsl", "solid_corner", color)) }
   return Pipes {
     land: gpu.pipeline(own("land.wgsl", "land_corner", "land_color")),
     loose: gpu.pipeline(own("land.wgsl", "loose_corner", "loose_color")),
     grass: gpu.pipeline(own("land.wgsl", "grass_corner", "grass_color")),
-    solid: list_map(["bark_color", "built_color", "rock_color"], fn(color: Text) -> I64 effects { ffi } { return gpu.pipeline(own("things.wgsl", "solid_corner", color)) }),
+    solid: list_map(["bark_color", "built_color", "rock_color"], solid),
+    parted: list_map(["bark_part", "built_part", "rock_part"], solid),
     branches: gpu.pipeline(gpu.Draws { ..own("things.wgsl", "branch_corner", "branch_color"), cutout: true }),
     body: gpu.pipeline(own("things.wgsl", "body_corner", "body_color")),
     fur: gpu.pipeline(gpu.Draws { ..own("things.wgsl", "fur_corner", "fur_color"), cutout: true }),
@@ -410,7 +414,13 @@ type Choice = record {
   /// The form of the solid meshes, and whether the leaves are the thin ones.
   form: I64
   thin: Bool
+  /// How far the traveller is from the camera. What stands between them gets holes. A camera without a traveller has less than 0.
+  clear: F64
 }
+
+/// How many groups the things of a kind have: those with the full mesh, those of them that have holes, those with the
+/// simple mesh that have holes, and the rest of the simple ones.
+function groups_of_a_kind() -> I64 { return 4 }
 
 /// How far a thing at a distance went over from its full mesh, 0, to its simple one, 1. It has the full mesh up to `near`.
 function simple_part(away: F64, near: F64, blend: F64) -> F64 {
@@ -418,14 +428,14 @@ function simple_part(away: F64, near: F64, blend: F64) -> F64 {
   return if blend > 0.0 { f64_min(1.0, (away / near - 1.0) / blend) } else { 1.0 }
 }
 
-/// Puts the things that a camera sees into `things`: for each kind the full meshes and then the simple ones. A thing that
-/// goes over from one to the other is in both groups. The answer has where each of these groups starts and where the last
+/// Puts the things that a camera sees into `things`, in the groups of `groups_of_a_kind` for each kind. A thing that
+/// goes over from one mesh to the other is in a group of each. The answer has where each of these groups starts and where the last
 /// one ends. The sixth number of a thing is its share of the pixels, for `in_share` in things.wgsl. One of the two meshes has
 /// all of its pixels at each moment: the simple one appears behind the full one, and then the full one goes away. So a thing
 /// has no holes while it goes over.
 function placed(inout things: List<F64>, places: List<F64>, kinds: List<place.Kind>, c: view.Camera, eye: shape.Point, choice: Choice) -> List<I64> {
   const each = 65536
-  const groups = list_length(kinds) * 2
+  const groups = list_length(kinds) * groups_of_a_kind()
   var found: List<I64> = []
   var shares: Map<I64, List<F64>> = map_empty()
   for i in list_range(0, list_length(places) / 8) {
@@ -440,18 +450,21 @@ function placed(inout things: List<F64>, places: List<F64>, kinds: List<place.Ki
     if how.radius * size < choice.least || away > reach { continue }
     if !view.sees(c, shape.point(places[k], places[k + 1] + how.high * size * 0.5, places[k + 2]), how.radius * size) { continue }
     const simple = simple_part(away, how.near * choice.nearer * f64_sqrt(size), choice.blend)
-    if simple < 1.0 { found = list_push(found, n * 2 * each + i) }
-    if simple > 0.0 { found = list_push(found, (n * 2 + 1) * each + i) }
     // At the end of its reach a thing goes away slowly.
     const stays = if choice.blend > 0.0 { f64_min(1.0, (1.0 - away / reach) / 0.12) } else { 1.0 }
-    shares = map_set(shares, i, [f64_min(stays, 2.0 - 2.0 * simple), f64_min(stays, 2.0 * simple)])
+    const share = [f64_min(stays, 2.0 - 2.0 * simple), f64_min(stays, 2.0 * simple)]
+    const hides = how.surface == 0 && away - how.radius * size < choice.clear
+    const first = n * groups_of_a_kind()
+    if simple < 1.0 { found = list_push(found, (first + if hides || share[0] < 1.0 { 1 } else { 0 }) * each + i) }
+    if simple > 0.0 { found = list_push(found, (first + if hides || share[1] < 1.0 { 2 } else { 3 }) * each + i) }
+    shares = map_set(shares, i, share)
   }
   found = list_sort(found)
   var starts = [list_length(things) / 8]
   for at in found {
     while list_length(starts) <= at / each { starts = list_push(starts, list_length(things) / 8) }
     const i = at % each
-    const share = map_get_or(shares, i, [1.0, 1.0])[at / each % 2]
+    const share = map_get_or(shares, i, [1.0, 1.0])[at / each % groups_of_a_kind() / 2]
     for n in list_range(0, 8) { things = list_push(things, if n == 5 { share } else { places[i * 8 + n] }) }
   }
   while list_length(starts) < groups + 1 { starts = list_push(starts, list_length(things) / 8) }
@@ -459,24 +472,30 @@ function placed(inout things: List<F64>, places: List<F64>, kinds: List<place.Ki
 }
 
 type Seen = record {
-  /// The solid meshes for each surface.
+  /// The solid meshes for each surface: the whole ones, and those with holes.
   solid: List<List<Run>>
+  parted: List<List<Run>>
   leaves: List<Run>
 }
 
 function seen(r: Renderer, inout things: List<F64>, c: view.Camera, eye: shape.Point, choice: Choice) -> Seen {
   var solid: List<List<Run>> = [[], [], []]
+  var parted: List<List<Run>> = [[], [], []]
   var leaves: List<Run> = []
   const starts = placed(inout things, r.places, list_map(r.kinds, fn(k: Kind) -> place.Kind { return k.how }), c, eye, choice)
-  for group in list_range(0, list_length(r.kinds) * 2) {
+  for group in list_range(0, list_length(r.kinds) * groups_of_a_kind()) {
     const count = starts[group + 1] - starts[group]
     if count == 0 { continue }
-    const kind = r.kinds[group / 2]
-    const run = fn(meshes: List<Mesh>) -> Run { return Run { mesh: meshes[int_min(group % 2, list_length(meshes) - 1)], form: choice.form, first: starts[group], count: count } }
-    if list_length(kind.solid) > 0 { solid = list_update(solid, kind.how.surface, fn(own: List<Run>) -> List<Run> { return list_push(own, run(kind.solid)) }) }
+    const kind = r.kinds[group / groups_of_a_kind()]
+    const part = group % groups_of_a_kind()
+    const run = fn(meshes: List<Mesh>) -> Run { return Run { mesh: meshes[int_min(part / 2, list_length(meshes) - 1)], form: choice.form, first: starts[group], count: count } }
+    if list_length(kind.solid) > 0 {
+      const more = fn(own: List<Run>) -> List<Run> { return list_push(own, run(kind.solid)) }
+      if part == 1 || part == 2 { parted = list_update(parted, kind.how.surface, more) } else { solid = list_update(solid, kind.how.surface, more) }
+    }
     if list_length(kind.leaves) > 0 { leaves = list_push(leaves, run(if choice.thin { kind.thin } else { kind.leaves })) }
   }
-  return Seen { solid: solid, leaves: leaves }
+  return Seen { solid: solid, parted: parted, leaves: leaves }
 }
 
 function draw_runs(inout frame: List<F64>, pipeline: I64, runs: List<Run>) -> Unit {
@@ -518,7 +537,7 @@ effects { ffi }
   var frame: List<F64> = []
   for k in [0, 1, 2] {
     if !due[k] { continue }
-    const own = seen(r, inout things, suns[k], c.at, Choice { nearer: q.nearer * [0.765, 0.588, 0.0][k], blend: 0.0, far: 330.0, least: [0.0, 0.173, 0.576][k], form: [q.form, 1, 2][k], thin: k == 2 })
+    const own = seen(r, inout things, suns[k], c.at, Choice { nearer: q.nearer * [0.765, 0.588, 0.0][k], blend: 0.0, far: 330.0, least: [0.0, 0.173, 0.576][k], form: [q.form, 1, 2][k], thin: k == 2, clear: -1000.0 })
     gpu.write(r.shades[k], frame_of(suns[k], suns, w, r.facts, time, t.wide, t.high, q))
     gpu.begin(inout frame, r.shade_passes[k])
     gpu.use_group(inout frame, 0, r.shade_groups[k])
@@ -527,7 +546,7 @@ effects { ffi }
     draw_runs(inout frame, p.branch_shade, own.leaves)
     gpu.end(inout frame)
   }
-  const own = seen(r, inout things, c, c.at, Choice { nearer: q.nearer, blend: 0.35, far: 9000.0, least: 0.0, form: q.form, thin: false })
+  const own = seen(r, inout things, c, c.at, Choice { nearer: q.nearer, blend: 0.35, far: 9000.0, least: 0.0, form: q.form, thin: false, clear: shape.long(shape.minus(w.at, c.at)) })
   if list_length(things) > most_things() * 8 { return Err("The frame has too many things.") }
   gpu.write(r.things, bytes_pack_f32_le(things))
   var tiles = view.tiles(c, near)
@@ -547,7 +566,6 @@ effects { ffi }
   gpu.use_group(inout frame, 0, r.frame_group)
   draw_runs(inout frame, p.body, worn(q.form))
   for surface in [1, 0, 2] { draw_runs(inout frame, p.solid[surface], own.solid[surface]) }
-  draw_runs(inout frame, p.branches, own.leaves)
   gpu.use_pipeline(inout frame, p.land)
   gpu.use_group(inout frame, 1, r.tiles_group)
   gpu.use_index(inout frame, r.tile_index)
@@ -560,6 +578,9 @@ effects { ffi }
     // The shader finds the number of the grid in the high bits.
     gpu.draw(inout frame, own_cover.corners, (starts[i + 1] - starts[i]) * cells, (i << 20) + starts[i] * cells)
   }
+  // What has holes comes after the rest, so what hides it is known.
+  for surface in [1, 0, 2] { draw_runs(inout frame, p.parted[surface], own.parted[surface]) }
+  draw_runs(inout frame, p.branches, own.leaves)
   draw_runs(inout frame, p.fur, [Run { mesh: r.fur, form: q.form, first: 0, count: q.fur }])
   gpu.use_pipeline(inout frame, p.sky)
   gpu.draw(inout frame, 3, 1, 0)

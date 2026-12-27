@@ -75,6 +75,40 @@ fn finished(look: Look, in: Solid, face: vec3f) -> vec4f {
   return vec4f(through_air(lit(own, in.place, sun), in.place), 1.0);
 }
 
+// --- Solid things ---
+
+// The world has `bark`, `built`, and `rock`. A shader with `discard` keeps a phone from skipping what is hidden, and small
+// triangles then cost many times as much. So only the things that need holes, which `placed` in render.rift finds, are
+// drawn with the shaders that make them.
+
+@fragment
+fn bark_color(in: Solid) -> @location(0) vec4f { return bark(in); }
+
+@fragment
+fn built_color(in: Solid) -> @location(0) vec4f { return built(in); }
+
+@fragment
+fn rock_color(in: Solid) -> @location(0) vec4f { return rock(in); }
+
+@fragment
+fn bark_part(in: Solid) -> @location(0) vec4f {
+  in_share(in);
+  clear_view(in);
+  return bark(in);
+}
+
+@fragment
+fn built_part(in: Solid) -> @location(0) vec4f {
+  in_share(in);
+  return built(in);
+}
+
+@fragment
+fn rock_part(in: Solid) -> @location(0) vec4f {
+  in_share(in);
+  return rock(in);
+}
+
 // --- Branches ---
 
 fn swaying(i: u32, k: u32) -> Solid {
@@ -209,10 +243,7 @@ fn fur_color(in: Hair) -> @location(0) vec4f {
 }
 // The surfaces of the shore: pines, rocks, and wood with snow on them, and the clothes of the traveller.
 
-@fragment
-fn bark_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
-  clear_view(in);
+fn bark(in: Solid) -> vec4f {
   let n = normalize(in.own_normal);
   let turn = atan2(in.own.z, in.own.x) / (2.0 * PI);
   // The seam of the angle must not change which size of the picture is used.
@@ -229,9 +260,7 @@ fn bark_color(in: Solid) -> @location(0) vec4f {
   return finished(looks(color, turned, 0.92, s.shade * 0.8), in, normalize(in.normal));
 }
 
-@fragment
-fn built_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
+fn built(in: Solid) -> vec4f {
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);
@@ -277,9 +306,7 @@ fn built_color(in: Solid) -> @location(0) vec4f {
   return finished(looks(color, normalize(mix(bent, n, snow)), s.rough, in.color.a * s.shade), in, n);
 }
 
-@fragment
-fn rock_color(in: Solid) -> @location(0) vec4f {
-  in_share(in);
+fn rock(in: Solid) -> vec4f {
   let dx = dpdx(in.own);
   let dy = dpdy(in.own);
   let n = normalize(in.normal);

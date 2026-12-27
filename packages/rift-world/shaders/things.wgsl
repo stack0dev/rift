@@ -75,6 +75,40 @@ fn finished(look: Look, in: Solid, face: vec3f) -> vec4f {
   return vec4f(through_air(lit(own, in.place, sun), in.place), 1.0);
 }
 
+// --- Solid things ---
+
+// The world has `bark`, `built`, and `rock`. A shader with `discard` keeps a phone from skipping what is hidden, and small
+// triangles then cost many times as much. So only the things that need holes, which `placed` in render.rift finds, are
+// drawn with the shaders that make them.
+
+@fragment
+fn bark_color(in: Solid) -> @location(0) vec4f { return bark(in); }
+
+@fragment
+fn built_color(in: Solid) -> @location(0) vec4f { return built(in); }
+
+@fragment
+fn rock_color(in: Solid) -> @location(0) vec4f { return rock(in); }
+
+@fragment
+fn bark_part(in: Solid) -> @location(0) vec4f {
+  in_share(in);
+  clear_view(in);
+  return bark(in);
+}
+
+@fragment
+fn built_part(in: Solid) -> @location(0) vec4f {
+  in_share(in);
+  return built(in);
+}
+
+@fragment
+fn rock_part(in: Solid) -> @location(0) vec4f {
+  in_share(in);
+  return rock(in);
+}
+
 // --- Branches ---
 
 fn swaying(i: u32, k: u32) -> Solid {
