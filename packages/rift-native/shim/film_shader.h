@@ -16,7 +16,7 @@ struct Corner { packed_float3 at, normal; };
 // The rows of a shape. A shape of hairs has rows of a place and a radius, and `pieces` curves in each hair.
 // `picture` is what a finish of PRINT shows. A finish of MAPS has the places of the corners in its pictures in
 // `maps`, and the other pictures too.
-struct Map { packed_float2 at; packed_float3 color; };
+struct Map { packed_float2 at; packed_float4 color; };
 struct Shape { const device Corner *corners; const device Map *maps; uint pieces, unused; texture2d<float> picture, rough, normal, glow; };
 // `to` goes from the world to a box or a ball with a half side or a radius of 1.
 struct Smoke { float4 to[3]; float4 center, color, light, drift; float round, gaps, soft, unused; };
@@ -445,7 +445,7 @@ static Map map_at(const device Shape &shape, uint triangle, float2 bary) {
     const device Map *m = shape.maps + triangle * 3;
     float3 part = float3(1 - bary.x - bary.y, bary);
     return Map{part.x * float2(m[0].at) + part.y * float2(m[1].at) + part.z * float2(m[2].at),
-               part.x * float3(m[0].color) + part.y * float3(m[1].color) + part.z * float3(m[2].color)};
+               part.x * float4(m[0].color) + part.y * float4(m[1].color) + part.z * float4(m[2].color)};
 }
 
 // Whether a solid has holes that its picture makes, such as leaves and hair on cards.
@@ -453,7 +453,9 @@ static bool has_holes(const device Solid &solid) { return HAS_FINISH && solid.se
 
 // How much of the light a place of such a solid stops, 0 to 1.
 static float stops(const device Shape &shape, const device Solid &solid, uint triangle, float2 bary) {
-    float alpha = solid.second.x > 0 ? shape.picture.sample(map_sampler, float2(map_at(shape, triangle, bary).at), level(0)).a : 1;
+    Map map = map_at(shape, triangle, bary);
+    float alpha = float4(map.color).a;
+    if (solid.second.x > 0) alpha *= shape.picture.sample(map_sampler, float2(map.at), level(0)).a;
     return solid.along.y > 0 ? float(alpha >= solid.along.y) : saturate(-solid.along.y * alpha);
 }
 
@@ -972,7 +974,7 @@ static void add_print(const device Solid &solid, texture2d<float> picture, float
 static void add_maps(const device Solid &solid, const device Shape &shape, uint triangle, float2 bary, float3 n, thread Skin &skin) {
     Map map = map_at(shape, triangle, bary);
     float2 uv = map.at;
-    skin.color *= float3(map.color);
+    skin.color *= float4(map.color).rgb;
     if (solid.second.x > 0) skin.color *= shape.picture.sample(map_sampler, uv, level(0)).rgb;
     if (solid.second.y > 0) {
         float2 more = shape.rough.sample(map_sampler, uv, level(0)).gb;

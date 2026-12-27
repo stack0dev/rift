@@ -144,6 +144,14 @@ function real_path(uri: Text) -> Text {
   }
 }
 
+/// The extensions of glTF that this file reads.
+function known_extensions() -> List<Text> {
+  return [
+    "KHR_materials_pbrSpecularGlossiness", "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_materials_transmission",
+    "KHR_materials_ior", "KHR_texture_transform", "KHR_mesh_quantization", "EXT_texture_webp",
+  ]
+}
+
 function read(path: Text) -> Result<File, Text>
 effects { fs }
 {
@@ -168,7 +176,9 @@ effects { fs }
   if !text_starts_with(text(part(part(root, "asset"), "version")), "2") { return Err(f"{path} is not a glTF 2.0 file") }
   for needs in items(part(root, "extensionsRequired")) {
     const name = text(needs)
+    if list_contains(known_extensions(), name) { continue }
     if list_contains(["KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_texture_basisu"], name) { return Err(f"{path} is compressed ({name}). Save it without compression") }
+    return Err(f"{path} cannot be shown without {name}, which this reader does not have. Save it without that")
   }
   var buffers: List<Bytes> = []
   var places: List<film.Sheet> = []
@@ -231,10 +241,15 @@ function view(f: File, number_of: I64, from: I64, code: I64, even: Bool, each: I
   const buffer = whole(part(v, "buffer"), 0)
   if buffer < 0 || buffer >= list_length(f.buffers) { return Err(f"{f.path} has no buffer {buffer}") }
   const bytes = f.buffers[buffer]
-  const start = whole(part(v, "byteOffset"), 0) + from
   const one = size_of(code) * each
   const stride = if packed { one } else { int_max(one, whole(part(v, "byteStride"), one)) }
-  if start < 0 || count < 0 || (count > 0 && start + stride * (count - 1) + one > bytes_length(bytes)) { return Err(f"{f.path}: the file ends too early") }
+  // A file can have any numbers here, so nothing is added or multiplied before it is known to fit.
+  const early: Result<List<F64>, Text> = Err(f"{f.path}: the file ends too early")
+  const offset = whole(part(v, "byteOffset"), 0)
+  if offset < 0 || offset > bytes_length(bytes) || from < 0 || from > bytes_length(bytes) - offset || count < 0 { return early }
+  const start = offset + from
+  const left = bytes_length(bytes) - start
+  if count > 0 && (one > left || (left - one) / stride < count - 1) { return early }
   if code == 5126 && stride == one {
     match bytes_unpack_f32_le(bytes_slice(bytes, start, start + one * count)) {
       Some(all) => return Ok(all)
@@ -246,6 +261,13 @@ function view(f: File, number_of: I64, from: I64, code: I64, even: Bool, each: I
     for k in list_range(0, each) { out = list_push(out, number_at(bytes, start + i * stride + k * size_of(code), code, even)) }
   }
   return Ok(out)
+}
+
+/// Numbers of the file that count things, such as the corners of a triangle. Each one is a whole number from 0 to `end`
+/// without it.
+function counts(all: List<F64>, end: I64, wrong: Text) -> Result<List<I64>, Text> {
+  if !list_all(all, fn(x: F64) -> Bool { return x >= 0.0 && x < f64_of_int(end) && x == f64_floor(x) }) { return Err(wrong) }
+  return Ok(list_map(all, int_of_f64))
 }
 
 /// Numbers of the file, with `each` for one thing.
@@ -280,10 +302,9 @@ function accessor(f: File, i: I64) -> Result<Numbers, Text> {
     const to = part(sparse, "values")
     const which = view(f, whole(part(at, "bufferView"), -1), whole(part(at, "byteOffset"), 0), whole(part(at, "componentType"), 0), false, 1, some, true)?
     const values = view(f, whole(part(to, "bufferView"), -1), whole(part(to, "byteOffset"), 0), code, even, each, some, true)?
+    const places = counts(which, count, f"{f.path} has a number at a place that does not exist")?
     for k in list_range(0, some) {
-      const place = int_of_f64(which[k])
-      if place >= count { return Err(f"{f.path} has a number at a place that does not exist") }
-      for e in list_range(0, each) { all = list_set(all, place * each + e, values[k * each + e]) }
+      for e in list_range(0, each) { all = list_set(all, places[k] * each + e, values[k * each + e]) }
     }
   }
   return Ok(Numbers { each: each, all: all })
@@ -318,7 +339,11 @@ effects { fs }
     const buffer = whole(part(v, "buffer"), 0)
     if buffer < 0 || buffer >= list_length(f.places) || f.places[buffer].path == "" { return Err(f"{f.path} has a picture inside its text. Save it as a GLB file") }
     const place = f.places[buffer]
-    return Ok(Some(film.Sheet { path: place.path, from: place.from + whole(part(v, "byteOffset"), 0), length: whole(part(v, "byteLength"), 0) }))
+    const offset = whole(part(v, "byteOffset"), 0)
+    const length = whole(part(v, "byteLength"), 0)
+    const all = bytes_length(f.buffers[buffer])
+    if offset < 0 || offset > all || length < 0 || length > all - offset { return Err(f"{f.path}: the file ends too early") }
+    return Ok(Some(film.Sheet { path: place.path, from: place.from + offset, length: length }))
   }
   if text_starts_with(uri, "data:") { return Err(f"{f.path} has a picture inside its text. Save it as a GLB file") }
   const path = folder(f.path) + real_path(uri)
@@ -413,10 +438,9 @@ function primitive(f: File, p: Json, l: Look, skinned: Bool) -> Result<Option<fi
   if at.each != 3 { return Err(f"{f.path}: a place does not have three numbers") }
   const count = list_length(at.all) / 3
   const order = match part(p, "indices") {
-    Json.Int(i) => list_map(accessor(f, i)?.all, int_of_f64)
+    Json.Int(i) => counts(accessor(f, i)?.all, count, f"{f.path}: a triangle has a corner that does not exist")?
     _ => list_range(0, count)
   }
-  if list_any(order, fn(i: I64) -> Bool { return i < 0 || i >= count }) { return Err(f"{f.path}: a triangle has a corner that does not exist") }
   const corners = match triangles(whole(part(p, "mode"), 4), order) {
     Ok(all) => all
     Err(_) => { return Ok(None) }
@@ -448,13 +472,14 @@ function primitive(f: File, p: Json, l: Look, skinned: Bool) -> Result<Option<fi
       Some(uv) => {
         const u = uv.all[i * 2] * l.size_x
         const v = uv.all[i * 2 + 1] * l.size_y
+        // The turn goes against the clock in a picture whose v goes down.
         maps = list_push(list_push(maps, c * u + s * v + l.at_x), c * v - s * u + l.at_y)
       }
       None => { maps = list_push(list_push(maps, 0.0), 0.0) }
     }
     match colors {
-      Some(some) => { maps = push_three(maps, some.all, i * some.each) }
-      None => { maps = push_three(maps, [1.0, 1.0, 1.0], 0) }
+      Some(some) => { maps = list_push(push_three(maps, some.all, i * some.each), if some.each == 4 { some.all[i * 4 + 3] } else { 1.0 }) }
+      None => { maps = list_push(push_three(maps, [1.0, 1.0, 1.0], 0), 1.0) }
     }
   }
   var bone: List<F64> = []
@@ -462,6 +487,7 @@ function primitive(f: File, p: Json, l: Look, skinned: Bool) -> Result<Option<fi
     Some(j) => {
       match weights {
         Some(w) => {
+          const _ = counts(j.all, 65536, f"{f.path}: a mesh has a bone that does not exist")?
           for i in corners {
             const sum = f64_max(0.000001, w.all[i * 4] + w.all[i * 4 + 1] + w.all[i * 4 + 2] + w.all[i * 4 + 3])
             for k in list_range(0, 4) { bone = list_push(bone, j.all[i * 4 + k]) }
@@ -675,7 +701,7 @@ effects { fs }
   // What is in the scene that shows first. A file without a scene shows all.
   const scenes = items(part(f.json, "scenes"))
   const which = whole(part(f.json, "scene"), 0)
-  const roots = if which < list_length(scenes) { list_map(items(part(scenes[which], "nodes")), fn(j: Json) -> I64 { return whole(j, -1) }) } else { list_filter(list_range(0, count), fn(i: I64) -> Bool { return above_now[i] < 0 }) }
+  const roots = if which >= 0 && which < list_length(scenes) { list_map(items(part(scenes[which], "nodes")), fn(j: Json) -> I64 { return whole(j, -1) }) } else { list_filter(list_range(0, count), fn(i: I64) -> Bool { return above_now[i] < 0 }) }
   var shows: List<Bool> = []
   var joints: List<bones.Joint> = []
   var names: List<Text> = []
@@ -699,7 +725,8 @@ effects { fs }
     }
     const m = nth(f, "meshes", number_of)?
     const primitives = items(part(m, "primitives"))
-    const forms = if primitives == [] { 0 } else { list_length(items(part(primitives[0], "targets"))) }
+    // The first part of a mesh can have no forms when a later one does.
+    const forms = list_fold(primitives, 0, fn(found: I64, p: Json) -> I64 { return if found > 0 { found } else { list_length(items(part(p, "targets"))) } })
     const given = items(part(part(m, "extras"), "targetNames"))
     form_names = list_push(form_names, list_map(list_range(0, forms), fn(k: I64) -> Text { return if k < list_length(given) { text(given[k]) } else { f"{k}" } }))
     const none = list_map(list_range(0, forms), fn(_: I64) -> F64 { return 0.0 })
@@ -751,6 +778,36 @@ function clip(m: Model, name: Text) -> Result<Clip, Text> {
   }
 }
 
+/// How fast the numbers of a smooth track change at a time, between the key `i` and the next one.
+function slope(k: Track, i: I64, t: F64) -> List<F64> {
+  if i + 1 >= list_length(k.times) || t < k.times[i] { return list_map(list_range(0, k.each), fn(_: I64) -> F64 { return 0.0 }) }
+  const d = k.times[i + 1] - k.times[i]
+  const s = (t - k.times[i]) / d
+  return list_map(list_range(0, k.each), fn(n: I64) -> F64 {
+    const v = fn(place: I64) -> F64 { return k.values[(i * 3 + place) * k.each + n] }
+    return (6.0 * s * s - 6.0 * s) / d * (v(1) - v(4)) + (3.0 * s * s - 4.0 * s + 1.0) * v(2) + (3.0 * s * s - 2.0 * s) * v(3)
+  })
+}
+
+/// The numbers of a part of a smooth track, with the keys of `inside` between its two ends. Each key has its slope
+/// before it, its value, and its slope after it.
+function smooth_part(k: Track, inside: List<I64>, start: F64, end: F64) -> List<F64> {
+  const last = list_length(k.times) - 1
+  // The numbers stand still before the first key and after the last one.
+  const still = list_map(list_range(0, k.each), fn(_: I64) -> F64 { return 0.0 })
+  const of_key = fn(i: I64, which: I64) -> List<F64> { return list_slice(k.values, (i * 3 + which) * k.each, (i * 3 + which + 1) * k.each) }
+  const row = fn(slope_in: List<F64>, value: List<F64>, slope_out: List<F64>) -> List<F64> { return list_concat(list_concat(slope_in, value), slope_out) }
+  const first_row = row(still, at_time(k, start), slope(k, before(k.times, start), start))
+  const keys = list_flat_map(inside, fn(i: I64) -> List<F64> {
+    return row(if i == 0 { still } else { of_key(i, 0) }, of_key(i, 1), if i == last { still } else { of_key(i, 2) })
+  })
+  // An end that is on a key has the slope before it.
+  const found = before(k.times, end)
+  const to_key = if found > 0 && k.times[found] == end { found - 1 } else { found }
+  const last_row = row(slope(k, to_key, end), at_time(k, end), still)
+  return list_concat(list_concat(first_row, keys), last_row)
+}
+
 /// A part of a movement, such as one step of a long walk.
 function cut(c: Clip, from: F64, to: F64) -> Clip {
   const start = f64_max(0.0, from)
@@ -758,11 +815,10 @@ function cut(c: Clip, from: F64, to: F64) -> Clip {
   return Clip {
     name: c.name, seconds: end - start,
     tracks: list_map(c.tracks, fn(k: Track) -> Track {
-      // The other ways need the times of the file, so theirs can be before the start.
-      if k.way != Way.Straight { return Track { ..k, times: list_map(k.times, fn(t: F64) -> F64 { return t - start }) } }
-      const inside = list_filter(k.times, fn(t: F64) -> Bool { return t > start && t < end })
-      const times = list_push(list_concat([start], inside), end)
-      return Track { ..k, times: list_map(times, fn(t: F64) -> F64 { return t - start }), values: list_flat_map(times, fn(t: F64) -> List<F64> { return at_time(k, t) }) }
+      const inside = list_filter(list_range(0, list_length(k.times)), fn(i: I64) -> Bool { return k.times[i] > start && k.times[i] < end })
+      const times = list_push(list_concat([start], list_map(inside, fn(i: I64) -> F64 { return k.times[i] })), end)
+      const values = if k.way == Way.Smooth { smooth_part(k, inside, start, end) } else { list_flat_map(times, fn(t: F64) -> List<F64> { return at_time(k, t) }) }
+      return Track { ..k, times: list_map(times, fn(t: F64) -> F64 { return t - start }), values: values }
     }),
   }
 }

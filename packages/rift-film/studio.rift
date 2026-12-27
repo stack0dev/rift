@@ -295,7 +295,7 @@ function body_mesh(s: Stock, body: film.Body) -> Result<List<F64>, Text> {
     film.Body.Smoke(_) => Err("fur cannot grow on smoke")
     film.Body.Mesh(m) => mesh_rows(m)
     film.Body.Posed(p) => posed_rows(p)
-    film.Body.Made(m) => posed_rows(film.Posed { mesh: m.make(), numbers: m.numbers })
+    film.Body.Made(m) => if m.numbers == [] { mesh_rows(m.make()) } else { posed_rows(film.Posed { mesh: m.make(), numbers: m.numbers }) }
   }
 }
 
@@ -316,7 +316,7 @@ function posed_rows(p: film.Posed) -> Result<List<F64>, Text> {
   const m = p.mesh
   var rows = mesh_rows(m)?
   const forms = list_length(p.numbers) - m.forms
-  const before = 6 + (if m.maps { 5 } else { 0 })
+  const before = 6 + (if m.maps { 6 } else { 0 })
   const after = before + (if m.bones { 8 } else { 0 })
   for k in list_range(0, m.forms) {
     const much = p.numbers[forms + k]
@@ -324,23 +324,33 @@ function posed_rows(p: film.Posed) -> Result<List<F64>, Text> {
     const moved = mesh_part(m, after + 6 * k, 6)?
     for i in list_range(0, list_length(rows)) { rows = list_set(rows, i, rows[i] + much * moved[i]) }
   }
-  if !m.bones { return Ok(rows) }
-  const bones = mesh_part(m, before, 8)?
+  const bones = if m.bones { mesh_part(m, before, 8)? } else { [] }
   const n = p.numbers
   for i in list_range(0, m.corners) {
-    var out = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    for k in list_range(0, 4) {
-      const much = bones[i * 8 + 4 + k]
-      const at = int_of_f64(bones[i * 8 + k]) * 12
-      if at + 12 > forms { return Err("a pose has too few bones for its mesh") }
-      if much == 0.0 { continue }
-      for r in list_range(0, 3) {
-        const b = at + r * 4
-        out = list_set(out, r, out[r] + much * (n[b] * rows[i * 6] + n[b + 1] * rows[i * 6 + 1] + n[b + 2] * rows[i * 6 + 2] + n[b + 3]))
-        out = list_set(out, r + 3, out[r + 3] + much * (n[b] * rows[i * 6 + 3] + n[b + 1] * rows[i * 6 + 4] + n[b + 2] * rows[i * 6 + 5]))
+    var at = film.point(rows[i * 6], rows[i * 6 + 1], rows[i * 6 + 2])
+    var normal = film.point(rows[i * 6 + 3], rows[i * 6 + 4], rows[i * 6 + 5])
+    if m.bones {
+      // The mean of the places of its bones.
+      var w = list_map(list_range(0, 12), fn(_: I64) -> F64 { return 0.0 })
+      for k in list_range(0, 4) {
+        const much = bones[i * 8 + 4 + k]
+        const bone = int_of_f64(bones[i * 8 + k]) * 12
+        if bone < 0 || bone + 12 > forms { return Err("a pose has too few bones for its mesh") }
+        if much == 0.0 { continue }
+        for r in list_range(0, 12) { w = list_set(w, r, w[r] + much * n[bone + r]) }
       }
+      const x = film.point(w[0], w[1], w[2])
+      const y = film.point(w[4], w[5], w[6])
+      const z = film.point(w[8], w[9], w[10])
+      at = film.point(film.dot(x, at) + w[3], film.dot(y, at) + w[7], film.dot(z, at) + w[11])
+      // Normals turn with the transpose of the inverse, which the cross products of the rows give.
+      const side = film.cross(y, z)
+      const sign = if film.dot(x, side) < 0.0 { -1.0 } else { 1.0 }
+      normal = film.times(film.point(film.dot(side, normal), film.dot(film.cross(z, x), normal), film.dot(film.cross(x, y), normal)), sign)
     }
-    for r in list_range(0, 6) { rows = list_set(rows, i * 6 + r, out[r]) }
+    normal = film.unit(normal)
+    const row = [at.x, at.y, at.z, normal.x, normal.y, normal.z]
+    for r in list_range(0, 6) { rows = list_set(rows, i * 6 + r, row[r]) }
   }
   return Ok(rows)
 }

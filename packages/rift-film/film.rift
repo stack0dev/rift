@@ -1009,7 +1009,7 @@ function body_name(body: film.Body) -> Text {
 }
 
 /// Triangles, three corners for each. `rows` has 6 numbers for each corner: its place and its normal.
-/// `maps` has 5, or is empty: a place in the pictures from the left and the top, and a colour. `bones`
+/// `maps` has 6, or is empty: a place in the pictures from the left and the top, a colour, and its alpha. `bones`
 /// has 8, or is empty: the numbers of 4 bones, and how much each one moves it. Each of the `forms` has 6:
 /// how far the place and the normal of a corner move.
 function mesh(rows: List<F64>, maps: List<F64>, bones: List<F64>, forms: List<List<F64>>) -> Mesh {

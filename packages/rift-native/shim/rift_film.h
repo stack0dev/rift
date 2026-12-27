@@ -146,7 +146,7 @@ int64_t rn_film_mesh(const uint8_t *points, int64_t length);
 // A hair goes from its second row to the one before its last. 0 is an error.
 int64_t rn_film_hairs(const uint8_t *points, int64_t length, int64_t each);
 // Keeps the triangles of a model. The rows of all `corners` as for rn_film_mesh, then for each part in
-// `parts` (the bits of RF_PART_): for each corner a place in the pictures and a colour, u, v, r, g, b;
+// `parts` (the bits of RF_PART_): for each corner a place in the pictures and a colour, u, v, r, g, b, a;
 // for each corner the numbers of 4 bones, then how much each one moves it; and `forms` times a row for
 // each corner, how far its place and its normal move in a form. 0 is an error.
 enum { RF_PART_MAPS = 1, RF_PART_BONES = 2 };
