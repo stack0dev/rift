@@ -29,9 +29,15 @@ pub(super) struct Copies {
 pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
     let Unit::Func(id) = unit else { return None };
     let original = typed_form(ws, id);
-    let mut optimized = None;
+    // Before `inline`, which can put a block end between the read of an element and the
+    // call that puts it back.
+    let mut optimized = crate::tir::moves::lower(original, ws.audits_proofs());
     if !ws.audits_proofs() {
-        optimized = crate::tir::inline::lower(original, |id| Some(typed_form(ws, id)), false);
+        let form = optimized.as_ref().unwrap_or(original);
+        if let Some(body) = crate::tir::inline::lower(form, |id| Some(typed_form(ws, id)), false) {
+            // The bodies that were put in place have reads and puts of their own.
+            optimized = Some(crate::tir::moves::lower(&body, false).unwrap_or(body));
+        }
         if let Some(body) = crate::tir::fill::lower(optimized.as_ref().unwrap_or(original), ws) {
             optimized = Some(body);
         }

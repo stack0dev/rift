@@ -62,7 +62,7 @@ fn lower_one(f: &Func, audited: bool) -> Option<Func> {
 }
 
 /// The most operations one inside another in an index that is written twice.
-const DEEPEST_INDEX: usize = 4;
+pub(super) const DEEPEST_INDEX: usize = 4;
 
 /// Whether `a` and `b`, the index of a read and that of the write it reaches, are one
 /// number: one value, equal constants, or the same arithmetic on such numbers, as in
@@ -71,7 +71,7 @@ const DEEPEST_INDEX: usize = 4;
 /// The same arithmetic on one value `x` is one number though a loop defines `x` again:
 /// `x` comes before the read on every path, and the read before the write, so a path
 /// that defined `x` again after the read would reach the write without a read.
-fn same_number(facts: &Facts, a: Val, b: Val, deepest: usize) -> bool {
+pub(super) fn same_number(facts: &Facts, a: Val, b: Val, deepest: usize) -> bool {
     if a == b {
         return true;
     }
