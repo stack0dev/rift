@@ -1107,7 +1107,8 @@ impl Bytes {
         unsafe {
             let data = self.0.data();
             for part in parts.into_iter().chain([separator]) {
-                // The words that a program joins are short.
+                // Joined parts are mostly short words. One slice alone goes to `memcpy`:
+                // `json_text` got slower with the test of the length in place.
                 if N > 0 {
                     crate::thin::copy(part.as_ptr(), data.add(len), part.len());
                 } else {
