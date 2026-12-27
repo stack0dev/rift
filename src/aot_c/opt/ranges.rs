@@ -57,8 +57,24 @@ impl Plan {
     }
 }
 
+/// The room that a list gets before a loop appends to it.
+#[derive(Clone, Copy)]
+pub(super) struct Room {
+    items: Items,
+    /// The C name of the kind of the list.
+    kind: &'static str,
+}
+
+/// How many items a loop appends.
+#[derive(Clone, Copy)]
+enum Items {
+    Count(i64),
+    /// As many as the borrowed list of a parameter has.
+    LengthOf(Val),
+}
+
 // The length of a list the loop reads: a constant range, or a borrowed parameter.
-fn range_or_param_length(f: &Func, facts: &Facts, input: Val) -> Option<String> {
+fn range_or_param_length(f: &Func, facts: &Facts, input: Val) -> Option<Items> {
     if let Some(Op::CallExtern {
         builtin: Some(vm::Builtin::ListRange),
         args,
@@ -66,10 +82,10 @@ fn range_or_param_length(f: &Func, facts: &Facts, input: Val) -> Option<String> 
     }) = facts.def(input)
     {
         let n = facts.int(args[1])?.checked_sub(facts.int(args[0])?)?;
-        return (1..=1 << 22).contains(&n).then(|| n.to_string());
+        return (1..=1 << 22).contains(&n).then_some(Items::Count(n));
     }
     let borrowed = (f.params.iter().position(|&v| v == input)).is_some_and(|i| f.borrows.has(i));
-    (borrowed && f.kind(input) == Kind::Value).then(|| format!("rift_list_len({input})"))
+    (borrowed && f.kind(input) == Kind::Value).then_some(Items::LengthOf(input))
 }
 
 // The output of a map loop grows once per input element. Reserve space
@@ -127,7 +143,7 @@ impl Plan {
                     return None;
                 }
                 counter = (start >= 0).then_some((a, end - 1));
-                n.to_string()
+                Items::Count(n)
             }
             Op::ListLen { list: input } => range_or_param_length(f, facts, input)?,
             _ => return None,
@@ -164,7 +180,7 @@ impl Plan {
                     if let Some(&Op::ListPush { list: src, .. }) = facts.def(value)
                         && matches!(facts.def(src), Some(Op::TakeField{record,index}) if *record==list && *index==pos)
                     {
-                        self.reserve_push(f, facts, fields[pos as usize], src, value, &capacity);
+                        self.reserve_push(f, facts, fields[pos as usize], src, value, capacity);
                     }
                 }
             } else if let Some(start) = facts.int(root)
@@ -172,7 +188,7 @@ impl Plan {
             {
                 self.remainder(facts, counter, |v| v == list, start, out);
             } else {
-                self.reserve_push(f, facts, root, list, out, &capacity);
+                self.reserve_push(f, facts, root, list, out, capacity);
             }
         }
         Some(())
@@ -184,13 +200,22 @@ impl Plan {
     }
 
     /// Takes the reservations of the plan `before`, which was made for the same function
-    /// with loops of fewer blocks. The lists, and the values that the lengths are made of,
-    /// come before the loops and are the same.
-    pub(in crate::aot_c) fn keep_reserved(&mut self, before: &Plan) {
-        for list in &before.reserved {
-            if !self.code.contains_key(list) {
-                self.code.insert(*list, before.code[list].clone());
-                self.reserved.insert(*list);
+    /// with loops of fewer blocks. `origin` has, for each value now, the value it was then.
+    /// The lists, and the parameters whose lengths they get, come before the loops.
+    pub(in crate::aot_c) fn keep_reserved(&mut self, before: &Plan, origin: &[Option<Val>]) {
+        let now = |v: Val| {
+            let at = origin.iter().position(|&o| o == Some(v))?;
+            Some(Val(at as u32))
+        };
+        for (&list, &room) in &before.reserved {
+            let items = match room.items {
+                Items::Count(_) => Some(room.items),
+                Items::LengthOf(input) => now(input).map(Items::LengthOf),
+            };
+            if let (Some(list), Some(items)) = (now(list), items)
+                && !self.code.contains_key(&list)
+            {
+                self.make_with_room(list, Room { items, ..room });
             }
         }
     }
@@ -247,7 +272,7 @@ impl Plan {
         root: Val,
         list: Val,
         out: Val,
-        capacity: &str,
+        items: Items,
     ) {
         let Some(&Op::ListPush { list: src, value }) = facts.def(out) else {
             return;
@@ -260,7 +285,16 @@ impl Plan {
             return;
         }
         let kind = list_kind_of(f.kind(value));
-        self.reserved.insert(root);
+        self.make_with_room(root, Room { items, kind });
+    }
+
+    fn make_with_room(&mut self, root: Val, room: Room) {
+        let Room { items, kind } = room;
+        let capacity = match items {
+            Items::Count(n) => n.to_string(),
+            Items::LengthOf(list) => format!("rift_list_len({list})"),
+        };
+        self.reserved.insert(root, room);
         self.code.insert(root,format!("{{ int64_t _n = {capacity}; {root} = _n > 0 && _n <= 4194304 ? rift_val_list(rift_list_alloc({kind}, _n)) : rift_val_list(rift_list_alloc(LK_EMPTY, 0)); }}"));
     }
 }

@@ -30,7 +30,7 @@ pub(super) struct Edge {
 pub(super) struct Plan {
     code: BTreeMap<Val, String>,
     /// The empty lists that `code` makes with room for what a loop appends.
-    reserved: BTreeSet<Val>,
+    reserved: BTreeMap<Val, ranges::Room>,
     regions: BTreeSet<Val>,
     pub(super) trees: BTreeSet<trees::Tree>,
     pub(super) tree_builder: bool,
