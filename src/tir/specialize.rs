@@ -789,7 +789,8 @@ fn lift_lambda(
 
 /// Use the same scalar and list optimizations as the ahead-of-time
 /// compiler. Keep the original calling convention at the outer call.
-/// Pass captures after the original arguments. The loop borrows
+/// Pass captures after the original arguments, but for those that are constants, which
+/// the loop has itself (`captures` has the constant of each that is one). The loop borrows
 /// non-scalar captures and drops the callback once if it takes it.
 /// If the callback takes or returns an owned value, `lend_elements` lets
 /// it read the elements in the list.
@@ -800,11 +801,12 @@ fn lift_lambda(
 pub(crate) fn list_callback(
     base: &Func,
     callback: &Func,
-    n_caps: usize,
+    captures: &[Option<crate::tir::Const>],
     id: SymbolId,
     target: SymbolId,
     audit: bool,
 ) -> Option<Func> {
+    let n_caps = captures.len();
     let pos = base.params.len().checked_sub(1)?;
     let arity = callback.params.len().checked_sub(n_caps)?;
     let passed = |kind| kind == Kind::Value || is_unboxable_prim(kind);
@@ -824,9 +826,21 @@ pub(crate) fn list_callback(
         ret_unbox: None,
     };
     let funcs = BTreeMap::from([(target, callback.clone())]);
+    let numbered = (is_unboxable_prim(callback.ret))
+        .then(|| unbox_starts(base, callback.ret))
+        .flatten();
+    let base = numbered.as_ref().unwrap_or(base);
     let mut body = build_specialized(base, &key, id, &funcs)?;
     let param = base.params[pos];
     body.params.insert(pos, param);
+    let span = body.blocks[0].insts.first()?.span;
+    for (i, c) in captures.iter().enumerate().rev() {
+        if let &Some(c) = c {
+            let dst = Some(body.params.remove(pos + 1 + i));
+            let op = Op::Const(c);
+            body.blocks[0].insts.insert(0, Inst { dst, op, span });
+        }
+    }
     body.borrows = base.borrows;
     for (i, &param) in body.params.iter().enumerate().skip(pos + 1) {
         if body.kind(param) == Kind::Value {
@@ -836,7 +850,6 @@ pub(crate) fn list_callback(
     if owned {
         lend_elements(&mut body);
     } else if !base.borrows.has(pos) {
-        let span = body.blocks[0].insts.first()?.span;
         body.blocks[0].insts.insert(
             0,
             Inst {
@@ -1188,6 +1201,61 @@ fn build_specialized(
     }
 
     Some(spec)
+}
+
+/// `base` with each parameter that a loop starts from, and that the result of a call of the
+/// callback replaces in the next pass, unboxed once in the first block: the start of
+/// `list_fold`. `try_unbox_params_and_loops` then finds only numbers of `kind` in the
+/// parameter of the loop. The start has the type of the callback's results, so it is a
+/// number of `kind` on every call. `None` when there is no such parameter.
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+fn unbox_starts(base: &Func, kind: Kind) -> Option<Func> {
+    let called: HashSet<Val> = (base.blocks.iter().flat_map(|b| &b.insts))
+        .filter(|i| matches!(i.op, Op::CallValue { .. }))
+        .filter_map(|i| i.dst)
+        .collect();
+    let targets: Vec<&Target> = base
+        .blocks
+        .iter()
+        .flat_map(|b| b.end.each_target())
+        .collect();
+    let starts: Vec<Val> = (base.params.iter().enumerate())
+        .filter(|&(i, &p)| base.kind(p) == Kind::Value && !base.borrows.has(i))
+        .map(|(_, &p)| p)
+        .filter(|p| {
+            (targets.iter())
+                .flat_map(|t| t.args.iter().enumerate().map(move |(j, v)| (t.block, j, v)))
+                .filter(|&(_, _, v)| v == p)
+                .any(|(block, j, _)| {
+                    (targets.iter()).any(|t| t.block == block && called.contains(&t.args[j]))
+                })
+        })
+        .collect();
+    let span = base.blocks[0].insts.first()?.span;
+    let mut out: Option<Func> = None;
+    for start in starts {
+        let f = out.get_or_insert_with(|| base.clone());
+        let number = Val(f.kinds.len() as u32);
+        let boxed = Val(number.0 + 1);
+        f.kinds.extend([kind, Kind::Value]);
+        replace_val_everywhere(f, start, boxed);
+        let define = |dst, op| Inst {
+            dst: Some(dst),
+            op,
+            span,
+        };
+        f.blocks[0].insts.splice(
+            0..0,
+            [
+                define(number, Op::Unbox { a: start, kind }),
+                define(boxed, Op::Box { a: number }),
+            ],
+        );
+    }
+    out
 }
 
 /// Promotes `unboxed_params` and any loop-carried `Block::params` fed solely by those

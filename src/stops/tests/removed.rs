@@ -955,17 +955,20 @@ fn a_deep_definition_is_decided_on_a_stack_of_its_own() {
 }
 
 #[test]
-fn the_addition_of_a_for_loops_index_gets_no_flag_even_when_every_site_is_taken_as_proved() {
+fn the_addition_of_a_for_loops_index_has_its_flag_from_lowering_and_from_no_site() {
     // The index of a `for` loop is not in the source, so the engine has no site for
-    // its addition. Lowering gives that instruction an empty span, a key no site has:
-    // with every `overflow` site forced, the sum of the body is flagged and the index
-    // is not.
+    // its addition, and lowering gives it an empty span, a key no site has. The header
+    // found the index below another number, so lowering sets the flag itself, whatever
+    // the engine says of the sum in the body.
     let src = "module t\nfunction f(xs: List<I64>) -> I64 {\nvar n = 0\nfor x in xs {\nn = n + x\n}\nreturn n\n}\n";
-    let form = forced(Kind::Overflow, || form(&build(src), "f"));
-    let sums = lines(&form, "add.I64");
-    assert_eq!(sums.len(), 2, "{form}");
-    let flagged: Vec<bool> = sums.iter().map(|l| l.contains(" proved")).collect();
-    assert_eq!(flagged, [true, false], "{form}");
+    let plain = form(&build(src), "f");
+    let all = forced(Kind::Overflow, || form(&build(src), "f"));
+    for (form, wanted) in [(plain, [false, true]), (all, [true, true])] {
+        let sums = lines(&form, "add.I64");
+        assert_eq!(sums.len(), 2, "{form}");
+        let flagged: Vec<bool> = sums.iter().map(|l| l.contains(" proved")).collect();
+        assert_eq!(flagged, wanted, "{form}");
+    }
 }
 
 #[test]

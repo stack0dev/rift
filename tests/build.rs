@@ -5427,6 +5427,61 @@ for (const name of ["filtered", "named", "mapped", "captured", "searched", "dire
 }
 
 #[test]
+fn a_loop_that_takes_its_remainder_late_still_reserves_room_for_its_list() {
+    let source = r#"module sums
+function fill(xs: List<I64>, m: I64) -> I64 {
+  var out: List<I64> = []
+  var sum = 0
+  for x in xs {
+    sum = (sum + x * m) % 1009
+    out = list_push(out, x * 3)
+  }
+  return sum + list_length(out) + out[list_length(out) - 1]
+}
+function main() -> Unit effects { io } {
+  print(text_of_int(fill([5, -7, 11, 900], 41)) + " " + text_of_int(fill([-1, -2], 700)))
+}
+"#;
+    let c = compare_aot_with_bytecode("sums", source);
+    let room = |l: &str| l.contains("int64_t _n = rift_list_len(v");
+    assert!(c.lines().any(room), "{c}");
+    // The loop changed: it has the remainder on a side of its own.
+    assert!(c.lines().any(|l| l.starts_with("  RIFT_STAY(")), "{c}");
+}
+
+#[test]
+fn lists_and_sums_after_a_late_remainder_keep_the_code_that_was_theirs() {
+    let source = r#"module after
+function f(xs: List<I64>, m: I64) -> I64 {
+  var sum = 0
+  for x in xs { sum = (sum + x * m) % 1009 }
+  var other = 3
+  for x in xs { other = (other + x) % 77 }
+  const k = m * 3 + 1
+  const label = text_of_int(k)
+  var out: List<I64> = []
+  for x in xs { out = list_push(out, x * k) }
+  var more: List<F64> = []
+  for x in xs { more = list_push(more, f64_of_int(x + sum)) }
+  var reduced = 5
+  for i in list_range(0, 13) { reduced = (reduced + i) % 13 }
+  return sum + other + list_length(out) + out[1] + int_of_f64(more[2]) + text_length(label) + reduced
+}
+function main() -> Unit effects { io } {
+  print(text_of_int(f([5, -7, 11, 900], 41)) + " " + text_of_int(f([1, 2, 3], 0 - 9)))
+}
+"#;
+    let c = compare_aot_with_bytecode("after", source);
+    for kind in ["LK_INT", "LK_F64"] {
+        let room = |l: &str| l.contains("_n = rift_list_len(v") && l.contains(kind);
+        assert!(c.lines().any(room), "{kind}: {c}");
+    }
+    let subtracts = |l: &str| l.starts_with("  v") && l.contains(" >= v") && l.contains(" ? v");
+    assert!(c.lines().any(subtracts), "{c}");
+    assert!(c.lines().any(|l| l.starts_with("  RIFT_STAY(")), "{c}");
+}
+
+#[test]
 fn loops_over_ranges_agree_across_targets_and_make_no_list() {
     let source = r#"module ranges
 type Account = record { balance: I64, history: List<I64> }

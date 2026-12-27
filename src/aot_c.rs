@@ -550,6 +550,12 @@ static inline RiftVal rift_val_some(RiftVal inner) {
 #define rift_last(p) (__atomic_fetch_sub(&(p)->rc, 1, __ATOMIC_ACQ_REL) == 1)
 #define rift_count(p) __atomic_load_n(&(p)->rc, __ATOMIC_ACQUIRE)
 #endif
+/* Keeps what is computed from v behind the branch it was written behind. */
+#if defined(__GNUC__) || defined(__clang__)
+#define RIFT_STAY(v) __asm__("" : "+r"(v))
+#else
+#define RIFT_STAY(v) ((void)0)
+#endif
 
 typedef struct RiftHandle {
   int64_t rc;
@@ -8292,6 +8298,9 @@ fn emit_func_def(
             );
             check_cancel(out, &owned);
         }
+        if let Some(v) = tir::late::lone_remainder(block) {
+            let _ = writeln!(out, "  RIFT_STAY({});", vname(v));
+        }
         for (at, inst) in block.insts.iter().enumerate() {
             if let Op::Drop { .. } = inst.op
                 && let Some(code) = plan.and_then(|p| p.code_of_drop(bi, at))
@@ -8652,6 +8661,21 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
                 f = changed;
                 plan = plan.map(|_| opt::Plan::new(f, id, &funcs, audit));
             }
+        }
+        // Last, because the plans above find sums by the remainder in the loop.
+        let late = if can_cancel || audit {
+            None
+        } else {
+            let reduced = |v| plan.as_ref().is_some_and(|p| p.has_code(v));
+            tir::late::lower_except(f, reduced)
+        };
+        if let Some((changed, origin)) = &late {
+            f = changed;
+            plan = plan.map(|before| {
+                let mut plan = opt::Plan::new(f, id, &funcs, audit);
+                plan.keep_reserved(&before, origin);
+                plan
+            });
         }
         if let Some(plan) = &mut plan
             && last.contains(&id)

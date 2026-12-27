@@ -276,6 +276,31 @@ fn small_function_values_in_the_loops_of_list_functions_agree_at_every_limit() {
              print(text_of_int(list_fold<I64, I64>([1, 2, 3], 0, fn(a: I64, x: I64) -> I64 { return a + x * k })))",
             false,
         ),
+        // Captures that are constants of the caller, before, between, and after captures
+        // that are not.
+        (
+            "const k = 7
+             const m = 1000
+             var from = 0
+             for i in list_range(0, 3) {
+               const n = i * 10 + 1
+               from = from + list_fold<I64, I64>([1, 2, 3], from, fn(a: I64, x: I64) -> I64 { return (a * k + x * n) % m })
+             }
+             print(text_of_int(from))",
+            false,
+        ),
+        (
+            "const half = 0.5
+             const flip = true
+             for i in list_range(1, 4) {
+               const word = \"w\" + text_of_int(i * i * i)
+               const g = f64_of_int(i)
+               const ys = list_map<I64, F64>([i, 2], fn(x: I64) -> F64 { return f64_of_int(x) * half + g })
+               const zs = list_map<I64, Text>([i, 2], fn(x: I64) -> Text { return if flip { word } else { text_of_int(x) } })
+               print(text_of_f64(ys[0] + ys[1]) + zs[1])
+             }",
+            false,
+        ),
         (
             "const names = list_map<I64, Text>([1, 2], fn(x: I64) -> Text { return \"n\" + text_of_int(twice(x)) })
              print(text_join(names, \",\"))",
@@ -300,6 +325,84 @@ fn small_function_values_in_the_loops_of_list_functions_agree_at_every_limit() {
         (
             "print(text_of_int(list_fold<I64, I64>([4611686018427387904, 1], 0, fn(a: I64, x: I64) -> I64 { return twice(a) + x })))",
             true,
+        ),
+    ] {
+        let full = agree_at_every_limit(&with_helpers(body));
+        assert_eq!(full.result.is_err(), stops, "{body}: {:?}", full.result);
+    }
+}
+
+#[test]
+fn small_function_values_that_are_called_by_name_agree_at_every_limit() {
+    for (body, stops) in [
+        (
+            "const xs = [4, 5, 6]
+             const at = fn(i: I64) -> I64 { return xs[i % 3] + i % 7 }
+             var out: List<I64> = []
+             for i in list_range(0, 5) { out = list_push<I64>(out, at(i)) }
+             print(text_of_int(out[4] + at(2)))",
+            false,
+        ),
+        // The value it captures, and the one the caller passes, are texts.
+        (
+            "const mark = \"<\" + text_of_int(twice(4))
+             const tag = fn(t: Text, i: I64) -> Text { return if i > 1 { mark + t } else { t } }
+             var all = \"\"
+             for i in list_range(0, 4) { all = all + tag(word([\"a\", \"b\", \"c\", \"d\"], i), i) }
+             print(all + mark)",
+            false,
+        ),
+        // Stops in the body, with the definition's name in its frame.
+        (
+            "const xs = [1, 2]
+             const at = fn(i: I64) -> I64 { return at(xs, i) + xs[i] }
+             var s = 0
+             for i in list_range(0, 4) { s = s + at(i) }
+             print(text_of_int(s))",
+            true,
+        ),
+        // Its body calls a small function that has a function value in its own.
+        (
+            "const grown = fn(ys: List<I64>, i: I64) -> List<I64> { return bump(ys, i) }
+             var ys = [1, 2, 3]
+             const kept = ys
+             for i in list_range(0, 4) { ys = grown(ys, i % 2) }
+             print(text_of_int(ys[0] * 100 + ys[1] * 10 + kept[1]))",
+            false,
+        ),
+        // It has a function value of its own, which it calls by name or passes on.
+        (
+            "const k = 3
+             const pre = fn(x: I64) -> I64 { return x + 100 }
+             const outer = fn(n: I64) -> I64 {
+               const g = fn(x: I64) -> I64 { return x * k + n }
+               return g(n) + g(1)
+             }
+             var s = 0
+             for i in list_range(0, 4) { s = s + outer(i) + pre(i) }
+             print(text_of_int(s))",
+            false,
+        ),
+        (
+            "const pre = fn(x: I64) -> I64 { return x + 100 }
+             const outer = fn(n: I64) -> List<I64> {
+               return list_map<I64, I64>([1, 2], fn(x: I64) -> I64 { return x * n })
+             }
+             var s = 0
+             for i in list_range(0, 4) { s = s + outer(i)[1] + pre(i) }
+             print(text_of_int(s))",
+            false,
+        ),
+        // One branch calls it, and one passes it on.
+        (
+            "const k = 3
+             const times = fn(x: I64) -> I64 { return x * k }
+             var s = 0
+             for i in list_range(0, 3) {
+               if i == 1 { s = s + list_length(list_map<I64, I64>([1, 2], times)) } else { s = s + times(i) }
+             }
+             print(text_of_int(s))",
+            false,
         ),
     ] {
         let full = agree_at_every_limit(&with_helpers(body));

@@ -796,7 +796,14 @@ pub fn assign(func: &Func) -> Assignment {
     let weight = weights(func, &uses);
     let mut used_x = Vec::new();
     let mut used_d = Vec::new();
-    let passed_to = passed_to(func, &live, &by_inst);
+    let passed_to = passed_to(func, &live);
+    // The block of each block parameter.
+    let mut param_of = vec![NOT_PASSED; n];
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for v in &b.params {
+            param_of[v.0 as usize] = bi as u32;
+        }
+    }
     for i in order {
         // An instruction reads its operands before it writes its result, so a value
         // whose interval ends at the instruction that defines this one gives up its
@@ -816,12 +823,26 @@ pub fn assign(func: &Func) -> Assignment {
         // number's, since intervals have no holes, which is why the first free
         // register of the pool below is never `r`. `r` must be callee-saved when the
         // number lives across a call.
-        if passed_to[i] != NOT_PASSED
-            && let q = passed_to[i] as usize
+        //
+        // The same holds for a number that reaches `q` through the parameters of blocks
+        // between, as the result of each side of an `if` in a loop does: `q` is the first
+        // parameter on the way that has a register, and the number is live into the block
+        // of none of them. A block parameter takes `r` too: it is written at the start of
+        // its block, so `q` must be neither live there nor written with it.
+        if let Some(q) = first_placed(&live, &passed_to, &param_of, &locs, i)
             && let Some(r @ (Loc::X(_) | Loc::D(_))) = locs[q]
         {
             let others = active.iter().any(|&(a, at)| at == r && a != q);
-            let dead = || dead_after(func, &live, Val(q as u32), defined_at[i]);
+            let dead = || {
+                let q = Val(q as u32);
+                match param_of[i] {
+                    NOT_PASSED => by_inst[i] && dead_after(func, &live, q, defined_at[i]),
+                    b => {
+                        !live.live_in[b as usize].contains(q)
+                            && !func.blocks[b as usize].params.contains(&q)
+                    }
+                }
+            };
             if (callee_saved(r) || !crosses(i)) && !others && dead() {
                 locs[i] = Some(r);
                 active.push((i, r));
@@ -1231,11 +1252,10 @@ fn owned_slots(func: &Func, live: &Liveness, needs: &[Option<Need>]) -> (Vec<u32
 const NOT_PASSED: u32 = u32::MAX;
 
 /// By `Val`: the block parameter that a jump passes the value to, the first such, for a
-/// number that an instruction defines (`by_inst`), a parameter of its kind, and a block
-/// the number is not live into; else `NOT_PASSED`. The value takes the parameter's
-/// register when it can (`assign`).
+/// number, a parameter of its kind, and a block the number is not live into; else
+/// `NOT_PASSED`. The value takes the parameter's register when it can (`assign`).
 #[inline(never)]
-fn passed_to(func: &Func, live: &Liveness, by_inst: &[bool]) -> Vec<u32> {
+fn passed_to(func: &Func, live: &Liveness) -> Vec<u32> {
     let mut out = vec![NOT_PASSED; func.kinds.len()];
     for b in &func.blocks {
         for t in b.end.each_target() {
@@ -1247,13 +1267,42 @@ fn passed_to(func: &Func, live: &Liveness, by_inst: &[bool]) -> Vec<u32> {
                     continue;
                 }
                 let number = !matches!(func.kinds[i], Kind::Value | Kind::Unit);
-                if by_inst[i] && number && func.kind(*a) == func.kind(*q) && out[i] == NOT_PASSED {
+                if number && func.kind(*a) == func.kind(*q) && out[i] == NOT_PASSED {
                     out[i] = q.0;
                 }
             }
         }
     }
     out
+}
+
+/// The most parameters `first_placed` goes through.
+const MOST_PASSED: usize = 4;
+
+/// The first parameter with a place that number `i` reaches through jumps, by `passed_to`.
+/// `None` when `i` is live into the block of a parameter on the way: a jump there that
+/// passes another value would write over it.
+fn first_placed(
+    live: &Liveness,
+    passed_to: &[u32],
+    param_of: &[u32],
+    locs: &[Option<Loc>],
+    i: usize,
+) -> Option<usize> {
+    let mut q = i;
+    for _ in 0..MOST_PASSED {
+        q = passed_to[q] as usize;
+        if q == NOT_PASSED as usize
+            || q == i
+            || live.live_in[param_of[q] as usize].contains(Val(i as u32))
+        {
+            return None;
+        }
+        if locs[q].is_some() {
+            return Some(q);
+        }
+    }
+    None
 }
 
 /// Whether value `q` is read on no path from just after instruction `k` of block `bi`:
@@ -1619,6 +1668,66 @@ mod assign_tests {
             );
         }
         assert!(matches!(a.locs[0], Some(Loc::X(_))), "{:?}", a.locs);
+    }
+
+    #[test]
+    fn a_number_that_each_side_of_an_if_changes_stays_in_the_register_of_its_loop() {
+        let (f, a) = {
+            let src = "function f(xs: List<I64>, n: I64) -> I64 {
+  var s = 1
+  var i = 0
+  while i < n {
+    if i % 3 == 0 { s = s ^ 5 } else { s = s & 1023 }
+    i = i + 1
+  }
+  return s
+}";
+            let f = form(src, "f");
+            let a = assign(&f);
+            (f, a)
+        };
+        // Every jump inside the loop, the ones to the block after the `if` too, moves
+        // nothing.
+        let header = (0..f.blocks.len())
+            .find(|&b| !f.blocks[b].params.is_empty())
+            .unwrap();
+        let mut passed = 0;
+        for b in &f.blocks[header..] {
+            for t in b.end.each_target() {
+                for (from, to) in t.args.iter().zip(&f.blocks[t.block.0 as usize].params) {
+                    assert_eq!(a.locs[from.0 as usize], a.locs[to.0 as usize], "{f}");
+                    passed += 1;
+                }
+            }
+        }
+        assert!(passed >= 4, "{f}");
+    }
+
+    #[test]
+    fn numbers_that_trade_places_through_a_block_between_keep_registers_of_their_own() {
+        let f = form(
+            "function f(xs: List<I64>, n: I64) -> I64 {
+  var a = 1
+  var b = 2
+  var i = 0
+  while i < n {
+    const old = a
+    if i % 3 == 0 { a = b } else { a = b + 1 }
+    b = old
+    i = i + 1
+  }
+  return a * 10 + b
+}",
+            "f",
+        );
+        let a = assign(&f);
+        for b in &f.blocks {
+            for (k, x) in b.params.iter().enumerate() {
+                for y in &b.params[..k] {
+                    assert_ne!(a.locs[x.0 as usize], a.locs[y.0 as usize], "{f}");
+                }
+            }
+        }
     }
 
     #[test]
