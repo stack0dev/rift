@@ -49,9 +49,10 @@ BAKE=1 sh packages/rift-world/build_web.sh hills site/public/hills
 | `place.rift` | what the walker and the page must know about a world, which the baked file has |
 | `shape.rift`, `grow.rift` | points and meshes, and the rocks, boards, pier, fire, and pictures of leaves |
 | `clothes.rift`, `dress.rift` | the clothes that both travellers have, and the meshes and the movements, on the figure of `rift-film` |
+| `simple.rift` | meshes with fewer triangles, which use the corners of the full ones |
 | `bake.rift`, `pack.rift` | write all of these into `world.bin`, with numbers in steps of 1/4096 |
 | `walk.rift` | walking, what is in the way, footprints, the pose, and the camera behind the traveller |
-| `view.rift` | the camera, the three cameras of the sun, and the tiles of the land |
+| `view.rift` | the camera, the three cameras of the sun, and which parts of the land, the grass, and the water are in the picture |
 | `sound.rift`, `web/sound-worker.mjs` | makes the sounds from noise and sines, in a worker beside the page |
 | `hear.rift`, `web/sound.mjs` | what the traveller hears in each frame and from which side, and the player |
 | `render.rift` | the pipelines and the passes of a frame |
@@ -77,6 +78,14 @@ list of numbers.
 3. The glow around bright things, in six steps down and five up.
 4. The colours for the screen.
 
+The picture has only the tiles of the land, the grass, the loose things, and the water that the camera can see.
+
+The file has up to three forms of each solid mesh and of the traveller. The two larger shadow maps
+always use the simpler ones. A phone also uses a simpler form for the picture, reads 5 places of a
+shadow map for a pixel in place of 9, and keeps the larger shadow maps: it draws the second one in every second frame, and
+the third one after the traveller has gone 10 metres. In six places measured on an upright
+screen of 487 × 1055 pixels, a frame has 390 to 890 thousand triangles.
+
 When frames take longer than 22 ms, the page draws fewer pixels, down to 0.6 of `scale` on each side.
 
 ## Sound
@@ -97,5 +106,5 @@ sh packages/rift-world/test.sh shore
 sh packages/rift-world/test.sh hills
 ```
 
-It checks the walker, the camera, the land, and what is heard in Rift. Then it builds the page and walks in the
+It checks the walker, the camera, the land, the simpler meshes, and what is heard in Rift. Then it builds the page and walks in the
 world in Node.js, with a library in place of the GPU that checks every command. It also makes each sound and checks its samples.

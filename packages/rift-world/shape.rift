@@ -176,6 +176,6 @@ function smoothed(points: List<Point>, index: List<I64>, color: fn(Point) -> Pai
   return Mesh { ..m, index: index }
 }
 
-function index_bytes(m: Mesh) -> Bytes {
-  return list_fold(m.index, b"", fn(b: Bytes, i: I64) -> Bytes { return bytes_push_u32_le(b, option_unwrap_or(u32_of_int(i), u32_wrap(0))) })
+function index_bytes(index: List<I64>) -> Bytes {
+  return list_fold(index, b"", fn(b: Bytes, i: I64) -> Bytes { return bytes_push_u32_le(b, option_unwrap_or(u32_of_int(i), u32_wrap(0))) })
 }

@@ -1,0 +1,291 @@
+module simple
+
+import shape
+
+// Meshes with fewer triangles. A corner goes to a neighbour, and the triangles between them go away. The corners that stay
+// are those of the first mesh, so a simpler mesh is only another index.
+
+/// What is left of a mesh. Corners at the same place are one point, whatever their normals and colours are.
+type Left = record {
+  /// Three points for each triangle, and the corner of the mesh that each of them has.
+  points: List<I64>
+  corners: List<I64>
+}
+
+/// The corners of a mesh by their points: those of point `p` are in `members` from `starts[p]` to `starts[p + 1]`.
+type Points = record {
+  count: I64
+  of_corner: List<I64>
+  starts: List<I64>
+  members: List<I64>
+}
+
+function zeros(count: I64) -> List<F64> { return list_map(list_range(0, count), fn(_: I64) -> F64 { return 0.0 }) }
+
+function same(count: I64, value: I64) -> List<I64> { return list_map(list_range(0, count), fn(_: I64) -> I64 { return value }) }
+
+/// The numbers 0 to `count` in groups by `group`: where each group starts, and the numbers of the groups one after the other.
+function grouped(group: List<I64>, count: I64) -> Points {
+  var starts = same(count + 1, 0)
+  for g in group { starts = list_set(starts, g + 1, starts[g + 1] + 1) }
+  for g in list_range(0, count) { starts = list_set(starts, g + 1, starts[g + 1] + starts[g]) }
+  var next = starts
+  var members = same(list_length(group), 0)
+  for i in list_range(0, list_length(group)) {
+    members = list_set(members, next[group[i]], i)
+    next = list_set(next, group[i], next[group[i]] + 1)
+  }
+  return Points { count: count, of_corner: group, starts: starts, members: members }
+}
+
+/// A mesh has at most 64 metres to each side of its middle.
+function points_of(corners: List<F64>, width: I64) -> Points {
+  var found: Map<I64, I64> = map_empty()
+  var own: List<I64> = []
+  const step = fn(x: F64) -> I64 { return int_of_f64((x + 64.0) * 16384.0 + 0.5) }
+  for i in list_range(0, list_length(corners) / width) {
+    const key = (step(corners[i * width]) << 42) | (step(corners[i * width + 1]) << 21) | step(corners[i * width + 2])
+    const p = map_get_or(found, key, map_size(found))
+    found = map_set(found, key, p)
+    own = list_push(own, p)
+  }
+  return grouped(own, map_size(found))
+}
+
+/// The numbers of the squared distance to a plane, times `weight`: xx, xy, xz, xd, yy, yz, yd, zz, zd, and dd.
+function plane(n: shape.Point, at: shape.Point, weight: F64) -> List<F64> {
+  const d = 0.0 - shape.dot(n, at)
+  return list_map([n.x * n.x, n.x * n.y, n.x * n.z, n.x * d, n.y * n.y, n.y * n.z, n.y * d, n.z * n.z, n.z * d, d * d], fn(v: F64) -> F64 { return v * weight })
+}
+
+function add(inout all: List<F64>, p: I64, own: List<F64>) -> Unit {
+  for k in list_range(0, 10) { all = list_set(all, p * 10 + k, all[p * 10 + k] + own[k]) }
+}
+
+/// The sum of the squared distances of a point to the planes of two points.
+function error(planes: List<F64>, a: I64, b: I64, p: shape.Point) -> F64 {
+  const q = fn(k: I64) -> F64 { return planes[a * 10 + k] + planes[b * 10 + k] }
+  return f64_max(0.0, q(0) * p.x * p.x + q(4) * p.y * p.y + q(7) * p.z * p.z + q(9) + 2.0 * (q(1) * p.x * p.y + q(2) * p.x * p.z + q(5) * p.y * p.z + q(3) * p.x + q(6) * p.y + q(8) * p.z))
+}
+
+/// The two points of each edge as one number, sorted. An edge between two triangles is there twice.
+function edges(points: List<I64>) -> List<I64> {
+  return list_sort(list_map(list_range(0, list_length(points)), fn(i: I64) -> I64 {
+    const a = points[i]
+    const b = points[if i % 3 == 2 { i - 2 } else { i + 1 }]
+    return (int_min(a, b) << 32) | int_max(a, b)
+  }))
+}
+
+/// The indexes of simpler meshes. Each number of `goals` is smaller than the one before, and says how many triangles are
+/// left. When no corner can go without a fold, more triangles are left. A corner has `width` numbers: its place, its normal,
+/// its colour, the sky that it sees, the number of its surface, and others.
+function indexes(corners: List<F64>, index: List<I64>, width: I64, goals: List<I64>) -> List<List<I64>> {
+  if list_length(goals) == 0 { return [] }
+  const all = points_of(corners, width)
+  const place = list_map(list_range(0, all.count), fn(p: I64) -> shape.Point {
+    const c = all.members[all.starts[p]] * width
+    return shape.point(corners[c], corners[c + 1], corners[c + 2])
+  })
+  var left = whole(Left { points: list_map(index, fn(c: I64) -> I64 { return all.of_corner[c] }), corners: index })
+  var planes = planes_of(left.points, place)
+  var out: List<List<I64>> = []
+  for goal in goals {
+    while list_length(left.points) > goal * 3 {
+      const before = list_length(left.points)
+      left = simpler(left, inout planes, place, all, corners, width, before / 3 - goal)
+      // A step that finds almost nothing says that the rest has to stay.
+      if before - list_length(left.points) < before / 400 + 3 { break }
+    }
+    out = list_push(out, left.corners)
+  }
+  return out
+}
+
+/// Leaves out the triangles that have a point twice.
+function whole(l: Left) -> Left {
+  var points: List<I64> = []
+  var corners: List<I64> = []
+  for t in list_range(0, list_length(l.points) / 3) {
+    const k = t * 3
+    if l.points[k] == l.points[k + 1] || l.points[k + 1] == l.points[k + 2] || l.points[k] == l.points[k + 2] { continue }
+    for i in [k, k + 1, k + 2] {
+      points = list_push(points, l.points[i])
+      corners = list_push(corners, l.corners[i])
+    }
+  }
+  return Left { points: points, corners: corners }
+}
+
+/// The planes of the triangles around each point. An edge with one triangle has a steep plane, so that it stays where it is.
+function planes_of(points: List<I64>, place: List<shape.Point>) -> List<F64> {
+  var planes = zeros(list_length(place) * 10)
+  const all_edges = edges(points)
+  var lone: Map<I64, Bool> = map_empty()
+  for i in list_range(0, list_length(all_edges)) {
+    const like_before = i > 0 && all_edges[i - 1] == all_edges[i]
+    const like_next = i + 1 < list_length(all_edges) && all_edges[i + 1] == all_edges[i]
+    if !like_before && !like_next { lone = map_set(lone, all_edges[i], true) }
+  }
+  for t in list_range(0, list_length(points) / 3) {
+    const own = [points[t * 3], points[t * 3 + 1], points[t * 3 + 2]]
+    const way = shape.cross(shape.minus(place[own[1]], place[own[0]]), shape.minus(place[own[2]], place[own[0]]))
+    const n = shape.unit(way)
+    const flat = plane(n, place[own[0]], shape.long(way))
+    for k in list_range(0, 3) {
+      const a = own[k]
+      const b = own[(k + 1) % 3]
+      add(inout planes, a, flat)
+      if map_has(lone, (int_min(a, b) << 32) | int_max(a, b)) {
+        const along = shape.minus(place[b], place[a])
+        const steep = plane(shape.unit(shape.cross(along, n)), place[a], 4.0 * shape.dot(along, along))
+        add(inout planes, a, steep)
+        add(inout planes, b, steep)
+      }
+    }
+  }
+  return planes
+}
+
+/// How different two corners look: their colours, and whether they are of one surface.
+function unlike(corners: List<F64>, a: I64, b: I64) -> F64 {
+  const d = fn(k: I64) -> F64 { return corners[a + k] - corners[b + k] }
+  return d(6) * d(6) + d(7) * d(7) + d(8) * d(8) + (if corners[a + 10] == corners[b + 10] { 0.0 } else { 1.0 })
+}
+
+/// One step: the points that change the form the least go to a neighbour. No two of them are next to each other. At most
+/// about `most` triangles go away.
+function simpler(l: Left, inout planes: List<F64>, place: List<shape.Point>, all: Points, corners: List<F64>, width: I64, most: I64) -> Left {
+  const around = grouped(l.points, all.count)
+  const own_planes = planes
+  const both_sides = edges(l.points)
+  const each_edge = list_map(list_filter(list_range(0, list_length(both_sides)), fn(i: I64) -> Bool { return i == 0 || both_sides[i] != both_sides[i - 1] }), fn(i: I64) -> I64 { return both_sides[i] })
+  const first_corner = fn(p: I64) -> I64 { return l.corners[around.members[around.starts[p]]] * width }
+  // How different the neighbours of each point look. A point at the border of two colours stays longer.
+  var border = zeros(all.count)
+  for i in list_range(0, list_length(each_edge)) {
+    const a = each_edge[i] >> 32
+    const b = each_edge[i] & 4294967295
+    const own = unlike(corners, first_corner(a), first_corner(b))
+    border = list_set(border, a, f64_max(border[a], own))
+    border = list_set(border, b, f64_max(border[b], own))
+  }
+  const looks = border
+  // For each edge: the point that goes, the point that it goes to, and what that costs.
+  var from: List<I64> = []
+  var to: List<I64> = []
+  var cost: List<F64> = []
+  for i in list_range(0, list_length(each_edge)) {
+    const a = each_edge[i] >> 32
+    const b = each_edge[i] & 4294967295
+    const way = shape.minus(place[a], place[b])
+    const long = shape.dot(way, way)
+    const by_look = fn(p: I64) -> F64 { return long * long * (0.02 + 40.0 * looks[p]) }
+    const a_goes = error(own_planes, a, b, place[b]) + by_look(a)
+    const b_goes = error(own_planes, a, b, place[a]) + by_look(b)
+    from = list_push(from, if a_goes < b_goes { a } else { b })
+    to = list_push(to, if a_goes < b_goes { b } else { a })
+    cost = list_push(cost, f64_min(a_goes, b_goes))
+  }
+  const order = list_sort_by_keys(list_range(0, list_length(cost)), cost)
+  // The dearer edges wait for a later step, in which others may cost less.
+  const tried = list_length(order) / 5 + 1
+  var goes = list_range(0, all.count)
+  var busy = same(all.count, 0)
+  var gone = 0
+  for i in list_slice(order, 0, int_min(tried, list_length(order))) {
+    if gone >= most { break }
+    const u = from[i]
+    const v = to[i]
+    if busy[u] == 1 || busy[v] == 1 || folds(l.points, around, place, u, v) { continue }
+    goes = list_set(goes, u, v)
+    for k in list_range(0, 10) { planes = list_set(planes, v * 10 + k, planes[v * 10 + k] + own_planes[u * 10 + k]) }
+    for p in [u, v] { for m in list_range(around.starts[p], around.starts[p + 1]) {
+      const t = around.members[m] / 3 * 3
+      if p == u && (l.points[t] == v || l.points[t + 1] == v || l.points[t + 2] == v) { gone += 1 }
+      for q in [t, t + 1, t + 2] { busy = list_set(busy, l.points[q], 1) }
+    } }
+  }
+  const moved = goes
+  return whole(Left {
+    points: list_map(l.points, fn(p: I64) -> I64 { return moved[p] }),
+    corners: list_map(list_range(0, list_length(l.points)), fn(i: I64) -> I64 {
+      const p = l.points[i]
+      return if moved[p] == p { l.corners[i] } else { alike(all, moved[p], corners, width, l.corners[i]) }
+    }),
+  })
+}
+
+/// The corner of a point that is most like another corner.
+function alike(all: Points, p: I64, corners: List<F64>, width: I64, corner: I64) -> I64 {
+  var best = all.members[all.starts[p]]
+  var least = 1000000.0
+  for m in list_range(all.starts[p], all.starts[p + 1]) {
+    const a = all.members[m] * width
+    const b = corner * width
+    const turns = 1.0 - corners[a + 3] * corners[b + 3] - corners[a + 4] * corners[b + 4] - corners[a + 5] * corners[b + 5]
+    const own = turns + 4.0 * unlike(corners, a, b)
+    if own < least {
+      least = own
+      best = all.members[m]
+    }
+  }
+  return best
+}
+
+/// Whether a triangle turns over, or gets very thin, when the point `u` goes to `v`.
+function folds(points: List<I64>, around: Points, place: List<shape.Point>, u: I64, v: I64) -> Bool {
+  for m in list_range(around.starts[u], around.starts[u + 1]) {
+    const i = around.members[m]
+    const t = i / 3 * 3
+    const b = points[t + (i + 1) % 3]
+    const c = points[t + (i + 2) % 3]
+    if b == v || c == v { continue }
+    const across = shape.minus(place[c], place[b])
+    const old = shape.cross(across, shape.minus(place[u], place[b]))
+    const side = shape.minus(place[v], place[b])
+    const new = shape.cross(across, side)
+    if shape.dot(old, new) < 0.3 * shape.long(old) * shape.long(new) { return true }
+    if shape.long(new) < 0.02 * (shape.dot(across, across) + shape.dot(side, side)) { return true }
+  }
+  return false
+}
+
+/// Every third card of a mesh of leaves, wider than it was. The shadow of a tree far away needs no more. The triangles of a
+/// card follow each other, and no two cards have a corner in common.
+function thinned(m: shape.Mesh) -> shape.Mesh {
+  var out = shape.mesh()
+  var card: List<I64> = []
+  var number = 0
+  for t in list_range(0, list_length(m.index) / 3 + 1) {
+    const before = card
+    const own = list_slice(m.index, t * 3, int_min(t * 3 + 3, list_length(m.index)))
+    if list_length(card) > 0 && !list_any(own, fn(i: I64) -> Bool { return list_contains(before, i) }) {
+      if number % 3 == 0 { wider(inout out, m, card) }
+      number += 1
+      card = []
+    }
+    card = list_concat(card, own)
+  }
+  return out
+}
+
+/// Adds a card with sides 1.7 times as long.
+function wider(inout out: shape.Mesh, m: shape.Mesh, card: List<I64>) -> Unit {
+  const place = fn(i: I64) -> shape.Point { return shape.point(m.corners[i * 12], m.corners[i * 12 + 1], m.corners[i * 12 + 2]) }
+  const sum = list_fold(card, shape.point(0.0, 0.0, 0.0), fn(s: shape.Point, i: I64) -> shape.Point { return shape.plus(s, place(i)) })
+  const middle = shape.times(sum, 1.0 / f64_of_int(list_length(card)))
+  const first = shape.count(out)
+  const own = list_sort(card)
+  var corners = out.corners
+  var numbers: List<I64> = []
+  for i in own {
+    if list_contains(numbers, i) { continue }
+    numbers = list_push(numbers, i)
+    const p = shape.plus(middle, shape.times(shape.minus(place(i), middle), 1.7))
+    for x in [p.x, p.y, p.z] { corners = list_push(corners, x) }
+    for k in list_range(3, 12) { corners = list_push(corners, m.corners[i * 12 + k]) }
+  }
+  const all = numbers
+  out = shape.Mesh { corners: corners, index: list_concat(out.index, list_map(card, fn(i: I64) -> I64 { return first + option_unwrap_or(list_index_of(all, i), 0) })) }
+}

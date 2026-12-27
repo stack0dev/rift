@@ -1,5 +1,6 @@
 module view
 
+import land
 import shape
 import walk
 
@@ -41,16 +42,17 @@ function camera(w: walk.Walker, aspect: F64) -> Camera {
   return Camera { matrix: matrix(shape.times(right, 1.0 / wide), shape.times(up, 1.0 / high), nothing, 0.08, ahead, 0.0, w.eye), at: w.eye, right: right, up: up, ahead: ahead, wide: wide, high: high, flat: false }
 }
 
-/// How far from its middle each camera of the sun sees.
-function reaches() -> List<F64> { return [8.0, 34.0, 170.0] }
+/// How far from its middle each camera of the sun sees. The last one of a `steady` view has the traveller in its middle, so
+/// that a turn of the camera does not move it.
+function reaches(steady: Bool) -> List<F64> { return [8.0, 34.0, if steady { 220.0 } else { 170.0 }] }
 
 function shade_deep() -> F64 { return 190.0 }
 
 /// A camera of the sun, which is the way to it. It moves by whole texels, so that the edges of the shadows stay still.
-function shade(sun: shape.Point, w: walk.Walker, k: I64, texels: I64) -> Camera {
-  const half = reaches()[k]
+function shade(sun: shape.Point, w: walk.Walker, k: I64, texels: I64, steady: Bool) -> Camera {
+  const half = reaches(steady)[k]
   const flat = walk.way_of(w.yaw)
-  const middle = shape.plus(w.look, shape.times(flat, half * [0.42, 0.62, 0.7][k]))
+  const middle = shape.plus(w.look, shape.times(flat, half * [0.42, 0.62, if steady { 0.0 } else { 0.7 }][k]))
   const ahead = shape.times(sun, -1.0)
   const right = shape.unit(shape.cross(ahead, shape.point(0.0, 1.0, 0.0)))
   const up = shape.cross(right, ahead)
@@ -80,19 +82,39 @@ function doubles() -> I64 { return 9 }
 
 function fine_far() -> F64 { return 26.0 }
 
+/// Whether a square of the land can be in the picture, with what stands on it up to `tall` metres.
+function sees_land(c: Camera, near: land.Heights, x: F64, z: F64, side: F64, tall: F64) -> Bool {
+  const half = side * 0.5
+  const edge = f64_max(f64_abs(x + half), f64_abs(z + half)) + half
+  if side > 24.0 || edge > 240.0 {
+    // The mountains are up to 500 metres high.
+    const high = f64_min(260.0, 20.0 + side * 0.6)
+    return sees(c, shape.point(x + half, f64_min(high * 0.6, 200.0), z + half), half * 1.42 + high)
+  }
+  var low = land.at(near, x, z)
+  var high = low
+  for i in list_range(0, 5) { for j in list_range(0, 5) {
+    const own = land.at(near, x + side * 0.25 * f64_of_int(i), z + side * 0.25 * f64_of_int(j))
+    low = f64_min(low, own)
+    high = f64_max(high, own)
+  } }
+  // The land between those points can be a little lower or higher.
+  const more = 0.3 + side * 0.12
+  const up = (high + tall - low) * 0.5 + more
+  return sees(c, shape.point(x + half, (high + tall + low) * 0.5, z + half), f64_sqrt(half * half * 2.0 + up * up))
+}
+
 /// The tiles in the picture: x, z, the side, and the distance at which each has become the next coarser one.
-function tiles(c: Camera) -> List<F64> {
+function tiles(c: Camera, near: land.Heights) -> List<F64> {
   const side = tile() * f64_of_int(1 << doubles())
   var out: List<F64> = []
-  for i in [-1.0, 0.0] { for j in [-1.0, 0.0] { split(inout out, c, i * side, j * side, side, doubles()) } }
+  for i in [-1.0, 0.0] { for j in [-1.0, 0.0] { split(inout out, c, near, i * side, j * side, side, doubles()) } }
   return out
 }
 
-function split(inout out: List<F64>, c: Camera, x: F64, z: F64, side: F64, level: I64) -> Unit {
+function split(inout out: List<F64>, c: Camera, near: land.Heights, x: F64, z: F64, side: F64, level: I64) -> Unit {
   const half = side * 0.5
-  // The mountains are up to 500 metres high.
-  const high = f64_min(260.0, 20.0 + side * 0.6)
-  if !sees(c, shape.point(x + half, f64_min(high * 0.6, 200.0), z + half), half * 1.42 + high) { return }
+  if !sees_land(c, near, x, z, side, 0.0) { return }
   const dx = f64_max(0.0, f64_abs(c.at.x - x - half) - half)
   const dz = f64_max(0.0, f64_abs(c.at.z - z - half) - half)
   const finer = fine_far() * f64_of_int(1 << level) * 0.5
@@ -100,5 +122,55 @@ function split(inout out: List<F64>, c: Camera, x: F64, z: F64, side: F64, level
     for n in [x, z, side, if level == doubles() { 1000000.0 } else { finer * 2.0 }] { out = list_push(out, n) }
     return
   }
-  for i in [0.0, half] { for j in [0.0, half] { split(inout out, c, x + i, z + j, half, level - 1) } }
+  for i in [0.0, half] { for j in [0.0, half] { split(inout out, c, near, x + i, z + j, half, level - 1) } }
+}
+
+// --- The grids of grass and loose things ---
+
+/// How many cells a block has on a side.
+function block() -> I64 { return 8 }
+
+/// The blocks of a grid in the picture that have things up to `reach` metres from the camera: the first cell and the side of
+/// a cell. Things are up to `size` metres outside of their cell, and up to 1.5 metres tall.
+function blocks(c: Camera, near: land.Heights, size: F64, reach: F64) -> List<F64> {
+  const side = size * f64_of_int(block())
+  const first = fn(x: F64) -> I64 { return int_of_f64(f64_floor((x - reach) / side)) - 1 }
+  const count = int_of_f64(2.0 * reach / side) + 4
+  var out: List<F64> = []
+  for i in list_range(first(c.at.x), first(c.at.x) + count) {
+    for j in list_range(first(c.at.z), first(c.at.z) + count) {
+      const x = f64_of_int(i) * side
+      const z = f64_of_int(j) * side
+      const dx = f64_max(0.0, f64_abs(c.at.x - x - side * 0.5) - side * 0.5 - size)
+      const dz = f64_max(0.0, f64_abs(c.at.z - z - side * 0.5) - side * 0.5 - size)
+      if dx * dx + dz * dz > reach * reach || !sees_land(c, near, x - size, z - size, side + 2.0 * size, 1.5) { continue }
+      for n in [f64_of_int(i * block()), f64_of_int(j * block()), size, 0.0] { out = list_push(out, n) }
+    }
+  }
+  return out
+}
+
+// --- The net of the water ---
+
+/// How many parts the net has around the camera, and how many away from it, as in water.wgsl.
+function around() -> I64 { return 180 }
+
+function rings() -> I64 { return 190 }
+
+/// The parts around the camera that its picture can have: the first one and how many. Their turn begins at x and goes to z.
+function sectors(c: Camera) -> List<I64> {
+  const flat = shape.unit(shape.point(c.ahead.x, 0.0, c.ahead.z))
+  var most = 0.0
+  for x in [c.wide, 0.0 - c.wide] { for y in [c.high, 0.0 - c.high] {
+    const way = shape.plus(c.ahead, shape.plus(shape.times(c.right, x), shape.times(c.up, y)))
+    const ahead = shape.dot(way, flat)
+    // A camera that looks down steeply sees the point under it, and so all ways.
+    if ahead < 0.05 { return [0, around()] }
+    most = f64_max(most, f64_atan2(f64_abs(way.x * flat.z - way.z * flat.x), ahead))
+  } }
+  const part = 6.283185307 / f64_of_int(around())
+  const middle = f64_atan2(flat.z, flat.x)
+  const first = int_of_f64(f64_floor((middle - most) / part)) - 1
+  const count = int_of_f64(2.0 * most / part) + 4
+  return if count >= around() { [0, around()] } else { [(first + 2 * around()) % around(), count] }
 }
