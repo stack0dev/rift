@@ -10,12 +10,13 @@
 //! - `held`, whose remainder by `m` is `s`, or which is `s` itself;
 //! - `left`, how many more passes may take the slow side. Once it is below 0, `held` is `s`.
 //!
-//! `m` is a constant above 1. A pass takes the fast side when `held`, `x`, `held + x`
-//! without a check, and `left` are all 0 or above:
+//! `m` is a constant above 1. A pass takes the fast side when `x`, `held + x` without a
+//! check, and `left` are all 0 or above:
 //!
-//! - Fast: `held` becomes `held + x`. `s` is at most `held`, so `s + x` fits as well and the
-//!   check the loop had does not stop. The two sums have one remainder, since both are 0 or
-//!   above and differ by a multiple of `m`.
+//! - Fast: `held` becomes `held + x`. For a `held` of 0 or above, `s` is at most `held`, so
+//!   `s + x` fits as well and the check the loop had does not stop. The two sums have one
+//!   remainder, since both are 0 or above and differ by a multiple of `m`. A `held` below 0
+//!   is `s` itself (see below), so the two sums are one number.
 //! - Slow: `s` is computed from `held`, the checked sum and its remainder are the ones the
 //!   loop had, `held` becomes the new `s`, and `left` goes down by one.
 //!
@@ -317,8 +318,7 @@ impl Sum {
             None => held,
         };
         let mut out = Code::new(&mut f, span);
-        let signs = out.bit(BitOp::Or, base, self.term);
-        let signs = out.bit(BitOp::Or, signs, left);
+        let signs = out.bit(BitOp::Or, self.term, left);
         let summand = match &self.product {
             Some(product) => {
                 let by = out.int(product.by);
@@ -779,6 +779,32 @@ mod tests {
 }}"
             );
             assert_eq!(changed(&src), sums, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_product_changes_when_three_passes_fit_whatever_the_start_is() {
+        // 2^59 leaves room for just three passes by 2.
+        for (start, m, added) in [
+            ("5381", "1000000007", 7),
+            ("n", "1000000007", 9),
+            ("0", "576460752303423488", 7),
+            ("0", "576460752303423489", 0),
+        ] {
+            for item in ["x", "xs[x]"] {
+                let src = format!(
+                    "module t
+function f(xs: List<I64>, n: I64) -> I64 {{
+  var h = {start}
+  for x in xs {{ h = (h * 2 + {item}) % {m} }}
+  return h
+}}"
+                );
+                let (ws, _) = Workspace::build(vec![("t.rift".into(), src.clone())], 1);
+                let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+                let blocks = lower(f).map_or(f.blocks.len(), |g| g.blocks.len());
+                assert_eq!(blocks - f.blocks.len(), added, "{src}");
+            }
         }
     }
 
