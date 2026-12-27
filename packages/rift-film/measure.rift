@@ -12,6 +12,8 @@ type Shape = record {
   /// Three corners of 3 numbers for each triangle.
   triangles: List<F64>
   box: carve.Box
+  /// A triangle of each surface that is not joined with the others.
+  first: List<I64>
   /// Every side of a triangle is a side of another one.
   closed: Bool
   /// How many parts do not touch each other, and how many hollows are inside them.
@@ -155,6 +157,7 @@ function shape_of(mesh: List<F64>) -> Shape {
   const closed = faces > 0 && list_all(map_values(sides), fn(sum: I64) -> Bool { return sum == 0 })
   // How much each piece holds. The surface of a hollow looks the other way, so it holds less than 0.
   var holds: Map<I64, F64> = map_empty()
+  var firsts: List<I64> = []
   var used: List<Bool> = list_map(list_range(0, points), fn(_: I64) -> Bool { return false })
   const m = carve.middle(box)
   for i in list_range(0, faces) {
@@ -163,6 +166,7 @@ function shape_of(mesh: List<F64>) -> Shape {
     const q = film.minus(corner(t, welded.from[i], 1), m)
     const r = film.minus(corner(t, welded.from[i], 2), m)
     const first = root(joined, corners[i * 3])
+    if !map_has(holds, first) { firsts = list_push(firsts, welded.from[i]) }
     holds = map_set(holds, first, map_get_or(holds, first, 0.0) + film.dot(p, film.cross(q, r)) / 6.0)
   }
   const volumes = map_values(holds)
@@ -175,7 +179,7 @@ function shape_of(mesh: List<F64>) -> Shape {
   const euler = list_length(list_filter(used, fn(u: Bool) -> Bool { return u })) - map_size(sides) + faces
   const through = surfaces * 2 - euler
   return Shape {
-    triangles: t, box: box, closed: closed, pieces: surfaces - hollows, hollows: hollows,
+    triangles: t, box: box, first: firsts, closed: closed, pieces: surfaces - hollows, hollows: hollows,
     holes: if closed && through >= 0 && through % 2 == 0 { through / 2 } else { -1 },
     volume: f64_abs(sum),
   }
@@ -188,6 +192,11 @@ function corner(t: List<F64>, i: I64, k: I64) -> film.Point {
 
 /// The solids of a world that have a surface and a size.
 function seen(inout shapes: Shapes, stock: studio.Stock, world: film.World) -> Result<List<Seen>, Text> {
+  return some_seen(inout shapes, stock, world, fn(_: film.Body) -> Bool { return true })
+}
+
+/// Those with a body that is wanted. Each has its number in the list of all solids.
+function some_seen(inout shapes: Shapes, stock: studio.Stock, world: film.World, wanted: fn(film.Body) -> Bool) -> Result<List<Seen>, Text> {
   var out: List<Seen> = []
   for i in list_range(0, list_length(world.solids)) {
     const solid = world.solids[i]
@@ -196,7 +205,7 @@ function seen(inout shapes: Shapes, stock: studio.Stock, world: film.World) -> R
       film.Body.Smoke(_) => false
       _ => carve.undone(solid.place) != None
     }
-    if !has_surface { continue }
+    if !has_surface || !wanted(solid.body) { continue }
     const name = film.body_name(solid.body)
     const shape = match map_get(shapes.known, name) {
       Some(s) => s
@@ -375,8 +384,13 @@ function meeting(a: Seen, b: Seen, limit: F64) -> Meeting {
   const touch = f64_min(largest(a.box), largest(b.box)) * 0.0001
   const gap = if some == [] || others == [] { limit } else { nearest(p, some, box_around(p, some), q, others, box_around(q, others), limit, touch) }
   if gap <= touch { return Meeting.Touch }
-  if holds_box(b.box, a.box) && b.shape.closed && is_inside(q, corner(p, 0, 0), largest(b.box)) { return Meeting.Inside(true) }
-  if holds_box(a.box, b.box) && a.shape.closed && is_inside(p, corner(q, 0, 0), largest(a.box)) { return Meeting.Inside(false) }
+  // A body in pieces is only inside when each of them is.
+  const inside = fn(inner: Seen, t: List<F64>, outer: Seen, around: List<F64>) -> Bool {
+    if !holds_box(outer.box, inner.box) || !outer.shape.closed || inner.shape.first == [] { return false }
+    return list_all(inner.shape.first, fn(i: I64) -> Bool { return is_inside(around, corner(t, i, 0), largest(outer.box)) })
+  }
+  if inside(a, p, b, q) { return Meeting.Inside(true) }
+  if inside(b, q, a, p) { return Meeting.Inside(false) }
   return if gap < limit { Meeting.Gap(gap) } else { Meeting.Apart }
 }
 
@@ -611,13 +625,13 @@ function wrong(stock: studio.Stock, f: film.Film) -> Result<List<Text>, Text> {
   var broken: Map<Text, Bool> = map_empty()
   for moment in moments(f) {
     const time = moment.time
-    // The parts of a model go into each other, and have another form in each pose.
-    const world = film.World { ..moment.world, solids: list_filter(moment.world.solids, fn(o: film.Solid) -> Bool { return !is_mesh(o.body) }) }
+    const world = moment.world
     if map_size(shapes.known) > most_bodies() {
       out = list_push(out, f"{number(time)} s: the film has more than {most_bodies()} bodies, so the solids after this time were not measured")
       break
     }
-    const all = seen(inout shapes, stock, world)?
+    // The parts of a model go into each other, and have another form in each pose.
+    const all = some_seen(inout shapes, stock, world, fn(o: film.Body) -> Bool { return !is_mesh(o) })?
     const at = f"{text_of_f64_fixed(time, 1)} s"
     var pairs: Map<Text, Text> = map_empty()
     var same: Map<Text, I64> = map_empty()

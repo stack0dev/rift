@@ -165,6 +165,15 @@ effects { io }
   const more = shape(film.together(angle, 0.3))?.volume - shape(film.together(angle, 0.0))?.volume
   ok(f64_abs(more / (2.0 * 0.09 * (1.0 - pi * 0.25)) - 1.0) < 0.06, "a seam has its radius")?
   ok(shape(film.together(angle, 0.3))?.box.high.z < 0.503, "a seam ends where its edge ends")?
+  // Balls in a ring, each of which goes into the ones next to it, and one in the middle that goes into all.
+  const balls = list_map(list_range(0, 8), fn(i: I64) -> film.Part {
+    const turn = f64_of_int(i) * pi * 2.0 / 7.0
+    const from = if i == 0 { 0.0 } else { 0.5 }
+    return film.part(film.Body.Ball, film.places([film.move(from * f64_cos(turn), from * f64_sin(turn), f64_of_int(i % 3) * 0.15), film.scale(0.4, 0.4, 0.4)]))
+  })
+  const grown = shape(film.together(balls, 0.1))?
+  const other_order = shape(film.together(list_reverse(balls), 0.1))?
+  ok(grown.closed && grown.pieces == 1 && f64_abs(grown.volume / other_order.volume - 1.0) < 0.0000001, "many seams do not depend on the order of the bodies")?
   // A letter is cut like a logo.
   for p in letters.line(stock.faces[0], "B%i", 0.0) {
     const wanted = if p.code == 66 { [1, 2] } else if p.code == 37 { [3, 2] } else { [2, 0] }
@@ -227,6 +236,14 @@ effects { io }
   const split = film.together([film.part(film.Body.Ball, film.move(-1.1, 1.0, 0.0)), film.part(film.Body.Ball, film.move(1.1, 1.0, 0.0))], 0.0)
   ok(found(fn(t: F64) -> List<film.Solid> { return [film.solid(split, film.move(0.0, 0.0, 0.0), red)] })? == ["0.0 s, solid 0 (2 bodies together): it is in 2 pieces that do not touch"], "a body in pieces is found")?
 
+  // A ball that is one body with another ball in a corner of the box around the solid, where the solid is not.
+  const dumbbell = film.together([film.part(film.Body.Ball, film.scale(0.1, 0.1, 0.1)), film.part(film.Body.Ball, film.places([film.move(0.85, 0.85, 0.85), film.scale(0.1, 0.1, 0.1)]))], 0.0)
+  const half_out = found(fn(t: F64) -> List<film.Solid> { return [film.solid(dumbbell, film.move(0.0, 1.0, 0.0), red), film.solid(film.Body.Ball, film.move(0.0, 1.0, 0.0), red)] })?
+  ok(list_length(half_out) == 1 && text_contains(half_out[0], "in 2 pieces"), "a body with a piece outside another solid is not inside it")?
+  const sheet = film.Mesh { name: "check triangle", points: bytes_pack_f32_le([0.0, 0.0, -3.0, 0.0, 0.0, 1.0, 1.0, 0.0, -3.0, 0.0, 0.0, 1.0, 0.0, 1.0, -3.0, 0.0, 0.0, 1.0]), corners: 3, maps: false, bones: false, forms: 0 }
+  const third = found(fn(t: F64) -> List<film.Solid> { return [film.solid(film.Body.Mesh(sheet), film.move(0.0, 0.0, 0.0), red), table, ball_at(0.3, 0.604, 0.1)] })?
+  ok(list_length(third) == 1 && text_contains(third[0], "solid 1 (block) and solid 2 (ball)"), "a solid after a model keeps its number")?
+
   const listed = measure.list(stock, film_with(fn(t: F64) -> List<film.Solid> { return [table, ball_at(0.0, 0.6, 0.0), ball_at(1.0, 0.65, 0.0)] }), 0.0)?
   ok(listed == [
     "solid 0 (block): middle 0.000 0.000 0.000, size 4.000 0.200 2.000, on the stage -329 to 329 across and -181 to -122 up, 1 piece, 0 holes, volume 1.598",
@@ -258,6 +275,11 @@ effects { io }
 /// A GLB file with a strip that two bones bend, a form, two movements, and a picture that is red at the
 /// left and has a hole at the right.
 function strip_file() -> Bytes {
+  return strip_with(fn(json: Text) -> Text { return json })
+}
+
+/// The same file with a change of its JSON.
+function strip_with(change: fn(Text) -> Text) -> Bytes {
   var data = bytes_pack_f32_le(list_concat([-0.5, 0.0, 0.0, 0.5, 0.0, 0.0, -0.5, 1.0, 0.0, 0.5, 1.0, 0.0, -0.5, 2.0, 0.0, 0.5, 2.0, 0.0], [0.0, 1.0, 1.0, 1.0, 0.0, 0.5, 1.0, 0.5, 0.0, 0.0, 1.0, 0.0]))
   // The bones and their weights.
   for bone in [0, 0, 0, 0, 1, 1] { data = bytes_push_u32_le(data, u32_wrap(bone)) }
@@ -279,6 +301,7 @@ function strip_file() -> Bytes {
     at += long
   }
   json = json + "],\"buffers\":[{\"byteLength\":" + text_of_int(bytes_length(data)) + "}]}"
+  json = change(json)
   while bytes_length(bytes_of_text(json)) % 4 != 0 { json = json + " " }
   const words = bytes_of_text(json)
   var file = bytes_push_u32_le(bytes_push_u32_le(b"glTF", u32_wrap(2)), u32_wrap(28 + bytes_length(words) + bytes_length(data)))
@@ -319,16 +342,70 @@ effects { ffi, fs, io }
   ok(model.clip(m, "walk") == Err(f"{path} has no movement \"walk\". It has bend, smile"), "a movement that is not there is an error with the names of the others")?
 
   // The strip fills the picture from its middle: red at the left, and a hole at the right.
-  const shows = fn(p: model.Pose) -> film.Film {
-    const world = film.World { camera: film.Camera { eye: film.point(0.0, 1.0, 10.0), to: film.point(0.0, 1.0, 0.0), angle: 20.0, lens: 0.0 }, solids: model.solids(m, p, film.move(0.0, 0.0, 0.0)), lamps: [], sky: film.gray(0.0), horizon: film.gray(0.0), ground: film.gray(0.0), backdrop: false }
+  const shown_of = fn(all: List<film.Solid>, lamps: List<film.Lamp>) -> film.Film {
+    const world = film.World { camera: film.Camera { eye: film.point(0.0, 1.0, 10.0), to: film.point(0.0, 1.0, 0.0), angle: 20.0, lens: 0.0 }, solids: all, lamps: lamps, sky: film.gray(0.0), horizon: film.gray(0.0), ground: film.gray(0.0), backdrop: false }
     return film_of(192, 108, fn(t: F64) -> film.Frame { return film.Frame { ..plain_frame([film.box(0.0, 0.0, 1920.0, 1080.0, 0.0, film.rgb(0, 0, 255)), film.world_layer(1.0)]), world: Some(world) } })
   }
+  const shows = fn(p: model.Pose) -> film.Film { return shown_of(model.solids(m, p, film.move(0.0, 0.0, 0.0)), []) }
   const red = fn(p: Bytes, x: I64, y: I64) -> Bool { return has(p, 192, x, y, 255, 0, 0) }
   const blue = fn(p: Bytes, x: I64, y: I64) -> Bool { return has(p, 192, x, y, 0, 0, 255) }
   const straight = pixels(inout s, shows(m.rest), 0.0, studio.good())?
   ok(red(straight, 88, 40) && red(straight, 88, 80) && blue(straight, 104, 40) && blue(straight, 104, 80) && blue(straight, 70, 40), "a model shows its picture, and what is behind its holes")?
   const bent = pixels(inout s, shows(model.held(m, bend, 1.0)), 0.0, studio.good())?
   ok(red(bent, 88, 80) && red(bent, 68, 61) && blue(bent, 88, 25), "a pose bends a model in the picture")?
+
+  // Files with other numbers in their JSON.
+  const with = fn(old: Text, new: Text) -> Result<model.Model, Text> effects { fs } {
+    const mark = "'"
+    const quoted = fn(t: Text) -> Text { return text_replace(t, mark, "\"") }
+    file_write_bytes(path, strip_with(fn(json: Text) -> Text { return text_replace(json, quoted(old), quoted(new)) }))?
+    return model.open(path)
+  }
+  const early = f"{path}: the file ends too early"
+  ok(error_of(with("'scene':0,", "'extensionsRequired':['EXT_other'],'scene':0,")) == f"{path} cannot be shown without EXT_other, which this reader does not have. Save it without that", "a file that needs what the reader does not have is an error")?
+  ok(list_length(with("'scene':0,", "'scene':-1,")?.parts) == 2, "a file whose scene does not exist shows all")?
+  ok(error_of(with("'bufferView':7,'byteOffset':8,", "'bufferView':7,'byteOffset':9223372036854775807,")) == early, "a place that is too large for a number is an error")?
+  ok(error_of(with("'indices':{'bufferView':5,'componentType':5121}", "'indices':{'bufferView':0,'componentType':5126}")) == f"{path} has a number at a place that does not exist", "a place before the first number is an error")?
+  ok(error_of(with("{'bufferView':2,'componentType':5121,", "{'bufferView':4,'byteOffset':32,'componentType':5126,")) == f"{path}: a mesh has a bone that does not exist", "a bone before the first one is an error")?
+  const two = with("'primitives':[{", "'primitives':[{'mode':5,'attributes':{'POSITION':0}},{")?
+  ok(list_length(two.parts) == 2 && list_contains(two.forms, ["Smile"]), "a mesh has the forms of a later part")?
+  // The weights of the bones as colours: red, with an alpha of 0.
+  const faint = with("'WEIGHTS_0':3}", "'WEIGHTS_0':3,'COLOR_0':3}")?
+  const nothing = pixels(inout s, shown_of(model.solids(faint, faint.rest, film.move(0.0, 0.0, 0.0)), []), 0.0, studio.good())?
+  ok(blue(nothing, 88, 40) && blue(nothing, 88, 80), "the colours of the corners have their alpha")?
+
+  // A triangle that looks half to the right, on a bone that makes it twice as wide.
+  const looks = 0.70710678
+  const corner_rows = [-1.0, 0.0, 0.0, looks, 0.0, looks, 1.0, 0.0, 0.0, looks, 0.0, looks, 0.0, 2.0, 0.0, looks, 0.0, looks]
+  const weights = list_flat_map([0, 1, 2], fn(_: I64) -> List<F64> { return [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] })
+  const boned = film.Mesh { name: "check wide", points: bytes_pack_f32_le(list_concat(corner_rows, weights)), corners: 3, maps: false, bones: true, forms: 0 }
+  const wide = film.Posed { mesh: boned, numbers: [2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] }
+  const rows = studio.posed_rows(wide)?
+  ok(f64_abs(rows[6] - 2.0) < 0.0001 && f64_abs(rows[3] - 0.4472136) < 0.0001 && f64_abs(rows[5] - 0.8944272) < 0.0001, "a normal stays square to a surface that a bone makes wider")?
+  const stays = film.Mesh { ..boned, name: "check wide as it is", points: bytes_pack_f32_le(rows), bones: false }
+  const paint = film.plastic(film.gray(0.8), 0.6)
+  const side_lamp = [film.lamp(film.point(4.0, 1.0, 3.0), film.point(0.0, 1.0, 0.0), 1.0, 1.0, film.gray(20.0))]
+  const lit_by = fn(body: film.Body) -> film.Film { return shown_of([film.solid(body, film.move(0.0, 0.0, 0.0), paint)], side_lamp) }
+  const by_bone = pixels(inout s, lit_by(film.Body.Posed(wide)), 0.0, studio.good())?
+  const by_hand = pixels(inout s, lit_by(film.Body.Mesh(stays)), 0.0, studio.good())?
+  ok(!blue(by_hand, 96, 70) && list_all(list_range(0, 192 * 108 * 4), fn(i: I64) -> Bool { return near(int_of_u8(by_bone[i]), int_of_u8(by_hand[i])) }), "the GPU gives a wider surface the same light")?
+  const as_made = film.Made { name: "check made", make: fn() -> film.Mesh { return stays }, numbers: [] }
+  ok(studio.body_mesh(s, film.Body.Made(as_made))? == studio.body_mesh(s, film.Body.Mesh(stays))? && pixels(inout s, lit_by(film.Body.Made(as_made)), 0.0, studio.good())? == by_hand, "a mesh that a program makes needs no numbers")?
+
+  // Parts of movements that jump, and that go on a curve. The curve starts and ends with a speed.
+  const jumps = model.Track { joint: 0, kind: model.Kind.At, way: model.Way.Step, times: [0.0, 1.0, 2.0], values: [0.0, 1.0, 2.0], each: 1 }
+  const curve = model.Track { ..jumps, way: model.Way.Smooth, values: [0.0, 0.0, 3.0, 1.0, 1.0, -2.0, 4.0, 2.0, 0.0] }
+  for part in [[0.5, 1.5], [0.0, 1.0], [1.0, 1.7], [0.2, 0.9]] {
+    const some = model.cut(model.Clip { name: "a", seconds: 2.0, tracks: [jumps, curve] }, part[0], part[1])
+    const right = fn(k: I64, all: model.Track) -> Bool {
+      const t = some.tracks[k]
+      return t.times[0] == 0.0 && list_all(t.times, fn(x: F64) -> Bool { return x >= 0.0 && x <= some.seconds }) && list_all(list_range(0, 20), fn(i: I64) -> Bool {
+        const time = (f64_of_int(i) + 0.5) * some.seconds / 20.0
+        return f64_abs(model.at_time(t, time)[0] - model.at_time(all, part[0] + time)[0]) < 0.000001
+      })
+    }
+    ok(right(0, jumps) && right(1, curve), f"a part of a movement moves as the whole does ({part[0]} to {part[1]})")?
+  }
 
   file_write_bytes(path, bytes_slice(whole, 0, bytes_length(whole) - 300))?
   ok(model.open(path) == Err(f"{path}: the file ends too early"), "a model that is cut off is an error")?
@@ -339,7 +416,8 @@ effects { ffi, fs, io }
 }
 
 /// A BVH file of a person `high` times as high as the first, in the way that `names` writes its joints. It has two
-/// frames, and in the second the left arm is up and the body is 1 to the front.
+/// frames, and in the second the left arm is up and the body is 1 to the front. The hips are where their offset says,
+/// and the numbers of a frame are how far they are from there.
 function capture_file(high: F64, left: Text, right: Text) -> Text {
   const offset = fn(x: F64, y: F64, z: F64) -> Text { return f"{{ OFFSET {x * high} {y * high} {z * high} " }
   const turns = "CHANNELS 3 Zrotation Xrotation Yrotation "
@@ -352,7 +430,7 @@ function capture_file(high: F64, left: Text, right: Text) -> Text {
   const joints = f"HIERARCHY\nROOT Hips {offset(0.0, 0.96, 0.0)}CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation\nJOINT Spine {offset(0.0, 0.12, 0.0)}{turns}JOINT Spine1 {offset(0.0, 0.14, 0.0)}{turns}\nJOINT Neck {offset(0.0, 0.25, 0.0)}{turns}JOINT Head {offset(0.0, 0.1, 0.0)}{turns}End Site {offset(0.0, 0.2, 0.0)}}} }} }}\n{side(left, 1.0)}{side(right, -1.0)}}} }}\n{leg(left, 1.0)}{leg(right, -1.0)}}}\n"
   // The spine, the neck, and the head have 12 numbers, and then comes the left shoulder.
   const zeros = fn(n: I64) -> Text { return text_join(list_map(list_range(0, n), fn(_: I64) -> Text { return "0" }), " ") }
-  const frame = fn(z: F64, up: F64) -> Text { return f"0 {0.96 * high} {z * high} 0 0 0 {zeros(12)} {zeros(3)} {up} 0 0 {zeros(6)} {zeros(12)} {zeros(24)}\n" }
+  const frame = fn(z: F64, up: F64) -> Text { return f"0 0 {z * high} 0 0 0 {zeros(12)} {zeros(3)} {up} 0 0 {zeros(6)} {zeros(12)} {zeros(24)}\n" }
   return f"{joints}MOTION\nFrames: 2\nFrame Time: 0.5\n{frame(0.0, 0.0)}{frame(1.0, 90.0)}"
 }
 
@@ -371,7 +449,35 @@ effects { io }
   ok(is(human.where(one, last, "left hand"), film.point(0.17, 1.96, 1.0), 0.0001), "a capture turns and moves the joints")?
   ok(refused(capture.parse("c.bvh", text_slice(capture_file(1.0, "Left", "Right"), 0, 900))) && refused(capture.parse("c.bvh", "a text")), "a capture that is cut off is an error")?
   ok(refused(human.of(model.Model { ..small, skeleton: bones.Skeleton { ..small.skeleton, names: list_map(small.skeleton.names, fn(n: Text) -> Text { return "bone" }) } }, map_empty())), "a model without the joints of a body is an error")?
+  ok(error_of(capture.parse("c.bvh", "HIERARCHY End Site { OFFSET 0 0 0 } MOTION Frames: 1 Frame Time: 0.5")) == "c.bvh: an end is outside of a joint", "an end outside of a joint is an error")?
+  // A back with names that say nothing.
+  const strange = fn(n: Text) -> Text {
+    return match n {
+      "Spine" => "B1"
+      "Spine1" => "B2"
+      _ => n
+    }
+  }
+  const renamed = model.Model { ..small, skeleton: bones.Skeleton { ..small.skeleton, names: list_map(small.skeleton.names, strange) } }
+  const told_back = human.of(renamed, map_set(map_empty(), "chest", "B2"))?
+  ok(list_map(told_back.spine, fn(i: I64) -> Text { return renamed.skeleton.names[i] }) == ["B1", "B2"] && human.joint(told_back, "spine") == human.joint(one, "spine"), "a chest with a name of its own has the joints under it")?
 
+  // A joint that twists is between the knee and the foot.
+  const limb = bones.Skeleton { names: ["hip", "knee", "twist", "foot"], above: [-1, 0, 1, 2] }
+  const bone = fn(y: F64, turn: bones.Turn) -> bones.Joint { return bones.Joint { at: film.point(0.0, y, 0.0), turn: turn, size: film.point(1.0, 1.0, 1.0) } }
+  const leg = [bone(2.0, bones.no_turn()), bone(-1.0, bones.no_turn()), bone(-0.5, bones.around(film.point(0.0, 1.0, 0.0), 90.0)), bone(-0.5, bones.no_turn())]
+  const goes_to = film.point(0.3, 0.5, 0.2)
+  const bent = bones.reach(limb, leg, 0, 1, 3, goes_to, film.point(0.0, 0.0, 1.0))
+  const front = film.point(0.0, 0.0, 1.0)
+  ok(is(bones.point_of(bones.places(limb, bent)[3]), goes_to, 0.0001) && is(bones.apply(bones.turns(limb, bent)[3], front), bones.apply(bones.turns(limb, leg)[3], front), 0.0001), "a foot keeps its turn below a joint that twists")?
+  // Three sides that are almost square to one plane.
+  const slab = fn(x: F64, y: F64, z: F64) -> carve.Side { return carve.Side { out: film.unit(film.point(x, y, z)), far: 0.00003 } }
+  const flat_sides = [slab(1.0, 0.0, 0.0), slab(0.0, 1.0, 0.0), slab(-1.0, -1.0, 0.0005)]
+  const rolled = carve.shortest(flat_sides, 0.00001)
+  ok(list_all(flat_sides, fn(s: carve.Side) -> Bool { return film.dot(s.out, rolled.away) > s.far - 0.00001 }) && f64_abs(film.long(rolled.away) - 0.204853) < 0.0001, "a ball finds its place behind sides that almost meet in a line")?
+
+  const lasts = human.onto(one, model.Clip { ..taken, seconds: 0.51 }, two)
+  ok(f64_abs(lasts.seconds - 0.51) < 0.000001, "a movement on another body is as long as it was")?
   const other = human.onto(one, taken, two)
   ok(is(human.where(two, model.held(large, other, 1.0), "left hand"), film.point(0.17 * 1.6, 1.96 * 1.6, 1.6), 0.02), "a capture goes to a body with another size")?
 
@@ -398,6 +504,11 @@ effects { io }
   const still = act.standing(one, 1.0, 0.0)
   const to = film.point(0.2, 1.3, 0.3)
   ok(is(human.where(one, human.reach(one, still, "left hand", to, film.point(0.0, -1.0, 0.0)), "left hand"), to, 0.001), "a hand comes to a point")?
+  // The elbow has no side to go to when its direction is along the arm.
+  const shoulder = human.where(one, still, "left arm")
+  const along = human.reach(one, still, "left hand", to, film.minus(to, shoulder))
+  const upper = film.long(film.minus(human.where(one, along, "left elbow"), shoulder))
+  ok(is(human.where(one, along, "left hand"), to, 0.001) && f64_abs(upper - 0.28) < 0.001, "a hand comes to a point also when its elbow is told to go there")?
   const head = fn(p: model.Pose) -> film.Point { return bones.apply(bones.turns(one.model.skeleton, p.joints)[human.joint(one, "head")], film.point(0.0, 0.0, 1.0)) }
   ok(head(act.gaze(one, still, film.point(3.0, 1.6, 3.0), 1.0)).x > 0.6 && f64_abs(head(still).x) < 0.2, "a head turns to a point")?
   const waved = act.wave(one, still, "right", 1.5, 3.0)
@@ -496,6 +607,15 @@ effects { io }
   ok(error_of(band.find(f, "Harp")) == "test.sf2 has no instrument \"Harp\". It has Tone, Half", "an instrument that is not in the file is an error")?
   ok(error_of(band.parse("x.sf2", b"RIFF")) == "x.sf2 is not a SoundFont file", "another file is not a SoundFont")?
   ok(error_of(band.parse("x.sf2", bytes_slice(font_file(), 0, 2000))) == "x.sf2: the file ends too early", "a file that is cut off is an error")?
+  const bytes = font_file()
+  const place_in = fn(name: Bytes) -> I64 { return option_unwrap_or(bytes_find(bytes, name, 0), 0) }
+  // The tone gets two bytes more than its list has, and an instrument zones that the file does not have.
+  ok(error_of(band.parse("x.sf2", bytes_set(bytes, place_in(b"smpl") + 4, u8_wrap(210)))) == "x.sf2: the file ends too early", "a part that is longer than its list is an error")?
+  ok(error_of(band.parse("x.sf2", bytes_set(bytes, place_in(b"EOI") + 20, u8_wrap(9)))) == "x.sf2: an instrument needs zones that the file does not have", "an instrument with more than the file has is an error")?
+  // A loop of two samples, which a high key goes over many times in each step.
+  const loop_end = place_in(b"tone") + 20 + 12
+  const short = band.parse("x.sf2", bytes_set(bytes_set(bytes, loop_end, u8_wrap(202)), loop_end + 1, u8_wrap(0)))?
+  ok(list_length(band.played(short, [band.Note { by: 0, at: 0.1, seconds: 1.0, key: 127, hard: 1.0 }], 1.5)) == score.place(1.5) * 2, "a high key can play a short loop")?
   const play = fn(by: I64, key: I64, hard: F64) -> List<F64> { return band.played(f, [band.Note { by: by, at: 0.1, seconds: 1.0, key: key, hard: hard }], 1.5) }
   const tone = play(0, 69, 1.0)
   ok(near(pitch(tone, 0.2, 1.0), 480.0, 2.0) && near(pitch(play(0, 81, 1.0), 0.2, 1.0), 960.0, 3.0), "a note has the pitch of its key, for longer than its recording")?
@@ -506,6 +626,18 @@ effects { io }
   ok(near(pitch(half, 0.1, 0.119), 480.0, 60.0) && loudest(half, 0.13, 1.0) == 0.0, "an instrument can change the key, and plays a recording once")?
   ok(near(score.decibels(loudest(play(1, 81, 0.5), 0.1, 0.12) / loudest(half, 0.1, 0.12)), -2.5, 0.2), "the rules of a file say how much a soft note loses")?
 
+  // A note that fades for a second, and the same one when the next one of its kind starts at 0.8 seconds.
+  const fades = map_set(band.voices_of(f, band.Note { by: 0, at: 0.0, seconds: 0.1, key: 69, hard: 1.0 })[0].numbers, 38, 0)
+  const alone = fn(until: F64) -> List<F64> {
+    var out = score.silence(score.place(1.5) * 2)
+    const v = band.Voice { ..band.voices_of(f, band.Note { by: 0, at: 0.0, seconds: 0.1, key: 69, hard: 1.0 })[0], numbers: fades, ends: until }
+    band.sing(inout out, v, f.takes[v.take], band.samples(f, f.takes[v.take]))
+    return out
+  }
+  const free = alone(1000000.0)
+  const held = alone(0.8)
+  const same_until = score.place(0.79) * 2
+  ok(loudest(free, 0.6, 0.7) > 0.0 && list_slice(held, 0, same_until) == list_slice(free, 0, same_until) && loudest(held, 0.83, 1.5) == 0.0, "a note fades as it is, until the next one of its kind starts")?
   const steps = band.tune("[C4 Eb4]:2 | -:0.5 F#3")?
   ok(steps == [band.Step { keys: [60, 63], at: 0.0, beats: 2.0, hard: 1.0 }, band.Step { keys: [54], at: 2.5, beats: 1.0, hard: 1.0 }], "a tune has its keys and its times")?
   ok(error_of(band.tune("C4 H3")) == "\"H3\" is not a key. Write one such as C4, F#3, or Bb2", "a wrong key is an error")?
@@ -525,6 +657,9 @@ effects { io }
   const scenes = beats.onto([plain(1.9), cut.entering(plain(2.3), cut.Enter.Fade(0.4)), plain(0.3), plain(2.0)], [2.0, 4.0, 6.0])
   const cuts = cut.cuts(scenes)
   ok(near(cuts[0], 2.0, 0.0001) && near(cuts[1], 4.0, 0.0001) && near(cuts[2], 4.3, 0.0001), "cuts land on the beats, and a short scene keeps its length")?
+  const changes = [plain(1.0), cut.entering(plain(1.0), cut.Enter.Fade(0.25)), cut.entering(plain(1.0), cut.Enter.Fade(0.75)), plain(1.0)]
+  const begins = cut.starts(beats.onto(changes, [1.0, 1.5, 2.0]))
+  ok(list_all(list_range(1, 4), fn(i: I64) -> Bool { return begins[i] >= begins[i - 1] + cut.seconds_of(changes[i - 1].enter) }), "a scene is not shorter than its changes")?
   return Ok(())
 }
 
@@ -573,12 +708,37 @@ effects { ffi, fs, io }
   const pushed = liquid.run(liquid.Tank { ..pool, things: [sinks] }, 1.0)
   ok(top(pushed, 60) > 0.085 && list_all(corners(pushed, 60), fn(p: film.Point) -> Bool { return film.long(film.minus(p, film.point(0.1, 0.05, 0.1))) > 0.046 }), "a ball pushes water up and to its sides")?
 
+  // A pool that falls very slowly while it becomes a ball. Its top is at 0.188 after one second, and at 0.159 after two.
+  const slow = liquid.Tank { ..bowl, walls: false, before: 2.0, falls: fn(t: F64) -> film.Point { return film.point(0.0, -0.02, 0.0) }, parts: [liquid.pool(point(0.06, 0.12, 0.06), point(0.14, 0.18, 0.14))] }
+  ok(top(liquid.run(slow, 0.0), 0) < 0.17, "a pool is there from the first second before a film")?
+  // A thing that moves at the lowest side of the grid.
+  const push = cloth.Thing.Form(fn(t: F64, p: film.Point) -> F64 { return p.z - 0.001 * t })
+  const drops = liquid.tank(liquid.water(), point(0.0, 0.0, 0.0), point(0.04, 0.04, 0.04), 0.01)
+  const pushed_out = liquid.run(liquid.Tank { ..drops, walls: false, parts: [liquid.pool(point(0.0025, 0.0025, 0.0025), point(0.0075, 0.0075, 0.0075))], things: [push] }, 0.1)
+  ok(list_length(pushed_out.moments) == 8, "a thing can move at the side of a tank")?
+  // Another pull between the frames, which a kept movement could not see.
+  const between_frames = fn(t: F64) -> film.Point { return film.point(0.0, if f64_abs(t * 60.0 - f64_round(t * 60.0)) < 0.000001 { -9.81 } else { 5.0 }, 0.0) }
+  const quick = liquid.Tank { ..bowl, parts: [liquid.drop(0.0, point(0.1, 0.14, 0.1), 0.04, point(0.0, -2.0, 0.0))] }
+  ok(liquid.run(liquid.Tank { ..quick, falls: between_frames }, 0.1) == liquid.run(quick, 0.1), "what pulls a liquid goes straight from frame to frame")?
+  ok(liquid.named([still.moments[0], still.moments[1], still.moments[2], still.moments[3]]).name != liquid.named([still.moments[1], still.moments[0], still.moments[2], still.moments[3]]).name, "each moment of a movement counts for its name")?
+
+  // A spout that has only the places at which it is open.
+  const way_of = [point(0.1, 0.15, 0.1), point(0.1, 0.15, 0.1), point(0.1, 0.15, 0.1), point(0.1, 0.15, 0.1)]
+  const late = liquid.Tank { ..bowl, spouts: [liquid.Spout { ..liquid.spout(way_of[0], point(0.0, -0.6, 0.0), 0.02, 0.05, 0.1), at: fn(t: F64) -> film.Point { return way_of[int_of_f64(f64_floor((t - 0.05) * 60.0 + 0.000001))] } }] }
+  const drips = liquid.run(late, 0.2)
+  ok(liquid.volume(drips, 0.0) == 0.0 && liquid.volume(drips, 0.2) > 0.00001, "a spout is asked only for the times at which it is open")?
+
   const path = f"{folder}/liquid.bin"
   const first = liquid.kept(path, pool, 0.5)?
   const written = file_read_bytes(path)?
   ok(first == still && liquid.kept(path, pool, 0.5)? == still, "a movement comes back from its file")?
+  const spouts = liquid.kept(path, late, 0.2)?
+  ok(spouts == drips, "a spout that opens late has a file too")?
   file_write_bytes(path, bytes_slice(written, 0, bytes_length(written) - 5))?
   ok(liquid.kept(path, pool, 0.5)? == still && file_read_bytes(path)? == written, "a file that is not whole is written again")?
+  const last = still.moments[31]
+  file_write_bytes(path, bytes_slice(written, 0, bytes_length(written) - 16 - bytes_length(last.corners) - bytes_length(last.triangles)))?
+  ok(liquid.kept(path, pool, 0.5)? == still, "a file without its last moment is written again")?
   const other = liquid.Tank { ..pool, parts: [liquid.pool(point(0.0, 0.0, 0.0), point(0.2, 0.04, 0.2))] }
   ok(near(liquid.volume(liquid.kept(path, other, 0.5)?, 0.5), 0.0016, 0.00015), "another tank is worked out again")?
   file_remove(path)?
@@ -632,9 +792,20 @@ effects { ffi, fs, io }
   const whole = track.bridged(t, 0.5)
   ok(track.shown(whole) == 1.0 && track.shown(track.bridged(t, 0.1)) < 1.0 && list_all(whole.moments, fn(m: track.Moment) -> Bool { return off(m.corners, edges(page(m.time))) < 8.0 }), "a short time without it is bridged")?
   ok(list_all(track.calm(whole, 2.0).moments, fn(m: track.Moment) -> Bool { return off(m.corners, track.corners_at(whole, m.time)) < 8.0 }), "a calm track stays with the page")?
+  ok(track.calm(whole, 0.0) == whole, "a track can be left as it is")?
   const again = track.kept(f"{folder}/page.track", clip, area, 0.4, 0.0, 1.5)?
   ok(track.shown(again) == track.shown(t) && list_all(again.moments, fn(m: track.Moment) -> Bool { return m.corners == [] || off(m.corners, track.corners_at(t, m.time)) < 0.01 }), "a track comes back from its file")?
+  const file = file_read_bytes(f"{folder}/page.track")?
+  file_write_bytes(f"{folder}/page.track", bytes_slice(file, 0, bytes_length(file) - 36))?
+  ok(track.kept(f"{folder}/page.track", clip, area, 0.4, 0.0, 1.5)? == t && file_read_bytes(f"{folder}/page.track")? == file, "a track that is not whole is worked out again")?
   file_remove(f"{folder}/page.track")?
+  // Two at once, and one that ends before the clip.
+  const second = spawn track.follow(clip, area, 0.4, 0.2, 0.7)
+  const early = track.follow(clip, area, 0.4, 0.0, 0.6)?
+  const later = wait(second)?
+  const good = fn(m: track.Moment) -> Bool { return off(m.corners, edges(page(m.time))) < 1.5 }
+  ok(list_all(early.moments, good) && list_all(later.moments, good) && list_length(early.moments) > 15, "two tracks are worked out at the same time")?
+  ok(track.corners_at(early, 0.6) != [] && track.corners_at(early, 0.9) == [] && track.corners_at(whole, 5.0) != [], "a track ends where it was followed to, and stays on the last frame of a clip")?
 
   // A shot that starts at 0.5 s and is closer.
   const wide_stage = film.stage(1280, 720)
@@ -699,6 +870,17 @@ effects { ffi, io }
   ok(at(blown, 120, 162).z > 0.2, "wind moves a cloth")?
   const gone = cloth.run(towel, cloth.stage(cloth.until(cloth.top(towel, 1), 0.5), [cloth.Thing.Floor(0.0)]), 3.0)
   ok(at(gone, 29, 0).y == 1.0 && at(gone, 181, 0).y < 0.3 && list_all(points(gone, 181), fn(p: film.Point) -> Bool { return p.y > 0.005 }), "a cloth that is let go falls on the floor")?
+  const napkin = cloth.sheet(cloth.cotton(), film.point(0.0, 1.0, 0.0), film.point(0.1, 0.0, 0.0), film.point(0.0, -0.1, 0.0), 0.05)
+  const all_held = list_map(list_range(0, 9), fn(i: I64) -> cloth.Held { return cloth.held(napkin, i % 3, i / 3, fn(t: F64, p: film.Point) -> film.Point { return p }) })
+  // A frame has 24 steps, and only the first one is before the time.
+  const let_go = cloth.run(napkin, cloth.stage(cloth.until(all_held, 0.001), []), 0.1)
+  ok(near(1.0 - at(let_go, 1, 0).y, 9.81 * 23.0 * 24.0 / 2.0 / 1440.0 / 1440.0, 0.00005), "a point falls from the time on at which it is let go")?
+  // Hands that hold all points, and move them for a moment.
+  const shaken = fn(much: F64) -> cloth.Take {
+    const all = list_map(list_range(0, 9), fn(i: I64) -> cloth.Held { return cloth.held(napkin, i % 3, i / 3, fn(t: F64, p: film.Point) -> film.Point { return film.plus(p, film.point(0.0, 0.0, if t > 0.2 && t < 0.25 { much } else { 0.0 })) }) })
+    return cloth.run(napkin, cloth.stage(all, []), 1.0)
+  }
+  ok(shaken(0.1).name != shaken(0.2).name && shaken(0.1).name == shaken(0.1).name, "two movements with the same end have two names")?
 
   const middle = film.point(0.0, 0.4, 0.0)
   const flat = cloth.sheet(cloth.silk(), film.point(-0.5, 0.75, -0.5), film.point(1.0, 0.0, 0.0), film.point(0.0, 0.0, 1.0), 0.04)
@@ -792,6 +974,28 @@ effects { ffi, io }
   ok(form(speaks(1.7), "mouthStretchLeft") > form(speaks(0.6), "mouthStretchLeft") + 0.2 && speaks(3.0) == m.rest, "a mouth is wide for an E, and rests after the words")?
   const blinks = list_length(list_filter(list_range(0, 1800), fn(i: I64) -> Bool { return mouth.blinks(f64_of_int(i) / 60.0, 1.0) > 0.9 }))
   ok(blinks > 15 && blinks < 90, "eyes are closed for a moment every few seconds")?
+  const one_eyed = human.Body { ..body, parts: map_remove(body.parts, "right eye") }
+  const glance = act.gaze(one_eyed, m.rest, film.point(1.0, 1.6, 2.0), 1.0)
+  const left_eye = human.joint(body, "left eye")
+  ok(glance.joints[left_eye].turn != m.rest.joints[left_eye].turn, "a body with one eye looks with it")?
+  // A movement keeps what is not as in the file, also when it stands still.
+  const smiles = model.formed(m, m.rest, "jawOpen", 0.5)
+  const larger = model.Pose { ..smiles, joints: list_set(smiles.joints, left_eye, bones.Joint { ..smiles.joints[left_eye], size: film.point(1.5, 1.5, 1.5) }) }
+  const kept = model.held(m, human.clip("still", [larger, larger], 30.0, true), 0.01)
+  ok(kept.forms == larger.forms && kept.joints[left_eye].size == film.point(1.5, 1.5, 1.5), "a movement keeps sizes and forms that do not change")?
+  // The tip of the tongue, which is all near the middle of the mouth.
+  const at_rest = model.solids(m, m.rest, film.move(0.0, 0.0, 0.0))
+  const put_out = model.solids(m, model.formed(m, m.rest, "tongueOut", 1.0), film.move(0.0, 0.0, 0.0))
+  var tips: List<F64> = []
+  for i in list_range(0, list_length(at_rest)) {
+    const rows = studio.body_mesh(s, at_rest[i].body)?
+    const corners = list_range(0, list_length(rows) / 6)
+    if !list_all(corners, fn(k: I64) -> Bool { return f64_abs(rows[k * 6]) < 0.0215 && rows[k * 6 + 1] > 1.55 && rows[k * 6 + 1] < 1.59 }) { continue }
+    const moved = studio.body_mesh(s, put_out[i].body)?
+    const front = fn(x: List<F64>) -> F64 { return list_fold(corners, 0.0, fn(most: F64, k: I64) -> F64 { return f64_max(most, x[k * 6 + 2]) }) }
+    tips = list_push(tips, front(moved) - front(rows))
+  }
+  ok(list_length(tips) == 1 && tips[0] > 0.03 && tips[0] < 0.04, "a tongue comes out")?
 
   // The face from the front, with 360 pixels for a length of 1.
   const seen_from = fn(p: model.Pose, place: film.Place) -> film.Film {
@@ -977,6 +1181,12 @@ effects { fs, io }
   const from_file = settings.read(["--settings", file, "--set", "price=$8"], all)?
   file_remove(file)?
   ok(settings.value_of(from_file, "price")? == "$8" && settings.number_of(from_file, "pace")? == 2.0 && !settings.is_on(from_file, "music")?, "a file changes settings, and a later value counts")?
+  file_write(file, "{\"price\":\"\"}")?
+  const empty = settings.read(["--settings", file], all)?
+  file_write(file, "{\"price\":[1]}")?
+  const of_list = settings.read(["--settings", file], all)
+  file_remove(file)?
+  ok(settings.value_of(empty, "price")? == "" && error_of(of_list) == f"{file}: price is not a text, a number, or true or false", "a text in a file can be empty, and a list is an error")?
   for wrong in ["pace=fast", "back=red", "form=round", "music=maybe", "prize=1", "price"] { ok(refused(settings.read(["--set", wrong], all)), f"--set {wrong} is an error")? }
   ok(refused(settings.value_of(plain, "prize")) && refused(settings.read(["--set"], all)), "a setting that is not there is an error")?
   return Ok(())
@@ -1003,12 +1213,23 @@ effects { ffi, io }
   // Red and grey with the same light.
   const red = flashes.found(inout s, flashing(film.gray(0.2126), film.rgb(255, 0, 0), 1920.0, 3))?
   ok(list_length(red) == 1 && text_contains(red[0], "red flashes"), "red flashes are found")?
+  // Two reds and blues with nearly the same light.
+  ok(flashes.found(inout s, flashing(film.rgb(63, 0, 0), film.rgb(0, 0, 107), 1920.0, 3))? != [], "a dark red that comes and goes is a red flash")?
+  // Two parts of 88 cells each that flash one after the other, so that no part flashes more than 3 times.
+  const turns = film.Film { ..film_of(960, 540, fn(t: F64) -> film.Frame {
+    const step = int_of_f64(f64_round(t * 30.0)) / 3 % 4
+    const side = fn(x: F64) -> film.Layer { return film.box(x, 100.0, 330.0, 240.0, 0.0, white) }
+    return plain_frame(if step == 0 { [side(-165.0)] } else if step == 2 { [side(165.0)] } else { [] })
+  }), seconds: 2.0 }
+  ok(flashes.found(inout s, turns)? != [], "flashes of two parts one after the other are found")?
+  const goes_by = film.Film { ..film_of(960, 540, fn(t: F64) -> film.Frame { return plain_frame([film.box(0.0 - 900.0 + 900.0 * t, 0.0, 500.0, 900.0, 0.0, white)]) }), seconds: 2.0 }
+  ok(flashes.found(inout s, goes_by)? == [], "a thing that goes by is no flash")?
   return Ok(())
 }
 
 /// Two lines cut out of a reading, their words, and their captions.
 function script_checks(folder: Text, face: letters.Face) -> Result<Unit, Text>
-effects { ffi, fs, io, process }
+effects { env, ffi, fs, io, process }
 {
   // Four words of 0.3 seconds at 0.5, 1.0, 2.0, and 2.5 seconds, and silence between them.
   const starts = [0.5, 1.0, 2.0, 2.5]
@@ -1039,9 +1260,13 @@ effects { ffi, fs, io, process }
   ok(refused(script.spoken(told, "third")), "a line that the script does not have is an error")?
   ok(f64_abs(script.at_word(second, "Dollars")? - second.words[1].from) < 0.001, "a word is found in its line")?
 
-  const again = script.again(json_parse(json_text(script.kept(told)))?, lines, folder)
+  const again = script.again(json_parse(json_text(script.kept(told, lines)))?, lines, folder)
   ok(match again { Some(t) => t.lines[1].words[1].from == second.words[1].from && t.lines[0].path == first.path, None => false }, "a reading that is kept has the same times")?
-  ok(script.again(script.kept(told), [lines[0]], folder) == None, "a reading of other lines is not used")?
+  ok(script.again(script.kept(told, lines), [lines[0]], folder) == None, "a reading of other lines is not used")?
+  const word_at = fn(text: Text, from: F64) -> script.Word { return script.Word { text: text, strong: false, from: from, to: from + 0.2 } }
+  const grouped = script.Told { lines: [script.Spoken { name: "a", path: "", seconds: 1.0, words: [word_at("AB", 0.0), word_at("c", 0.6)] }], doubts: [] }
+  const ab = [script.line("a", "{AB|a b} c")]
+  ok(script.again(script.kept(grouped, ab), ab, folder) != None && script.again(script.kept(grouped, ab), [script.line("a", "{XY|a b} *c*")], folder) != None && script.again(script.kept(grouped, ab), [script.line("a", "a {BC|b c}")], folder) == None, "a reading with other words together is not used")?
 
   // A program that has the words of the recording ready.
   const words_file = f"{folder}/words.json"
@@ -1050,13 +1275,18 @@ effects { ffi, fs, io, process }
   const voices = f"{folder}/voices"
   const recorded = script.tell(voices, script.Speaker.Recording(script.Recording { program: program, path: path }), lines)?
   ok(recorded.doubts == [] && f64_abs(recorded.lines[1].words[1].from - second.words[1].from) < 0.001, "a recording is cut into its lines by the words that a program heard")?
+  file_write(text_replace(recorded.lines[0].path, "first.wav", "lines.json"), "[[")?
+  ok(script.tell(voices, script.Speaker.Recording(script.Recording { program: program, path: path }), lines)? == recorded, "a reading whose list is not whole is made again")?
   const failing = script.Speaker.Recording(script.Recording { program: ["sh", "-c", "echo no ears >&2; exit 3"], path: path })
   ok(match script.tell(voices, failing, lines) { Err(e) => text_contains(e, "no ears"), Ok(_) => false }, "a speaker that fails says why")?
   ok(refused(script.tell(voices, failing, [lines[0], lines[0]])) && refused(script.tell(voices, failing, [script.line("empty", "...")])), "lines need names of their own, and words")?
 
   const scenes = [script.scene(first, 0.2, 0.3, fn(t: F64) -> film.Frame { return film.frame(film.gray(0.0), []) }), cut.entering(script.scene(second, 0.1, 0.0, fn(t: F64) -> film.Frame { return film.frame(film.gray(0.0), []) }), cut.Enter.Cut)]
   const all = cut.film_of(108, 192, 30, scenes, film.silence())
-  ok(list_length(all.sound.voices) == 2 && f64_abs(all.sound.voices[1].at - (first.seconds + 0.6)) < 0.001 && f64_abs(all.seconds - (first.seconds + second.seconds + 0.6)) < 0.001, "a scene is as long as its line, and has its voice")?
+  // The second scene starts with a frame, and its voice 0.1 seconds after it.
+  const frame = f64_round((first.seconds + 0.5) * 30.0) / 30.0
+  ok(all.sound.voices[1].at == frame + 0.1 && all.marks[1] == frame, "a voice starts with the picture of its scene")?
+  ok(list_length(all.sound.voices) == 2 && f64_abs(all.seconds - (frame + second.seconds + 0.1)) < 0.000001, "a scene is as long as its line, and its voice does not end after the film")?
 
   const word = fn(text: Text, from: F64, strong: Bool) -> script.Word { return script.Word { text: text, strong: strong, from: from, to: from + 0.2 } }
   const said = [word("One", 0.0, false), word("two.", 0.2, false), word("Three", 0.4, false), word("four", 0.6, true), word("five", 1.8, true)]
@@ -1132,6 +1362,10 @@ effects { ffi, io }
   const edges = pixels(inout s, photo_of(photo.Light.Edges, film.gray(0.02))?, 0.0, studio.good())?
   ok(level(edges, 96, 60) < 60 && level(edges, 10, 8) < 60, "light on the edges leaves the middle dark")?
   ok(refused(photo.shot([], stage, photo.setup(photo.Light.Soft, film.gray(0.5)), [])), "a photo of nothing is an error")?
+  // A spike that points at the camera, 20 long and 1 wide.
+  const spike = [film.solid(film.tube([film.section(0.0, 0.0, -10.0, 0.5, 0.5), film.section(0.0, 0.0, 10.0, 0.01, 0.01)], 0.0), film.move(0.0, 0.0, 0.0), film.plastic(film.gray(0.5), 0.5))]
+  const near_shot = photo.shot([], stage, photo.Setup { ..photo.setup(photo.Light.Soft, film.gray(0.5)), up: 0.0, turn: 0.0 }, spike)?
+  ok(near_shot.camera.eye.z > 10.5, "a camera stays in front of what points at it")?
   ok(refused(photo.shot([], stage, photo.Setup { ..photo.setup(photo.Light.Soft, film.gray(0.5)), up: -5.0 }, ball)), "a camera under the paper is an error")?
   return Ok(())
 }
@@ -1282,6 +1516,18 @@ effects { ffi, fs, io, env, process }
   const furry = pixels(inout s, seen_from([], [bald, coat], [front]), 0.0, studio.good())?
   // The ball ends 22 pixels from its middle, and its hairs up to 11 pixels further.
   ok(green_of(bare, 128, 28) < 10 && green_of(furry, 128, 28) > 30 && green_of(furry, 128, 12) < 10 && green_of(furry, 64, 54) < 10, "fur stands on its body")?
+  // Thick hair, with and without the parts of the frame that no solid reaches.
+  const thick = film.solid(film.Body.Fur(film.fur(film.Body.Ball, 2, 0.5, 3.0)), sized(0.0, 0.0, 0.0, 0.25), glowing)
+  const thick_view = seen_from([], [thick], [])
+  const with_all = film.Film { ..thick_view, draw: fn(t: F64) -> film.Frame {
+    const f = thick_view.draw(t)
+    return film.Frame { ..f, world: match f.world {
+      Some(w) => Some(film.World { ..w, backdrop: true })
+      None => None
+    } }
+  } }
+  const reached = pixels(inout s, thick_view, 0.0, studio.good())?
+  ok(list_length(covered(reached)) > 80 && covered(reached) == covered(pixels(inout s, with_all, 0.0, studio.good())?), "thick hair is whole")?
   const all_three = cut.scene(1.0, fn(t: F64) -> film.Frame { return (seen_from(white, [puff, dark_fog, bald, coat, film.solid(film.Body.Ball, sized(0.0, -0.6, 0.0, 0.3), film.skin(film.gray(0.7), 0.4, 0.05))], [front]).draw)(t) })
   ok(same(inout s, all_three, 0.5)?, "smoke, skin, and fur give the same bytes twice")?
   const bad = fn(solid: film.Solid) -> film.Film { return seen_from([], [solid], []) }

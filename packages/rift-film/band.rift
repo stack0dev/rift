@@ -88,18 +88,20 @@ type Chunk = record {
   length: I64
 }
 
-/// The parts between two places, by their names.
-function chunks(b: Bytes, from: I64, to: I64) -> Map<Text, Chunk> {
+/// The parts between two places, by their names. Each one must end where the part around it ends, or before.
+function chunks(path: Text, b: Bytes, from: I64, to: I64) -> Result<Map<Text, Chunk>, Text> {
   var all: Map<Text, Chunk> = map_empty()
   var at = from
   while at + 8 <= to {
     const length = u32(b, at + 4)
     const name = word(b, at, 4)
+    if at + 8 + length > to { return Err(f"{path}: the file ends too early") }
+    if name == "LIST" && length < 4 { return Err(f"{path} has a list without a name") }
     // The parts of a list have the name of the list.
     all = map_set(all, if name == "LIST" { word(b, at + 8, 4) } else { name }, if name == "LIST" { Chunk { at: at + 12, length: length - 4 } } else { Chunk { at: at + 8, length: length } })
     at += 8 + length + length % 2
   }
-  return all
+  return Ok(all)
 }
 
 /// The rules with one more. It takes the place of the same rule, or adds to it.
@@ -129,16 +131,17 @@ effects { env, fs }
 function parse(path: Text, b: Bytes) -> Result<Font, Text> {
   const size = bytes_length(b)
   if size < 12 || word(b, 0, 4) != "RIFF" || word(b, 8, 4) != "sfbk" { return Err(f"{path} is not a SoundFont file") }
-  const top = chunks(b, 12, size)
+  // What comes after the end that the file writes is not a part of it.
+  const top = chunks(path, b, 12, int_min(size, u32(b, 4) + 8))?
   const part = fn(all: Map<Text, Chunk>, name: Text) -> Result<Chunk, Text> {
     return match map_get(all, name) {
-      Some(c) => if c.at + c.length <= size { Ok(c) } else { Err(f"{path}: the file ends too early") }
+      Some(c) => Ok(c)
       None => Err(f"{path} has no part \"{name}\"")
     }
   }
   const inside = fn(name: Text) -> Result<Map<Text, Chunk>, Text> {
     const c = part(top, name)?
-    return Ok(chunks(b, c.at, c.at + c.length))
+    return chunks(path, b, c.at, c.at + c.length)
   }
   const sound = part(inside("sdta")?, "smpl")?
   const tables = inside("pdta")?
@@ -156,19 +159,25 @@ function parse(path: Text, b: Bytes) -> Result<Font, Text> {
     takes = list_push(takes, take)
   }
   // The zones from one row of a table of names to the next. The last number of a zone tells what it plays.
-  const zones = fn(bags: Chunk, numbers: Chunk, rules: Chunk, first: I64, end: I64, last: I64) -> List<Zone> {
+  const zones = fn(bags: Chunk, numbers: Chunk, rules: Chunk, first: I64, end: I64, last: I64) -> Result<List<Zone>, Text> {
+    const wrong = fn(what: Text) -> Text { return f"{path}: an instrument needs {what} that the file does not have" }
+    if end > first && (end + 1) * 4 > bags.length { return Err(wrong("zones")) }
     var out: List<Zone> = []
     var common: List<Change> = []
     var shared: Map<I64, I64> = map_empty()
     for z in list_range(first, end) {
       var own = shared
-      for g in list_range(u16(b, bags.at + z * 4), u16(b, bags.at + z * 4 + 4)) {
+      const numbers_end = u16(b, bags.at + z * 4 + 4)
+      if numbers_end * 4 > numbers.length { return Err(wrong("numbers")) }
+      for g in list_range(u16(b, bags.at + z * 4), numbers_end) {
         const at = numbers.at + g * 4
         const what = u16(b, at)
         own = map_set(own, what, if what == 43 || what == 44 || what == last { u16(b, at + 2) } else { i16(b, at + 2) })
       }
       var changes = common
-      for m in list_range(u16(b, bags.at + z * 4 + 2), u16(b, bags.at + z * 4 + 6)) {
+      const rules_end = u16(b, bags.at + z * 4 + 6)
+      if rules_end * 10 > rules.length { return Err(wrong("rules")) }
+      for m in list_range(u16(b, bags.at + z * 4 + 2), rules_end) {
         const at = rules.at + m * 10
         changes = with_change(changes, Change { by: u16(b, at), number: u16(b, at + 2), amount: i16(b, at + 4), times: u16(b, at + 6), form: u16(b, at + 8) }, false)
       }
@@ -184,24 +193,26 @@ function parse(path: Text, b: Bytes) -> Result<Font, Text> {
       const hard = map_get_or(own, 44, 127 << 8)
       out = list_push(out, Zone { numbers: own, changes: changes, key_low: keys & 255, key_high: keys >> 8, hard_low: hard & 255, hard_high: hard >> 8 })
     }
-    return out
+    return Ok(out)
   }
   const rows = part(tables, "inst")?
   const inner_bags = part(tables, "ibag")?
   const inner_numbers = part(tables, "igen")?
   const inner_rules = part(tables, "imod")?
-  const inner = list_map(list_range(0, rows.length / 22 - 1), fn(i: I64) -> List<Zone> {
+  var inner: List<List<Zone>> = []
+  for i in list_range(0, rows.length / 22 - 1) {
     const at = rows.at + i * 22
-    return zones(inner_bags, inner_numbers, inner_rules, u16(b, at + 20), u16(b, at + 42), 53)
-  })
+    inner = list_push(inner, zones(inner_bags, inner_numbers, inner_rules, u16(b, at + 20), u16(b, at + 42), 53)?)
+  }
   const names = part(tables, "phdr")?
   const bags = part(tables, "pbag")?
   const numbers = part(tables, "pgen")?
   const rules = part(tables, "pmod")?
-  const instruments = list_map(list_range(0, names.length / 38 - 1), fn(i: I64) -> Instrument {
+  var instruments: List<Instrument> = []
+  for i in list_range(0, names.length / 38 - 1) {
     const at = names.at + i * 38
-    return Instrument { name: word(b, at, 20), number: u16(b, at + 20), bank: u16(b, at + 22), zones: zones(bags, numbers, rules, u16(b, at + 24), u16(b, at + 62), 41) }
-  })
+    instruments = list_push(instruments, Instrument { name: word(b, at, 20), number: u16(b, at + 20), bank: u16(b, at + 22), zones: zones(bags, numbers, rules, u16(b, at + 24), u16(b, at + 62), 41)? })
+  }
   return Ok(Font { path: path, data: b, sound: sound.at, takes: takes, instruments: instruments, inner: inner })
 }
 
@@ -513,9 +524,10 @@ function sing(inout out: List<F64>, v: Voice, t: Take, sound: List<F64>) -> Unit
   const right = level * f64_sin((side + 1.0) * score.tau() / 8.0)
   const start = score.place(v.note.at)
   const length = list_length(out) / 2
-  const off = f64_min(v.note.seconds, v.ends)
-  const whole = rise(v, 33)
-  const volume = if v.ends < v.note.seconds + whole.release { Rise { ..whole, release: 0.02 } } else { whole }
+  const off = v.note.seconds
+  const volume = rise(v, 33)
+  // The next note of its kind takes the sound away in 0.02 seconds, from the moment it starts.
+  const heard = fn(time: F64) -> F64 { return loudness(volume, time, off) * f64_pow(10.0, f64_min(0.0, v.ends - time) * 250.0) }
   // The envelopes move on in small parts of 32 samples.
   const each = 32
   const block = f64_of_int(each) / score.rate()
@@ -524,12 +536,12 @@ function sing(inout out: List<F64>, v: Voice, t: Take, sound: List<F64>) -> Unit
   var x2 = 0.0
   var y1 = 0.0
   var y2 = 0.0
-  var now = loudness(volume, 0.0, off)
+  var now = heard(0.0)
   var k = 0
   while start + k * each < length {
     const time = f64_of_int(k) * block
-    const next = loudness(volume, time + block, off)
-    if time > off && next < 0.0001 { return }
+    const next = heard(time + block)
+    if time > f64_min(off, v.ends) && next < 0.0001 { return }
     const more = if bends != 0.0 || opens != 0.0 { opened(second, time, off) } else { 0.0 }
     const swings = if time > sway_after { sways * f64_sin((time - sway_after) * sway_fast * score.tau()) } else { 0.0 }
     const goes = if bends == 0.0 && swings == 0.0 { step } else { step * f64_pow(2.0, (bends * more + swings) / 1200.0) }
@@ -546,7 +558,7 @@ function sing(inout out: List<F64>, v: Voice, t: Take, sound: List<F64>) -> Unit
       if i + 2 >= long && !looped { return }
       const part = at - f64_of_int(i)
       // The samples around the place, across the end of the loop.
-      const wrap = fn(q: I64) -> F64 { return sound[if looped && q >= loop_to { q - loop_to + loop_from } else { int_max(0, int_min(long - 1, q)) }] }
+      const wrap = fn(q: I64) -> F64 { return sound[if looped && q >= loop_to { loop_from + (q - loop_from) % (loop_to - loop_from) } else { int_max(0, int_min(long - 1, q)) }] }
       const p0 = wrap(i - 1)
       const p1 = wrap(i)
       const p2 = wrap(i + 1)
@@ -567,7 +579,8 @@ function sing(inout out: List<F64>, v: Voice, t: Take, sound: List<F64>) -> Unit
         out = list_set(out, place + 1, out[place + 1] + x * loud * right)
       }
       at += goes
-      if looped && at >= f64_of_int(loop_to) { at -= f64_of_int(loop_to - loop_from) }
+      // A high key can go over a short loop more than once in a sample.
+      if looped && at >= f64_of_int(loop_to) { at -= f64_of_int((int_of_f64(at) - loop_from) / (loop_to - loop_from) * (loop_to - loop_from)) }
     }
     now = next
     k += 1

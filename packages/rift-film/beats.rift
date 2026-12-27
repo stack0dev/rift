@@ -190,7 +190,8 @@ function level(levels: List<F64>, time: F64) -> F64 {
 }
 
 /// Scenes whose cuts land on some times, such as the beats or the bars of music. Each cut goes to the next time
-/// before or after it. A scene that would then be shorter than half of what it was keeps its length.
+/// before or after it. A scene that would then be shorter than half of what it was, or than its two
+/// changes, keeps its length.
 function onto(scenes: List<cut.Scene>, times: List<F64>) -> List<cut.Scene> {
   const cuts = cut.cuts(scenes)
   var out = scenes
@@ -200,7 +201,9 @@ function onto(scenes: List<cut.Scene>, times: List<F64>) -> List<cut.Scene> {
     const best = list_fold(times, 1000000.0, fn(near: F64, t: F64) -> F64 { return if f64_abs(t - cuts[i]) < f64_abs(near - cuts[i]) { t } else { near } })
     const now = best - cuts[i]
     const long = scenes[i].seconds
-    if times != [] && long + now - moved >= long * 0.5 {
+    // A scene that ends before its own change is over would put the next one before it.
+    const least = f64_min(long, f64_max(long * 0.5, cut.seconds_of(scenes[i].enter) + cut.seconds_of(scenes[i + 1].enter)))
+    if times != [] && long + now - moved >= least {
       out = list_set(out, i, cut.Scene { ..scenes[i], seconds: long + now - moved })
       moved = now
     }

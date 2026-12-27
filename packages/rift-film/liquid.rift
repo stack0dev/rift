@@ -590,7 +590,12 @@ function pressure(sides: List<Sides>, c: Cells, s: Solids, g: Grid, step: F64, p
       const open_low = s.open[axis][at]
       const open_high = s.open[axis][at + by]
       b += open_low * u[at] - open_high * u[at + by]
-      if !s.still { b += (1.0 - open_low) * thing_speed(s, at, by) - (1.0 - open_high) * thing_speed(s, at + by, by) }
+      if !s.still {
+        const above = thing_speed(s, at + by, by)
+        // A cell of a thing at the edge of the grid has nothing below it, so its two sides move as one.
+        const below = if at / by % g.size[axis] == 0 { above } else { thing_speed(s, at, by) }
+        b += (1.0 - open_low) * below - (1.0 - open_high) * above
+      }
       for way in [0 - by, by] {
         const open = if way < 0 { open_low } else { open_high }
         if open == 0.0 { continue }
@@ -905,31 +910,71 @@ function drops_at(places: List<F64>, speed: film.Point) -> Drops {
   return Drops { x: axis(0), y: axis(1), z: axis(2), speed: [filled(count, speed.x), filled(count, speed.y), filled(count, speed.z)], turn: [none, none, none] }
 }
 
-/// The drops of a part: 8 in each cell, a little out of order.
+/// How many drops can be side by side in a length of the box of a part.
+function drops_in(long: F64, g: Grid) -> I64 {
+  return int_max(1, int_of_f64(f64_round(long / (g.cell * 0.5))))
+}
+
+/// The layers of drops that the box of a part can have, one behind the other.
+function layers_of(part: Part, g: Grid) -> List<I64> {
+  return list_range(0, drops_in(part.high.z - part.low.z, g))
+}
+
+/// The places in a layer where a drop can be: 8 in each cell, a little out of order. A box has millions of them, so
+/// they are never all in memory.
+function places_of(part: Part, g: Grid, k: I64) -> List<film.Point> {
+  var out: List<film.Point> = []
+  const side = g.cell * 0.5
+  const wide = drops_in(part.high.x - part.low.x, g)
+  const high = drops_in(part.high.y - part.low.y, g)
+  for j in list_range(0, high) {
+    for i in list_range(0, wide) {
+      const n = ((k * high + j) * wide + i) * 3
+      const at = fn(m: I64, axis: I64) -> F64 { return (f64_of_int(m) + 0.5 + 0.3 * noise(n + axis)) * side }
+      out = list_push(out, film.plus(part.low, film.point(at(i, 0), at(j, 1), at(k, 2))))
+    }
+  }
+  return out
+}
+
+/// The drops of a part.
 function drops_of(part: Part, g: Grid, far: List<F64>) -> Drops {
   var places: List<F64> = []
-  const side = g.cell * 0.5
-  const count = fn(long: F64) -> I64 { return int_max(1, int_of_f64(f64_round(long / side))) }
-  const size = film.minus(part.high, part.low)
-  const wide = count(size.x)
-  const high = count(size.y)
-  for k in list_range(0, count(size.z)) {
-    for j in list_range(0, high) {
-      for i in list_range(0, wide) {
-        const n = ((k * high + j) * wide + i) * 3
-        const at = fn(m: I64, axis: I64) -> F64 { return (f64_of_int(m) + 0.5 + 0.3 * noise(n + axis)) * side }
-        const p = film.plus(part.low, film.point(at(i, 0), at(j, 1), at(k, 2)))
-        if part.form(p) < 0.0 { added(inout places, g, far, p) }
-      }
+  for k in layers_of(part, g) {
+    for p in places_of(part, g, k) {
+      if part.form(p) < 0.0 { added(inout places, g, far, p) }
     }
   }
   return drops_at(places, part.speed)
 }
 
-/// The drops that come out of a spout in a step. `out` is how much of a layer has come out.
-function poured(s: Spout, g: Grid, far: List<F64>, time: F64, step: F64, inout out: F64, seed: I64) -> Drops {
+/// Where a spout is and how fast its liquid is, at two times. Between them both go evenly from one to the other.
+type Flow = record {
+  from: F64
+  until: F64
+  places: List<film.Point>
+  speeds: List<film.Point>
+}
+
+/// The flow of a spout between two times, or none when it is closed. A spout is only asked about times at which it
+/// is open.
+function flow_of(s: Spout, time: F64, later: F64) -> Option<Flow> {
+  const from = f64_max(time, s.from)
+  const until = f64_min(later, s.until - 0.000001)
+  if until < from { return None }
+  return Some(Flow { from: from, until: until, places: [s.at(from), s.at(until)], speeds: [s.speed(from), s.speed(until)] })
+}
+
+/// A place or a speed of a flow at a time.
+function in_flow(f: Flow, of: List<film.Point>, time: F64) -> film.Point {
+  if f.until <= f.from { return of[0] }
+  return film.plus(of[0], film.times(film.minus(of[1], of[0]), clamp((time - f.from) / (f.until - f.from), 0.0, 1.0)))
+}
+
+/// The drops that come out of a spout in a step, from the place `from` with a speed. `out` is how much of a layer
+/// has come out.
+function poured(s: Spout, from: film.Point, speed: film.Point, g: Grid, far: List<F64>, time: F64, step: F64, inout out: F64, seed: I64) -> Drops {
   if time < s.from || time >= s.until { return no_drops() }
-  const speed = s.speed(time)
   const fast = film.long(speed)
   if fast == 0.0 { return no_drops() }
   var places: List<F64> = []
@@ -948,7 +993,7 @@ function poured(s: Spout, g: Grid, far: List<F64>, time: F64, step: F64, inout o
         const b = (f64_of_int(j) + 0.3 * noise(n + 1)) * space
         if a * a + b * b > s.r * s.r { continue }
         const c = (out + 0.3 * noise(n + 2)) * space
-        added(inout places, g, far, film.plus(s.at(time), film.plus(film.times(along, c), film.plus(film.times(side, a), film.times(other, b)))))
+        added(inout places, g, far, film.plus(from, film.plus(film.times(along, c), film.plus(film.times(side, a), film.times(other, b)))))
       }
     }
   }
@@ -1001,7 +1046,7 @@ function run(t: Tank, seconds: F64) -> Take {
   for moment in list_range(first, last + 1) {
     const time = f64_max(0.0, f64_of_int(moment) / rate())
     for part in t.parts {
-      const starts = int_max(first, int_of_f64(f64_round(clamp(part.time, -1.0, 100000.0) * rate())))
+      const starts = int_max(first, int_of_f64(f64_round(clamp(part.time, f64_of_int(first) / rate(), 100000.0) * rate())))
       if starts == moment { all = shared(all, drops_of(part, g, now)) }
     }
     if moment >= 0 {
@@ -1010,19 +1055,31 @@ function run(t: Tank, seconds: F64) -> Take {
       if list_length(skins) - list_length(moments) > 8 { moments = list_push(moments, wait(skins[list_length(moments)])) }
     }
     if moment == last { break }
-    const next = if moment < 0 { now } else { things_at(t, g, time + 1.0 / rate()) }
+    const later = if moment < 0 { time } else { time + 1.0 / rate() }
+    const next = if moment < 0 { now } else { things_at(t, g, later) }
+    // What the tank says at this moment and at the next one. A step between them goes from one to the other, so
+    // that a movement has no more to it than `marked` can see.
+    const falls_now = t.falls(time)
+    const falls_later = t.falls(later)
+    const flows = list_map(t.spouts, fn(s: Spout) -> Option<Flow> { return flow_of(s, time, later) })
     var done = 0.0
     while done < 0.999999 {
-      const falls = t.falls(time + done / rate())
+      const falls = film.plus(falls_now, film.times(film.minus(falls_later, falls_now), done))
       const fast = fastest(all) + film.long(falls) / rate()
       const part = f64_min(1.0 - done, f64_max(0.1, f64_min(waves, g.cell / f64_max(fast, 0.0001)) * rate()))
       const step = part / rate()
       const things = things_between(now, next, done + part * 0.5, g, t.walls)
       for n in list_range(0, list_length(t.spouts)) {
-        var much = out[n]
         seed += 1
-        all = shared(all, poured(t.spouts[n], g, things.far, time + done / rate(), step, inout much, seed))
-        out = list_set(out, n, much)
+        match flows[n] {
+          Some(flow) => {
+            const at = time + (later - time) * done
+            var much = out[n]
+            all = shared(all, poured(t.spouts[n], in_flow(flow, flow.places, at), in_flow(flow, flow.speeds, at), g, things.far, at, step, inout much, seed))
+            out = list_set(out, n, much)
+          }
+          None => {}
+        }
       }
       const drops = all
       const cells = spawn cells_of(drops, g, t.fluid.pull > 0.0)
@@ -1047,7 +1104,7 @@ function run(t: Tank, seconds: F64) -> Take {
 function kept(path: Text, t: Tank, seconds: F64) -> Result<Take, Text>
 effects { fs } {
   // The number goes up with each change to how a liquid moves or looks.
-  const mark = bytes_concat(bytes_of_text("rift liquid 2\n"), bytes_of_text(marked(t, seconds)))
+  const mark = bytes_concat(bytes_of_text("rift liquid 4\n"), bytes_of_text(marked(t, seconds)))
   match file_read_bytes(path) {
     Ok(file) => {
       match unpacked(file, mark) {
@@ -1062,7 +1119,8 @@ effects { fs } {
   return Ok(take)
 }
 
-/// A number for all that moves a liquid. Another tank has another one: it looks at what moves in each moment.
+/// A number for all that moves a liquid. Another tank has another one: it looks at what moves in each moment, and
+/// at the things also between two moments, as the surface does. It sees the form of a thing at 60 places.
 function marked(t: Tank, seconds: F64) -> Text {
   const g = grid_of(t)
   const point = fn(p: film.Point) -> List<F64> { return [p.x, p.y, p.z] }
@@ -1076,25 +1134,36 @@ function marked(t: Tank, seconds: F64) -> Text {
   }
   var all = [t.fluid.thick * 1000000.0, t.fluid.pull * 1000000.0, t.cell, t.before, seconds, if t.walls { 1.0 } else { 0.0 }]
   all = list_concat(all, list_concat(point(t.low), point(t.high)))
+  // The places at which each part is.
+  var forms = bytes_empty()
   for part in t.parts {
     all = list_concat(all, list_concat([part.time], list_concat(point(part.low), list_concat(point(part.high), point(part.speed)))))
-    for p in some(part.low, part.high) { all = list_push(all, part.form(p)) }
+    for k in layers_of(part, g) {
+      forms = sha256(bytes_concat(forms, bytes_of_list(list_map(places_of(part, g, k), fn(p: film.Point) -> U8 { return if part.form(p) < 0.0 { b'1' } else { b'0' } }))))
+    }
   }
   for s in t.spouts { all = list_concat(all, [s.r, s.from, s.until]) }
   const places = some(t.low, t.high)
   for moment in list_range(0, int_of_f64(f64_ceil(seconds * rate())) + 2) {
     const time = f64_of_int(moment) / rate()
     all = list_concat(all, point(t.falls(time)))
-    for s in t.spouts { all = list_concat(all, list_concat(point(s.at(time)), point(s.speed(time)))) }
-    for thing in t.things {
-      for p in places { all = list_push(all, cloth.far_from(thing, time, p) / g.cell) }
+    for s in t.spouts {
+      match flow_of(s, time, time + 1.0 / rate()) {
+        Some(flow) => { all = list_concat(all, list_flat_map(list_concat(flow.places, flow.speeds), point)) }
+        None => {}
+      }
     }
   }
-  return hex_of_bytes(sha256(bytes_pack_f32_le(all)))
+  for quarter in list_range(0, (int_of_f64(f64_ceil(seconds * rate())) + 2) * 4 + 1) {
+    for thing in t.things {
+      for p in places { all = list_push(all, cloth.far_from(thing, f64_of_int(quarter) * 0.25 / rate(), p) / g.cell) }
+    }
+  }
+  return hex_of_bytes(sha256(bytes_concat(bytes_pack_f32_le(all), forms)))
 }
 
 function packed(moments: List<Skin>, mark: Bytes) -> Bytes {
-  var out = mark
+  var out = bytes_push_u64_le(mark, u64_bits(list_length(moments)))
   const add = fn(all: Bytes, part: Bytes) -> Bytes { return bytes_concat(bytes_push_u64_le(all, u64_bits(bytes_length(part))), part) }
   for s in moments { out = add(add(out, s.corners), s.triangles) }
   return out
@@ -1104,8 +1173,11 @@ function packed(moments: List<Skin>, mark: Bytes) -> Bytes {
 function unpacked(file: Bytes, mark: Bytes) -> Option<List<Skin>> {
   if !bytes_starts_with(file, mark) { return None }
   const long = bytes_length(file)
+  var at = bytes_length(mark) + 8
+  if at > long { return None }
+  // How many moments were written. A file that ends after some of them is not whole.
+  const written = option_unwrap_or(int_of_u64(bytes_u64_le(file, at - 8)), -1)
   var parts: List<Bytes> = []
-  var at = bytes_length(mark)
   while at < long {
     if at + 8 > long { return None }
     const size = option_unwrap_or(int_of_u64(bytes_u64_le(file, at)), -1)
@@ -1114,15 +1186,16 @@ function unpacked(file: Bytes, mark: Bytes) -> Option<List<Skin>> {
     at += 8 + size
   }
   const count = list_length(parts)
-  if count == 0 || count % 2 != 0 { return None }
+  if count == 0 || count % 2 != 0 || count / 2 != written { return None }
   var moments: List<Skin> = []
   for i in list_range(0, count / 2) { moments = list_push(moments, Skin { corners: parts[i * 2], triangles: parts[i * 2 + 1] }) }
   return Some(moments)
 }
 
 function named(moments: List<Skin>) -> Take {
-  const hash = sha256(bytes_concat(moments[list_length(moments) / 2].corners, moments[list_length(moments) - 1].corners))
-  return Take { name: f"liquid {hex_of_bytes(hash)}", moments: moments }
+  // Two movements can have some surfaces in common, so the name counts all of them.
+  const marks = list_fold(moments, b"", fn(all: Bytes, s: Skin) -> Bytes { return bytes_concat(bytes_concat(all, sha256(s.corners)), sha256(s.triangles)) })
+  return Take { name: f"liquid {hex_of_bytes(sha256(marks))}", moments: moments }
 }
 
 /// The speeds along an axis before the pressure.

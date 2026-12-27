@@ -353,12 +353,18 @@ function shaped(p: film.Point, f: Face) -> film.Point {
   return film.plus(out, film.times(film.point(x, y, z), ahead))
 }
 
-/// The normal of a surface after `shaped`, from what happens to two small steps on it.
-function shaped_normal(p: film.Point, n: film.Point, f: Face) -> film.Point {
+/// Where a point of the tongue goes for a face: its front comes out between the lips, and its root stays.
+function shaped_tongue(p: film.Point, f: Face) -> film.Point {
+  const front = motion.soft((p.z - 0.035) / 0.045) * f.tongue
+  return film.plus(shaped(p, f), film.point(0.0, 0.006 * front, 0.036 * front))
+}
+
+/// The normal of a surface after `goes`, from what happens to two small steps on it.
+function shaped_normal(p: film.Point, n: film.Point, goes: fn(film.Point) -> film.Point) -> film.Point {
   const step = 0.0004
   const a = film.unit(film.cross(n, if f64_abs(n.y) < 0.8 { film.point(0.0, 1.0, 0.0) } else { film.point(1.0, 0.0, 0.0) }))
   const b = film.cross(n, a)
-  const at = fn(way: film.Point) -> film.Point { return film.minus(shaped(film.plus(p, film.times(way, step)), f), shaped(film.minus(p, film.times(way, step)), f)) }
+  const at = fn(way: film.Point) -> film.Point { return film.minus(goes(film.plus(p, film.times(way, step))), goes(film.minus(p, film.times(way, step)))) }
   const out = film.cross(at(a), at(b))
   return if film.long(out) < step * step * 0.05 { n } else { film.unit(out) }
 }
@@ -375,6 +381,8 @@ type Paint = record {
   soft: F64
   /// Whether it is a part of the face, with its forms. Then it has the bones of `neck_weights`.
   face: Bool
+  /// Whether it is the tongue of that face.
+  tongue: Bool
 }
 
 type Limb = record {
@@ -450,7 +458,7 @@ function mesh(s: carve.Surface, paint: Paint, all: List<Bone>) -> film.Mesh {
   const middle = head_at()
   const colors = list_map(s.corners, fn(c: form.Front) -> List<F64> {
     const color = paint.color(c)
-    return [0.0, 0.0, color.r, color.g, color.b]
+    return [0.0, 0.0, color.r, color.g, color.b, 1.0]
   })
   const moves = list_map(s.corners, fn(c: form.Front) -> List<F64> {
     const p = film.point(c.x, c.y, c.z)
@@ -458,10 +466,11 @@ function mesh(s: carve.Surface, paint: Paint, all: List<Bone>) -> film.Mesh {
   })
   // The corners in a face, from the middle of the head.
   const faced = fn(f: Face) -> List<form.Front> {
+    const goes = fn(p: film.Point) -> film.Point { return if paint.tongue { shaped_tongue(p, f) } else { shaped(p, f) } }
     return list_map(s.corners, fn(c: form.Front) -> form.Front {
       const p = film.minus(film.point(c.x, c.y, c.z), middle)
-      const at = film.plus(shaped(p, f), middle)
-      const n = shaped_normal(p, film.point(c.nx, c.ny, c.nz), f)
+      const at = film.plus(goes(p), middle)
+      const n = shaped_normal(p, film.point(c.nx, c.ny, c.nz), goes)
       return form.point(at.x, at.y, at.z, n.x, n.y, n.z)
     })
   }
@@ -737,7 +746,7 @@ function person(l: Look) -> model.Model {
     return model.Drawn { joint: if paint.face { head } else { 0 }, mesh: mesh(s, paint, all), material: material, skin: 0 }
   }
   const in_head = fn(far: fn(film.Point) -> F64) -> fn(film.Point) -> F64 { return fn(p: film.Point) -> F64 { return far(film.minus(p, middle)) } }
-  const face = Paint { color: face_color, bones: [], soft: 1.0, face: true }
+  const face = Paint { color: face_color, bones: [], soft: 1.0, face: true, tongue: false }
   parts = list_push(parts, add(made(in_head(head_far), film.point(-0.1, 1.44, -0.12), film.point(0.1, 1.79, 0.13), 0.0032), face, skin))
   const of_head = Paint { ..face, color: flat(l.hair), bones: ["Head"] }
   parts = list_push(parts, add(made(in_head(brow_far), film.point(-0.06, 1.655, 0.06), film.point(0.06, 1.695, 0.115), 0.0009), of_head, matt(0.6)))
@@ -745,12 +754,12 @@ function person(l: Look) -> model.Model {
   const white = Paint { ..of_head, color: flat(film.hex("f4efe6")) }
   parts = list_push(parts, add(made(in_head(fn(p: film.Point) -> F64 { return tooth_far(p, m.y + 0.0034, 0.0046) }), film.point(-0.03, 1.57, 0.05), film.point(0.03, 1.605, 0.1), 0.0011), Paint { ..white, face: false }, matt(0.2)))
   const tongue = fn(p: film.Point) -> F64 { return egg(p, film.point(0.0, m.y - 0.0115, 0.058), film.point(0.019, 0.007, 0.025)) }
-  parts = list_push(parts, add(made(in_head(tongue), film.point(-0.022, 1.56, 0.04), film.point(0.022, 1.585, 0.1), 0.002), Paint { ..white, color: flat(film.hex("c4625c")) }, matt(0.35)))
+  parts = list_push(parts, add(made(in_head(tongue), film.point(-0.022, 1.56, 0.04), film.point(0.022, 1.585, 0.1), 0.002), Paint { ..white, color: flat(film.hex("c4625c")), tongue: true }, matt(0.35)))
   for side in ["Left", "Right"] {
     const sign = if side == "Left" { 1.0 } else { -1.0 }
     const at = film.Point { ..eye_at(), x: eye_at().x * sign }
     const r = eye_size()
-    const eye = Paint { color: flat(film.hex("f3efea")), bones: [side + "Eye"], soft: 1.0, face: false }
+    const eye = Paint { color: flat(film.hex("f3efea")), bones: [side + "Eye"], soft: 1.0, face: false, tongue: false }
     const iris = fn(c: form.Front) -> film.Color {
       const out = f64_sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y)) / r
       const lines = 0.12 * f64_sin(f64_atan2(c.y - at.y, c.x - at.x) * 23.0)
@@ -767,7 +776,7 @@ function person(l: Look) -> model.Model {
   // The left side, and the same at the right side.
   const twice = fn(s: carve.Surface, color: film.Color, named: List<Text>, soft: F64, material: film.Material) -> List<model.Drawn> {
     const right = list_map(named, fn(n: Text) -> Text { return text_replace(n, "Left", "Right") })
-    return [add(s, Paint { color: flat(color), bones: named, soft: soft, face: false }, material), add(mirrored(s), Paint { color: flat(color), bones: right, soft: soft, face: false }, material)]
+    return [add(s, Paint { color: flat(color), bones: named, soft: soft, face: false, tongue: false }, material), add(mirrored(s), Paint { color: flat(color), bones: right, soft: soft, face: false, tongue: false }, material)]
   }
   const low = in_hand(0.0, 0.0, 0.0)
   const hand = made(hand_far, film.point(low.x - 0.045, low.y - 0.155, -0.055), film.point(low.x + 0.155, low.y + 0.045, 0.085), 0.0026)
@@ -775,9 +784,9 @@ function person(l: Look) -> model.Model {
   parts = list_concat(parts, twice(hand, l.skin, knuckles, 0.0035, skin))
   parts = list_concat(parts, twice(made(shoe_far, film.point(0.05, -0.005, -0.09), film.point(0.18, 0.14, 0.2), 0.0035), l.shoes, ["LeftFoot", "LeftToeBase"], 0.012, matt(0.45)))
   const trunk = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "LeftShoulder", "RightShoulder", "LeftArm", "RightArm", "LeftForeArm", "RightForeArm"]
-  parts = list_push(parts, add(made(top_far, film.point(-0.6, 0.88, -0.16), film.point(0.6, 1.5, 0.16), 0.005), Paint { color: flat(l.top), bones: trunk, soft: 0.022, face: false }, matt(0.85)))
-  parts = list_push(parts, add(made(collar_far, film.point(-0.085, 1.38, -0.1), film.point(0.085, 1.53, 0.08), 0.0018), Paint { color: flat(l.top), bones: trunk, soft: 0.022, face: false }, matt(0.85)))
-  parts = list_push(parts, add(made(trousers_far, film.point(-0.2, 0.05, -0.15), film.point(0.2, 1.06, 0.13), 0.006), Paint { color: flat(l.trousers), bones: ["Hips", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"], soft: 0.022, face: false }, matt(0.8)))
+  parts = list_push(parts, add(made(top_far, film.point(-0.6, 0.88, -0.16), film.point(0.6, 1.5, 0.16), 0.005), Paint { color: flat(l.top), bones: trunk, soft: 0.022, face: false, tongue: false }, matt(0.85)))
+  parts = list_push(parts, add(made(collar_far, film.point(-0.085, 1.38, -0.1), film.point(0.085, 1.53, 0.08), 0.0018), Paint { color: flat(l.top), bones: trunk, soft: 0.022, face: false, tongue: false }, matt(0.85)))
+  parts = list_push(parts, add(made(trousers_far, film.point(-0.2, 0.05, -0.15), film.point(0.2, 1.06, 0.13), 0.006), Paint { color: flat(l.trousers), bones: ["Hips", "LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg"], soft: 0.022, face: false, tongue: false }, matt(0.8)))
   const none = list_map(names, fn(n: Text) -> List<Text> { return if n == "Head" { list_map(shapes(), fn(s: Shape) -> Text { return s.name }) } else { [] } })
   return model.Model {
     path: "a person from figure.rift", skeleton: bones.Skeleton { names: names, above: above },

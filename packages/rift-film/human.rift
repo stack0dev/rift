@@ -96,6 +96,25 @@ example part_of("Spine1") == "spine"
   return side + part
 }
 
+/// The joints from the chest up to the joint for the spine, or to the last one before the hips. They start at the hips.
+function spine_of(s: bones.Skeleton, parts: Map<Text, I64>) -> List<I64> {
+  // The hips, and all joints that they hang on.
+  var under: List<I64> = []
+  var i = map_get_or(parts, "hips", -1)
+  while i >= 0 {
+    under = list_push(under, i)
+    i = s.above[i]
+  }
+  var out: List<I64> = []
+  i = map_get_or(parts, "chest", -1)
+  while i >= 0 && !list_contains(under, i) {
+    out = list_push(out, i)
+    if i == map_get_or(parts, "spine", -1) { break }
+    i = s.above[i]
+  }
+  return list_reverse(out)
+}
+
 /// Finds the parts of the body by the names of the joints. `more` has the parts of joints with other names,
 /// by the part.
 function of(m: model.Model, more: Map<Text, Text>) -> Result<Body, Text> {
@@ -107,10 +126,9 @@ function of(m: model.Model, more: Map<Text, Text>) -> Result<Body, Text> {
     if part == "spine" { spine = list_push(spine, i) } else if part != "" && !map_has(parts, part) { parts = map_set(parts, part, i) }
   }
   for part in map_keys(more) { parts = map_set(parts, part, bones.find(s, map_get_or(more, part, ""))?) }
-  if list_length(spine) > 0 {
-    if !map_has(parts, "chest") { parts = map_set(parts, "chest", spine[list_length(spine) - 1]) }
-    if !map_has(parts, "spine") { parts = map_set(parts, "spine", spine[0]) }
-  }
+  if spine != [] && !map_has(parts, "chest") { parts = map_set(parts, "chest", spine[list_length(spine) - 1]) }
+  if list_any(["hips", "spine", "chest"], fn(p: Text) -> Bool { return map_has(more, p) }) { spine = spine_of(s, parts) }
+  if spine != [] && !map_has(parts, "spine") { parts = map_set(parts, "spine", spine[0]) }
   const found = parts
   const lost = list_filter(needed(), fn(p: Text) -> Bool { return !map_has(found, p) })
   if lost != [] { return Err(f"{m.path} has no joints with the names of these parts of a body: {text_join(lost, ", ")}. Its joints are {text_join(list_filter(s.names, fn(n: Text) -> Bool { return n != "" }), ", ")}") }
@@ -225,20 +243,23 @@ function over(b: Body, under: model.Pose, over: model.Pose, part: Text, much: F6
 function clip(name: Text, poses: List<model.Pose>, rate: F64, round: Bool) -> model.Clip {
   const all = if round { list_push(poses, poses[0]) } else { poses }
   const times = list_map(list_range(0, list_length(all)), fn(i: I64) -> F64 { return f64_of_int(i) / rate })
+  // What does not change has one time. It is not left out, because it can differ from the pose of the file.
+  const track = fn(joint: I64, kind: model.Kind, each: I64, values: fn(model.Pose) -> List<F64>) -> model.Track {
+    const first = values(all[0])
+    const still = list_all(all, fn(p: model.Pose) -> Bool { return values(p) == first })
+    return model.Track { joint: joint, kind: kind, way: model.Way.Straight, times: if still { [0.0] } else { times }, values: if still { first } else { list_flat_map(all, values) }, each: each }
+  }
+  const three = fn(p: film.Point) -> List<F64> { return [p.x, p.y, p.z] }
   var tracks: List<model.Track> = []
   for j in list_range(0, list_length(poses[0].joints)) {
-    const first = poses[0].joints[j]
-    if list_any(all, fn(p: model.Pose) -> Bool { return p.joints[j].turn != first.turn }) {
-      const values = list_flat_map(all, fn(p: model.Pose) -> List<F64> {
-        const t = p.joints[j].turn
-        return [t.x, t.y, t.z, t.w]
-      })
-      tracks = list_push(tracks, model.Track { joint: j, kind: model.Kind.Turn, way: model.Way.Straight, times: times, values: values, each: 4 })
-    }
-    if list_any(all, fn(p: model.Pose) -> Bool { return p.joints[j].at != first.at }) {
-      const values = list_flat_map(all, fn(p: model.Pose) -> List<F64> { return [p.joints[j].at.x, p.joints[j].at.y, p.joints[j].at.z] })
-      tracks = list_push(tracks, model.Track { joint: j, kind: model.Kind.At, way: model.Way.Straight, times: times, values: values, each: 3 })
-    }
+    tracks = list_push(tracks, track(j, model.Kind.Turn, 4, fn(p: model.Pose) -> List<F64> {
+      const t = p.joints[j].turn
+      return [t.x, t.y, t.z, t.w]
+    }))
+    tracks = list_push(tracks, track(j, model.Kind.At, 3, fn(p: model.Pose) -> List<F64> { return three(p.joints[j].at) }))
+    tracks = list_push(tracks, track(j, model.Kind.Size, 3, fn(p: model.Pose) -> List<F64> { return three(p.joints[j].size) }))
+    const forms = list_length(poses[0].forms[j])
+    if forms > 0 { tracks = list_push(tracks, track(j, model.Kind.Forms, forms, fn(p: model.Pose) -> List<F64> { return p.forms[j] })) }
   }
   return model.Clip { name: name, seconds: f64_of_int(list_length(all) - 1) / rate, tracks: tracks }
 }
@@ -339,8 +360,9 @@ function holds(s: Steps, own: List<film.Point>, floor: F64, rate: F64) -> List<f
 /// The movement of one body on another one, such as motion capture on your own model. The legs can have
 /// another length, and the feet stay where they stand. It starts at the middle of the floor.
 function onto(from: Body, c: model.Clip, to: Body) -> model.Clip {
-  const rate = clip_rate(c)
-  const count = int_max(1, int_of_f64(f64_round(c.seconds * rate)))
+  const count = int_max(1, int_of_f64(f64_round(c.seconds * clip_rate(c))))
+  // The last pose is at the end of the clip.
+  const rate = if c.seconds > 0.0 { f64_of_int(count) / c.seconds } else { clip_rate(c) }
   const source = list_map(list_range(0, count + 1), fn(i: I64) -> model.Pose { return model.held(from.model, c, f64_of_int(i) / rate) })
   // From the direction in which the first body looks to that of the second one.
   const over = bones.then(bones.back(to.facing), from.facing)

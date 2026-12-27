@@ -157,17 +157,15 @@ function draw(scenes: List<Scene>, from: List<F64>, stage: film.Point, time: F64
   return between(scenes[i - 1].draw(since(time, from[i - 1])), now, s.enter, at / change, stage)
 }
 
-/// The noises of all the scenes, at their times in the film.
-function cues(scenes: List<Scene>) -> List<film.Cue> {
-  const from = starts(scenes)
+/// The noises of all the scenes, at their times in the film. `from` is when each scene starts.
+function cues(scenes: List<Scene>, from: List<F64>) -> List<film.Cue> {
   return list_flat_map(list_range(0, list_length(scenes)), fn(i: I64) -> List<film.Cue> {
     return list_map(scenes[i].cues, fn(c: film.Cue) -> film.Cue { return film.Cue { ..c, at: c.at + from[i] } })
   })
 }
 
 /// The voices of all the scenes, at their times in the film.
-function voices(scenes: List<Scene>) -> List<film.Voice> {
-  const from = starts(scenes)
+function voices(scenes: List<Scene>, from: List<F64>) -> List<film.Voice> {
   return list_flat_map(list_range(0, list_length(scenes)), fn(i: I64) -> List<film.Voice> {
     return list_map(scenes[i].voices, fn(v: film.Voice) -> film.Voice { return film.Voice { ..v, at: v.at + from[i] } })
   })
@@ -178,6 +176,8 @@ function voices(scenes: List<Scene>) -> List<film.Voice> {
 function film_of(width: I64, height: I64, rate: I64, scenes: List<Scene>, sound: film.Sound) -> film.Film {
   const from = list_map(starts(scenes), fn(at: F64) -> F64 { return f64_round(at * f64_of_int(rate)) / f64_of_int(rate) })
   const stage = film.stage(width, height)
-  const all = film.Sound { ..sound, cues: list_concat(sound.cues, cues(scenes)), voices: list_concat(sound.voices, voices(scenes)) }
-  return film.Film { width: width, height: height, rate: rate, seconds: seconds(scenes), sound: all, marks: from, draw: fn(t: F64) -> film.Frame { return draw(scenes, from, stage, t) } }
+  const count = list_length(scenes)
+  const end = if count == 0 { 0.0 } else { from[count - 1] + scenes[count - 1].seconds }
+  const all = film.Sound { ..sound, cues: list_concat(sound.cues, cues(scenes, from)), voices: list_concat(sound.voices, voices(scenes, from)) }
+  return film.Film { width: width, height: height, rate: rate, seconds: end, sound: all, marks: from, draw: fn(t: F64) -> film.Frame { return draw(scenes, from, stage, t) } }
 }

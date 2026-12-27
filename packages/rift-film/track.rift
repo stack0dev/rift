@@ -46,6 +46,8 @@ type Track = record {
   high: F64
   /// The corners in the frame in which they were given.
   first: List<film.Point>
+  /// When it ends. After that nothing is known of the area.
+  until: F64
   moments: List<Moment>
 }
 
@@ -74,34 +76,64 @@ type Grey = record {
   light: List<F64>
 }
 
+/// The frames of a part of a clip. Their pictures stay in the file, because a minute of them needs gigabytes.
 type Frames = record {
+  path: Text
+  wide: I64
+  high: I64
+  times: List<F64>
+}
+
+/// Frames that were read, with the pictures of some of them.
+type Part = record {
   wide: I64
   high: I64
   times: List<F64>
   greys: List<Bytes>
 }
 
+/// Reads the pictures of the frames from a time to another, and up to a tenth of a second around them. `use` gets the time of
+/// each one, and says whether to give its picture back.
+function read(path: Text, from: F64, to: F64, use: fn(F64) -> Bool) -> Result<Part, Text>
+effects { ffi }
+{
+  const reader = studio.rn_film_grey(path, from, to, 1280)
+  window.done(reader != u64_bits(0))?
+  var out = Part { wide: 0, high: 0, times: [], greys: [] }
+  var more = studio.rn_film_grey_next(reader)
+  while more > 0 {
+    const time = studio.rn_film_grey_time(reader)
+    const wide = studio.rn_film_grey_width(reader)
+    const high = studio.rn_film_grey_height(reader)
+    const greys = if use(time) { list_push(out.greys, c_read_bytes(studio.rn_film_grey_bytes(reader), wide * high)) } else { out.greys }
+    out = Part { wide: wide, high: high, times: list_push(out.times, time), greys: greys }
+    more = studio.rn_film_grey_next(reader)
+  }
+  const good = window.done(more == 0)
+  studio.rn_film_grey_close(reader)
+  const _ = good?
+  return Ok(out)
+}
+
 function frames_of(path: Text, from: F64, to: F64) -> Result<Frames, Text>
 effects { ffi }
 {
-  window.done(studio.rn_film_grey(path, from, to, 1280))?
-  var times: List<F64> = []
-  var greys: List<Bytes> = []
-  while true {
-    const more = studio.rn_film_grey_next()
-    window.done(more >= 0)?
-    if more == 0 { break }
-    times = list_push(times, studio.rn_film_grey_time())
-    greys = list_push(greys, c_read_bytes(studio.rn_film_grey_bytes(), studio.rn_film_grey_width() * studio.rn_film_grey_height()))
-  }
-  const out = Frames { wide: studio.rn_film_grey_width(), high: studio.rn_film_grey_height(), times: times, greys: greys }
-  studio.rn_film_grey_close()
-  return if times == [] { Err(f"{path} has no frames from {from} to {to} s") } else { Ok(out) }
+  const all = read(path, from, to, fn(_: F64) -> Bool { return false })?
+  return if list_length(all.times) == 0 { Err(f"{path} has no frames from {from} to {to} s") } else { Ok(Frames { path: path, wide: all.wide, high: all.high, times: all.times }) }
+}
+
+/// The pictures of some frames, from the number `first` to `last`.
+function pictures(f: Frames, first: I64, last: I64) -> Result<List<Bytes>, Text>
+effects { ffi }
+{
+  const from = f.times[first]
+  const to = f.times[last]
+  const some = read(f.path, from, to, fn(time: F64) -> Bool { return time > from - 0.0001 && time < to + 0.0001 })?
+  return if list_length(some.greys) == last - first + 1 { Ok(some.greys) } else { Err(f"{f.path} has other frames each time it is read") }
 }
 
 /// A frame, and smaller ones of half the size each.
-function levels(f: Frames, number: I64) -> List<Grey> {
-  const bytes = f.greys[number]
+function levels(f: Frames, bytes: Bytes) -> List<Grey> {
   var out = [Grey { wide: f.wide, high: f.high, light: list_map(list_range(0, f.wide * f.high), fn(i: I64) -> F64 { return f64_of_int(int_of_u8(bytes[i])) }) }]
   for level in list_range(1, 5) {
     const large = out[level - 1]
@@ -550,9 +582,10 @@ function sought(a: List<Grey>, b: List<Grey>, p: film.Point, m: List<F64>, from:
 // --- The whole way ---
 
 /// The maps from the frame `start` to each one after it, or before it with a `step` of -1. An empty map is for a frame that
-/// does not show the area.
-function along(f: Frames, start: I64, step: I64, seeds: List<film.Point>, way: Way) -> List<List<F64>> {
-  const first = levels(f, start)
+/// does not show the area. `first` is the frame `start`.
+function along(f: Frames, first: List<Grey>, start: I64, step: I64, seeds: List<film.Point>, way: Way) -> Result<List<List<F64>>, Text>
+effects { ffi }
+{
   const total = list_length(seeds)
   const enough = int_max(int_min(total, least(way) + 2), total / 5)
   const every = list_map(seeds, fn(_: film.Point) -> Bool { return true })
@@ -565,8 +598,16 @@ function along(f: Frames, start: I64, step: I64, seeds: List<film.Point>, way: W
   var sure = map
   var since = 0
   var n = start + step
-  while n >= 0 && n < list_length(f.greys) {
-    const now = levels(f, n)
+  // Only a few pictures are in memory at a time.
+  const many = 24
+  var from = 0
+  var some: List<Bytes> = []
+  while n >= 0 && n < list_length(f.times) {
+    if n < from || n >= from + list_length(some) {
+      from = if step > 0 { n } else { int_max(0, n - many + 1) }
+      some = pictures(f, from, int_min(list_length(f.times), from + many) - 1)?
+    }
+    const now = levels(f, some[n - from])
     var guess: List<F64> = []
     var exact: Option<Found> = None
     const before = map
@@ -606,7 +647,7 @@ function along(f: Frames, start: I64, step: I64, seeds: List<film.Point>, way: W
   }
   // What came last was perhaps something else.
   for i in list_range(list_length(out) - since, list_length(out)) { out = list_set(out, i, []) }
-  return out
+  return Ok(out)
 }
 
 /// Looks for places of `a` in `b`, about where the map `m` has them. `shows` says which ones to look for, and `agree` in the
@@ -677,12 +718,13 @@ effects { ffi }
   const wide = f64_of_int(f.wide)
   const high = f64_of_int(f.high)
   const pixels = list_map(area.corners, fn(p: film.Point) -> film.Point { return film.point(p.x * wide - 0.5, p.y * high - 0.5, 0.0) })
-  const seeds = seeds_of(levels(f, start)[0], pixels)
+  const first = levels(f, pictures(f, start, start)?[0])
+  const seeds = seeds_of(first[0], pixels)
   const few = least(area.way) * 2
   if list_length(seeds) < few { return Err(f"{clip.path}: the area at {at} s has too little to see. Make it larger, or choose one with corners, letters, or a pattern") }
-  const back = spawn along(f, start, -1, seeds, area.way)
-  const ahead = along(f, start, 1, seeds, area.way)
-  const maps = list_concat(list_push(list_reverse(wait(back)), same()), ahead)
+  const back = spawn along(f, first, start, -1, seeds, area.way)
+  const ahead = along(f, first, start, 1, seeds, area.way)
+  const maps = list_concat(list_push(list_reverse(wait(back)?), same()), ahead?)
   const moments = list_map(list_range(0, list_length(maps)), fn(i: I64) -> Moment {
     if maps[i] == [] { return Moment { time: f.times[i], corners: [] } }
     return Moment { time: f.times[i], corners: list_map(pixels, fn(p: film.Point) -> film.Point {
@@ -690,37 +732,64 @@ effects { ffi }
       return film.point((q.x + 0.5) / wide, (q.y + 0.5) / high, 0.0)
     }) }
   })
-  return Ok(Track { path: clip.path, wide: clip.wide, high: clip.high, first: area.corners, moments: moments })
+  return Ok(track_of(clip, area, to, moments))
+}
+
+/// A track to a time. A clip shows its last frame after its end, so a track to the end has none.
+function track_of(clip: clips.Clip, area: Area, to: F64, moments: List<Moment>) -> Track {
+  const last = moments[list_length(moments) - 1].time
+  const until = if to + 1.5 / clip.rate >= clip.seconds { 1000000000.0 } else { f64_max(to, last) }
+  return Track { path: clip.path, wide: clip.wide, high: clip.high, first: area.corners, until: until, moments: moments }
 }
 
 /// The same track, from a file when it is there. It is worked out again when the clip or what to follow changes.
 function kept(path: Text, clip: clips.Clip, area: Area, at: F64, from: F64, to: F64) -> Result<Track, Text>
 effects { ffi, fs }
 {
-  const flat_list = fn(all: List<film.Point>) -> List<F64> { return list_flat_map(all, fn(p: film.Point) -> List<F64> { return [p.x, p.y] }) }
-  const asked = bytes_pack_f32_le(list_concat([at, from, to, f64_of_int(least(area.way))], flat_list(area.corners)))
-  // The number goes up with each change to how an area is followed.
-  const mark = bytes_concat(bytes_of_text("rift track 1\n"), sha256(bytes_concat(asked, file_read_bytes(clip.path)?)))
+  const asked = bytes_of_text(f"{at} {from} {to} {least(area.way)} {text_join(list_map(area.corners, fn(p: film.Point) -> Text { return f"{p.x} {p.y}" }), " ")}")
+  // The number goes up with each change to how an area is followed, or to the file.
+  const mark = bytes_concat(bytes_of_text("rift track 2\n"), sha256(bytes_concat(asked, file_read_bytes(clip.path)?)))
   match file_read_bytes(path) {
     Ok(file) => {
-      const none: List<F64> = []
-      const numbers = if bytes_starts_with(file, mark) { option_unwrap_or(bytes_unpack_f32_le(bytes_slice(file, bytes_length(mark), bytes_length(file))), none) } else { none }
-      if numbers != [] && list_length(numbers) % 10 == 0 {
-        const moments = list_map(list_range(0, list_length(numbers) / 10), fn(i: I64) -> Moment {
-          const place = fn(n: I64) -> film.Point { return film.point(numbers[i * 10 + 2 + n * 2], numbers[i * 10 + 3 + n * 2], 0.0) }
-          return Moment { time: numbers[i * 10], corners: if numbers[i * 10 + 1] == 0.0 { [] } else { [place(0), place(1), place(2), place(3)] } }
-        })
-        return Ok(Track { path: clip.path, wide: clip.wide, high: clip.high, first: area.corners, moments: moments })
+      match unpacked(file, mark) {
+        Some(moments) => return Ok(track_of(clip, area, to, moments))
+        None => {}
       }
     }
     Err(_) => {}
   }
   const t = follow(clip, area, at, from, to)?
-  const rows = list_flat_map(t.moments, fn(m: Moment) -> List<F64> {
-    return if m.corners == [] { list_map(list_range(0, 10), fn(i: I64) -> F64 { return if i == 0 { m.time } else { 0.0 } }) } else { list_concat([m.time, 1.0], flat_list(m.corners)) }
-  })
-  file_write_bytes(path, bytes_concat(mark, bytes_pack_f32_le(rows)))?
+  file_write_bytes(path, packed(t.moments, mark))?
   return Ok(t)
+}
+
+/// The moments as a file: the mark, a checksum, how many there are, their times in microseconds, and for each one
+/// whether it has corners, and which.
+function packed(moments: List<Moment>, mark: Bytes) -> Bytes {
+  var out = bytes_push_u64_le(bytes_empty(), u64_bits(list_length(moments)))
+  for m in moments { out = bytes_push_u64_le(out, u64_bits(int_of_f64(f64_round(m.time * 1000000.0)))) }
+  out = bytes_concat(out, bytes_pack_f32_le(list_flat_map(moments, fn(m: Moment) -> List<F64> {
+    return if m.corners == [] { list_map(list_range(0, 9), fn(_: I64) -> F64 { return 0.0 }) } else { list_concat([1.0], list_flat_map(m.corners, fn(p: film.Point) -> List<F64> { return [p.x, p.y] })) }
+  })))
+  return bytes_concat(bytes_concat(mark, sha256(out)), out)
+}
+
+/// The moments in a file, or none when it has another mark or is not whole.
+function unpacked(file: Bytes, mark: Bytes) -> Option<List<Moment>>
+example unpacked(packed([Moment { time: 4096.066667, corners: [] }], b"a"), b"a") == Some([Moment { time: 4096.066667, corners: [] }])
+example unpacked(bytes_slice(packed([Moment { time: 0.5, corners: [] }, Moment { time: 1.0, corners: [] }], b"a"), 0, 77), b"a") == None
+{
+  const start = bytes_length(mark) + 32
+  if !bytes_starts_with(file, mark) || bytes_length(file) < start + 8 { return None }
+  const all = bytes_slice(file, start, bytes_length(file))
+  if sha256(all) != bytes_slice(file, bytes_length(mark), start) { return None }
+  const count = int_bits(bytes_u64_le(all, 0))
+  if count < 1 || bytes_length(all) != 8 + count * 44 { return None }
+  const numbers = bytes_unpack_f32_le(bytes_slice(all, 8 + count * 8, bytes_length(all)))?
+  return Some(list_map(list_range(0, count), fn(i: I64) -> Moment {
+    const place = fn(n: I64) -> film.Point { return film.point(numbers[i * 9 + 1 + n * 2], numbers[i * 9 + 2 + n * 2], 0.0) }
+    return Moment { time: f64_of_int(int_bits(bytes_u64_le(all, 8 + i * 8))) / 1000000.0, corners: if numbers[i * 9] == 0.0 { [] } else { [place(0), place(1), place(2), place(3)] } }
+  }))
 }
 
 // --- Changes to a track ---
@@ -746,8 +815,10 @@ function bridged(t: Track, seconds: F64) -> Track {
   return Track { ..t, moments: out }
 }
 
-/// Takes small shakes out of a track. `frames` is how many others count for each one: 1 for a little, and 4 for much.
+/// Takes small shakes out of a track. `frames` is how many others count for each one: 0 for none, 1 for a little,
+/// and 4 for much.
 function calm(t: Track, frames: F64) -> Track {
+  if frames <= 0.0 { return t }
   var out: List<Moment> = []
   var from = 0
   while from < list_length(t.moments) {
@@ -772,6 +843,7 @@ function calm(t: Track, frames: F64) -> Track {
 
 /// The corners in the frame that a clip shows at a time, or none.
 function corners_at(t: Track, time: F64) -> List<film.Point> {
+  if time > t.until + 0.0001 { return [] }
   var out: List<film.Point> = []
   for m in t.moments {
     if m.time > time + 0.0001 { break }

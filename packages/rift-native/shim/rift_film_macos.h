@@ -321,14 +321,14 @@ int64_t rn_film_hairs(const uint8_t *points, int64_t length, int64_t each) {
 }
 
 int64_t rn_film_model(const uint8_t *points, int64_t length, int64_t corners, int64_t parts, int64_t forms) {
-    int64_t each = 24 + (parts & RF_PART_MAPS ? 20 : 0) + (parts & RF_PART_BONES ? 32 : 0) + 24 * forms;
+    int64_t each = 24 + (parts & RF_PART_MAPS ? 24 : 0) + (parts & RF_PART_BONES ? 32 : 0) + 24 * forms;
     if (!points || corners < 3 || corners % 3 != 0 || forms < 0 || forms > 512 || parts < 0 || parts > 3 || length > MAX_BYTES || corners > MAX_BYTES || length != corners * each) {
         fail(@"a model has three corners for each triangle, with all of their parts, and is at most 256 MB");
         return 0;
     }
     float most = -1;
     if (parts & RF_PART_BONES) {
-        const float *bone = (const float *)(points + corners * (parts & RF_PART_MAPS ? 44 : 24));
+        const float *bone = (const float *)(points + corners * (parts & RF_PART_MAPS ? 48 : 24));
         for (int64_t i = 0; i < corners; i++)
             for (int k = 0; k < 4; k++) {
                 float number = bone[i * 8 + k];
@@ -375,7 +375,7 @@ int64_t rn_film_pose(int64_t model, const uint8_t *numbers, int64_t length) {
 
 // The rows, the parts, or the forms of a model.
 static const float *model_part(FilmShape *model, NSUInteger parts) {
-    NSUInteger each = 24 + (parts > 0 && model.parts & RF_PART_MAPS ? 20 : 0) + (parts > 1 && model.parts & RF_PART_BONES ? 32 : 0);
+    NSUInteger each = 24 + (parts > 0 && model.parts & RF_PART_MAPS ? 24 : 0) + (parts > 1 && model.parts & RF_PART_BONES ? 32 : 0);
     return (const float *)((const uint8_t *)model.corners.contents + model.offset + (parts == 0 ? 0 : model.length / 24 * each));
 }
 
@@ -412,7 +412,10 @@ static bool pose_shape(FilmShape *shape) {
                 }
                 simd_float4 p = simd_make_float4(at, 1);
                 at = simd_make_float3(simd_dot(x, p), simd_dot(y, p), simd_dot(z, p));
-                normal = simd_make_float3(simd_dot(x.xyz, normal), simd_dot(y.xyz, normal), simd_dot(z.xyz, normal));
+                // Normals turn with the transpose of the inverse, which the cross products of the rows give.
+                simd_float3 side = simd_cross(y.xyz, z.xyz);
+                float sign = simd_dot(x.xyz, side) < 0 ? -1 : 1;
+                normal = sign * simd_make_float3(simd_dot(side, normal), simd_dot(simd_cross(z.xyz, x.xyz), normal), simd_dot(simd_cross(x.xyz, y.xyz), normal));
             }
             float length = simd_length(normal);
             if (length > 0) normal /= length;
@@ -863,11 +866,25 @@ static bool end_parts(id<MTLCommandBuffer> last) {
 static void measure_shape(FilmShape *shape) {
     const float *corner = (const float *)((const uint8_t *)shape.corners.contents + shape.offset);
     simd_float3 low = INFINITY, high = -INFINITY;
-    NSUInteger numbers = shape.each ? 4 : 6;
-    for (NSUInteger i = 0; i < shape.length / 4 / numbers; i++, corner += numbers) {
-        simd_float3 at = simd_make_float3(corner[0], corner[1], corner[2]);
-        low = simd_min(low, at);
-        high = simd_max(high, at);
+    if (shape.each) {
+        const simd_packed_float4 *rows = (const simd_packed_float4 *)corner;
+        for (NSUInteger h = 0; h < shape.length / 16; h += shape.each)
+            for (NSUInteger k = h; k + 3 < h + shape.each; k++) {
+                // The curve from the second row to the third is inside its Bezier points, and so is its radius.
+                simd_float4 a = rows[k], b = rows[k + 1], c = rows[k + 2], d = rows[k + 3];
+                const simd_float4 points[4] = {b, b + (c - a) / 6, c - (d - b) / 6, c};
+                float thick = MAX(MAX(points[0].w, points[1].w), MAX(points[2].w, points[3].w));
+                for (int i = 0; i < 4; i++) {
+                    low = simd_min(low, points[i].xyz - thick);
+                    high = simd_max(high, points[i].xyz + thick);
+                }
+            }
+    } else {
+        for (NSUInteger i = 0; i < shape.length / 24; i++, corner += 6) {
+            simd_float3 at = simd_make_float3(corner[0], corner[1], corner[2]);
+            low = simd_min(low, at);
+            high = simd_max(high, at);
+        }
     }
     shape.low = low;
     shape.high = high;

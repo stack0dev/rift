@@ -548,12 +548,7 @@ function run(c: Cloth, s: Stage, seconds: F64) -> Take {
       const time = f64_max(0.0, (f64_of_int(moment) + f64_of_int(k + 1) / f64_of_int(steps)) / rate())
       blown(inout speed, x, c, s.wind, time, step)
       before = x
-      for i in list_range(0, count) {
-        if loose[i] <= 0.0 { continue }
-        x = list_set(x, i * 3, x[i * 3] + speed[i * 3] * step)
-        x = list_set(x, i * 3 + 1, x[i * 3 + 1] + (speed[i * 3 + 1] - 9.81 * step) * step)
-        x = list_set(x, i * 3 + 2, x[i * 3 + 2] + speed[i * 3 + 2] * step)
-      }
+      // First what is held now, so that a point falls from the step on in which it is let go.
       for h in s.held {
         const i = h.down * c.across + h.across
         match h.at(time) {
@@ -566,6 +561,12 @@ function run(c: Cloth, s: Stage, seconds: F64) -> Take {
           None => { loose = list_set(loose, i, 1.0) }
         }
       }
+      for i in list_range(0, count) {
+        if loose[i] <= 0.0 { continue }
+        x = list_set(x, i * 3, x[i * 3] + speed[i * 3] * step)
+        x = list_set(x, i * 3 + 1, x[i * 3 + 1] + (speed[i * 3 + 1] - 9.81 * step) * step)
+        x = list_set(x, i * 3 + 2, x[i * 3 + 2] + speed[i * 3 + 2] * step)
+      }
       pulled(inout x, loose, t, step)
       if s.apart {
         // The pairs hold for a few steps: a point moves less than half of a cell in them.
@@ -576,8 +577,9 @@ function run(c: Cloth, s: Stage, seconds: F64) -> Take {
       for i in list_range(0, count * 3) { speed = list_set(speed, i, (x[i] - before[i]) / step * still) }
     }
   }
-  // The end depends on all that came before.
-  const name = f"cloth {c.across} {c.down} {c.closed} {hex_of_bytes(sha256(bytes_pack_f32_le(list_concat(c.places, list_concat(x, moments[list_length(moments) / 2])))))}"
+  // Two movements can end in the same way, so the name counts every moment.
+  const marks = list_fold(moments, b"", fn(all: Bytes, m: List<F64>) -> Bytes { return bytes_concat(all, sha256(bytes_pack_f32_le(m))) })
+  const name = f"cloth {c.across} {c.down} {c.closed} {hex_of_bytes(sha256(marks))}"
   return Take { name: name, cloth: c, moments: moments }
 }
 
@@ -682,9 +684,8 @@ function mesh_at(t: Take, moment: I64, fine: I64) -> film.Mesh {
         }
         maps = list_push(maps, f64_of_int(i + di) / f64_of_int(columns))
         maps = list_push(maps, f64_of_int(j + dj) / f64_of_int(high - 1))
-        maps = list_push(maps, 1.0)
-        maps = list_push(maps, 1.0)
-        maps = list_push(maps, 1.0)
+        // White, with an alpha of 1.
+        for _ in list_range(0, 4) { maps = list_push(maps, 1.0) }
       }
     }
   }
@@ -705,6 +706,6 @@ function solid(t: Take, time: F64, material: film.Material) -> film.Solid {
   const moment = int_min(int_max(0, last - 1), int_of_f64(at))
   // About a centimetre for each part of a thread.
   const fine = int_max(1, int_min(4, int_of_f64(f64_ceil(t.cloth.cell / 0.012))))
-  const made = film.Made { name: f"{t.name} {moment}", make: fn() -> film.Mesh { return mesh_at(t, moment, fine) }, numbers: [at - f64_of_int(moment)] }
+  const made = film.Made { name: f"{t.name} {fine} {moment}", make: fn() -> film.Mesh { return mesh_at(t, moment, fine) }, numbers: [at - f64_of_int(moment)] }
   return film.solid(film.Body.Made(made), film.move(0.0, 0.0, 0.0), material)
 }
