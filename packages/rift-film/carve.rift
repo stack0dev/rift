@@ -255,34 +255,33 @@ function far_from(f: Form, x: F64, y: F64, z: F64) -> F64 {
     }
     Form.Raised(o, half, round) => return corner(flat_distance(o, x, y), f64_abs(z) - half, round)
     Form.Turned(o) => return flat_distance(o, f64_sqrt(x * x + z * z), y)
-    Form.Mix(way, parts, round) => return mix_distance(way, parts, list_length(parts), round, x, y, z)
+    Form.Mix(way, parts, round) => return mix_distance(way, parts, round, x, y, z)
     Form.Field(far) => return far(x, y, z)
   }
 }
 
-/// The distance of the first `count` parts of a mix.
-function mix_distance(way: film.Way, parts: List<Placed>, count: I64, round: F64, x: F64, y: F64, z: F64) -> F64 {
-  const joins = way == film.Way.Together
-  // Bodies are joined as the outsides of what is in both of their outsides.
-  const side = if joins { -1.0 } else { 1.0 }
-  const other_side = if way == film.Way.Shared { 1.0 } else { -1.0 }
-  var all = part_distance(parts[0], x, y, z) * side
-  for i in list_range(1, count) {
+/// The distance of a mix. The seams do not depend on the order of the parts.
+function mix_distance(way: film.Way, parts: List<Placed>, round: F64, x: F64, y: F64, z: F64) -> F64 {
+  var most = side_distance(way, parts, 0, x, y, z)
+  // How many surfaces a ball in the seam can touch.
+  var near = if most > 0.0 - round { 1 } else { 0 }
+  for i in list_range(1, list_length(parts)) {
     // A part that is farther away than the surface and the seam changes nothing.
-    if way != film.Way.Shared && far_from_box(parts[i], x, y, z) >= f64_max(round, 0.0 - all) { continue }
-    const one = part_distance(parts[i], x, y, z) * other_side
-    const most = f64_max(all, one)
-    all = if f64_min(all, one) <= 0.0 - round || most > 0.0 {
-      // No seam is here. Past the surface of one of the two, the distance to that surface is the least.
-      most
-    } else {
-      seam(
-        fn(u: F64, v: F64, w: F64) -> F64 { return mix_distance(way, parts, i, round, u, v, w) * side },
-        fn(u: F64, v: F64, w: F64) -> F64 { return part_distance(parts[i], u, v, w) * other_side },
-        all, one, film.point(x, y, z), round)
-    }
+    if way != film.Way.Shared && far_from_box(parts[i], x, y, z) >= f64_max(round, 0.0 - most) { continue }
+    const one = side_distance(way, parts, i, x, y, z)
+    if one > 0.0 - round { near += 1 }
+    most = f64_max(most, one)
   }
-  return all * side
+  // Past the surface of one of them, the distance to that surface is the least.
+  const all = if most > 0.0 || near < 2 { most } else { seam(way, parts, most, film.point(x, y, z), round) }
+  return if way == film.Way.Together { 0.0 - all } else { all }
+}
+
+/// The distance of a part from the side that a mix needs. Every mix is what is in all of some sides:
+/// bodies are joined as the outsides of what is in all of their outsides.
+function side_distance(way: film.Way, parts: List<Placed>, i: I64, x: F64, y: F64, z: F64) -> F64 {
+  const far = part_distance(parts[i], x, y, z)
+  return if way == film.Way.Shared || way == film.Way.Without && i == 0 { far } else { 0.0 - far }
 }
 
 function part_distance(p: Placed, x: F64, y: F64, z: F64) -> F64 {
@@ -290,37 +289,86 @@ function part_distance(p: Placed, x: F64, y: F64, z: F64) -> F64 {
   return far_from(p.form, t.xx * x + t.xy * y + t.xz * z + t.x, t.yx * x + t.yy * y + t.yz * z + t.y, t.zx * x + t.zy * y + t.zz * z + t.z) * p.by
 }
 
-/// The distance near the edge where two surfaces meet, for a point that is inside both: `one` and `two`
-/// are its distances from them, both less than 0. A ball with the radius `round` that rolls along the
-/// edge and touches both surfaces makes the seam: it covers every point that is not farther than its
-/// radius from a place where its middle can be. Each pass takes the surfaces as flat where the middle was
-/// in the pass before, so flat sides need one pass, and the end of an edge needs the most.
-function seam(first: fn(F64, F64, F64) -> F64, second: fn(F64, F64, F64) -> F64, one: F64, two: F64, p: film.Point, round: F64) -> F64 {
-  const most = f64_max(one, two)
+/// A flat side that the middle of a ball must stay behind: the direction out of it, and how far the
+/// middle has to be from a point against that direction.
+type Side = record {
+  out: film.Point
+  far: F64
+}
+
+/// The way from the middle of a ball to a point, and how many sides the ball touches.
+type Rolled = record {
+  away: film.Point
+  touches: I64
+}
+
+/// The distance near the edges where surfaces meet, for a point that is inside all of them, `most` from
+/// the nearest. A ball with the radius `round` that rolls along the edges and touches the surfaces makes
+/// the seam: it covers every point that is not farther than its radius from a place where its middle can
+/// be. Each pass takes the surfaces as flat where the middle was in the pass before, so flat sides need
+/// one pass, and the end of an edge needs the most.
+function seam(way: film.Way, parts: List<Placed>, most: F64, p: film.Point, round: F64) -> F64 {
   var ball = p
   var rolled = most
   for pass in list_range(0, 12) {
     const q = ball
-    const a = film.unit(rise(first, q, round * 0.01))
-    const b = film.unit(rise(second, q, round * 0.01))
-    const c = f64_max(-0.999, f64_min(0.999, film.dot(a, b)))
-    const from = film.minus(q, p)
-    // How far the middle has to be from the point, along the direction out of each surface.
-    const u = round + (if pass == 0 { one } else { first(q.x, q.y, q.z) }) - film.dot(a, from)
-    const v = round + (if pass == 0 { two } else { second(q.x, q.y, q.z) }) - film.dot(b, from)
-    const by = 1.0 / (1.0 - c * c)
-    const both = u > c * v && v > c * u
+    var sides: List<Side> = []
+    for i in list_range(0, list_length(parts)) {
+      // The box of a part is all that is known of it here, so one near the ball counts.
+      if way != film.Way.Shared && (way == film.Way.Together || i > 0) && far_from_box(parts[i], q.x, q.y, q.z) >= round * 2.0 { continue }
+      const far = side_distance(way, parts, i, q.x, q.y, q.z)
+      if pass == 0 && far <= 0.0 - round { continue }
+      const out = film.unit(rise(fn(u: F64, v: F64, w: F64) -> F64 { return side_distance(way, parts, i, u, v, w) }, q, round * 0.01))
+      sides = list_push(sides, Side { out: out, far: round + far - film.dot(out, film.minus(q, p)) })
+    }
+    const next = shortest(sides, round * 0.0001)
     // A ball that touches only one of the surfaces leaves no seam.
-    if !both && pass == 0 { return most }
-    const s = if both { (u - c * v) * by } else if u >= v { f64_max(0.0, u) } else { 0.0 }
-    const t = if both { (v - c * u) * by } else if u >= v { 0.0 } else { f64_max(0.0, v) }
-    const away = film.plus(film.times(a, s), film.times(b, t))
-    ball = film.minus(p, away)
-    rolled = film.long(away) - round
+    if pass == 0 && next.touches < 2 { return most }
+    ball = film.minus(p, next.away)
+    rolled = film.long(next.away) - round
     if rolled <= most { return most }
     if film.long(film.minus(ball, q)) < round * 0.002 { break }
   }
   return rolled
+}
+
+/// The shortest way that puts the middle of a ball behind all sides. `least` is how much too near it may
+/// stay. A side that is still too near is one that the ball touches (Seidel 1991).
+function shortest(sides: List<Side>, least: F64) -> Rolled
+example [shortest([Side { out: film.point(1.0, 0.0, 0.0), far: 3.0 }, Side { out: film.point(0.0, 1.0, 0.0), far: 4.0 }, Side { out: film.point(0.0, 0.0, 1.0), far: -1.0 }], 0.0)] == [Rolled { away: film.point(3.0, 4.0, 0.0), touches: 2 }]
+example [shortest([Side { out: film.point(1.0, 0.0, 0.0), far: 3.0 }, Side { out: film.point(0.0, 1.0, 0.0), far: 4.0 }, Side { out: film.point(0.0, 0.0, 1.0), far: 5.0 }], 0.0)] == [Rolled { away: film.point(3.0, 4.0, 5.0), touches: 3 }]
+{
+  const near = fn(s: Side, r: Rolled) -> Bool { return film.dot(s.out, r.away) < s.far - least }
+  var best = Rolled { away: film.point(0.0, 0.0, 0.0), touches: 0 }
+  for i in list_range(0, list_length(sides)) {
+    if !near(sides[i], best) { continue }
+    best = Rolled { away: film.times(sides[i].out, sides[i].far), touches: 1 }
+    for j in list_range(0, i) {
+      if !near(sides[j], best) { continue }
+      best = Rolled { away: behind_two(sides[i], sides[j]), touches: 2 }
+      for k in list_range(0, j) {
+        if near(sides[k], best) { best = Rolled { away: behind_three(sides[i], sides[j], sides[k]), touches: 3 } }
+      }
+    }
+  }
+  return best
+}
+
+/// The shortest way to the line where two sides meet. Sides that look at each other meet far away, so a
+/// gap that is too narrow for the ball is filled.
+function behind_two(a: Side, b: Side) -> film.Point {
+  const c = f64_max(-0.999, f64_min(0.999, film.dot(a.out, b.out)))
+  const by = 1.0 / (1.0 - c * c)
+  return film.plus(film.times(a.out, (a.far - c * b.far) * by), film.times(b.out, (b.far - c * a.far) * by))
+}
+
+/// The way to the point where three sides meet.
+function behind_three(a: Side, b: Side, c: Side) -> film.Point {
+  const across = film.cross(b.out, c.out)
+  const size = film.dot(a.out, across)
+  const by = 1.0 / (if size < 0.0 { f64_min(size, -0.001) } else { f64_max(size, 0.001) })
+  const sum = film.plus(film.times(across, a.far), film.plus(film.times(film.cross(c.out, a.out), b.far), film.times(film.cross(a.out, b.out), c.far)))
+  return film.times(sum, by)
 }
 
 /// A distance that a point has from a part at least, from the box around that part.

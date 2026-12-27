@@ -320,7 +320,11 @@ function gaze(b: human.Body, p: model.Pose, to: film.Point, much: F64) -> model.
     const i = human.joint(b, part)
     return bones.apply(bones.then(all[i], bones.back(b.turns[i])), front)
   }
-  const high = if map_has(b.parts, "left eye") { film.times(film.plus(human.where(b, p, "left eye"), human.where(b, p, "right eye")), 0.5) } else { from }
+  // A body can have two eyes, one, or none.
+  const eyes = list_filter(["left eye", "right eye"], fn(eye: Text) -> Bool { return map_has(b.parts, eye) })
+  const high = if eyes == [] { from } else {
+    film.times(list_fold(eyes, film.point(0.0, 0.0, 0.0), fn(sum: film.Point, eye: Text) -> film.Point { return film.plus(sum, human.where(b, p, eye)) }), 1.0 / f64_of_int(list_length(eyes)))
+  }
   const by = within(bones.towards(looks("head", turns), film.minus(to, high)), 65.0, much * 0.85)
   var out = p
   if map_has(b.parts, "neck") {
@@ -329,8 +333,7 @@ function gaze(b: human.Body, p: model.Pose, to: film.Point, much: F64) -> model.
   } else {
     out = human.turned(b, out, "head", by)
   }
-  if !map_has(b.parts, "left eye") || !map_has(b.parts, "right eye") { return out }
-  for eye in ["left eye", "right eye"] {
+  for eye in eyes {
     const now = bones.turns(b.model.skeleton, out.joints)
     out = human.turned(b, out, eye, within(bones.towards(looks(eye, now), film.minus(to, human.where(b, out, eye))), 25.0, much))
   }

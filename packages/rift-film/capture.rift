@@ -77,7 +77,8 @@ function parse(path: Text, text: Text) -> Result<model.Model, Text> {
       "ROOT" | "JOINT" | "End" => {
         const up = if open == [] { -1 } else { open[list_length(open) - 1] }
         const name = next(inout r)?
-        names = list_push(names, if word == "End" { names[int_max(0, up)] + "End" } else { name })
+        if word == "End" && up < 0 { return Err(f"{path}: an end is outside of a joint") }
+        names = list_push(names, if word == "End" { names[up] + "End" } else { name })
         above = list_push(above, up)
         joints = list_push(joints, bones.joint(film.point(0.0, 0.0, 0.0)))
         open = list_push(open, list_length(names) - 1)
@@ -125,7 +126,10 @@ function parse(path: Text, text: Text) -> Result<model.Model, Text> {
     var places: List<F64> = []
     for f in list_range(0, frames) {
       var turn = bones.no_turn()
+      // The place of the root starts at its offset. The places of other joints have the offset in them, as
+      // the programs that write such files do it.
       var at = joints[joint].at
+      const start = if above[joint] < 0 { at } else { film.point(0.0, 0.0, 0.0) }
       for c in list_range(first, end) {
         const word_at = r.words[r.at + f * wide + c]
         const x = match f64_of_text(word_at) {
@@ -133,9 +137,9 @@ function parse(path: Text, text: Text) -> Result<model.Model, Text> {
           None => { return Err(f"{path}: \"{word_at}\" is not a number") }
         }
         match channels[c].name {
-          "Xposition" => { at = film.Point { ..at, x: x } }
-          "Yposition" => { at = film.Point { ..at, y: x } }
-          "Zposition" => { at = film.Point { ..at, z: x } }
+          "Xposition" => { at = film.Point { ..at, x: start.x + x } }
+          "Yposition" => { at = film.Point { ..at, y: start.y + x } }
+          "Zposition" => { at = film.Point { ..at, z: start.z + x } }
           "Xrotation" => { turn = bones.then(turn, bones.around(film.point(1.0, 0.0, 0.0), x)) }
           "Yrotation" => { turn = bones.then(turn, bones.around(film.point(0.0, 1.0, 0.0), x)) }
           _ => { turn = bones.then(turn, bones.around(film.point(0.0, 0.0, 1.0), x)) }

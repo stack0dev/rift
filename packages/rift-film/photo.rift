@@ -110,7 +110,12 @@ function aimed(points: List<F64>, middle: film.Point, size: F64, stage: film.Poi
   const by = tangent() / (stage.y * 0.5)
   const across = fit(points, middle, right, back, area.left * by, area.right * by)
   const upward = fit(points, middle, up, back, area.low * by, area.high * by)
-  const far = f64_max(across.far, upward.far)
+  // A thing that gets narrow towards the camera fits from any distance, also from inside it.
+  var front = 0.0
+  for i in list_range(0, list_length(points) / 3) {
+    front = f64_max(front, film.dot(film.minus(film.point(points[i * 3], points[i * 3 + 1], points[i * 3 + 2]), middle), back))
+  }
+  const far = f64_max(front + size * 0.1, f64_max(across.far, upward.far))
   const from = film.plus(film.times(right, across.at(far)), film.times(up, upward.at(far)))
   const eye = film.plus(middle, film.plus(from, film.times(back, far)))
   return film.Camera { eye: eye, to: film.plus(middle, from), angle: angle(), lens: how.blur * size * 0.1 }
