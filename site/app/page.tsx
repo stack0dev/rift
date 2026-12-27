@@ -11,6 +11,7 @@ import { Cmd, Terminal } from "@/components/terminal";
 import { WorkerScaling } from "@/components/worker-scaling";
 import { findPackage, PACKAGES, TOOLS } from "@/lib/packages";
 import { applicationMs, logSeconds } from "@/lib/runtime-results";
+import { HILLS, SHORE } from "@/lib/worlds";
 import type { Metadata } from "@pylonsync/react";
 
 const SITE = "https://rift.stack0.app";
@@ -259,14 +260,19 @@ export default function Home() {
         </Section>
 
         <Section
-          id="shore"
-          title="Snowy shore"
+          id="worlds"
+          title="Worlds in a browser"
           layout="stack"
-          caption="Walk on a shore at sunset in your browser. Rift makes the land, the trees and the traveller. WebGPU draws them."
+          caption="Walk through green hills or on a snowy shore. Rift makes the land, the plants and the travellers. WebGPU draws them."
         >
-          <a href="/shore" aria-label="Open the page of the snowy shore">
+          <a href="/hills" aria-label="Open the page of the green hills">
+            <img className="shot" src="/showcases/hills.jpg" width={1280} height={720} loading="lazy" decoding="async"
+              alt={HILLS.alt} />
+          </a>
+          <p className="foot"><a href="/hills">walk through the hills<span className="arrow">→</span></a></p>
+          <a href="/shore" className="mt-10 block" aria-label="Open the page of the snowy shore">
             <img className="shot" src="/showcases/shore.jpg" width={1280} height={720} loading="lazy" decoding="async"
-              alt="A traveller in a red coat stands on a pebble beach with snow. A pier, a hut and mountains are in front of a low sun." />
+              alt={SHORE.alt} />
           </a>
           <p className="foot"><a href="/shore">walk on the shore<span className="arrow">→</span></a></p>
         </Section>

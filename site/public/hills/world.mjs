@@ -1,4 +1,4 @@
-// Runs the shore in a web page, on WebGPU. The module that `rift build --wasm --js --entry shore` made has the walker and
+// Runs a world in a web page, on WebGPU. The module that `rift build --wasm --js --entry world` made has the walker and
 // the renderer. This file has the loop, the keyboard, the mouse, and the controls for a finger.
 
 import { createHost } from "./host.mjs";
@@ -8,7 +8,7 @@ const KEYS = {
   KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1],
   KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0],
 };
-const SLOW = 22; // milliseconds: with frames that take longer, the shore draws fewer pixels
+const SLOW = 22; // milliseconds: with frames that take longer, the page draws fewer pixels
 const LEAST = 0.6; // the smallest part of the asked scale
 const STICK = 48; // the distance in points that a thumb moves the stick
 
@@ -18,21 +18,21 @@ async function loaded(name, read) {
   return read(answer);
 }
 
-/** The file of the shore, which is packed. */
+/** The file of the world, which is packed. */
 function unpacked(answer) {
   return new Response(answer.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
 }
 
 /**
- * Starts the shore on `canvas`. `stick` has the element `thumb` in it. `small` is for a phone. `scale` is how many pixels
+ * Starts the world on `canvas`. `stick` has the element `thumb` in it. `small` is for a phone. `scale` is how many pixels
  * are drawn for each point of the page, and slow frames make it smaller. With `measure`, `spent()` has the time of each pass on the GPU. `onFail` gets the error that ended it.
  */
-export async function runShore({ canvas, stick, thumb, instantiate, small, scale, measure, onFail }) {
+export async function runWorld({ canvas, stick, thumb, instantiate, small, scale, measure, onFail }) {
   const doc = canvas.ownerDocument;
   const view = doc.defaultView;
   const [wasm, file, ...texts] = await Promise.all([
-    loaded("shore.wasm", (r) => r.arrayBuffer()),
-    loaded("shore.bin.gz", unpacked),
+    loaded("world.wasm", (r) => r.arrayBuffer()),
+    loaded("world.bin.gz", unpacked),
     ...SHADERS.map((name) => loaded(`shaders/${name}.wgsl`, (r) => r.text())),
   ]);
   const shaders = Object.fromEntries(SHADERS.map((name, i) => [`${name}.wgsl`, texts[i]]));
@@ -40,7 +40,7 @@ export async function runShore({ canvas, stick, thumb, instantiate, small, scale
   let frame = 0;
   let stopped = false;
   let running = false;
-  let broken = null; // the error that ended the shore
+  let broken = null; // the error that ended the world
   const stop = new view.AbortController();
   const times = [];
   let work = 0;
@@ -61,7 +61,7 @@ export async function runShore({ canvas, stick, thumb, instantiate, small, scale
     if (running) onFail(error);
   }
 
-  /** Does a part of the start. An error in it, or on the GPU while it runs, closes the shore and goes to the caller. */
+  /** Does a part of the start. An error in it, or on the GPU while it runs, closes the world and goes to the caller. */
   async function starting(run) {
     try {
       const value = await run();

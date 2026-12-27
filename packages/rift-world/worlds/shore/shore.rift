@@ -1,0 +1,222 @@
+module shore
+
+import act
+import bake
+import dress
+import grow
+import human
+import land
+import model
+import pack
+import place
+import shape
+import shore_models
+import traveller
+
+// A snowy shore at sunset. The sea is toward z above 0. `main` makes everything that does not change while the page runs,
+// and writes it into one file.
+
+/// Where the water begins, as a z for each x.
+function coast(x: F64) -> F64 {
+  const cape = f64_exp(0.0 - (x + 62.0) * (x + 62.0) / 900.0) * 40.0
+  return 9.0 * f64_sin(x / 47.0 + 0.4) + 13.0 * f64_sin(x / 131.0 + 1.3) + 2.6 * f64_sin(x / 15.0) + cape
+}
+
+/// The height of the land.
+function height(x: F64, z: F64) -> F64 {
+  const inland = coast(x) - z + 3.0 * land.noise(x / 11.0, z / 11.0, 3)
+  if inland < -900.0 {
+    // The mountains at the other side of the water.
+    const far = land.soft(-900.0, -1500.0, inland) * land.soft(500.0, -300.0, x)
+    return -14.0 + far * (30.0 + 330.0 * land.ridges(x / 760.0, z / 760.0, 7, 41))
+  }
+  const bed = 0.0 - 14.0 * (1.0 - f64_exp(f64_min(0.0, inland) * 0.0062))
+  const beach = 0.062 * f64_min(f64_max(inland, 0.0), 16.0)
+  const meadow = land.soft(12.0, 26.0, inland) * (0.75 + 0.5 * land.rough(x / 14.0, z / 14.0, 3, 5))
+  const hills = land.soft(28.0, 190.0, inland) * (21.0 + 23.0 * land.rough(x / 105.0, z / 105.0, 5, 11))
+  const high = land.soft(190.0, 900.0, inland)
+  const mountains = high * high * (60.0 + 420.0 * land.ridges(x / 620.0, z / 620.0, 8, 23))
+  // The wind lays the snow in long low waves.
+  const drift = land.soft(9.0, 20.0, inland) * (0.16 * land.noise(x / 5.2 + 0.4 * z, z / 2.1 - x / 9.0, 31) + 0.05 * land.rough(x / 1.7, z / 1.1, 2, 37))
+  const stones = land.soft(4.0, -2.0, inland) * land.soft(-14.0, -2.0, inland) * 0.12 * land.rough(x / 1.9, z / 1.9, 3, 61)
+  return bed + beach + meadow + hills + mountains + drift + stones
+}
+
+// --- What stands on it ---
+
+/// Where the things that are there once stand, and how they are turned.
+type Site = record {
+  x: F64
+  z: F64
+  turn: F64
+}
+
+function hut_site() -> Site { return Site { x: -58.0, z: coast(-58.0) - 17.0, turn: 0.62 } }
+
+function fire_site() -> Site { return Site { x: 12.0, z: coast(12.0) - 17.0, turn: -0.5 } }
+
+function pier_site() -> Site { return Site { x: -39.0, z: coast(-39.0) - 5.0, turn: 0.5 } }
+
+function pier_long() -> F64 { return 17.0 }
+
+function pier_deck() -> F64 { return 0.66 }
+
+/// The land, flat where the hut and the fire are.
+function levelled(x: F64, z: F64) -> F64 {
+  var h = height(x, z)
+  const sites = [hut_site(), fire_site()]
+  for i in [0, 1] {
+    const s = sites[i]
+    const far = f64_sqrt((x - s.x) * (x - s.x) + (z - s.z) * (z - s.z))
+    if far < 14.0 {
+      const middle = [2.1, 1.75][i]
+      const most = [5.0, 2.4][i]
+      h = land.mix(middle, h, land.soft(most, most + 8.0, far))
+    }
+  }
+  return h
+}
+
+/// Whether a point is free of the things that are there once, with some space.
+function free(x: F64, z: F64, space: F64) -> Bool {
+  return !list_any([hut_site(), fire_site(), pier_site()], fn(s: Site) -> Bool { return (x - s.x) * (x - s.x) + (z - s.z) * (z - s.z) < space * space })
+}
+
+/// The trees: x, y, z, turn, size, kind, and two chances for each.
+function trees(near: land.Heights) -> List<F64> {
+  var out: List<F64> = []
+  const cell = 5.2
+  for j in list_range(-48, 48) {
+    for i in list_range(-48, 48) {
+      const a = land.chance(i, j, 501)
+      const b = land.chance(i, j, 502)
+      const x = (f64_of_int(i) + a) * cell
+      const z = (f64_of_int(j) + b) * cell
+      const inland = coast(x) - z
+      if inland < 26.0 || !free(x, z, 13.0) { continue }
+      const slope = land.rise(near, x, z)
+      if slope[0] * slope[0] + slope[1] * slope[1] > 0.62 { continue }
+      // The trees stand in groups, with open snow between them.
+      const wood = 0.5 + 0.9 * land.rough(x / 58.0, z / 58.0, 3, 91)
+      const much = land.soft(26.0, 75.0, inland) * land.soft(0.28, 0.72, wood)
+      if land.chance(i, j, 503) > 0.05 + 0.8 * much { continue }
+      const size = 0.62 + 0.55 * land.chance(i, j, 504) - (if land.chance(i, j, 505) < 0.16 { 0.35 } else { 0.0 })
+      out = list_concat(out, bake.thing(x, land.at(near, x, z) - 0.05, z, land.chance(i, j, 506) * 6.283, size, int_of_f64(land.chance(i, j, 507) * 3.999), land.chance(i, j, 508), wood))
+    }
+  }
+  return out
+}
+
+/// The rocks, in the same way. Most of them lie at the water.
+function rocks(near: land.Heights) -> List<F64> {
+  var out: List<F64> = []
+  const cell = 3.1
+  for j in list_range(-80, 80) {
+    for i in list_range(-80, 80) {
+      const x = (f64_of_int(i) + land.chance(i, j, 601)) * cell
+      const z = (f64_of_int(j) + land.chance(i, j, 602)) * cell
+      const inland = coast(x) - z
+      if !free(x, z, 5.5) { continue }
+      const group = 0.5 + 0.9 * land.noise(x / 13.0, z / 13.0, 93)
+      const shore = land.soft(-34.0, -4.0, inland) * land.soft(13.0, 3.0, inland)
+      const wild = land.soft(30.0, 60.0, inland)
+      const lot = land.chance(i, j, 603)
+      if lot > 0.3 * shore * land.soft(0.4, 0.8, group) + 0.02 * wild { continue }
+      const big = land.chance(i, j, 604)
+      const size = 0.16 + 0.55 * big * big + 1.5 * f64_pow(big, 12.0) + 0.5 * wild * big
+      const y = land.at(near, x, z)
+      if y < -1.6 { continue }
+      out = list_concat(out, bake.thing(x, y + size * 0.12, z, land.chance(i, j, 605) * 6.283, size, 4 + int_of_f64(land.chance(i, j, 606) * 3.999), land.chance(i, j, 607), 0.0))
+    }
+  }
+  return out
+}
+
+/// A point as something at a site has it, in the world.
+function out_of(s: Site, base: F64, p: shape.Point) -> shape.Point {
+  return shape.plus(shape.around(p, s.turn), shape.point(s.x, base, s.z))
+}
+
+/// A box of a thing at a site, by its middle and half its sides there.
+function box(s: Site, x: F64, z: F64, wide: F64, deep: F64) -> place.Box {
+  const at = out_of(s, 0.0, shape.point(x, 0.0, z))
+  return place.Box { x: at.x, z: at.z, turn: s.turn, wide: wide, deep: deep }
+}
+
+/// What can be stood on: the pier, and the floor and the two steps before the hut.
+function floors(base: F64) -> List<F64> {
+  const hut = hut_site()
+  return list_flat_map([
+    place.numbers_of_box(box(pier_site(), 0.0, pier_long() * 0.5 - 0.05, 0.95, pier_long() * 0.5 + 0.05), pier_deck() + 0.025),
+    place.numbers_of_box(box(hut, 0.0, 2.2, 2.3, 0.6), base + 0.55),
+    place.numbers_of_box(box(hut, -0.87, 2.885, 0.6, 0.085), base + 0.38),
+    place.numbers_of_box(box(hut, -0.87, 3.06, 0.6, 0.09), base + 0.18),
+  ], fn(l: List<F64>) -> List<F64> { return l })
+}
+
+/// The round things that are in the way: x, z, and a radius for each. Small stones do not stop the traveller.
+function round_things(things: List<F64>) -> List<F64> {
+  var out = [fire_site().x, fire_site().z, 0.72]
+  for i in list_range(0, list_length(things) / 8) {
+    const size = things[i * 8 + 4]
+    const kind = int_of_f64(things[i * 8 + 5])
+    if kind < 4 { out = list_concat(out, [things[i * 8], things[i * 8 + 2], 0.2 * size]) }
+    if kind >= 4 && size > 0.3 { out = list_concat(out, [things[i * 8], things[i * 8 + 2], 0.85 * size]) }
+  }
+  return out
+}
+
+function kinds() -> List<bake.Kind> {
+  const forms = [[11.5, 0.2, 2.5], [14.0, 0.34, 2.3], [9.0, 0.08, 2.35], [12.5, 0.27, 2.0]]
+  const pines = list_map(list_range(0, 4), fn(i: I64) -> bake.Kind {
+    const made = list_map([0, 1], fn(detail: I64) -> grow.Tree { return shore_models.pine(11 + i * 7, forms[i][0], forms[i][1], forms[i][2], detail) })
+    return bake.Kind {
+      how: place.Kind { high: 14.0, radius: 8.4, near: 34.0, far: 420.0, surface: 0 },
+      solid: list_map(made, fn(t: grow.Tree) -> shape.Mesh { return t.wood }), leaves: list_map(made, fn(t: grow.Tree) -> shape.Mesh { return t.branches }),
+    }
+  })
+  const rocks_too = list_map(list_range(0, 4), fn(i: I64) -> bake.Kind {
+    return bake.Kind { how: place.Kind { high: 1.6, radius: 0.96, near: 23.8, far: 420.0, surface: 2 }, solid: list_map([4, 2], fn(parts: I64) -> shape.Mesh { return grow.rock(3 + i * 5, parts, 0.72) }), leaves: [] }
+  })
+  const built = list_map([shore_models.hut(), grow.hearth(), grow.pier(pier_long(), true)], fn(m: shape.Mesh) -> bake.Kind {
+    return bake.Kind { how: place.Kind { high: 0.0, radius: 19.0, near: 9000.0, far: 9000.0, surface: 1 }, solid: [m], leaves: [] }
+  })
+  return list_concat(pines, list_concat(rocks_too, built))
+}
+
+function main() -> Result<Unit, Text>
+effects { fs, io, env }
+{
+  const near = bake.near_map(levelled)
+  const far = bake.far_map(levelled)
+  print("the land is made")
+  const all_trees = trees(near)
+  const all_rocks = rocks(near)
+  print(f"{list_length(all_trees) / 8} trees and {list_length(all_rocks) / 8} rocks")
+  const hut = hut_site()
+  const fire = fire_site()
+  const pier = pier_site()
+  const base = land.at(near, hut.x, hut.z)
+  const hearth = land.at(near, fire.x, fire.z)
+  const things = list_concat(list_concat(all_trees, all_rocks), list_concat(bake.thing(hut.x, base, hut.z, hut.turn, 1.0, 8, 0.5, 0.0), list_concat(bake.thing(fire.x, hearth, fire.z, fire.turn, 1.0, 9, 0.5, 0.0), bake.thing(pier.x, pier_deck(), pier.z, pier.turn, 1.0, 10, 0.5, 0.0))))
+  const all_kinds = kinds()
+  print(f"triangles of each kind: {text_join(list_map(bake.triangles(all_kinds), text_of_int), ", ")}")
+  const m = dress.skeleton()
+  const b = human.of(m, map_empty())?
+  const body = traveller.body()
+  print(f"the traveller: {list_length(body.cloth.index) / 3} triangles, and {list_length(body.fur.index) / 3} for the fur")
+  const facts = place.Facts {
+    sun: shape.unit(shape.point(-0.79, 0.165, 0.60)), x: 27.0, z: coast(27.0) - 11.0, yaw: -1.12,
+    fire: shape.point(fire.x, hearth + 0.55, fire.z), lamp: out_of(hut, base, shape.point(0.92, 1.8, 2.3)), lamp_strong: 0.55,
+    chimney: out_of(hut, base, shape.point(1.3, 5.1, -0.55)), walk: bake.stride(b, traveller.strolls()), run: bake.stride(b, act.run()),
+  }
+  const cover = [place.Cover { grass: false, corners: 60, across: 72 }, place.Cover { grass: true, corners: 81, across: 84 }]
+  var parts = list_concat(bake.land_parts(near, far), [
+    bake.floats("facts", place.numbers_of(facts)), bake.cover_part(cover), pack.numbers("things", 8, things),
+    bake.floats("round", round_things(things)), bake.floats("floors", floors(base)),
+    bake.floats("walls", place.numbers_of_box(box(hut, 0.0, 0.0, 2.25, 1.75), 0.0)),
+  ])
+  parts = list_concat(parts, bake.kind_parts(all_kinds))
+  parts = list_concat(parts, bake.leaf_parts(shore_models.needles(1024, 512), 1024, 512))
+  return bake.save(list_concat(parts, bake.traveller_parts(body, dress.movements(m, b, fn(time: F64) -> model.Pose { return traveller.rests(b, time) }, [traveller.strolls(), act.run()]))))
+}

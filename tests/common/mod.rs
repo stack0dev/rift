@@ -611,6 +611,8 @@ pub fn assert_every_function_of_t_lowers(ws: &Workspace, what: &str) {
 /// modes. Each check runs a program in `Modes::base` and in `Modes::new`; the two runs
 /// must print the same output, end the same way with the same error message and frames,
 /// and count the same steps.
+pub mod parts;
+
 pub mod modes {
     use std::collections::BTreeMap;
 

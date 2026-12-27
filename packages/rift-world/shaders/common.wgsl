@@ -1,5 +1,5 @@
 // What all shaders share: the values of a frame, the land, noise, the sky, shadows, and light. `web/host.mjs` puts this
-// file before each of the others. Colours are linear, and lengths are metres.
+// file and `light.wgsl` of the world before each of the others. Colours are linear, and lengths are metres.
 
 struct Frame {
   view: mat4x4f,
@@ -17,11 +17,13 @@ struct Frame {
   texel: vec4f,
   // The traveller, and how they are turned.
   body: vec4f,
-  // The fire and the window of the hut, with how strong their light is.
+  // The fire and a second lamp, with how strong their light is.
   fire: vec4f,
   window: vec4f,
   // The size of the picture in pixels, the number of layers of the fur, and how many prints there are.
   screen: vec4f,
+  // How much of the grids of grass and loose things is drawn, and how fast the traveller goes.
+  more: vec4f,
   // The prints of the boots: x, z, the turn, and 1 for a right boot or -1 for a left one.
   prints: array<vec4f, 40>,
 }
@@ -33,24 +35,14 @@ struct Frame {
 @group(0) @binding(4) var far_facts: texture_2d<f32>;
 @group(0) @binding(5) var sky_map: texture_2d<f32>;
 @group(0) @binding(6) var skins: texture_2d_array<f32>;
-@group(0) @binding(7) var needles: texture_2d<f32>;
+@group(0) @binding(7) var leaf: texture_2d<f32>;
 @group(0) @binding(8) var shades: texture_depth_2d_array;
 @group(0) @binding(9) var shade_sampler: sampler_comparison;
 @group(0) @binding(10) var tiled: sampler;
 @group(0) @binding(11) var clamped: sampler;
+@group(0) @binding(12) var marks: texture_2d<f32>;
 
 const PI = 3.14159265;
-const SUNLIGHT = vec3f(1.0, 0.53, 0.235) * 9.5;
-
-// The materials of `skins`. Each has a layer of colour and height, and one of slopes, roughness, and shade.
-const SNOW = 0;
-const ROCK = 1;
-const PEBBLES = 2;
-const BARK = 3;
-const PLANKS = 4;
-const CLOTH = 5;
-const RIPPLES = 6;
-const CHANCE = 7;
 
 // --- Numbers by chance ---
 
@@ -127,19 +119,6 @@ fn land_facts(p: vec2f) -> vec4f {
 
 // --- The sky ---
 
-/// The light of the sky without its clouds.
-fn glow(dir: vec3f, sun: vec3f) -> vec3f {
-  let up = max(dir.y, 0.0);
-  let toward = dot(normalize(dir.xz + vec2f(1e-5)), normalize(sun.xz)) * 0.5 + 0.5;
-  let low = mix(vec3f(0.40, 0.33, 0.47), vec3f(1.75, 0.72, 0.26), pow(toward, 3.5));
-  let middle = mix(vec3f(0.27, 0.33, 0.56), vec3f(0.80, 0.52, 0.44), pow(toward, 4.0));
-  let high = vec3f(0.075, 0.14, 0.34);
-  var c = mix(low, middle, smoothstep(0.0, 0.21, up));
-  c = mix(c, high, smoothstep(0.08, 0.75, up));
-  let d = max(dot(dir, sun), 0.0);
-  return c + vec3f(1.3, 0.52, 0.17) * pow(d, 24.0) + vec3f(4.5, 2.2, 0.85) * pow(d, 420.0);
-}
-
 fn sky_place(dir: vec3f) -> vec2f {
   return vec2f(atan2(dir.z, dir.x) / (2.0 * PI) + 0.5, pow(max(dir.y, 0.0), 0.6667));
 }
@@ -157,10 +136,10 @@ fn through_air(color: vec3f, place: vec3f) -> vec3f {
   let far = length(way);
   let dir = way / far;
   // The air is thicker near the water.
-  let rise = way.y / 140.0;
-  let low = exp(-max(frame.eye.y, 0.0) / 140.0);
+  let rise = way.y / AIR_HIGH;
+  let low = exp(-max(frame.eye.y, 0.0) / AIR_HIGH);
   let path = far * low * select((1.0 - exp(-rise)) / rise, 1.0, abs(rise) < 1e-3);
-  let much = 1.0 - exp(-path * vec3f(0.00036, 0.00042, 0.00052));
+  let much = 1.0 - exp(-path * AIR);
   let haze = glow(normalize(vec3f(dir.x, max(dir.y, 0.0) * 0.5 + 0.015, dir.z)), frame.sun.xyz);
   return mix(color, min(haze, vec3f(2.6)), much);
 }
@@ -273,15 +252,6 @@ fn looks(color: vec3f, normal: vec3f, rough: f32, sky: f32) -> Look {
   return Look(color, normal, rough, 0.04, sky, 0.0, vec3f(0.0));
 }
 
-/// The light from all of the sky and from the land on a surface that looks along `n`.
-fn sky_light(n: vec3f, white: f32) -> vec3f {
-  let toward = dot(n, normalize(vec3f(frame.sun.x, 0.12, frame.sun.z))) * 0.5 + 0.5;
-  let side = mix(vec3f(0.30, 0.31, 0.50), vec3f(0.98, 0.56, 0.36), toward * toward);
-  let above = vec3f(0.23, 0.33, 0.62);
-  let below = mix(vec3f(0.10, 0.08, 0.08), vec3f(0.27, 0.26, 0.36), white);
-  return mix(mix(side, above, smoothstep(0.0, 1.0, n.y)), below, smoothstep(0.0, -1.0, n.y)) * 0.95;
-}
-
 fn glint(n: vec3f, v: vec3f, l: vec3f, rough: f32, shine: f32) -> f32 {
   let h = normalize(v + l);
   let nl = max(dot(n, l), 0.0);
@@ -317,7 +287,7 @@ fn lit(look: Look, place: vec3f, sun: f32) -> vec3f {
   c += sky_light(r, 0.6) * f * look.sky * (1.0 - look.rough * 0.6);
   for (var i = 0; i < 2; i++) {
     let at = select(frame.window, frame.fire, i == 0);
-    let color = select(vec3f(1.0, 0.5, 0.17), vec3f(1.0, 0.42, 0.11), i == 0);
+    let color = select(LAMP, FIRE, i == 0);
     let p = lamp(at, place, select(9.0, 17.0, i == 0));
     if (p.w > 0.0) {
       c += look.color * color * p.w * saturate((dot(n, p.xyz) + look.soft * 0.5) / (1.0 + look.soft * 0.5));

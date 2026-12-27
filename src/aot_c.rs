@@ -8637,10 +8637,11 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         let audit = ws.audits_proofs();
         let mut plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs, audit));
         // A plan with rows of its own has no records in their lists to change in place.
-        let elements;
+        let (moves, elements);
         if plan.as_ref().is_none_or(|p| !p.fixed_rows) {
-            elements = tir::elements::lower(f, audit);
-            if let Some(changed) = &elements {
+            moves = tir::moves::lower(f, audit);
+            elements = tir::elements::lower(moves.as_ref().unwrap_or(f), audit);
+            if let Some(changed) = elements.as_ref().or(moves.as_ref()) {
                 f = changed;
                 plan = plan.map(|_| opt::Plan::new(f, id, &funcs, audit));
             }

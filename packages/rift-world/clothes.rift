@@ -1,0 +1,68 @@
+module clothes
+
+import figure
+import film
+import motion
+
+// Clothes that the travellers of more than one world wear, as distances around the figure of `figure.rift`.
+
+/// A coat: the chest and the sleeves of the figure, but thicker, and a skirt to the middle of the thighs.
+function coat_far(p: film.Point) -> F64 {
+  const q = figure.folded(p)
+  var d = figure.egg(q, film.point(0.0, 1.29, -0.012), film.point(0.198, 0.22, 0.152))
+  d = figure.join(d, figure.egg(q, film.point(0.0, 1.04, -0.006), film.point(0.186, 0.28, 0.152)), 0.14)
+  d = figure.join(d, figure.rod(q, film.point(0.03, 1.43, -0.024), film.point(0.17, 1.385, -0.018), 0.066, 0.076), 0.07)
+  // The skirt gets wider toward its end.
+  const down = f64_max(0.0, f64_min(1.0, (1.0 - p.y) / 0.36))
+  const about = f64_atan2(p.x, p.z)
+  const wave = 0.008 * down * f64_sin(about * 9.0 + 1.3 * f64_sin(p.y * 9.0))
+  const out = f64_sqrt(p.x * p.x / 1.32 + (p.z + 0.004) * (p.z + 0.004)) - (0.139 + 0.05 * down) - wave
+  const skirt = f64_max(out * 0.86, f64_abs(p.y - 0.84) - 0.19)
+  d = figure.join(d, skirt, 0.05)
+  const shoulder = film.point(0.172, 1.395, -0.015)
+  const elbow = film.point(0.363, 1.209, -0.02)
+  const cuff = film.point(0.527, 1.048, -0.006)
+  const round = f64_atan2(p.z + 0.015, (q.x - 0.17) * 0.7 + (q.y - 1.39) * 0.7)
+  const along = figure.along(q, shoulder, elbow)
+  const on = figure.along(q, elbow, cuff)
+  var sleeve = figure.join(figure.rod(q, shoulder, elbow, 0.08, 0.068), figure.rod(q, elbow, cuff, 0.068, 0.056), 0.03)
+  sleeve = sleeve - 0.007 * figure.folds(along, 1.0, 0.35, round) - 0.007 * figure.folds(on, 0.0, 0.35, round) - 0.006 * figure.folds(on, 0.85, 0.25, round)
+  d = figure.join(d, sleeve, 0.055)
+  // The belt pulls the cloth in, and the seams of the quilt run around.
+  d = d + 0.012 * figure.bell((p.y - 1.015) / 0.022) - 0.006 * figure.bell((p.y - 1.06) / 0.03) - 0.006 * figure.bell((p.y - 0.965) / 0.03)
+  d = d - 0.005 * figure.bell((p.y - 1.09) / 0.05) * f64_sin(about * 8.0 + p.y * 40.0) - 0.0045 * figure.bell((p.y - 0.94) / 0.06) * f64_sin(about * 10.0 - p.y * 30.0)
+  // The seam at the front.
+  if p.z > 0.0 { d = d + 0.0045 * figure.bell(p.x / 0.0035) - 0.003 * figure.bell((f64_abs(p.x) - 0.012) / 0.008) }
+  return d
+}
+
+function trousers_far(p: film.Point) -> F64 {
+  const q = figure.folded(p)
+  const hip = film.point(0.083, 0.9, 0.0)
+  const knee = film.point(0.099, 0.5, 0.008)
+  const end = film.point(0.103, 0.2, -0.008)
+  const round = f64_atan2(q.x - 0.1, p.z)
+  const down = figure.along(q, hip, knee)
+  const on = figure.along(q, knee, end)
+  const d = figure.egg(q, film.point(0.0, 0.93, -0.004), film.point(0.143, 0.12, 0.112))
+  var leg = figure.join(figure.rod(q, hip, knee, 0.08, 0.068), figure.rod(q, knee, end, 0.068, 0.066), 0.03)
+  leg = leg - 0.005 * figure.folds(down, 1.0, 0.25, round) - 0.005 * figure.folds(on, 0.0, 0.25, round) - 0.009 * figure.folds(on, 0.9, 0.25, round)
+  return figure.join(d, leg, 0.03)
+}
+
+/// A boot with a sole, to the middle of the shin.
+function boot_far(p: film.Point) -> F64 {
+  const along_foot = (p.z + 0.08) / 0.27
+  const wide = 0.044 + 0.012 * motion.soft(along_foot * 1.7) - 0.004 * motion.soft((along_foot - 0.75) * 4.0)
+  const x = p.x - 0.108 - 0.008 * along_foot
+  const z = f64_max(0.0, f64_abs(p.z - 0.052) - 0.085)
+  const line = f64_sqrt(x * x + z * z) - wide
+  const grip = 0.003 * (if f64_sin(p.z * 260.0) > 0.0 { 1.0 } else { 0.0 })
+  const sole = f64_max(line - 0.004, f64_abs(p.y - 0.017) - 0.017 + (if p.y < 0.01 { grip } else { 0.0 }))
+  var d = figure.egg(p, film.point(0.112, 0.045, 0.085), film.point(0.055, 0.056, 0.096))
+  d = figure.join(d, figure.egg(p, film.point(0.106, 0.055, -0.03), film.point(0.05, 0.065, 0.056)), 0.03)
+  d = figure.join(d, figure.rod(p, film.point(0.103, 0.27, -0.01), film.point(0.106, 0.08, -0.012), 0.07, 0.054), 0.03)
+  d = figure.cut(d, p.y - 0.026, 0.004)
+  d = d - 0.004 * figure.bell((p.y - 0.12) / 0.03) * f64_sin(p.z * 70.0 + p.y * 60.0)
+  return figure.join(d, sole, 0.004)
+}

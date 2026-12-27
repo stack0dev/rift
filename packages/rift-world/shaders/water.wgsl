@@ -1,4 +1,4 @@
-// The sea: a round net around the camera, whose waves come to the shore.
+// Water: a round net around the camera. The world has its waves and its colours.
 
 struct Wet {
   @builtin(position) at: vec4f,
@@ -7,22 +7,6 @@ struct Wet {
 }
 
 const AROUND = 180u;
-
-/// How far a point is from the shore, by the depth of the water there.
-fn shore_far(deep: f32) -> f32 { return -log(max(1.0 - max(deep, 0.0) / 14.0, 0.01)) / 0.0062; }
-
-/// The waves that run to the shore: their height and whether they break.
-fn surf(p: vec2f, deep: f32) -> vec2f {
-  let far = shore_far(deep);
-  let t = frame.eye.w;
-  let bend = 1.6 * noise3(vec3f(p / 17.0, t * 0.03));
-  let phase = far * 0.62 + t * 0.95 + bend;
-  let wave = 0.5 + 0.5 * sin(phase);
-  let crest = pow(wave, 5.0);
-  let near = smoothstep(26.0, 4.0, far) * smoothstep(-0.1, 0.5, deep);
-  let long = 0.55 + 0.45 * noise3(vec3f(p / 23.0, 4.0 + t * 0.05));
-  return vec2f(crest * 0.15 * near * long, crest * near * long);
-}
 
 fn swell(p: vec2f) -> f32 {
   let t = frame.eye.w;
@@ -41,7 +25,7 @@ fn water_corner(@builtin(vertex_index) i: u32) -> Wet {
   let ground = land_height(p);
   let deep = -ground;
   let calm = smoothstep(0.0, 1.6, deep) * smoothstep(900.0, 200.0, r);
-  let y = swell(p) * calm + surf(p, deep).x + 0.035 * sin(frame.eye.w * 0.55 + p.x * 0.13) * smoothstep(3.0, 0.3, deep);
+  let y = swell(p) * WAVES * calm + surf(p, deep).x + 0.035 * sin(frame.eye.w * 0.55 + p.x * 0.13) * smoothstep(3.0, 0.3, deep);
   let place = vec3f(p.x, y, p.y);
   return Wet(frame.view * vec4f(place, 1.0), place, y - ground);
 }
@@ -69,7 +53,7 @@ fn water_color(in: Wet) -> @location(0) vec4f {
   let d = ripple(p.xz, 97.0, vec2f(0.7, 0.9));
   let near = smoothstep(0.0, 0.7, deep);
   var slope = (a.xy * 0.42 + b.yx * 0.5 * vec2f(-1.0, 1.0)) * smoothstep(120.0, 12.0, far) + c.xy * 0.5 + d.xy * 0.45;
-  slope *= mix(0.25, 0.62, near);
+  slope *= mix(0.25, 0.62, near) * WAVES;
   // The surf leans the water toward the shore.
   let e = 0.35;
   let here = surf(p.xz, deep);
@@ -93,7 +77,7 @@ fn water_color(in: Wet) -> @location(0) vec4f {
     let h = land_height(q.xz);
     if (h > q.y && h > 0.5) {
       let sunny = 1.0 - smoothstep(-2.0, 6.0, land_facts(q.xz).z);
-      let hill = mix(vec3f(0.10, 0.12, 0.20), vec3f(0.42, 0.28, 0.24), sunny);
+      let hill = mix(HILL_SHADE, HILL_SUN, sunny);
       mirror = mix(through_air(hill, q), mirror, smoothstep(0.0, 12.0, q.y - h));
       break;
     }
@@ -104,7 +88,7 @@ fn water_color(in: Wet) -> @location(0) vec4f {
   let glitter = SUNLIGHT * sun * glint(n, v, frame.sun.xyz, rough, 0.02) * 1.4;
 
   // The colour of the water itself. Waves let the light through at their tops.
-  let body = mix(vec3f(0.035, 0.115, 0.13), vec3f(0.010, 0.040, 0.062), smoothstep(0.3, 5.0, deep));
+  let body = mix(SHALLOW, DEEP, smoothstep(0.3, 5.0, deep));
   let light = sky_light(vec3f(0.0, 1.0, 0.0), 0.0) * 1.3 + SUNLIGHT * sun * 0.10;
   let murk = body * light * 2.2 + vec3f(0.03, 0.16, 0.13) * SUNLIGHT * sun * here.x * 1.3;
   let hides = 1.0 - exp(-max(deep, 0.0) * 1.15 / max(nv, 0.35));
@@ -113,7 +97,7 @@ fn water_color(in: Wet) -> @location(0) vec4f {
   let bubbles = textureSample(skins, tiled, p.xz / 2.3 + vec2f(0.02, 0.05) * frame.eye.w, CHANCE * 2);
   let lace = textureSample(skins, tiled, p.zx / 0.9 - vec2f(0.03, 0.02) * frame.eye.w, CHANCE * 2);
   let net = smoothstep(0.17, 0.0, abs(bubbles.g - 0.5)) * 0.55 + smoothstep(0.12, 0.0, abs(lace.r - 0.5)) * 0.6;
-  let edge = smoothstep(0.16, 0.015, deep) * 0.85;
+  let edge = smoothstep(0.16, 0.015, deep) * 0.85 * FOAM;
   let breaks = smoothstep(0.25, 0.85, here.y + (bubbles.r - 0.5) * 0.7);
   let trail = smoothstep(16.0, 2.0, shore_far(deep)) * 0.42;
   let foam = saturate(breaks * (0.45 + 0.75 * net) + (edge + trail) * net * 1.15) * smoothstep(90.0, 45.0, far * 0.6);
