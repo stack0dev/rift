@@ -51,6 +51,39 @@ impl Plan {
         }
     }
 
+    /// Looks for a key from `map_keys` of the same map at its position there first
+    /// (`tir::positions`), and takes its hash from there. `map_update` can have written the
+    /// read already.
+    pub(super) fn near_keys(&mut self, f: &Func, facts: &Facts) {
+        for op in f.blocks.iter().flat_map(|b| &b.insts).filter_map(MapOp::of) {
+            if !matches!(op.name, "rift_map_get" | "rift_map_get_or") {
+                continue;
+            }
+            let Some(near) = tir::positions::position(f, facts, op.map, op.key) else {
+                continue;
+            };
+            let (dst, map) = (op.dst, op.map);
+            let boxed = |v: Val| box_expr(f.kind(v), v);
+            let key = boxed(op.key);
+            let own_hash = format!("rift_hash_near({map}, {key}, {near})");
+            if let Some(code) = self.hash_code.get_mut(&dst) {
+                *code = format!("{} = {own_hash};", self.hashes[&dst]);
+            }
+            let hash = self.hashes.get(&dst).unwrap_or(&own_hash);
+            let at = format!("rift_map_find_near({map}, {key}, {hash}, {near})");
+            let read = match op.value {
+                Some(default) => {
+                    let read = format!("rift_map_lookup({map}, {at}, {})", boxed(default));
+                    unbox_expr(f.kind(dst), &read)
+                }
+                None => format!("rift_map_found({map}, {at})"),
+            };
+            self.code
+                .entry(dst)
+                .or_insert_with(|| format!("{dst} = {read};"));
+        }
+    }
+
     /// Writes the operations that share a hash and have no other code.
     pub(super) fn use_shared_hashes(&mut self, f: &Func) {
         for op in f.blocks.iter().flat_map(|b| &b.insts).filter_map(MapOp::of) {

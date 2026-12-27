@@ -871,6 +871,8 @@ pub enum Builtin {
     ListFill,
     ListEmptied,
     Leave,
+    MapFindNear,
+    MapGetOrNear,
     ListPart,
 }
 
@@ -1081,6 +1083,8 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("split.second", B::SplitSecond, &[R, I, I], VALUE, FAILS),
         rust("split.field", B::SplitField, &[R, I, I], VALUE, OK),
         rust("map.find", B::MapFind, &[R, R], INT, OK),
+        rust("map.find_near", B::MapFindNear, &[R, R, I], INT, OK),
+        rust("map.get_or_near", B::MapGetOrNear, &[R, R, T, I], VALUE, OK),
         rust("list.fill", B::ListFill, &[T, I], VALUE, OK),
         rust("list.emptied", B::ListEmptied, &[T], VALUE, OK),
         rust("leave", B::Leave, &[T], INT, OK),
@@ -2101,6 +2105,11 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         Builtin::MapSize => Value::Int(map_size(args.read(0))),
         Builtin::MapGet => map_get(args.read(0), args.read(1)),
         Builtin::MapFind => Value::Int(map_find(args.read(0), args.read(1))),
+        Builtin::MapFindNear => Value::Int(map_find_near(args.read(0), args.read(1), int(args, 2))),
+        Builtin::MapGetOrNear => {
+            let default = args.take(2);
+            map_get_or_near(args.read(0), args.read(1), default, int(args, 3))
+        }
         Builtin::MapHas => Value::Bool(map_has(args.read(0), args.read(1))),
         Builtin::MapSet => {
             let (value, key) = (args.take(2), args.take(1));
@@ -3269,6 +3278,11 @@ pub(crate) fn map_find(map: &Value, key: &Value) -> i64 {
     entry_address(map.as_map().value_of(key))
 }
 
+/// `map_find`, which looks at entry `near` first (`tir::positions`).
+pub(crate) fn map_find_near(map: &Value, key: &Value, near: i64) -> i64 {
+    entry_address(map.as_map().value_near(near, key))
+}
+
 fn entry_address(value: Option<&Value>) -> i64 {
     value.map_or(0, |v| std::ptr::from_ref(v) as i64)
 }
@@ -3300,6 +3314,14 @@ pub(crate) fn map_remove(map: Value, key: &Value) -> Value {
 #[inline]
 pub(crate) fn map_get_or(map: &Value, key: &Value, default: Value) -> Value {
     match map.as_map().value_noting(key) {
+        Some(v) => v.clone(),
+        None => default,
+    }
+}
+
+/// `map_get_or`, which looks at entry `near` first (`tir::positions`).
+pub(crate) fn map_get_or_near(map: &Value, key: &Value, default: Value, near: i64) -> Value {
+    match map.as_map().value_near_noting(near, key) {
         Some(v) => v.clone(),
         None => default,
     }

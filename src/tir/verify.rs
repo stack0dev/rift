@@ -461,7 +461,7 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
     let mut entries = HashMap::new();
     for inst in func.blocks.iter().flat_map(|b| &b.insts) {
         if let Op::CallExtern {
-            builtin: Some(vm::Builtin::MapFind | vm::Builtin::SplitFind),
+            builtin: Some(vm::Builtin::MapFind | vm::Builtin::MapFindNear | vm::Builtin::SplitFind),
             args,
             ..
         } = &inst.op

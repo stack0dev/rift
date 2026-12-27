@@ -414,6 +414,33 @@ impl MapData {
         Some(&self.entries[i].value)
     }
 
+    /// `value_of`, which looks at entry `near` first.
+    #[inline]
+    pub(crate) fn value_near(&self, near: i64, key: &Value) -> Option<&Value> {
+        match self.entry_near(near, key) {
+            Some(i) => Some(&self.entries[i].value),
+            None => self.value_of(key),
+        }
+    }
+
+    /// `value_noting`, which looks at entry `near` first.
+    #[inline]
+    pub(crate) fn value_near_noting(&self, near: i64, key: &Value) -> Option<&Value> {
+        let Some(i) = self.entry_near(near, key) else {
+            return self.value_noting(key);
+        };
+        self.note(i);
+        Some(&self.entries[i].value)
+    }
+
+    /// `near` when that entry has the key `key`.
+    #[inline]
+    fn entry_near(&self, near: i64, key: &Value) -> Option<usize> {
+        let near = usize::try_from(near).ok()?;
+        let entry = self.entries.get(near)?;
+        is_key(&entry.key.0, key).then_some(near)
+    }
+
     /// `value_of`, which also notes the entry it found for `insert_noted`, by the rules
     /// of `Noted`. A key that is not in the map changes nothing.
     #[inline]

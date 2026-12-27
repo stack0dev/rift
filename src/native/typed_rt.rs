@@ -1947,6 +1947,10 @@ entries! {
         vm::list_concat(first, second);
     MapEmpty => rt_map_empty(|_, _|) -> value ok = vm::map_empty();
     MapSize => rt_map_size(|_, _| map: read) -> int ok = vm::map_size(map);
+    MapFindNear => rt_map_find_near(|_, _| map: read, key: read, near: int) -> int ok =
+        vm::map_find_near(map, key, near);
+    MapGetOrNear => rt_map_get_or_near(|_, _| map: read, key: read, default: take, near: int) -> value ok =
+        vm::map_get_or_near(map, key, default, near);
     MapFind => rt_map_find(|_, _| map: read, key: read) -> int ok = vm::map_find(map, key);
     MapGet => rt_map_get(|_, _| map: read, key: read) -> value ok = vm::map_get(map, key);
     MapHas => rt_map_has(|_, _| map: read, key: read) -> bool ok = vm::map_has(map, key);
