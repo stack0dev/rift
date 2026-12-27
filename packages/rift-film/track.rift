@@ -746,8 +746,10 @@ function bridged(t: Track, seconds: F64) -> Track {
   return Track { ..t, moments: out }
 }
 
-/// Takes small shakes out of a track. `frames` is how many others count for each one: 1 for a little, and 4 for much.
+/// Takes small shakes out of a track. `frames` is how many others count for each one: 0 for none, 1 for a little,
+/// and 4 for much.
 function calm(t: Track, frames: F64) -> Track {
+  if frames <= 0.0 { return t }
   var out: List<Moment> = []
   var from = 0
   while from < list_length(t.moments) {
