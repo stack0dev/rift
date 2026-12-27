@@ -1779,8 +1779,8 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
         for loc in &a.locs[1..5] {
             assert!(*loc != Some(Loc::X(base)) && *loc != Some(Loc::X(len)));
         }
-        // A loop of pushes: no length, since each pass changes it, and a caller-saved
-        // register, since a push that grows the list keeps every register.
+        // A loop of pushes keeps the length too, which each push adds one to, both in
+        // caller-saved registers, since a push that grows the list keeps every register.
         let pushes = "function f(xs0: List<I64>, n: I64) -> List<I64> {
   var xs = xs0
   var m = 0
@@ -1795,10 +1795,10 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
         let [k] = a.lists[..] else {
             panic!("{:?}", a.lists);
         };
-        assert_eq!(k.len, None);
-        assert!(CALLER_X.contains(&k.base.unwrap()));
+        let (base, len) = (k.base.unwrap(), k.len.unwrap());
+        assert!(base != len && CALLER_X.contains(&base) && CALLER_X.contains(&len));
         assert!(a.saved_x.is_empty());
-        // A loop that pushes to its list and sets an element keeps no length either.
+        // A loop that pushes to its list and sets an element keeps both as well.
         let both = pushes.replace(
             "    xs = list_push<I64>(xs, m)",
             "    xs = list_push<I64>(xs, m)\n    xs = list_set<I64>(xs, m, 7)",
@@ -1807,7 +1807,7 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
         let [k] = a.lists[..] else {
             panic!("{:?}", a.lists);
         };
-        assert!(k.base.is_some() && k.len.is_none());
+        assert!(k.base.is_some() && k.len.is_some());
         // A loop that reads the length only keeps the length. In a debug build the read
         // calls a check, and the six numbers live across it leave no register.
         if cfg!(debug_assertions) {
@@ -1858,14 +1858,13 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
         let (ws, _) = Workspace::build(vec![("sieve.rift".into(), text)], 1);
         let f = ws.typed(ws.lookup("sieve", "main").unwrap()).unwrap();
         let a = assign(f);
-        // The push loop keeps the address of the elements, and the outer loop of the
-        // second half both words; the inner loop is inside it and takes none.
+        // The push loop and the outer loop of the second half keep both words; the inner loop is inside it and takes none.
         let mut lists = a.lists.clone();
         lists.sort_by_key(|k| k.header);
         let [push, outer] = lists[..] else {
             panic!("{lists:?}");
         };
-        assert!(push.base.is_some() && push.len.is_none());
+        assert!(push.base.is_some() && push.len.is_some());
         assert!(outer.base.is_some() && outer.len.is_some());
         assert!(push.last < outer.header);
         assert_eq!(push.slot, outer.slot);

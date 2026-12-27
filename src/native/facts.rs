@@ -1058,9 +1058,11 @@ fn wishes(
                     else {
                         continue;
                     };
-                    pushed |= o.access == Access::Push;
-                    // The header's instructions run before the way in, at the top.
+                    // The header's instructions run before the way in, at the top, and
+                    // read and write no register: a push there would leave the length
+                    // in the register behind.
                     if bi == l.header {
+                        pushed |= o.access == Access::Push;
                         continue;
                     }
                     // A set or a push of an owned value goes through the header.
@@ -1079,7 +1081,8 @@ fn wishes(
                         }
                         _ => false,
                     };
-                    len |= o.index.is_some() || matches!(o.access, Access::Len | Access::Span);
+                    len |= o.index.is_some()
+                        || matches!(o.access, Access::Len | Access::Span | Access::Push);
                 }
             }
             len &= !pushed;

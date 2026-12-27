@@ -1221,9 +1221,10 @@ fn a_pass_of_a_loop_of_sets_or_reads_loads_neither_the_list_nor_its_length() {
 }
 
 #[test]
-fn a_pass_of_a_loop_of_pushes_reads_the_length_and_not_the_address_of_the_list() {
-    // A push changes the length, so the loop keeps only the address of the elements,
-    // and reads the length and the capacity before them (`ldur`).
+fn a_pass_of_a_loop_of_pushes_reads_only_the_capacity_and_writes_the_length() {
+    // The loop keeps the address of the elements and the length in registers. A push
+    // reads the capacity before the elements (`ldur`), adds one to the register, and
+    // writes the length to the header, which no pass reads back.
     if cfg!(debug_assertions) {
         return;
     }
@@ -1237,7 +1238,7 @@ fn a_pass_of_a_loop_of_pushes_reads_the_length_and_not_the_address_of_the_list()
     let is_stur = |w: u32| w & 0xFFE0_0C00 == 0xF800_0000;
     assert_eq!(
         pass.iter().filter(|&&w| is_ldur(w)).count(),
-        2,
+        1,
         "{pass:08x?}"
     );
     assert_eq!(
@@ -1286,23 +1287,30 @@ fn the_steps_of_a_pass_are_counted_with_one_subtraction_when_only_a_stop_can_com
         let alone = words[end..].iter().filter(|&&w| tests_steps(w)).count();
         assert!(alone >= steps as usize, "{body}: {alone}");
     }
-    // A push between the two steps can call the runtime and come back: each step is
-    // counted alone.
-    {
-        let src = list_loop("I64", "    xs = list_push<I64>(xs, m)");
-        let words = code(&src, "f");
+    // A push between the two steps can call the runtime, which reads no count, and
+    // come back: its out-of-line code gives the steps back and counts them again.
+    let push = list_loop("I64", "    xs = list_push<I64>(xs, m)");
+    // The condition of this loop has a step of its own, for the call: it is counted at
+    // the end of the pass before, with the others.
+    let length = "function f(xs: List<I64>) -> I64 {
+  var i = 0
+  var t = 0
+  while i < list_length<I64>(xs) {
+    t = t ^ i
+    i = i + 1
+  }
+  return t
+}
+";
+    for src in [&*push, length] {
+        let words = code(src, "f");
         let &(start, end) = loops_by_length(&words)
             .first()
             .expect("the code has a loop");
         let pass = &words[start..=end];
-        assert!(
-            !pass.iter().any(|&w| counts_steps(w).is_some()),
-            "{pass:08x?}"
-        );
-        assert!(
-            pass.iter().filter(|&&w| tests_steps(w)).count() >= 2,
-            "{pass:08x?}"
-        );
+        let counted: Vec<u64> = pass.iter().filter_map(|&w| counts_steps(w)).collect();
+        assert_eq!(counted, [2], "{pass:08x?}");
+        assert!(!pass.iter().any(|&w| tests_steps(w)), "{pass:08x?}");
     }
 }
 

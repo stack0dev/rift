@@ -482,6 +482,164 @@ fn a_loop_of_pushes_grows_an_empty_a_held_and_a_read_list() {
     assert_eq!(text(&ws, "texts_of", &[7]), "[w w w w w w w]");
 }
 
+/// Loops that push to a list whose length a register holds, and read the length and the
+/// elements in the same pass. `twice` pushes two times in a pass, under an `if` too.
+/// `nested` pushes in an inner loop and around it, and reads the last element in the
+/// outer loop. `tested` pushes in the condition of the loop, where no register is
+/// written. `growing` runs while the list is short, by its length. `other` replaces the
+/// list in the middle of the loop. `words` pushes texts and `raw` bytes. `kept` gives
+/// the list another holder in some passes. `swapped` trades its numbers in each pass, so
+/// the jump back moves them, and its condition has a step.
+const LENGTHS: &str = "function swapped(n: I64) -> Text {
+  const xs = list_range(0, n)
+  var a = 1
+  var b = 2
+  var c = 3
+  var i = 0
+  while i < list_length<I64>(xs) {
+    const t = a
+    a = b
+    b = c
+    c = t + i
+    i = i + 1
+  }
+  return text_of_int(a) + \" \" + text_of_int(b) + \" \" + text_of_int(c)
+}
+
+function twice(n: I64) -> Text {
+  var xs: List<I64> = []
+  var i = 0
+  while i < n {
+    xs = list_push<I64>(xs, i)
+    if i % 3 == 1 {
+      xs = list_push<I64>(xs, xs[list_length<I64>(xs) - 1] * 10)
+    }
+    xs = list_push<I64>(xs, list_length<I64>(xs))
+    i = i + 1
+  }
+  return ints(xs)
+}
+
+function nested(n: I64) -> Text {
+  var xs = [1]
+  var i = 0
+  var last = 0
+  while i < n {
+    var j = 0
+    while j < i {
+      xs = list_push<I64>(xs, j + last)
+      j = j + 1
+    }
+    last = xs[list_length<I64>(xs) - 1]
+    xs = list_push<I64>(xs, 0 - last)
+    i = i + 1
+  }
+  return ints(xs)
+}
+
+function tested(n: I64) -> Text {
+  var xs: List<I64> = []
+  var i = 0
+  while list_length<I64>(list_push<I64>(xs, i)) < n {
+    xs = list_push<I64>(xs, i * i)
+    i = i + 1
+  }
+  return ints(xs)
+}
+
+function growing(n: I64) -> Text {
+  var xs = [2, 3]
+  while list_length<I64>(xs) < n {
+    const at = list_length<I64>(xs)
+    if at % 4 == 3 {
+      xs = list_push<I64>(xs, 0)
+      continue
+    }
+    xs = list_push<I64>(xs, xs[at - 1] + xs[at - 2])
+    if xs[at] > 500 { break }
+  }
+  return ints(xs)
+}
+
+function other(n: I64) -> Text {
+  var xs: List<I64> = []
+  var i = 0
+  while i < n {
+    xs = list_push<I64>(xs, i)
+    if i == 5 {
+      xs = [7, 7, 7]
+    }
+    xs = list_push<I64>(xs, list_length<I64>(xs))
+    i = i + 1
+  }
+  return ints(xs)
+}
+
+function words(n: I64) -> Text {
+  var xs: List<Text> = []
+  var i = 0
+  while i < n {
+    xs = list_push<Text>(xs, \"w\" + text_of_int(i))
+    xs = list_push<Text>(xs, xs[list_length<Text>(xs) - 1])
+    i = i + 1
+  }
+  return texts(xs)
+}
+
+function raw(n: I64) -> Text {
+  var xs = bytes_empty()
+  var total = 0
+  var i = 0
+  while i < n {
+    xs = bytes_push(xs, u8_wrap(i * 77))
+    xs = bytes_push(xs, u8_wrap(bytes_length(xs)))
+    total = total * 3 % 1009 + int_of_u8(xs[bytes_length(xs) - 1]) + int_of_u8(xs[i])
+    i = i + 1
+  }
+  return text_of_int(total) + \" \" + text_of_int(bytes_length(xs))
+}
+
+function kept(n: I64) -> Text {
+  var xs: List<I64> = []
+  var held: List<I64> = []
+  var i = 0
+  while i < n {
+    xs = list_push<I64>(xs, i)
+    if i % 4 == 2 {
+      held = xs
+    }
+    i = i + 1
+  }
+  return ints(xs) + ints(held)
+}
+";
+
+#[test]
+fn a_loop_that_pushes_and_reads_the_length_of_the_list_agrees_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{LENGTHS}"));
+    for name in [
+        "swapped", "twice", "nested", "tested", "growing", "other", "words", "raw", "kept",
+    ] {
+        for n in [0, 1, 2, 5, 11] {
+            text(&ws, name, &[n]);
+        }
+    }
+    // A task takes its steps in chunks, so in a long run a chunk ends at each `Step` of
+    // a group, and the run goes on from there. Lengths beside each other put the end of
+    // a chunk at another `Step`.
+    for name in ["swapped", "twice", "nested", "growing", "raw", "kept"] {
+        for n in 0..9 {
+            let n = if name == "nested" { 170 + n } else { 9000 + n };
+            agree(&ws, name, &[Value::Int(n)], None);
+        }
+    }
+    assert_eq!(text(&ws, "twice", &[3]), "[0 1 1 10 4 2 6 ]");
+    assert_eq!(text(&ws, "nested", &[3]), "[1 -1 1 -1 1 2 -2 ]");
+    assert_eq!(text(&ws, "tested", &[4]), "[0 1 4 ]");
+    assert_eq!(text(&ws, "growing", &[7]), "[2 3 5 0 5 5 10 ]");
+    assert_eq!(text(&ws, "other", &[7]).matches("7 7 7 3 6 5 ").count(), 1);
+}
+
 /// Loops in loops on one list. `sieve` is `bench/lang/rift/sieve.rift` with a limit and
 /// with another name that holds the list from before the outer loop when `share` is 1:
 /// the outer loop reads the list that both names hold, and the way into the first inner
