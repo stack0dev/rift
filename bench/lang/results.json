@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-27",
+  "date": "2026-12-28",
   "machine": "Apple M3 Ultra",
   "os": "macOS",
   "cc": "Apple Clang 21.0.0",
@@ -8,6 +8,6 @@
   "node": "22.19.0",
   "python": "3.13.7",
   "java": "17.0.17",
-  "revision": "641f5d9",
-  "note": "Other programs used about six of the 28 processors when the run started."
+  "revision": "ebfeebe",
+  "note": "The run started when the machine was quiet, and other programs became busy before its end. Two runs of December 27 were discarded: the Go, Rust and C programs of some suites took 4 to 9% longer than in the measurements before."
 }
