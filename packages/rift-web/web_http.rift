@@ -513,51 +513,77 @@ effects { clock, net, ..handler }
   net_close(conn)
 }
 
-function worker(queue: Channel<Conn>, cfg: ServeConfig, draining: Channel<Unit>, handler: fn(Request) -> Response effects { net, clock, io, fs, ffi, random, env }) -> Unit
-effects { net, clock, io, fs, ffi, random, env }
-{
-  while true {
-    match receive<Conn>(queue) {
-      Some(conn) => { handle_connection(conn, cfg, draining, handler) }
-      None => { return () }
-    }
-  }
+/// A connection past this count waits until another closes. Each open connection has a task.
+function most_connections() -> I64 => 512
+
+/// The connections that a server has open, by number.
+type Open = record {
+  tasks: Map<I64, Task<Unit>>
+  next: I64
+  // It has room for every open connection, so no task waits to report its end.
+  finished: Channel<I64>
 }
 
-/// Stop accepting on a stop signal. Wait for each worker to close its connection.
+function none_open() -> Open => Open { tasks: map_empty(), next: 0, finished: channel<I64>(most_connections()) }
+
+function serve_connection(id: I64, conn: Conn, finished: Channel<I64>, cfg: ServeConfig, draining: Channel<Unit>, handler: fn(Request) -> Response effects { net, clock, io, fs, ffi, random, env }) -> Unit
+effects { net, clock, io, fs, ffi, random, env }
+{
+  handle_connection(conn, cfg, draining, handler)
+  send<I64>(finished, id)
+}
+
+/// Give a connection a task.
+function open_connection(open: Open, conn: Conn, cfg: ServeConfig, draining: Channel<Unit>, handler: fn(Request) -> Response effects { net, clock, io, fs, ffi, random, env }) -> Open
+effects { net, clock, io, fs, ffi, random, env }
+{
+  const task = spawn serve_connection(open.next, conn, open.finished, cfg, draining, handler)
+  return Open { ..open, tasks: map_set(open.tasks, open.next, task), next: open.next + 1 }
+}
+
+/// Forget the connections that closed. Wait for one when there is no room for another, or
+/// return `None` when the stop signal comes first.
+function make_room(open: Open, stop: Channel<Unit>) -> Option<Open> {
+  var tasks = open.tasks
+  while true {
+    select {
+      receive<I64>(open.finished) as id => { tasks = map_remove(tasks, option_unwrap_or(id, 0)) }
+      otherwise => { break }
+    }
+  }
+  if map_size(tasks) >= most_connections() {
+    select {
+      receive<Unit>(stop) as _ => { return None }
+      receive<I64>(open.finished) as id => { tasks = map_remove(tasks, option_unwrap_or(id, 0)) }
+    }
+  }
+  return Some(Open { ..open, tasks: tasks })
+}
+
+/// Stop accepting on a stop signal. Wait for each connection to close.
 function serve_on(listener: Listener, cfg: ServeConfig, stop: Channel<Unit>, handler: fn(Request) -> Response effects { net, clock, io, fs, ffi, random, env }) -> Unit
 effects { net, clock, io, fs, ffi, random, env }
 {
   const draining = channel<Unit>(0)
-  const queue = channel<Conn>(0)
-  var workers: List<Task<Unit>> = []
-  for _ in list_range(0, 4) {
-    workers = list_push<Task<Unit>>(workers, spawn worker(queue, cfg, draining, handler))
-  }
-  var running = true
-  while running {
+  var open = none_open()
+  while true {
+    match make_room(open, stop) {
+      Some(o) => { open = o }
+      None => { break }
+    }
     select {
-      receive<Unit>(stop) as _ => { running = false }
+      receive<Unit>(stop) as _ => { break }
       net_accept(listener) as accepted => {
         match accepted {
-          Ok(conn) => {
-            select {
-              receive<Unit>(stop) as _ => {
-                net_close(conn)
-                running = false
-              }
-              send<Conn>(queue, conn) => {}
-            }
-          }
-          Err(_) => { running = false }
+          Ok(conn) => { open = open_connection(open, conn, cfg, draining, handler) }
+          Err(_) => { break }
         }
       }
     }
   }
   net_close_listener(listener)
   close<Unit>(draining)
-  close<Conn>(queue)
-  for task in workers { wait<Unit>(task) }
+  for task in map_values(open.tasks) { wait<Unit>(task) }
 }
 
 /// Accept HTTPS requests until stop receives a signal.
@@ -565,18 +591,36 @@ function serve_tls_on(listener: Listener, cert_file: Text, key_file: Text, cfg: 
 effects { net, clock, io, fs, ffi, random, env }
 {
   const draining = channel<Unit>(0)
-  var workers: List<Task<Unit>> = []
-  for _ in list_range(0, 4) {
-    workers = list_push<Task<Unit>>(workers, spawn tls_worker(listener, cert_file, key_file, cfg, draining, handler))
+  const accepted = channel<Conn>(0)
+  // A client that is slow in its handshake holds one of these.
+  var acceptors: List<Task<Unit>> = []
+  for _ in list_range(0, 16) {
+    acceptors = list_push<Task<Unit>>(acceptors, spawn accept_tls(listener, cert_file, key_file, cfg, accepted, draining))
   }
-  const _ = receive<Unit>(stop)
+  var open = none_open()
+  while true {
+    match make_room(open, stop) {
+      Some(o) => { open = o }
+      None => { break }
+    }
+    select {
+      receive<Unit>(stop) as _ => { break }
+      receive<Conn>(accepted) as conn => {
+        match conn {
+          Some(c) => { open = open_connection(open, c, cfg, draining, handler) }
+          None => { break }
+        }
+      }
+    }
+  }
   close<Unit>(draining)
   net_close_listener(listener)
-  for task in workers { wait<Unit>(task) }
+  for task in acceptors { wait<Unit>(task) }
+  for task in map_values(open.tasks) { wait<Unit>(task) }
 }
 
-function tls_worker(listener: Listener, cert_file: Text, key_file: Text, cfg: ServeConfig, draining: Channel<Unit>, handler: fn(Request) -> Response effects { net, clock, io, fs, ffi, random, env }) -> Unit
-effects { net, clock, io, fs, ffi, random, env }
+function accept_tls(listener: Listener, cert_file: Text, key_file: Text, cfg: ServeConfig, accepted: Channel<Conn>, draining: Channel<Unit>) -> Unit
+effects { net, clock, fs }
 {
   while true {
     select {
@@ -584,7 +628,12 @@ effects { net, clock, io, fs, ffi, random, env }
       otherwise => {}
     }
     match tls_accept_within(listener, cert_file, key_file, int_max(1, cfg.read_timeout_ms)) {
-      Ok(conn) => handle_connection(conn, cfg, draining, handler)
+      Ok(conn) => {
+        select {
+          receive<Unit>(draining) as _ => { net_close(conn) }
+          send<Conn>(accepted, conn) => {}
+        }
+      }
       Err(_) => { if net_listener_address(listener) == "" { return () } }
     }
   }
