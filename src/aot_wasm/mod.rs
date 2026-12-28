@@ -29,6 +29,8 @@ mod js;
 mod json;
 mod json_parse;
 mod runtime;
+mod text_case;
+mod text_chars;
 mod text_ext;
 mod values;
 
@@ -858,8 +860,13 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         "int_of_text" | "int_of_bytes" => feat.parse_int = true,
         "text_of_f64_fixed" => feat.f64_fmt = true,
         "text_length" | "text_slice" | "text_join" | "text_contains" | "text_starts_with"
-        | "text_ends_with" | "text_upper" | "text_lower" | "text_upper_ascii"
-        | "text_lower_ascii" | "text_split" => feat.text_ops = true,
+        | "text_ends_with" | "text_upper_ascii" | "text_lower_ascii" | "text_split" => {
+            feat.text_ops = true
+        }
+        "text_upper" | "text_lower" => {
+            feat.text_ops = true;
+            feat.unicode_case = true;
+        }
         "text_find"
         | "text_find_last"
         | "text_trim"
@@ -3465,14 +3472,20 @@ fn emit_call_extern(
             c.call(helpers.text_ends_with.expect("text_ends_with"));
             c.local_set(lay.loc(dst.unwrap()));
         }
-        "text_upper" | "text_upper_ascii" => {
+        "text_upper" | "text_lower" => {
             c.local_get(lay.loc(args[0]));
-            c.call(helpers.text_upper.expect("text_upper"));
+            c.i32_const(i32::from(name == "text_upper"));
+            c.call(helpers.text_unicode_case.expect("text_unicode_case"));
             c.local_set(lay.loc(dst.unwrap()));
         }
-        "text_lower" | "text_lower_ascii" => {
+        "text_upper_ascii" => {
             c.local_get(lay.loc(args[0]));
-            c.call(helpers.text_lower.expect("text_lower"));
+            c.call(helpers.text_upper_ascii.expect("text_upper_ascii"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_lower_ascii" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.text_lower_ascii.expect("text_lower_ascii"));
             c.local_set(lay.loc(dst.unwrap()));
         }
         "text_split" => {

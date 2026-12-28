@@ -210,7 +210,7 @@ pub(super) fn build_drop_at_body(drop_at: u32, free: u32) -> Vec<u8> {
     c.i32_const(-1);
     c.store(OP_I32_STORE, 2, 0);
     c.local_get(PTR);
-    c.load(OP_I32_LOAD, 2, 4);
+    c.load_tag();
     c.local_set(TAG);
     when_tag(&mut c, TAG, &[TAG_TEXT, TAG_BOX, TAG_F64], end);
 
@@ -379,17 +379,17 @@ pub(super) fn build_eq_at_body(alloc: u32, cmp_text: u32, parts_eq: u32) -> Vec<
     c.op(OP_RETURN);
     c.op(OP_END);
     c.local_get(NODE);
-    c.load(OP_I32_LOAD, 2, 4);
+    c.load_tag();
     c.i32_const(TAG_BOX);
     c.op(OP_I32_EQ);
     c.op(OP_RETURN);
     c.op(OP_END);
 
     c.local_get(A);
-    c.load(OP_I32_LOAD, 2, 4);
+    c.load_tag();
     c.local_tee(TAG);
     c.local_get(B);
-    c.load(OP_I32_LOAD, 2, 4);
+    c.load_tag();
     return_unless_same(&mut c);
     when_tag(&mut c, TAG, &[TAG_TEXT], |c| {
         c.local_get(A);
@@ -514,7 +514,7 @@ pub(super) fn build_parts_eq_body(calls: &PartsEq) -> Vec<u8> {
 
     let mut c = Code::new();
     c.local_get(A);
-    c.load(OP_I32_LOAD, 2, 4);
+    c.load_tag();
     c.local_set(TAG);
     when_tag(&mut c, TAG, &[TAG_RECORD], |c| {
         same_word(c, 8);

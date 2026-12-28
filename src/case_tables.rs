@@ -32,12 +32,28 @@ pub(crate) struct Sigma {
 
 pub(crate) const SIGMA: char = 'Σ';
 
+/// The upper case, the lower case, and what decides a sigma.
+pub(crate) fn all() -> (Mapping, Mapping, Sigma) {
+    // Each reads every character, which takes some 30 ms.
+    std::thread::scope(|s| {
+        let upper = s.spawn(Mapping::upper);
+        let lower = s.spawn(Mapping::lower);
+        let sigma = Sigma::new();
+        let joined = "a table is made without a panic";
+        (
+            upper.join().expect(joined),
+            lower.join().expect(joined),
+            sigma,
+        )
+    })
+}
+
 impl Mapping {
-    pub(crate) fn upper() -> Self {
+    fn upper() -> Self {
         Self::of(|c| c.to_uppercase())
     }
 
-    pub(crate) fn lower() -> Self {
+    fn lower() -> Self {
         Self::of(|c| c.to_lowercase())
     }
 
@@ -79,7 +95,7 @@ impl Sigma {
     /// The standard library does not give these properties, but its `to_lowercase` shows
     /// them. A sigma after `A` ends the word unless a character with case follows, and a
     /// space ends the search for one.
-    pub(crate) fn new() -> Self {
+    fn new() -> Self {
         let mut out = Self::default();
         let sigmas = |after: &str| -> Vec<bool> {
             let probes: String = ('\0'..=char::MAX)

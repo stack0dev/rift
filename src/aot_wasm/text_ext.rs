@@ -282,7 +282,7 @@ fn build_mem_eq() -> Vec<u8> {
     c.finish_body(&[(1, TY_I32)])
 }
 
-fn build_utf8_char_len() -> Vec<u8> {
+pub(super) fn build_utf8_char_len() -> Vec<u8> {
     // param 0: lead byte (u8) -> i32 (1..=4)
     let mut c = Code::new();
     c.local_get(0);
@@ -310,7 +310,7 @@ fn build_utf8_char_len() -> Vec<u8> {
     c.finish_body(&[])
 }
 
-fn build_utf8_decode_cp() -> Vec<u8> {
+pub(super) fn build_utf8_decode_cp() -> Vec<u8> {
     // param 0: ptr to valid UTF-8 scalar -> i32 (Unicode scalar value)
     // local 1: b0
     let mut c = Code::new();
