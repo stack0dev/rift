@@ -259,6 +259,62 @@ fn live_connections_and_offline_replay() {
     assert_eq!(recorded.join().unwrap(), live);
 }
 
+/// Idle connections past the four tasks that once served them all. The read timeout is an
+/// hour, so a request that waits for one of them to end fails the test.
+#[test]
+fn idle_connections_do_not_hold_up_a_request() {
+    let app = APP.replace("read_timeout_ms: 3000", "read_timeout_ms: 3600000");
+    let dir = TestDir::with_files("http-idle", &[("app.rift", &app), ("web_http.rift", HTTP)]);
+    let (mut server, addr, output) = launch(rift().arg("run").arg(&*dir));
+    let mut idle: Vec<Client> = (0..40).map(|_| Client::new(&addr)).collect();
+    for client in &mut idle[..20] {
+        client.send(b"GET /missing HTTP/1.1\r\nHost: h\r\n\r\n");
+        client.response(404);
+    }
+    let mut client = Client::new(&addr);
+    client.send(b"GET /stop HTTP/1.1\r\nHost: h\r\n\r\n");
+    client.response(204);
+    for client in &mut idle {
+        client.closed();
+    }
+    server.finish();
+    assert_eq!(output.join().unwrap(), format!("{addr}\nstop\ndrained\n"));
+}
+
+/// With room for two, a third client is answered when one of them leaves, and the server
+/// stops while it is full.
+#[test]
+fn a_connection_past_the_limit_waits_until_another_closes() {
+    let http = HTTP.replace(
+        "most_connections() -> I64 => 512",
+        "most_connections() -> I64 => 2",
+    );
+    assert_ne!(http, HTTP);
+    let app = APP.replace("read_timeout_ms: 3000", "read_timeout_ms: 3600000");
+    let dir = TestDir::with_files("http-full", &[("app.rift", &app), ("web_http.rift", &http)]);
+    let (mut server, addr, output) = launch(rift().arg("run").arg(&*dir));
+    let request = |path: &str| {
+        let mut client = Client::new(&addr);
+        client.send(format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes());
+        client
+    };
+    for _ in 0..5 {
+        let (mut first, mut second) = (request("/missing"), request("/missing"));
+        first.response(404);
+        second.response(404);
+        let mut third = request("/missing");
+        drop(first);
+        third.response(404);
+    }
+    let mut idle = request("/missing");
+    idle.response(404);
+    let mut last = request("/stop");
+    last.response(204);
+    idle.closed();
+    server.finish();
+    assert_eq!(output.join().unwrap(), format!("{addr}\nstop\ndrained\n"));
+}
+
 #[test]
 fn custom_loop_reads_one_message_at_a_time() {
     let dir = TestDir::with_files("http-custom", &[("app.rift", APP), ("web_http.rift", HTTP)]);

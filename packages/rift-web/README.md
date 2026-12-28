@@ -30,7 +30,7 @@ Import each module by name, for example `import web_http`. Keep the project mani
 | Module | Use |
 | --- | --- |
 | `web_db` | Bind query parameters as `SqlValue`. Read a `Row` with typed accessors such as `row_int` and `row_text`. Both drivers report a `DbError` with a code and message. |
-| `web_http` | Read an HTTP request with body and time limits. Use `match_route` to extract path parameters. Use `body_json` to parse a request. Use `json_response` or `html_response` to build a response. Use `serve_on` for HTTP or `serve_tls_on` for HTTPS. Both use a worker pool with a stop channel. |
+| `web_http` | Read an HTTP request with body and time limits. Use `match_route` to extract path parameters. Use `body_json` to parse a request. Use `json_response` or `html_response` to build a response. Use `serve_on` for HTTP or `serve_tls_on` for HTTPS. Both give each open connection a task, up to 512, and stop on a signal from the stop channel. |
 | `web_auth` | Sign a session with `sign_session`. Check its signature and expiry with `verify_session`. Use `scope_for` to check the tenant. Use `require_role` for a role check. |
 | `web_html` | Use `t` for user text. Compose nodes with `el` or helpers such as `li`. Use `doc` to render a page. The renderer escapes text and attribute values. Use `raw` only for trusted markup. |
 | `web_sqlite` | Use `open` for a file or `open_memory` for a temporary database. Use `exec`, `query`, or `query_one` with bound parameters. Call `close` after the last operation. The driver uses the system SQLite library through C FFI. |
