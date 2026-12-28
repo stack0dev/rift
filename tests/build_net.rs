@@ -1082,6 +1082,54 @@ effects { io, net, clock, ffi }
 }
 
 #[test]
+fn a_close_as_a_read_starts_ends_the_read() {
+    // The first wait of a process for its descriptors is the one that lost a close, so
+    // many processes run.
+    let source = r#"module app
+
+function read_one(c: Conn, started: Channel<I64>) -> Result<Bytes, Text>
+effects { net }
+{
+  send<I64>(started, 1)
+  return net_read(c, 64)
+}
+
+function main() -> Result<Unit, Text>
+effects { io, net, env, fs }
+{
+  const l = unix_listen(program_args()[0])?
+  var closed = 0
+  for _ in list_range(0, 20) {
+    const mine = unix_connect(program_args()[0])?
+    const theirs = net_accept(l)?
+    const started = channel<I64>(1)
+    const reader = spawn read_one(mine, started)
+    const _ = receive<I64>(started)
+    net_close(mine)
+    match wait<Result<Bytes, Text>>(reader) {
+      Err("the connection is closed") => { closed = closed + 1 }
+      _ => {}
+    }
+    net_close(theirs)
+  }
+  print(text_of_int(closed))
+  return Ok(())
+}
+"#;
+    let dir = common::TestDir::new("close-as-read-starts");
+    let src = dir.join("app.rift");
+    let exe = dir.join("app");
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    for run in 0..100 {
+        let mut command = Command::new(&exe);
+        command.current_dir(&*dir).arg(format!("{run}"));
+        let printed = common::bounded("a close as a read starts", move || output(&mut command));
+        assert_eq!(String::from_utf8(printed).unwrap(), "20\n");
+    }
+}
+
+#[test]
 fn a_read_after_one_that_emptied_the_connection_sees_each_event() {
     // The end of the stream comes before, with, and after the last bytes; a read with no
     // time left still takes what came; and a close ends a read that waits.
