@@ -178,6 +178,23 @@ impl Client {
     }
 }
 
+/// The server in `dir` as `rift run` runs it and, where compiled programs have sockets,
+/// compiled.
+fn servers(dir: &TestDir) -> Vec<Command> {
+    let mut interpreted = rift();
+    interpreted.arg("run").arg(&**dir);
+    let mut all = vec![interpreted];
+    if cfg!(unix) {
+        let exe = dir.join("server");
+        let mut build = rift();
+        build.arg("build").arg("--aot-c").arg(&**dir).arg("-o");
+        let built = build.arg(&exe).output().unwrap();
+        assert!(built.status.success(), "{built:?}");
+        all.push(Command::new(exe));
+    }
+    all
+}
+
 #[test]
 fn live_connections_and_offline_replay() {
     let dir = TestDir::with_files("http-server", &[("app.rift", APP), ("web_http.rift", HTTP)]);
@@ -188,9 +205,23 @@ fn live_connections_and_offline_replay() {
         cmd
     };
     let (mut server, addr, output) = launch(command().arg("--record").arg(&trace));
-    let mut slow = Client::new(&addr);
+    exchange(&addr);
+    server.finish();
+    let live = output.join().unwrap();
+    assert_eq!(live, format!("{addr}\nstop\ndrained\n"));
+
+    let (mut replay, replay_addr, recorded) = launch(command().arg("--replay").arg(&trace));
+    assert_eq!(replay_addr, addr);
+    replay.finish();
+    assert_eq!(recorded.join().unwrap(), live);
+}
+
+/// Clients that are slow, wrong, idle, and send more than one message at a time, the last
+/// of which stops the server.
+fn exchange(addr: &str) {
+    let mut slow = Client::new(addr);
     slow.send(b"GET /events HTTP/1.1\r\nHost: loopback\r\n");
-    let mut client = Client::new(&addr);
+    let mut client = Client::new(addr);
     client.send(b"GET /login HTTP/1.1\r\nHost: loopback\r\n\r\n");
     let (headers, _) = client.response(204);
     assert!(headers.contains(&"Connection: keep-alive".into()));
@@ -229,34 +260,40 @@ fn live_connections_and_offline_replay() {
         ("Content-Length: 1\r\nContent-Length: 2\r\n\r\n", 400),
         ("Transfer-Encoding: chunked\r\n\r\nx\r\n", 400),
     ] {
-        let mut peer = Client::new(&addr);
+        let mut peer = Client::new(addr);
         peer.send(format!("POST / HTTP/1.1\r\nHost: h\r\n{framing}").as_bytes());
         peer.response(status);
         peer.closed();
     }
 
-    let mut partial = Client::new(&addr);
+    let mut partial = Client::new(addr);
     partial.send(b"POST /json HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\n1");
     partial.response(408);
     partial.closed();
 
-    let mut idle = Client::new(&addr);
+    let mut idle = Client::new(addr);
     idle.send(b"GET /login HTTP/1.1\r\nHost: h\r\n\r\n");
     idle.response(204);
-    let mut pipeline = Client::new(&addr);
+    let mut pipeline = Client::new(addr);
     pipeline.send(b"POST /json HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\ntrueGET /stop HTTP/1.1\r\nHost: h\r\n\r\n");
     assert_eq!(pipeline.response(200).1, b"true");
     pipeline.response(204);
     pipeline.closed();
     idle.closed();
-    server.finish();
-    let live = output.join().unwrap();
-    assert_eq!(live, format!("{addr}\nstop\ndrained\n"));
+}
 
-    let (mut replay, replay_addr, recorded) = launch(command().arg("--replay").arg(&trace));
-    assert_eq!(replay_addr, addr);
-    replay.finish();
-    assert_eq!(recorded.join().unwrap(), live);
+#[test]
+fn a_compiled_server_answers_as_the_interpreter_does() {
+    let dir = TestDir::with_files(
+        "http-compiled",
+        &[("app.rift", APP), ("web_http.rift", HTTP)],
+    );
+    for mut command in servers(&dir).into_iter().skip(1) {
+        let (mut server, addr, output) = launch(&mut command);
+        exchange(&addr);
+        server.finish();
+        assert_eq!(output.join().unwrap(), format!("{addr}\nstop\ndrained\n"));
+    }
 }
 
 /// Idle connections past the four tasks that once served them all. The read timeout is an
@@ -265,20 +302,22 @@ fn live_connections_and_offline_replay() {
 fn idle_connections_do_not_hold_up_a_request() {
     let app = APP.replace("read_timeout_ms: 3000", "read_timeout_ms: 3600000");
     let dir = TestDir::with_files("http-idle", &[("app.rift", &app), ("web_http.rift", HTTP)]);
-    let (mut server, addr, output) = launch(rift().arg("run").arg(&*dir));
-    let mut idle: Vec<Client> = (0..40).map(|_| Client::new(&addr)).collect();
-    for client in &mut idle[..20] {
-        client.send(b"GET /missing HTTP/1.1\r\nHost: h\r\n\r\n");
-        client.response(404);
+    for mut command in servers(&dir) {
+        let (mut server, addr, output) = launch(&mut command);
+        let mut idle: Vec<Client> = (0..40).map(|_| Client::new(&addr)).collect();
+        for client in &mut idle[..20] {
+            client.send(b"GET /missing HTTP/1.1\r\nHost: h\r\n\r\n");
+            client.response(404);
+        }
+        let mut client = Client::new(&addr);
+        client.send(b"GET /stop HTTP/1.1\r\nHost: h\r\n\r\n");
+        client.response(204);
+        for client in &mut idle {
+            client.closed();
+        }
+        server.finish();
+        assert_eq!(output.join().unwrap(), format!("{addr}\nstop\ndrained\n"));
     }
-    let mut client = Client::new(&addr);
-    client.send(b"GET /stop HTTP/1.1\r\nHost: h\r\n\r\n");
-    client.response(204);
-    for client in &mut idle {
-        client.closed();
-    }
-    server.finish();
-    assert_eq!(output.join().unwrap(), format!("{addr}\nstop\ndrained\n"));
 }
 
 /// With room for two, a third client is answered when one of them leaves, and the server
@@ -292,27 +331,29 @@ fn a_connection_past_the_limit_waits_until_another_closes() {
     assert_ne!(http, HTTP);
     let app = APP.replace("read_timeout_ms: 3000", "read_timeout_ms: 3600000");
     let dir = TestDir::with_files("http-full", &[("app.rift", &app), ("web_http.rift", &http)]);
-    let (mut server, addr, output) = launch(rift().arg("run").arg(&*dir));
-    let request = |path: &str| {
-        let mut client = Client::new(&addr);
-        client.send(format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes());
-        client
-    };
-    for _ in 0..5 {
-        let (mut first, mut second) = (request("/missing"), request("/missing"));
-        first.response(404);
-        second.response(404);
-        let mut third = request("/missing");
-        drop(first);
-        third.response(404);
+    for mut command in servers(&dir) {
+        let (mut server, addr, output) = launch(&mut command);
+        let request = |path: &str| {
+            let mut client = Client::new(&addr);
+            client.send(format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes());
+            client
+        };
+        for _ in 0..5 {
+            let (mut first, mut second) = (request("/missing"), request("/missing"));
+            first.response(404);
+            second.response(404);
+            let mut third = request("/missing");
+            drop(first);
+            third.response(404);
+        }
+        let mut idle = request("/missing");
+        idle.response(404);
+        let mut last = request("/stop");
+        last.response(204);
+        idle.closed();
+        server.finish();
+        assert_eq!(output.join().unwrap(), format!("{addr}\nstop\ndrained\n"));
     }
-    let mut idle = request("/missing");
-    idle.response(404);
-    let mut last = request("/stop");
-    last.response(204);
-    idle.closed();
-    server.finish();
-    assert_eq!(output.join().unwrap(), format!("{addr}\nstop\ndrained\n"));
 }
 
 #[test]

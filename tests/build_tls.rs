@@ -121,7 +121,11 @@ effects { net, fs, clock }
   const _group = tls_group(c)
   var data = b""
   while true {
-    const part = net_read_within(c, 8191, 5000)?
+    const got = select {
+      net_read(c, 8191) as got => got
+      after 5000 => Err("no more bytes")
+    }
+    const part = got?
     if bytes_length(part) == 0 { break }
     data = bytes_concat(data, part)
   }

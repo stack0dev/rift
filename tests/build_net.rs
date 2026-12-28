@@ -1168,3 +1168,348 @@ effects { io, net, clock }
         "",
     );
 }
+
+#[test]
+fn a_select_takes_connections_messages_and_datagrams() {
+    // The programs of `tests/select.rs`.
+    let source = r#"module app
+
+function client(addr: Text, msg: Text) -> Text
+effects { net }
+{
+  match net_connect(addr) {
+    Err(e) => return "connect:" + e
+    Ok(c) => {
+      const _ = net_write(c, bytes_of_text(msg))
+      const reply = match net_read(c, 1024) {
+        Ok(b) => text_of_bytes_lossy(b)
+        Err(e) => "read:" + e
+      }
+      net_close(c)
+      return reply
+    }
+  }
+}
+
+function serve_conn(c: Conn, stop: Channel<I64>) -> Text
+effects { net, clock }
+{
+  var out = ""
+  var going = true
+  while going {
+    select {
+      receive<I64>(stop) as _ => {
+        out = out + "|stop"
+        going = false
+      }
+      net_read(c, 1024) as res => {
+        match res {
+          Ok(b) => {
+            if bytes_length(b) == 0 {
+              going = false
+            } else {
+              const s = text_of_bytes_lossy(b)
+              out = out + s
+              const _ = net_write(c, bytes_of_text("echo:" + s))
+              going = false
+            }
+          }
+          Err(e) => {
+            out = out + "|err:" + e
+            going = false
+          }
+        }
+      }
+      after 2000 => {
+        out = out + "|timeout"
+        going = false
+      }
+    }
+  }
+  net_close(c)
+  return out
+}
+
+function server(l: Listener, stop: Channel<I64>) -> Text
+effects { net, clock }
+{
+  var seen = ""
+  var running = true
+  while running {
+    select {
+      receive<I64>(stop) as _ => {
+        seen = seen + "|shutdown"
+        running = false
+      }
+      net_accept(l) as res => {
+        match res {
+          Ok(c) => {
+            const handled = serve_conn(c, stop)
+            seen = seen + handled
+          }
+          Err(_) => {
+            running = false
+          }
+        }
+      }
+      after 2000 => {
+        seen = seen + "|idle"
+        running = false
+      }
+    }
+  }
+  net_close_listener(l)
+  return seen
+}
+
+function main() -> Unit
+effects { io, net, clock }
+{
+  const l = match net_listen("127.0.0.1:0") {
+    Ok(l) => l
+    Err(e) => {
+      print("listen:" + e)
+      return ()
+    }
+  }
+  const addr = net_listener_address(l)
+  const stop = channel<I64>(1)
+  const srv = spawn server(l, stop)
+  const r1 = wait<Text>(spawn client(addr, "hello"))
+  const r2 = wait<Text>(spawn client(addr, "world"))
+  send<I64>(stop, 1)
+  const summary = wait<Text>(srv)
+  print(r1 + "," + r2 + "," + summary)
+}
+"#;
+    both_agree(
+        "select-tcp",
+        source,
+        0,
+        &["echo:hello,echo:world,helloworld|shutdown"],
+        "",
+    );
+    let source = r#"module app
+
+function wait_forever_on_udp(u: UdpSocket) -> Text
+effects { net }
+{
+  select {
+    udp_recv(u, 1024) as res => {
+      return match res {
+        Ok(p) => text_of_bytes_lossy(p.data)
+        Err(e) => "err:" + e
+      }
+    }
+  }
+}
+
+function sender(addr: Text) -> Unit
+effects { net, clock }
+{
+  sleep_ms(15)
+  match udp_bind("127.0.0.1:0") {
+    Ok(s) => {
+      const _ = udp_send(s, addr, bytes_of_text("ping"))
+      udp_close(s)
+    }
+    Err(_) => {}
+  }
+}
+
+function main() -> Unit
+effects { io, net, clock }
+{
+  const u = match udp_bind("127.0.0.1:0") {
+    Ok(u) => u
+    Err(e) => {
+      print("bind:" + e)
+      return ()
+    }
+  }
+  const addr = udp_address(u)
+  // First verify `after` wins before any packet arrives.
+  const first = select {
+    udp_recv(u, 1024) as _ => "unexpected"
+    after 15 => "timed"
+  }
+  // Now spawn a sender and receive the datagram via `select`.
+  const s = spawn sender(addr)
+  const second = select {
+    udp_recv(u, 1024) as res => match res {
+      Ok(p) => text_of_bytes_lossy(p.data)
+      Err(e) => "err:" + e
+    }
+    after 2000 => "late"
+  }
+  wait<Unit>(s)
+  // Verify cancelling a task parked on a socket `select` wakes and cleans up cleanly.
+  const hung = spawn wait_forever_on_udp(u)
+  sleep_ms(10)
+  const _ = cancel<Text>(hung)
+  // Verify `otherwise` does not block when no datagram is queued.
+  const third = select {
+    udp_recv(u, 1024) as _ => "got"
+    otherwise => "empty"
+  }
+  udp_close(u)
+  // Verify reading a closed socket in `select` immediately yields Err.
+  const fourth = select {
+    udp_recv(u, 1024) as res => match res {
+      Ok(_) => "ok"
+      Err(_) => "closed"
+    }
+    after 1000 => "timeout"
+  }
+  print(first + "," + second + "," + third + "," + fourth)
+}
+"#;
+    both_agree("select-udp", source, 0, &["timed,ping,empty,closed"], "");
+}
+
+#[test]
+fn selects_and_readers_of_one_socket_lose_nothing() {
+    // Four tasks take datagrams of one socket, two in a `select` with a channel, and each
+    // of 40 clients talks to a task that also takes from a channel.
+    let source = r#"module app
+
+function choose(u: UdpSocket, stop: Channel<I64>) -> I64
+effects { net }
+{
+  var got = 0
+  var going = true
+  while going {
+    select {
+      udp_recv(u, 64) as p => { match p { Ok(_) => { got = got + 1 } Err(_) => { going = false } } }
+      receive<I64>(stop) as _ => { going = false }
+    }
+  }
+  return got
+}
+
+function read(u: UdpSocket) -> I64
+effects { net }
+{
+  var got = 0
+  while true {
+    match udp_recv(u, 64) { Ok(_) => { got = got + 1 } Err(_) => { return got } }
+  }
+  return got
+}
+
+function client(addr: Text, n: I64) -> Result<I64, Text>
+effects { net }
+{
+  const c = net_connect(addr)?
+  var size = 0
+  for i in list_range(0, 50) {
+    net_write(c, bytes_of_text(text_of_int(n * 100 + 1000 + i)))?
+    size = size + bytes_length(net_read(c, 64)?)
+  }
+  net_close(c)
+  return Ok(size)
+}
+
+function answer(c: Conn, news: Channel<I64>, done: Channel<I64>) -> Unit
+effects { net }
+{
+  var seen = 0
+  var going = true
+  while going {
+    select {
+      receive<I64>(news) as n => { match n { Some(v) => { seen = seen + v } None => {} } }
+      net_read(c, 64) as got => {
+        match got {
+          Ok(b) => {
+            if bytes_length(b) == 0 { going = false } else {
+              match net_write(c, b) { Ok(_) => {} Err(_) => { going = false } }
+            }
+          }
+          Err(_) => { going = false }
+        }
+      }
+    }
+  }
+  net_close(c)
+  send<I64>(done, seen)
+}
+
+function main() -> Result<Unit, Text>
+effects { io, net, clock }
+{
+  const u = udp_bind("127.0.0.1:0")?
+  const from = udp_bind("127.0.0.1:0")?
+  const stop = channel<I64>(1)
+  const a = spawn choose(u, stop)
+  const b = spawn choose(u, stop)
+  const c = spawn read(u)
+  const d = spawn read(u)
+  for i in list_range(0, 200) {
+    const _ = udp_send(from, udp_address(u), b"datagram")?
+    if i % 20 == 0 { sleep_ms(1) }
+  }
+  sleep_ms(200)
+  udp_close(u)
+  print("datagrams " + text_of_int(wait<I64>(a) + wait<I64>(b) + wait<I64>(c) + wait<I64>(d)))
+
+  const l = net_listen("127.0.0.1:0")?
+  const news = channel<I64>(0)
+  const done = channel<I64>(40)
+  var clients: List<Task<Result<I64, Text>>> = []
+  for i in list_range(0, 40) {
+    clients = list_push<Task<Result<I64, Text>>>(clients, spawn client(net_listener_address(l), i))
+  }
+  var here = 0
+  var sent = 0
+  while here < 40 {
+    select {
+      net_accept(l) as got => {
+        const _t = spawn answer(got?, news, done)
+        here = here + 1
+      }
+      send<I64>(news, 1) => { sent = sent + 1 }
+      after 10000 => { return Err("no connection") }
+    }
+  }
+  var size = 0
+  for t in clients { size = size + wait<Result<I64, Text>>(t)? }
+  print("bytes " + text_of_int(size))
+  for _ in list_range(0, 40) { match receive<I64>(done) { Some(v) => { sent = sent - v } None => {} } }
+  print("news left " + text_of_int(sent))
+  return Ok(())
+}
+"#;
+    both_agree(
+        "select-shared",
+        source,
+        0,
+        &["bytes 8000", "datagrams 200", "news left 0"],
+        "",
+    );
+}
+
+#[test]
+fn a_select_on_a_socket_has_the_errors_of_the_interpreter() {
+    let bad = |body: &str| {
+        format!(
+            "module app\n\nfunction main() -> Result<Unit, Text>\neffects {{ io, net }}\n{{\n  const u = udp_bind(\"127.0.0.1:0\")?\n{body}\n  return Ok(())\n}}\n"
+        )
+    };
+    both_agree(
+        "select-max",
+        &bad("  select { udp_recv(u, 0) as _ => {} otherwise => {} }"),
+        1,
+        &[],
+        "run-time error: `udp_recv` needs a `max` of at least 1, but got 0",
+    );
+    // A send to a closed channel stops the program as it does without a socket.
+    both_agree(
+        "select-closed",
+        &bad(
+            "  const c = channel<I64>(1)\n  close<I64>(c)\n  select { udp_recv(u, 9) as _ => {} send<I64>(c, 1) => {} }",
+        ),
+        1,
+        &[],
+        "run-time error: send to a closed channel",
+    );
+}

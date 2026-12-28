@@ -203,7 +203,8 @@ struct RiftChoice;
    its target. `link` is the pointer to the arm there. */
 typedef struct RiftArm {
   int op;
-  int fd, dir; /* The target of RIFT_READY. */
+  int io, fd, dir; /* Of RIFT_READY: the operation of a socket in a `select`, and what it waits for, */
+  uint64_t seen;   /* as `rift_seen` was before a call that found it not ready. */
   RiftVal target, value;
   struct RiftChoice *choice;
   struct RiftArm *next, **link;
@@ -306,14 +307,16 @@ static bool rift_new_thread(void *(*run)(void *), void *arg) {
    all of them (`rift_attend`), and runs a task that it wakes itself. */
 typedef struct {
   RiftQueue waiting[2];
-  bool polled[2]; /* The poller reports the direction, */
-  bool ready[2];  /* and did so when no task waited for it. */
+  uint64_t events[2]; /* Counts what the poller reported, for a task that is about to wait. */
+  bool polled[2];     /* The poller reports the direction. */
   bool ended;     /* It said that nothing comes after the bytes that wait to be read, so
                      no event follows. Of an event for the number before the descriptor
                      was new, this can be wrong. */
 } RiftWatch;
-static RiftWatch **rift_watches; /* By descriptor. A watch is never freed or moved. */
-static int rift_watch_room;
+/* By descriptor, in pages that are never freed or moved, so `rift_seen` takes no lock. */
+#define RIFT_WATCH_PAGE 256
+#define RIFT_WATCH_PAGES 16384
+static RiftWatch *rift_watches[RIFT_WATCH_PAGES];
 static int64_t rift_watching; /* Arms that wait for a descriptor. */
 static RiftFiber **rift_timers; /* A heap with the first deadline at its start. */
 static size_t rift_timer_count, rift_timer_room;
@@ -620,8 +623,28 @@ typedef struct {
   RiftQueue receivers, senders;
 } RiftChannel;
 
+/* The watch of `fd`, or NULL when it has none yet. */
+static RiftWatch *rift_watch_at(int fd) {
+  if (fd >= RIFT_WATCH_PAGE * RIFT_WATCH_PAGES) return NULL;
+  RiftWatch *page = __atomic_load_n(&rift_watches[fd / RIFT_WATCH_PAGE], __ATOMIC_ACQUIRE);
+  return page ? &page[fd % RIFT_WATCH_PAGE] : NULL;
+}
+
+/* How many events were reported for `fd`. A task reads this before a call that can find
+   the descriptor not ready. When the count is another as it goes to sleep, it tries again. */
+static uint64_t rift_seen(int fd, int dir) {
+  RiftWatch *w = rift_watch_at(fd);
+  return w ? __atomic_load_n(&w->events[dir], __ATOMIC_ACQUIRE) : 0;
+}
+
+/* The poller said that nothing comes after the bytes that wait to be read. */
+static bool rift_ended(int fd) {
+  RiftWatch *w = rift_watch_at(fd);
+  return w && __atomic_load_n(&w->ended, __ATOMIC_ACQUIRE);
+}
+
 static RiftQueue *rift_queue_of(RiftArm *a) {
-  if (a->op == RIFT_READY) return &rift_watches[a->fd]->waiting[a->dir];
+  if (a->op == RIFT_READY) return &rift_watch_at(a->fd)->waiting[a->dir];
   if (a->op == RIFT_WAIT) return &((RiftTask *)a->target.data.p)->waiting;
   RiftChannel *c = a->target.data.p;
   return a->op == RIFT_RECV ? &c->receivers : &c->senders;
@@ -653,28 +676,22 @@ static void rift_commit(RiftArm *a, bool closed) {
   rift_wake_sleeper(choice->sleeper);
 }
 
-/* The watch of `fd`, or NULL without memory. */
+/* As rift_watch_at, and makes the watch. NULL without memory. The caller holds the lock. */
 static RiftWatch *rift_watch_of(int fd) {
-  if (fd >= rift_watch_room) {
-    int room = rift_watch_room ? rift_watch_room : 64;
-    while (room <= fd) room *= 2;
-    RiftWatch **watches = realloc(rift_watches, (size_t)room * sizeof(*watches));
-    if (!watches) return NULL;
-    memset(watches + rift_watch_room, 0, (size_t)(room - rift_watch_room) * sizeof(*watches));
-    rift_watches = watches;
-    rift_watch_room = room;
+  if (fd < RIFT_WATCH_PAGE * RIFT_WATCH_PAGES && !rift_watches[fd / RIFT_WATCH_PAGE]) {
+    RiftWatch *page = calloc(RIFT_WATCH_PAGE, sizeof(RiftWatch));
+    __atomic_store_n(&rift_watches[fd / RIFT_WATCH_PAGE], page, __ATOMIC_RELEASE);
   }
-  if (!rift_watches[fd]) rift_watches[fd] = calloc(1, sizeof(RiftWatch));
-  return rift_watches[fd];
+  return rift_watch_at(fd);
 }
 
 /* `fd` is new, and what is known about its number is of a descriptor that was closed. */
 static void rift_new_fd(int fd) {
   rift_lock();
-  if (fd < rift_watch_room && rift_watches[fd]) {
-    RiftWatch *w = rift_watches[fd];
-    for (int dir = 0; dir < 2; dir++) w->polled[dir] = w->ready[dir] = false;
-    w->ended = false;
+  RiftWatch *w = rift_watch_at(fd);
+  if (w) {
+    w->polled[0] = w->polled[1] = false;
+    __atomic_store_n(&w->ended, false, __ATOMIC_RELAXED);
   }
   rift_unlock();
 }
@@ -682,11 +699,10 @@ static void rift_new_fd(int fd) {
 /* The descriptor is ready, or a task that waits for it must look at its socket again.
    The caller holds the lock. */
 static void rift_fd_ready(int fd, int dir) {
-  RiftWatch *w = rift_watch_of(fd);
-  if (!w) rift_die("out of memory");
-  RiftQueue *q = &w->waiting[dir];
-  if (!q->first) w->ready[dir] = true;
-  while (q->first) rift_commit(q->first, false);
+  RiftWatch *w = rift_watch_at(fd);
+  if (!w) return; /* No task ever waited for it. */
+  __atomic_store_n(&w->events[dir], w->events[dir] + 1, __ATOMIC_RELEASE);
+  while (w->waiting[dir].first) rift_commit(w->waiting[dir].first, false);
 }
 
 /* Waits for descriptors and times, and wakes the tasks that wait for them, until there
@@ -711,8 +727,9 @@ static bool rift_attend(void) {
       rift_running++;
     }
     for (int i = 0; i < count; i++) {
+      /* Before the count, so a task that knows of the event knows of the end too. */
+      if (events[i].ended) __atomic_store_n(&rift_watch_at(events[i].fd)->ended, true, __ATOMIC_RELAXED);
       for (int dir = 0; dir < 2; dir++) if (events[i].ready[dir]) rift_fd_ready(events[i].fd, dir);
-      if (events[i].ended && events[i].fd < rift_watch_room) rift_watches[events[i].fd]->ended = true;
     }
     int64_t now = rift_timer_count ? rift_mono_ms() : 0;
     while (rift_timer_count && rift_timers[0]->deadline <= now) {
@@ -1123,11 +1140,7 @@ static RiftVal rift_take_value(RiftArm *a) {
    and wakes no other. */
 static bool rift_try_arm(RiftChoice *choice, int64_t i) {
   RiftArm *a = &choice->arms[i];
-  if (a->op == RIFT_READY) {
-    bool *ready = &rift_watches[a->fd]->ready[a->dir], was = *ready;
-    *ready = false;
-    return was;
-  }
+  if (a->op == RIFT_READY) return rift_seen(a->fd, a->dir) != a->seen;
   if (a->op == RIFT_WAIT) return ((RiftTask *)a->target.data.p)->done;
   RiftChannel *c = a->target.data.p;
   if (a->op == RIFT_SEND) {
@@ -1156,7 +1169,7 @@ static bool rift_try_arm(RiftChoice *choice, int64_t i) {
 /* Does the first arm that can go on, or waits for one until `end`. `selected` is the
    place of the arm, `count` when the time is over, `count + 1 + place` for a
    send to a closed channel, and -1 when the task is cancelled. */
-static RiftChoice rift_choose_until(RiftArm *arms, int64_t count, int kind, int64_t end) {
+static RiftChoice rift_choose_kept(RiftArm *arms, int64_t count, int kind, int64_t end) {
   RiftChoice choice = { arms, count, -1, rift_val_unit(), false, rift_self() };
   rift_lock();
   for (int64_t i = 0; i < count && choice.selected < 0 && !rift_cancelled(); i++) {
@@ -1169,6 +1182,12 @@ static RiftChoice rift_choose_until(RiftArm *arms, int64_t count, int kind, int6
   }
   if (choice.selected < 0 && !rift_cancelled()) choice.selected = count;
   rift_unlock();
+  return choice;
+}
+
+/* As rift_choose_kept, and gives up the values that were not sent. */
+static RiftChoice rift_choose_until(RiftArm *arms, int64_t count, int kind, int64_t end) {
+  RiftChoice choice = rift_choose_kept(arms, count, kind, end);
   for (int64_t i = 0; i < count; i++) rift_drop(arms[i].value);
   return choice;
 }
@@ -1177,13 +1196,19 @@ static RiftChoice rift_choose(RiftArm *arms, int64_t count, int64_t ms) {
   return rift_choose_until(arms, count, RIFT_FOR_TASK, ms ? rift_deadline(ms) : 0);
 }
 
+/* The Option of a receive, and Unit for another arm. */
+static RiftVal rift_chosen_value(const RiftChoice *choice) {
+  int64_t at = choice->selected;
+  if (choice->received) return rift_val_some(choice->message);
+  bool closed = at >= 0 && at < choice->count && choice->arms[at].op == RIFT_RECV;
+  return closed ? rift_val_variant_unit(1) : rift_val_unit();
+}
+
 /* As rift_choose, with the Option of a receive, and Unit for another arm. */
 static RiftVal rift_select(RiftArm *arms, int64_t count, int64_t ms, int64_t *selected) {
   RiftChoice choice = rift_choose(arms, count, ms);
-  int64_t at = *selected = choice.selected;
-  if (choice.received) return rift_val_some(choice.message);
-  bool closed = at >= 0 && at < count && arms[at].op == RIFT_RECV;
-  return closed ? rift_val_variant_unit(1) : rift_val_unit();
+  *selected = choice.selected;
+  return rift_chosen_value(&choice);
 }
 
 /* A task that waits for its own job can run it. For another job it would not
