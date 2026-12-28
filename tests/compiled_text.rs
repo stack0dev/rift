@@ -184,3 +184,77 @@ fn a_piece_of_a_long_ascii_text_is_found_without_reading_what_is_before_it() {
     let out = output(Command::new(dir.join("t")).env("ASAN_OPTIONS", "detect_leaks=0"));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "524288\n");
 }
+
+/// A literal keeps its length in its value (`RiftVal::literal`), so these programs use
+/// literals with a zero byte, with wide characters, empty, and longer than 32 bytes, next to
+/// texts with the same bytes made at run time.
+#[test]
+fn a_literal_agrees_with_a_text_of_the_same_bytes_in_every_use() {
+    let literals = [
+        r#""""#,
+        r#""\0""#,
+        r#""a\0b""#,
+        r#""a\0c""#,
+        r#""a""#,
+        r#""é""#,
+        r#""a\0é中文🌍""#,
+        r#""the quick brown fox jumps over the lazy dog""#,
+        r#""the quick brown fox jumps over the lazy dög""#,
+    ];
+    let mut source = format!(
+        "module main\n{REPORT}\n{}\nfunction main() -> Unit\neffects {{ io }}\n{{\n",
+        r#"
+type Named = record { name: Text, tags: List<Text> }
+
+/// A text with the bytes of `t` in memory of its own.
+function made(t: Text) -> Text => text_slice(t + "x", 0, text_length(t))
+
+function compared(a: Text, b: Text) -> Text {
+  const own = made(b)
+  const same = [a == b, a == own, own == a, a != own, a < own, a <= own, a > own, a >= own]
+  const kept = map_set(map_set(map_empty<Text, I64>(), a, 1), own, 2)
+  const x = Named { name: a, tags: [a, own] }
+  const y = Named { name: own, tags: [own, a] }
+  var out = text_of_int(map_size(kept)) + " " + text_of_int(map_get_or(kept, a, 0))
+  for s in same {
+    out = out + (if s { "t" } else { "f" })
+  }
+  out = out + (if x == y { "t" } else { "f" }) + (if list_contains([a], own) { "t" } else { "f" })
+  return out + text_of_int(text_length(a + b)) + text_of_int(list_length(text_split(a + "|" + own, "|")))
+}
+"#
+    );
+    for a in literals {
+        writeln!(source, "  print(report({a}, \"b\") + report({a}, {a}))").unwrap();
+        writeln!(source, "  print(text_of_int(text_length({a})) + {a})").unwrap();
+        for b in literals {
+            writeln!(source, "  print(compared({a}, {b}))").unwrap();
+        }
+    }
+    source.push_str("}\n");
+    agree("compiled_text_literals", &source);
+}
+
+/// Before, each use of a literal counted its bytes, and `text_length` read them again.
+#[test]
+fn a_literal_of_a_compiled_program_is_written_with_its_length() {
+    let dir = common::TestDir::new("compiled_text_literal_length");
+    let path = dir.join("app.rift");
+    std::fs::write(
+        &path,
+        "module main\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"plain\")\n  print(\"é\\0\")\n}\n",
+    )
+    .unwrap();
+    let out = dir.join("app.c");
+    let status = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["build", "--aot-c"])
+        .arg(&path)
+        .arg("--emit-c")
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let c = std::fs::read_to_string(&out).unwrap();
+    assert!(c.contains("rift_val_text_const(\"plain\", 5, true)"));
+    assert!(c.contains(", 3, false)"));
+}
