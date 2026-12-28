@@ -5,8 +5,7 @@ mod common;
 #[path = "common/compiled.rs"]
 mod compiled;
 
-use compiled::{RIFT, Random, agree_with_bytecode, compile, has_cc, output};
-use std::process::Command;
+use compiled::{Random, agree_in_wasm, agree_with_bytecode, compile, has_cc};
 
 fn agree(name: &str, source: &str) {
     if has_cc() {
@@ -14,32 +13,6 @@ fn agree(name: &str, source: &str) {
         compile(&dir, source);
         agree_with_bytecode(&dir, source);
     }
-}
-
-/// Runs the program as a WebAssembly module in Node.js, and compares what it prints with
-/// what `rift run` prints.
-fn agree_in_wasm(name: &str, source: &str) {
-    let node = Command::new("node").arg("-v").output();
-    if !node.is_ok_and(|o| o.status.success()) {
-        return;
-    }
-    let dir = common::TestDir::new(name);
-    std::fs::write(dir.join("main.rift"), source).unwrap();
-    let run = |program: &str, args: &[&str]| {
-        let out = output(Command::new(program).current_dir(&*dir).args(args));
-        let errors = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{}: {errors}", out.status);
-        String::from_utf8(out.stdout).unwrap()
-    };
-    run(RIFT, &["build", "--wasm", "main.rift", "-o", "main.wasm"]);
-    let start = "const { WASI } = require('node:wasi');
-        const wasi = new WASI({ version: 'preview1' });
-        WebAssembly.instantiate(require('fs').readFileSync('main.wasm'), wasi.getImportObject())
-            .then(m => wasi.start(m.instance));";
-    // Node 22.24.0 on macOS crashes in its own garbage collector when one runs during a
-    // direct call of a function of `node:wasi`. The option turns such calls off.
-    let options = ["--no-turbo-fast-api-calls", "-e", start];
-    assert_eq!(run("node", &options), run(RIFT, &["run", "main.rift"]));
 }
 
 /// Values whose parts come from few choices, so that many are equal, in another order of

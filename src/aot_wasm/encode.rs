@@ -93,6 +93,7 @@ pub const OP_I32_SHL: u8 = 0x74;
 pub const OP_I32_SHR_S: u8 = 0x75;
 pub const OP_I32_SHR_U: u8 = 0x76;
 
+pub const OP_I64_POPCNT: u8 = 0x7b;
 pub const OP_I64_ADD: u8 = 0x7c;
 pub const OP_I64_SUB: u8 = 0x7d;
 pub const OP_I64_MUL: u8 = 0x7e;
@@ -156,7 +157,7 @@ pub const CALL_STACK_BASE: i32 = 1024; // 7 KiB call-value argument stack (1024.
 pub const DATA_START: u32 = 8192;
 
 // Heap object tags (offset +4; offset +0 is `rc: i32`, 0 for static/immortal).
-pub const TAG_TEXT: i32 = 1;
+pub const TAG_TEXT: i32 = 1; // the byte at `TEXT_STATE` is what is known of its bytes
 pub const TAG_LIST: i32 = 2;
 pub const TAG_RECORD: i32 = 3;
 pub const TAG_VARIANT: i32 = 4;
@@ -166,6 +167,14 @@ pub const TAG_CLOSURE: i32 = 7;
 pub const TAG_MAP: i32 = 8;
 pub const TAG_TASK: i32 = 9;
 pub const TAG_F64: i32 = 10; // a boxed `F64`; `TAG_BOX` is any other number, `Bool`, or `Unit`
+
+/// Where a text keeps whether it is ASCII: the second byte of its tag. Everything that makes
+/// a text writes the whole tag, so a new text starts at `TEXT_NEW`, and a tag is read with
+/// `Code::load_tag`, which leaves this byte out.
+pub const TEXT_STATE: u32 = 5;
+pub const TEXT_NEW: i32 = 0;
+pub const TEXT_ASCII: i32 = 1;
+pub const TEXT_WIDE: i32 = 2;
 
 // List element kinds (stored at offset +16 of TAG_LIST header).
 pub const LK_EMPTY: i32 = 0;
@@ -308,7 +317,8 @@ impl DataPool {
         let addr = self.align();
         // Header: [0: rc=0 (immortal)][4: tag=TAG_TEXT][8: len][12..: utf-8 bytes]
         self.bytes.extend_from_slice(&0i32.to_le_bytes());
-        self.bytes.extend_from_slice(&TAG_TEXT.to_le_bytes());
+        let state = if s.is_ascii() { TEXT_ASCII } else { TEXT_WIDE };
+        (self.bytes).extend_from_slice(&(TAG_TEXT | state << 8).to_le_bytes());
         self.bytes
             .extend_from_slice(&(s.len() as i32).to_le_bytes());
         self.bytes.extend_from_slice(s.as_bytes());
@@ -329,6 +339,14 @@ impl DataPool {
         }
         self.bytes.extend_from_slice(b);
         self.byte_strings.insert(b.to_vec(), addr);
+        addr
+    }
+
+    /// The address of the words, which a program only reads.
+    pub fn add_words(&mut self, words: impl IntoIterator<Item = u32>) -> i32 {
+        let addr = self.align();
+        self.bytes
+            .extend(words.into_iter().flat_map(u32::to_le_bytes));
         addr
     }
 
@@ -423,6 +441,11 @@ impl Code {
         self.buf.push(opcode);
         push_uleb(&mut self.buf, align);
         push_uleb(&mut self.buf, offset);
+    }
+
+    /// Replaces the address of a value with its `TAG_*`.
+    pub fn load_tag(&mut self) {
+        self.load(OP_I32_LOAD8_U, 0, 4);
     }
 
     pub fn block(&mut self, ty: u8) {
