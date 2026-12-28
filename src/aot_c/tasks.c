@@ -844,8 +844,16 @@ static __attribute__((noreturn)) void rift_fiber_main(void) {
 static RiftFiber *rift_spare_stacks;
 static int rift_spare_count;
 
-/* A mapped stack that starts with `job`, or NULL when the system has none. */
+/* Mapped stacks begin at one of RIFT_STACK_STARTS places, RIFT_STACK_STEP
+   bytes apart. With one place, the same frame of every waiting task is at the
+   same offset in a page, and these frames compete for the same cache lines. */
+#define RIFT_STACK_STARTS 32
+#define RIFT_STACK_STEP 256
+
+/* A mapped stack that starts with `job`, or NULL when the system has none. The
+   caller holds the lock, or is the only thread. */
 static RiftFiber *rift_map_fiber(RiftTask *job, size_t size) {
+  static unsigned mapped;
   RiftFiber *f = rift_spare_stacks;
   if (f && job) {
     rift_spare_stacks = f->next;
@@ -867,7 +875,7 @@ static RiftFiber *rift_map_fiber(RiftTask *job, size_t size) {
   f->job = job;
   f->map = map;
   f->map_size = size;
-  f->stack_top = map + size;
+  f->stack_top = map + size - (size_t)(mapped++ % RIFT_STACK_STARTS) * RIFT_STACK_STEP;
   f->stack_share = size / 4;
   void **saved = (void **)f->stack_top - RIFT_SAVED_WORDS;
   saved[RIFT_SAVED_RETURN] = (void *)(uintptr_t)rift_fiber_main;
@@ -934,10 +942,20 @@ static int64_t rift_mono_us(void) { return rift_mono_ns() / 1000; }
    thread takes several microseconds to wake. It leaves a task that is ready to
    the threads that run, unless they took none for RIFT_RIPE_US: two tasks that
    wait for each other in turn are faster on one thread. It sleeps after
-   RIFT_SPIN_US in which no task was taken. True when there is work. The caller
-   holds the lock and counts as not running. */
+   RIFT_SPIN_US in which no task was taken. It pauses RIFT_PAUSES times between
+   two looks, because a look takes the cache line of the queue from the thread
+   that runs. True when there is work. The caller holds the lock and counts as
+   not running. */
 #define RIFT_SPIN_US 50
 #define RIFT_RIPE_US 3
+#ifdef __aarch64__
+#define RIFT_PAUSES 256
+#define RIFT_PAUSE() __asm__ volatile("yield")
+#else
+/* A `pause` can take over 100 cycles. */
+#define RIFT_PAUSES 16
+#define RIFT_PAUSE() __asm__ volatile("pause")
+#endif
 static bool rift_spin(void) {
   if (rift_processors == 1) return rift_jobs || rift_resumable;
   if (rift_spinning) return false;
@@ -952,13 +970,7 @@ static bool rift_spin(void) {
     }
     bool ready = __atomic_load_n(&rift_resumable, __ATOMIC_RELAXED);
     if (now - since >= (ready ? RIFT_RIPE_US : RIFT_SPIN_US)) break;
-    for (int i = 0; i < 16; i++) {
-#ifdef __aarch64__
-      __asm__ volatile("yield");
-#else
-      __asm__ volatile("pause");
-#endif
-    }
+    for (int i = 0; i < RIFT_PAUSES; i++) RIFT_PAUSE();
     now = rift_mono_us();
   }
   rift_lock();
