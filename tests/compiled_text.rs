@@ -1,0 +1,155 @@
+//! The functions of text whose positions count characters, and the case of text by the rules
+//! of Unicode, in compiled programs.
+
+mod common;
+#[path = "common/compiled.rs"]
+mod compiled;
+
+use compiled::{Random, agree_with_bytecode, compile, has_cc, output};
+use std::fmt::Write;
+use std::process::Command;
+
+fn agree(name: &str, source: &str) {
+    if has_cc() {
+        let dir = common::TestDir::new(name);
+        compile(&dir, source);
+        agree_with_bytecode(&dir, source);
+    }
+}
+
+/// Prints each answer about `t`. The functions of position are called twice, since the
+/// first call can keep what it found about the text.
+const REPORT: &str = r#"
+function position(found: Option<I64>) -> Text => match found { Some(i) => text_of_int(i) None => "-" }
+
+function report(t: Text, part: Text) -> Text {
+  const n = text_length(t)
+  var out = text_of_int(n) + " " + text_of_int(text_length(t))
+  for from in [0, n / 3, n] {
+    out = out + " " + position(text_find_from(t, part, from))
+    out = out + " [" + text_slice(t, from / 2, from) + "]"
+    out = out + text_of_int(text_length(text_slice(t, from / 2, n)))
+  }
+  out = out + " " + position(text_find(t, part)) + " " + position(text_find_last(t, part))
+  return out + " " + text_upper(t) + " " + text_lower(t) + " " + text_upper_ascii(t) + " " + text_lower_ascii(t)
+}
+"#;
+
+const PIECES: [&str; 22] = [
+    "a",
+    "B",
+    "word ",
+    "Z.",
+    " ",
+    "0123456789",
+    "ß",
+    "É",
+    "é",
+    "Σ",
+    "ΑΣ",
+    "ΟΔΟΣ ",
+    "σ",
+    "ς",
+    "İ",
+    "ŉ",
+    "ﬁ",
+    "ǅ",
+    "中文",
+    "🌍",
+    "\u{301}",
+    "the quick brown fox jumps over ",
+];
+
+#[test]
+fn positions_and_the_case_of_generated_texts_agree_with_bytecode() {
+    for seed in 1..5 {
+        let mut random = Random(seed * 0x9E37_79B9);
+        let mut source =
+            format!("module main\n{REPORT}\nfunction main() -> Unit\neffects {{ io }}\n{{\n");
+        for i in 0..60 {
+            // Some texts have only ASCII, and lengths on both sides of 32 bytes.
+            let pieces = if i % 3 == 0 {
+                &PIECES[..6]
+            } else {
+                &PIECES[..]
+            };
+            let _ = writeln!(source, "  var t{i} = \"\"");
+            for _ in 0..random.below(9) {
+                let piece = random.pick(pieces);
+                let _ = writeln!(source, "  t{i} = t{i} + \"{piece}\"");
+                if random.below(3) == 0 {
+                    let _ = writeln!(source, "  print(text_of_int(text_length(t{i})))");
+                }
+            }
+            let part = random.pick(pieces);
+            let _ = writeln!(source, "  print(report(t{i}, \"{part}\"))");
+        }
+        source += "}\n";
+        agree("compiled_text", &source);
+    }
+}
+
+#[test]
+fn a_text_that_grows_after_its_length_was_read_is_read_again() {
+    let source = r#"module main
+
+function main() -> Unit
+effects { io }
+{
+  var t = "0123456789012345678901234567890123456789"
+  for i in list_range(0, 12) {
+    t = t + "abcdef"
+    print(text_of_int(text_length(t)))
+    if i % 4 == 3 { t = t + "é" }
+    print(text_of_int(text_length(t)) + text_slice(t, text_length(t) - 3, text_length(t)))
+  }
+  print(text_lower(t + "ÀΣ") + text_upper(t))
+}
+"#;
+    agree("compiled_text_grows", source);
+}
+
+#[test]
+fn the_case_of_text_as_a_function_value_follows_unicode() {
+    let source = r#"module main
+
+function main() -> Unit
+effects { io }
+{
+  const words = ["Straße", "ΣΊΣΥΦΟΣ", "ΑΣ'Β ΑΣ' Σ", "abc", ""]
+  print(text_join(list_map(words, text_upper), "|"))
+  print(text_join(list_map(words, text_lower), "|"))
+}
+"#;
+    agree("compiled_text_values", source);
+}
+
+/// Reading four million characters in pieces of five takes a few milliseconds when a
+/// position is an offset. Counting from the start of the text for each piece would take
+/// 10^12 steps, which `bounded` ends.
+#[test]
+fn a_piece_of_a_long_ascii_text_is_found_without_reading_what_is_before_it() {
+    if !has_cc() {
+        return;
+    }
+    let source = r#"module main
+
+function main() -> Unit
+effects { io }
+{
+  var text = "abcdefghij"
+  while text_length(text) < 4000000 { text = text + text }
+  var found = 0
+  var at = 0
+  while at + 5 <= text_length(text) {
+    if text_slice(text, at, at + 5) == "abcde" && text_find_from(text, "a", at) == Some(at) { found += 1 }
+    at += 5
+  }
+  print(text_of_int(found))
+}
+"#;
+    let dir = common::TestDir::new("compiled_text_long");
+    compile(&dir, source);
+    let out = output(Command::new(dir.join("t")).env("ASAN_OPTIONS", "detect_leaks=0"));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "524288\n");
+}

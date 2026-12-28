@@ -20,6 +20,7 @@
 //! - On POSIX, tasks use pthreads. TCP, UDP, TLS, and Unix sockets use nonblocking descriptors.
 //!   TLS loads OpenSSL on the first handshake.
 
+mod case;
 mod opt;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -446,14 +447,25 @@ static inline void rift_region_reset(RiftRegion **pool) {
   }
 }
 
-/* The caller fills all len bytes before publishing the text. */
-static RiftText *rift_text_alloc_in(RiftRegion **pool, size_t len) {
-  if (len > SIZE_MAX - sizeof(RiftText) - 1) rift_trap("out of memory");
-  RiftText *t = (RiftText *)rift_region_alloc(pool, sizeof(RiftText) + len + 1);
-  if (!t) rift_trap("out of memory");
-  t->rc = 1;
+/* The two bytes after a text: a zero, and what is known about its characters
+   (RIFT_TEXT_NEW and the others). */
+#define RIFT_TEXT_END 2
+
+enum { RIFT_TEXT_NEW = 0, RIFT_TEXT_ASCII = 1, RIFT_TEXT_WIDE = 2 };
+
+static inline void rift_text_end(RiftText *t, size_t len) {
   t->len = len;
   t->data[len] = '\0';
+  t->data[len + 1] = RIFT_TEXT_NEW;
+}
+
+/* The caller fills all len bytes before publishing the text. */
+static RiftText *rift_text_alloc_in(RiftRegion **pool, size_t len) {
+  if (len > SIZE_MAX - sizeof(RiftText) - RIFT_TEXT_END) rift_trap("out of memory");
+  RiftText *t = (RiftText *)rift_region_alloc(pool, sizeof(RiftText) + len + RIFT_TEXT_END);
+  if (!t) rift_trap("out of memory");
+  t->rc = 1;
+  rift_text_end(t, len);
   return t;
 }
 
@@ -1567,16 +1579,12 @@ static RiftVal rift_hex_of_bytes(RiftVal v) {
   static const char hex[] = "0123456789abcdef";
   RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
   int64_t len = b ? b->len : 0;
-  RiftText *t = (RiftText *)malloc(sizeof(RiftText) + (size_t)len * 2 + 1);
-  if (!t) rift_trap("out of memory");
-  t->rc = 1;
-  t->len = (size_t)len * 2;
+  RiftText *t = rift_text_alloc_in(NULL, (size_t)len * 2);
   for (int64_t i = 0; i < len; i++) {
     uint8_t c = b->data[i];
     t->data[i * 2] = hex[c >> 4];
     t->data[i * 2 + 1] = hex[c & 0x0F];
   }
-  t->data[len * 2] = '\0';
   RiftVal out;
   out.tag = RK_TEXT;
   out.vtag = 1;
@@ -2607,13 +2615,9 @@ static RiftVal rift_text_of_f64_fixed(double x, int64_t decimals) {
 static RiftVal rift_concat(RiftVal a, RiftVal b) {
   const char *sa = rift_text_str(a), *sb = rift_text_str(b);
   size_t la = rift_text_byte_len(a), lb = rift_text_byte_len(b);
-  RiftText *t = (RiftText *)malloc(sizeof(RiftText) + la + lb + 1);
-  if (!t) rift_trap("out of memory");
-  t->rc = 1;
-  t->len = la + lb;
+  RiftText *t = rift_text_alloc_in(NULL, la + lb);
   if (la > 0) memcpy(t->data, sa, la);
   if (lb > 0) memcpy(t->data + la, sb, lb);
-  t->data[la + lb] = '\0';
   RiftVal v;
   v.tag = RK_TEXT;
   v.vtag = 1;
@@ -2636,31 +2640,26 @@ static RiftVal rift_append(RiftVal *a, RiftVal b) {
   RiftText *t = a->vtag ? (RiftText *)a->data.p : NULL;
   if (!t || rift_count(t) != 1) return rift_concat(*a, b);
   size_t la = t->len, lb = rift_text_byte_len(b);
-  if (lb > SIZE_MAX / 2 - sizeof(RiftText) - 1 - la) rift_trap("out of memory");
-  size_t room = rift_text_room(sizeof(RiftText) + la + lb + 1);
-  if (a->vtag != 2 || room != rift_text_room(sizeof(RiftText) + la + 1)) {
+  if (lb > SIZE_MAX / 2 - sizeof(RiftText) - RIFT_TEXT_END - la) rift_trap("out of memory");
+  size_t room = rift_text_room(sizeof(RiftText) + la + lb + RIFT_TEXT_END);
+  if (a->vtag != 2 || room != rift_text_room(sizeof(RiftText) + la + RIFT_TEXT_END)) {
     t = (RiftText *)realloc(t, room);
     if (!t) rift_trap("out of memory");
   }
   if (lb > 0) memcpy(t->data + la, rift_text_str(b), lb);
-  t->len = la + lb;
-  t->data[la + lb] = '\0';
+  rift_text_end(t, la + lb);
   *a = rift_val_unit();
   return (RiftVal){ .tag = RK_TEXT, .vtag = 2, .data.p = t };
 }
 
 static RiftVal rift_concat3(RiftVal a, RiftVal b, RiftVal c) {
   size_t x = rift_text_byte_len(a), y = rift_text_byte_len(b), z = rift_text_byte_len(c);
-  size_t room = SIZE_MAX - sizeof(RiftText) - 1;
+  size_t room = SIZE_MAX - sizeof(RiftText) - RIFT_TEXT_END;
   if (x > room || y > room - x || z > room - x - y) rift_trap("out of memory");
-  RiftText *t = (RiftText *)malloc(sizeof(RiftText) + x + y + z + 1);
-  if (!t) rift_trap("out of memory");
-  t->rc = 1;
-  t->len = x + y + z;
+  RiftText *t = rift_text_alloc_in(NULL, x + y + z);
   memcpy(t->data, rift_text_str(a), x);
   memcpy(t->data + x, rift_text_str(b), y);
   memcpy(t->data + x + y, rift_text_str(c), z);
-  t->data[t->len] = '\0';
   RiftVal v;
   v.tag = RK_TEXT;
   v.vtag = 1;
@@ -2668,14 +2667,42 @@ static RiftVal rift_concat3(RiftVal a, RiftVal b, RiftVal c) {
   return v;
 }
 
-static int64_t rift_text_length(RiftVal a) {
-  const uint8_t *s = (const uint8_t *)rift_text_str(a);
-  size_t len = rift_text_byte_len(a);
-  int64_t count = 0;
-  for (size_t i = 0; i < len; i++) {
-    if ((s[i] & 0xC0) != 0x80) count++;
+static bool rift_ascii_bytes(const char *s, size_t len) {
+  for (; len >= 32; s += 32, len -= 32) {
+    uint64_t w[4];
+    memcpy(w, s, 32);
+    if ((w[0] | w[1] | w[2] | w[3]) & 0x8080808080808080u) return false;
   }
+  uint8_t bits = 0;
+  for (size_t i = 0; i < len; i++) bits |= (uint8_t)s[i];
+  return bits < 0x80;
+}
+
+/* Whether each byte is a character, so that a position is an offset. A longer
+   text is read once: its answer stays after its end, until rift_append writes
+   more. Two threads can find it at once, and both write the same. */
+static bool rift_text_ascii(RiftVal v) {
+  size_t len = rift_text_byte_len(v);
+  if (!v.vtag || len < 32) return rift_ascii_bytes(rift_text_str(v), len);
+  char *known = &((RiftText *)v.data.p)->data[len + 1];
+  char kind = __atomic_load_n(known, __ATOMIC_RELAXED);
+  if (kind == RIFT_TEXT_NEW) {
+    kind = rift_ascii_bytes(rift_text_str(v), len) ? RIFT_TEXT_ASCII : RIFT_TEXT_WIDE;
+    __atomic_store_n(known, kind, __ATOMIC_RELAXED);
+  }
+  return kind == RIFT_TEXT_ASCII;
+}
+
+static int64_t rift_count_characters(const uint8_t *s, size_t len) {
+  int64_t count = 0;
+  for (size_t i = 0; i < len; i++) count += (s[i] & 0xC0) != 0x80;
   return count;
+}
+
+static int64_t rift_text_length(RiftVal a) {
+  size_t len = rift_text_byte_len(a);
+  if (rift_text_ascii(a)) return (int64_t)len;
+  return rift_count_characters((const uint8_t *)rift_text_str(a), len);
 }
 
 /* Keep one prefix table per split or replacement. Most searches finish
@@ -2970,10 +2997,7 @@ static RiftVal rift_text_join(RiftVal parts_v, RiftVal sep_v) {
   RiftVal *arr = (RiftVal *)l->data;
   size_t total = lsep * (size_t)(l->len - 1);
   for (int64_t i = 0; i < l->len; i++) total += rift_text_byte_len(arr[i]);
-  RiftText *t = (RiftText *)malloc(sizeof(RiftText) + total + 1);
-  if (!t) rift_trap("out of memory");
-  t->rc = 1;
-  t->len = total;
+  RiftText *t = rift_text_alloc_in(NULL, total);
   char *p = t->data;
   for (int64_t i = 0; i < l->len; i++) {
     if (i > 0 && lsep > 0) {
@@ -2986,7 +3010,6 @@ static RiftVal rift_text_join(RiftVal parts_v, RiftVal sep_v) {
       p += li;
     }
   }
-  t->data[total] = '\0';
   RiftVal v;
   v.tag = RK_TEXT;
   v.vtag = 1;
@@ -3203,6 +3226,13 @@ static RiftVal rift_text_slice(RiftVal s_v, int64_t start, int64_t end) {
   if (start < 0 || start > end) rift_trap("text_slice out of range");
   const uint8_t *s = (const uint8_t *)rift_text_str(s_v);
   size_t blen = rift_text_byte_len(s_v);
+  if (rift_text_ascii(s_v)) {
+    if ((uint64_t)end > blen) rift_trap("text_slice out of range");
+    size_t len = (size_t)(end - start);
+    RiftVal part = rift_text_new((const char *)s + start, len);
+    ((RiftText *)part.data.p)->data[len + 1] = RIFT_TEXT_ASCII;
+    return part;
+  }
   int64_t cp = 0;
   size_t bstart = 0, bend = 0;
   bool got_start = (start == 0), got_end = (end == 0);
@@ -3224,17 +3254,13 @@ static RiftVal rift_text_slice(RiftVal s_v, int64_t start, int64_t end) {
 static RiftVal rift_text_case(RiftVal s_v, bool upper) {
   const char *s = rift_text_str(s_v);
   size_t len = rift_text_byte_len(s_v);
-  RiftText *t = (RiftText *)malloc(sizeof(RiftText) + len + 1);
-  if (!t) rift_trap("out of memory");
-  t->rc = 1;
-  t->len = len;
+  RiftText *t = rift_text_alloc_in(NULL, len);
   for (size_t i = 0; i < len; i++) {
     unsigned char c = (unsigned char)s[i];
     if (upper && c >= 'a' && c <= 'z') c = (unsigned char)(c - 32);
     else if (!upper && c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
     t->data[i] = (char)c;
   }
-  t->data[len] = '\0';
   RiftVal v;
   v.tag = RK_TEXT;
   v.vtag = 1;
@@ -5161,8 +5187,9 @@ static RiftVal rift_search_find(RiftSearch *s, const RiftVal *source, RiftVal ne
   const uint8_t *hay = (const uint8_t *)rift_text_str(*source);
   size_t hlen = rift_text_byte_len(*source);
   if (from_cp < 0) rift_trap("text_find_from: start out of range");
-  size_t byte_pos = 0;
-  int64_t cp_idx = 0;
+  bool ascii = rift_text_ascii(*source);
+  size_t byte_pos = ascii ? ((uint64_t)from_cp < hlen ? (size_t)from_cp : hlen) : 0;
+  int64_t cp_idx = (int64_t)byte_pos;
   while (byte_pos < hlen && cp_idx < from_cp) {
     uint32_t cp = 0;
     size_t step = rift_utf8_decode_one(hay + byte_pos, hlen - byte_pos, &cp);
@@ -5173,7 +5200,8 @@ static RiftVal rift_search_find(RiftSearch *s, const RiftVal *source, RiftVal ne
   size_t at = rift_search_lookup(s, source, needle_v, byte_pos);
   if (at == SIZE_MAX) return rift_val_variant_unit(1);
   /* A valid UTF-8 pattern can only match at a character boundary. */
-  for (size_t i = byte_pos; i < at; ++i) cp_idx += (hay[i] & 0xc0) != 0x80;
+  if (ascii) return rift_val_some(rift_val_int((int64_t)at));
+  cp_idx += rift_count_characters(hay + byte_pos, at - byte_pos);
   return rift_val_some(rift_val_int(cp_idx));
 }
 
@@ -5197,8 +5225,7 @@ static RiftVal rift_text_find_last(RiftVal text, RiftVal part) {
     if (at == 0) return rift_val_variant_unit(1);
     --at;
   }
-  int64_t position = 0;
-  for (size_t i = 0; i < at; ++i) position += (s[i] & 0xc0) != 0x80;
+  int64_t position = rift_text_ascii(text) ? (int64_t)at : rift_count_characters(s, at);
   return rift_val_some(rift_val_int(position));
 }
 
@@ -5227,8 +5254,7 @@ static RiftVal rift_text_replace(RiftVal s_v, RiftVal from_v, RiftVal to_v) {
       if (s[i] != from[0]) out->data[used++] = s[i];
       else if (tlen) out->data[used++] = to[0];
     }
-    out->data[used] = '\0';
-    out->len = used;
+    rift_text_end(out, used);
     return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = out };
   }
   RiftNeedle needle = {from, flen, NULL};
@@ -5721,10 +5747,7 @@ static RiftVal rift_base64_encode_impl(RiftVal b_v, const char *alpha, bool pad)
   int64_t rem = len % 3;
   size_t tail = (rem == 0) ? 0 : (pad ? 4 : (size_t)(rem + 1));
   size_t out_len = (size_t)full * 4 + tail;
-  RiftText *t = (RiftText *)malloc(sizeof(RiftText) + out_len + 1);
-  if (!t) rift_trap("out of memory");
-  t->rc = 1;
-  t->len = out_len;
+  RiftText *t = rift_text_alloc_in(NULL, out_len);
   char *dst = t->data;
   size_t pos = 0;
   for (int64_t i = 0; i < full; i++) {
@@ -5746,7 +5769,6 @@ static RiftVal rift_base64_encode_impl(RiftVal b_v, const char *alpha, bool pad)
     dst[pos++] = alpha[(b1 & 0x0f) << 2];
     if (pad) { dst[pos++] = '='; }
   }
-  dst[pos] = '\0';
   RiftVal v;
   v.tag = RK_TEXT;
   v.vtag = 1;
@@ -6486,7 +6508,7 @@ static RiftVal rift_file_read_raw(const char *path, bool as_text) {
     cap = st.st_size > 64 * 1024 * 1024 ? 64 * 1024 * 1024 : (size_t)st.st_size;
   }
 #endif
-  size_t extra = as_text ? sizeof(RiftText) + 1 : 0;
+  size_t extra = as_text ? sizeof(RiftText) + RIFT_TEXT_END : 0;
   void *storage = malloc(cap + extra);
   if (!storage) rift_trap("out of memory");
   for (;;) {
@@ -6521,8 +6543,7 @@ static RiftVal rift_file_read_raw(const char *path, bool as_text) {
       return rift_val_result_err(rift_val_text_lit("file is not valid UTF-8"));
     }
     t->rc = 1;
-    t->len = len;
-    t->data[len] = 0;
+    rift_text_end(t, len);
     return rift_val_result_ok((RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = t });
   }
   RiftBytes *b = (RiftBytes *)malloc(sizeof(RiftBytes));
@@ -8674,15 +8695,15 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     }
 
     let mut out = String::with_capacity(32768);
-    let can_cancel = funcs.values().any(|f| {
-        std::iter::once(*f).chain(&f.lambdas).any(|body| {
-            body.externs.iter().any(|callee| {
-                ws.headers[callee.symbol as usize]
-                    .as_ref()
-                    .is_some_and(|h| h.name.as_ref() == "cancel")
-            })
-        })
-    });
+    let calls = |names: &[&str]| {
+        (funcs
+            .values()
+            .flat_map(|f| std::iter::once(*f).chain(&f.lambdas)))
+        .flat_map(|body| &body.externs)
+        .filter_map(|callee| ws.headers[callee.symbol as usize].as_ref())
+        .any(|h| names.contains(&h.name.as_ref()))
+    };
+    let can_cancel = calls(&["cancel"]);
     let needs_threads = can_cancel
         || funcs.values().any(|f| {
             std::iter::once(*f).chain(&f.lambdas).any(|body| {
@@ -8711,6 +8732,10 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     out.push_str(RUNTIME_HEADER);
     out.push_str(BLOCK_RUNTIME);
     out.push_str(CORE_RUNTIME);
+    if calls(&["text_upper", "text_lower"]) {
+        case::write_tables(&mut out);
+        out.push_str(case::RUNTIME);
+    }
     if needs_threads {
         let _ = writeln!(out, "#define RIFT_CAN_CANCEL {}", u8::from(can_cancel));
         if !extern_c_syms.is_empty() {
@@ -10211,20 +10236,18 @@ fn emit_extern(
                 vname(args[2])
             );
         }
-        "text_upper" | "text_upper_ascii" => {
+        "text_upper" | "text_lower" | "text_upper_ascii" | "text_lower_ascii" => {
+            let rules = if name.ends_with("_ascii") {
+                "rift_text_case"
+            } else {
+                "rift_text_unicode_case"
+            };
             let _ = writeln!(
                 out,
-                "  {} = rift_text_case({}, true);",
+                "  {} = {rules}({}, {});",
                 vname(dst.unwrap()),
-                vname(args[0])
-            );
-        }
-        "text_lower" | "text_lower_ascii" => {
-            let _ = writeln!(
-                out,
-                "  {} = rift_text_case({}, false);",
-                vname(dst.unwrap()),
-                vname(args[0])
+                vname(args[0]),
+                name.starts_with("text_upper")
             );
         }
         "text_trim" => {
@@ -11752,6 +11775,7 @@ mod tests {
             RUNTIME_HEADER,
             BLOCK_RUNTIME,
             CORE_RUNTIME,
+            case::RUNTIME,
             CLOCK_RUNTIME,
             MAIN_RUNTIME,
             TASK_RUNTIME,

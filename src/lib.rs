@@ -13,6 +13,7 @@ pub mod ast;
 pub mod bench;
 pub mod blocking;
 pub mod bundle;
+mod case_tables;
 pub mod channel;
 pub mod check;
 pub mod compile;
