@@ -55,6 +55,7 @@ typedef struct {
   RiftFiber *signals[RIFT_SIGNALS];
   int signal_count;
   bool contended; /* It waited for the lock since it last took a task. */
+  uint8_t *received; /* What `rift_receive_buffer` gives, or NULL. */
 } RiftThread;
 static RIFT_THREAD_LOCAL RiftThread rift_thread;
 
@@ -161,6 +162,8 @@ static void rift_enter_thread(size_t share) {
 /* The last call of a thread that holds the lock. */
 static void *rift_leave_thread(void) {
   rift_give_up_fiber(rift_me()->own);
+  free(rift_me()->received);
+  rift_me()->received = NULL;
   rift_unlock();
   return NULL;
 }
@@ -685,12 +688,13 @@ static RiftWatch *rift_watch_of(int fd) {
   return rift_watch_at(fd);
 }
 
-/* `fd` is new, and what is known about its number is of a descriptor that was closed. */
+/* `fd` is new, and what is known about its number is of a descriptor that was closed.
+   Its watch counts events from now on: a close before the first wait is one. */
 static void rift_new_fd(int fd) {
   rift_lock();
-  RiftWatch *w = rift_watch_at(fd);
+  RiftWatch *w = rift_watch_of(fd);
   if (w) {
-    w->polled[0] = w->polled[1] = false;
+    for (int dir = 0; dir < 2; dir++) __atomic_store_n(&w->polled[dir], false, __ATOMIC_RELAXED);
     __atomic_store_n(&w->ended, false, __ATOMIC_RELAXED);
   }
   rift_unlock();
@@ -700,7 +704,7 @@ static void rift_new_fd(int fd) {
    The caller holds the lock. */
 static void rift_fd_ready(int fd, int dir) {
   RiftWatch *w = rift_watch_at(fd);
-  if (!w) return; /* No task ever waited for it. */
+  if (!w) return; /* Then no task can wait for it. */
   __atomic_store_n(&w->events[dir], w->events[dir] + 1, __ATOMIC_RELEASE);
   while (w->waiting[dir].first) rift_commit(w->waiting[dir].first, false);
 }

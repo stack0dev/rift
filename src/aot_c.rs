@@ -7146,10 +7146,23 @@ static void rift_tls_end(RiftPipeMask *mask) {
 }
 
 enum { RIFT_LISTENER, RIFT_CONN, RIFT_UDP };
+
+/* The state of a socket is one word. A task that has a direction has its bit. While no
+   bit but those two is set, a task takes and gives back a direction with one change of
+   the word, without the lock. While RIFT_WATCHED is set, only a thread with the lock
+   changes the word, so each function that takes the lock sets it first. */
+enum {
+  RIFT_BUSY = 1, /* To read, and twice as much to write. */
+  RIFT_CLOSED = 4,
+  RIFT_HALF_CLOSED = 8, /* For writing. */
+  RIFT_WATCHED = 16,
+};
+#define RIFT_ALL_BUSY (RIFT_BUSY * 3)
+
 typedef struct {
   RiftHandle handle;
   int fd, kind;
-  bool busy[2], closed, half_closed;
+  unsigned state;
   int pins;           /* Of tasks in a `select`, which keep the descriptor too. */
   bool wanted;        /* Such a task found the direction to read busy. */
   bool drained;       /* The last read got less than it asked for, */
@@ -7163,6 +7176,26 @@ typedef struct {
   RiftNwTls *nw;
 #endif
 } RiftSocket;
+
+static unsigned rift_state(RiftSocket *s) { return __atomic_load_n(&s->state, __ATOMIC_ACQUIRE); }
+static void rift_set_state(RiftSocket *s, unsigned bits) { __atomic_fetch_or(&s->state, bits, __ATOMIC_ACQ_REL); }
+static void rift_clear_state(RiftSocket *s, unsigned bits) { __atomic_fetch_and(&s->state, ~bits, __ATOMIC_ACQ_REL); }
+
+/* Takes the lock, and leaves the state of the socket to its holder. */
+static void rift_lock_socket(RiftSocket *s) {
+  rift_lock();
+  rift_set_state(s, RIFT_WATCHED);
+}
+
+/* When no task waits for a direction, none has to be woken as one is given back. */
+static void rift_unwatch(RiftSocket *s) {
+  if (!s->waiters && !s->pins) rift_clear_state(s, RIFT_WATCHED);
+}
+
+static void rift_unlock_socket(RiftSocket *s) {
+  rift_unwatch(s);
+  rift_unlock();
+}
 
 static bool rift_is_tls(RiftSocket *s) {
 #ifdef RIFT_NW_TLS
@@ -7240,7 +7273,7 @@ static RiftVal rift_socket_result(int fd, int kind) {
 
 /* A busy direction keeps the descriptor, and so does a pin. */
 static void rift_release_fd(RiftSocket *s) {
-  if (s->closed && !s->busy[0] && !s->busy[1] && !s->pins && s->fd >= 0) {
+  if ((rift_state(s) & (RIFT_CLOSED | RIFT_ALL_BUSY)) == RIFT_CLOSED && !s->pins && s->fd >= 0) {
     rift_socket_dispose(s);
   }
 }
@@ -7248,7 +7281,7 @@ static void rift_release_fd(RiftSocket *s) {
 /* Has each task that waits for the socket look at it again. One that is about to wait
    finds the direction ready. The caller holds the lock and changed the socket. */
 static void rift_wake_socket(RiftSocket *s) {
-  if (s->busy[0] || s->busy[1] || s->pins) {
+  if ((rift_state(s) & RIFT_ALL_BUSY) || s->pins) {
     rift_fd_ready(s->fd, RIFT_READABLE);
     rift_fd_ready(s->fd, RIFT_WRITABLE);
 #ifdef RIFT_NW_TLS
@@ -7260,19 +7293,19 @@ static void rift_wake_socket(RiftSocket *s) {
 
 static int rift_socket_close(RiftVal sock, bool half) {
   RiftSocket *s = sock.data.p;
-  rift_lock();
-  if (!s->closed) {
+  rift_lock_socket(s);
+  if (!(rift_state(s) & RIFT_CLOSED)) {
     if (half) {
       rift_tls_shutdown(s);
-      s->half_closed = true;
+      rift_set_state(s, RIFT_HALF_CLOSED);
       shutdown(s->fd, SHUT_WR);
     } else {
-      s->closed = true;
+      rift_set_state(s, RIFT_CLOSED);
     }
     rift_wake_socket(s);
     rift_release_fd(s);
   }
-  rift_unlock();
+  rift_unlock_socket(s);
   return 0;
 }
 
@@ -7294,8 +7327,11 @@ static RiftVal rift_socket_name(RiftVal sock, bool peer) {
   struct sockaddr_storage addr = {0};
   socklen_t len = sizeof(addr);
   rift_lock();
-  int rc = s->closed ? -1 : peer ? getpeername(s->fd, (struct sockaddr *)&addr, &len)
-                                 : getsockname(s->fd, (struct sockaddr *)&addr, &len);
+  int rc = -1;
+  if (!(rift_state(s) & RIFT_CLOSED)) {
+    rc = peer ? getpeername(s->fd, (struct sockaddr *)&addr, &len)
+              : getsockname(s->fd, (struct sockaddr *)&addr, &len);
+  }
   rift_unlock();
   return rc < 0 ? rift_val_text_lit("") : rift_format_address(&addr, len);
 }
@@ -7311,13 +7347,15 @@ typedef struct {
 
 /* Has the poller report what a task needs. */
 static int rift_poll_for(RiftNeed need) {
+  RiftWatch *known = need.unsure ? NULL : rift_watch_at(need.fd);
+  if (known && __atomic_load_n(&known->polled[need.dir], __ATOMIC_ACQUIRE)) return 0;
   rift_lock();
   int err = rift_open_poller();
   RiftWatch *w = err ? NULL : rift_watch_of(need.fd);
   if (!err && !w) err = ENOMEM;
   if (!err && (need.unsure || !w->polled[need.dir])) {
     err = rift_poll_fd(need.fd, need.dir, w->polled[need.dir], w->polled[!need.dir]);
-    if (!err) w->polled[need.dir] = true;
+    if (!err) __atomic_store_n(&w->polled[need.dir], true, __ATOMIC_RELEASE);
   }
   rift_unlock();
   return err;
@@ -7488,17 +7526,31 @@ static RiftVal rift_tls_error(SSL *ssl, const char *message) {
 
 enum { RIFT_TLS_CONNECT = RIFT_SENDTO + 1, RIFT_TLS_ACCEPT, RIFT_TLS_UPGRADE };
 
-/* Why an operation on the socket cannot go on. The caller holds the lock. */
+/* Why an operation cannot go on with the socket. */
+static const char *rift_refused(RiftSocket *s, bool write) {
+  unsigned state = rift_state(s);
+  if (state & RIFT_CLOSED) return rift_closed(s);
+  return write && (state & RIFT_HALF_CLOSED) ? "the connection is closed for writing" : NULL;
+}
+
 static const char *rift_stopped(RiftSocket *s, bool write) {
-  if (rift_cancelled()) return "task cancelled";
-  if (s->closed) return rift_closed(s);
-  return write && s->half_closed ? "the connection is closed for writing" : NULL;
+  return rift_cancelled() ? "task cancelled" : rift_refused(s, write);
+}
+
+#define RIFT_READ_MOST 65536
+
+/* Room for the bytes of one call, which the caller copies before its task can wait. On the
+   stack of the task it would keep memory for as long as the task waits. */
+static uint8_t *rift_receive_buffer(void) {
+  RiftThread *me = rift_me();
+  if (!me->received && !(me->received = malloc(RIFT_READ_MOST))) rift_trap("out of memory");
+  return me->received;
 }
 
 /* An operation on a socket: what it reads into or writes from, and how far it is. */
 typedef struct {
   int op;
-  uint8_t *bytes;
+  uint8_t *bytes; /* Of a read, set for each try. */
   size_t len, at;
   struct addrinfo *to; /* Of RIFT_SENDTO. */
 } RiftIo;
@@ -7595,10 +7647,17 @@ static bool rift_tls_try(RiftSocket *s, RiftIo *io, RiftVal *result, RiftNeed *n
    else `need` says what it waits for. With `sure`, it asks the system also when the last
    read took all there was and no event came. The caller has the direction. */
 static bool rift_try_io(RiftSocket *s, RiftIo *io, bool sure, RiftVal *result, RiftNeed *need) {
+  if (io->op == RIFT_READ || io->op == RIFT_DATAGRAM) io->bytes = rift_receive_buffer();
   if (rift_is_tls(s)) return rift_tls_try(s, io, result, need);
   int dir = rift_writes(io->op) ? RIFT_WRITABLE : RIFT_READABLE;
   for (;;) {
     *need = (RiftNeed){ .fd = s->fd, .dir = dir, .seen = rift_seen(s->fd, dir) };
+    /* After `seen`: a close that is not seen here counts an event that `seen` lacks. */
+    const char *stopped = rift_stopped(s, dir);
+    if (stopped) {
+      *result = rift_net_error(stopped);
+      return true;
+    }
     ssize_t n = -1;
     switch (io->op) {
       case RIFT_ACCEPT: {
@@ -7661,23 +7720,11 @@ static RiftVal rift_do_io(RiftSocket *s, RiftIo *io, int64_t end) {
     if (over) return rift_net_error("timed out");
     int err = rift_ready(need, end);
     if (err && err != ETIMEDOUT) return rift_os_error(err);
-    rift_lock();
-    const char *stopped = rift_stopped(s, rift_writes(io->op));
-    rift_unlock();
-    if (stopped) return rift_net_error(stopped);
   }
 }
 
-#define RIFT_READ_MOST 65536
-
-static RiftIo rift_reading(int op, int64_t max, uint8_t *buffer) {
-  return (RiftIo){ .op = op, .bytes = buffer, .len = max < RIFT_READ_MOST ? (size_t)max : RIFT_READ_MOST };
-}
-
-static RiftVal rift_do_read(RiftSocket *s, int op, int64_t max, int64_t end) {
-  uint8_t buffer[RIFT_READ_MOST];
-  RiftIo io = rift_reading(op, max, buffer);
-  return rift_do_io(s, &io, end);
+static RiftIo rift_reading(int op, int64_t max) {
+  return (RiftIo){ .op = op, .len = max < RIFT_READ_MOST ? (size_t)max : RIFT_READ_MOST };
 }
 
 static void rift_check_max(int op, int64_t max, const char *name) {
@@ -7687,15 +7734,44 @@ static void rift_check_max(int op, int64_t max, const char *name) {
   rift_trap(msg);
 }
 
-/* Ends an operation that had the direction. The caller holds the lock. */
-static void rift_give_back(RiftSocket *s, int dir) {
-  s->busy[dir] = false;
+/* Takes the direction, after the tasks that have it. Returns why it cannot, or NULL. */
+static const char *rift_claim(RiftSocket *s, int dir, int64_t end) {
+  unsigned busy = RIFT_BUSY << dir, state = rift_state(s) & (RIFT_ALL_BUSY & ~busy);
+  if (!rift_cancelled() && __atomic_compare_exchange_n(&s->state, &state, state | busy, false,
+                                                       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return NULL;
+  rift_lock_socket(s);
+  const char *error;
+  while (!(error = rift_stopped(s, dir)) && (rift_state(s) & busy)) {
+    if (end >= 0 && rift_mono_ms() >= end) {
+      error = "timed out";
+      break;
+    }
+    s->waiters++;
+    rift_sleep_in(&s->turns, RIFT_FOR_SOCKET, end);
+    s->waiters--;
+  }
+  if (!error) rift_set_state(s, busy);
+  rift_unlock_socket(s);
+  return error;
+}
+
+/* Ends an operation that had the direction. Returns why its result does not count, when
+   the socket was closed meanwhile, or NULL. */
+static const char *rift_give_back(RiftSocket *s, int dir) {
+  unsigned busy = RIFT_BUSY << dir, state = rift_state(s) & RIFT_ALL_BUSY;
+  if (__atomic_compare_exchange_n(&s->state, &state, state & ~busy, false,
+                                  __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return NULL;
+  rift_lock_socket(s);
+  const char *closed = rift_refused(s, dir);
+  rift_clear_state(s, busy);
   rift_release_fd(s);
   rift_wake_all(&s->turns);
   if (s->wanted && dir == RIFT_READABLE) {
     s->wanted = false;
     if (s->pins) rift_fd_ready(s->fd, dir);
   }
+  rift_unlock_socket(s);
+  return closed;
 }
 
 static RiftVal rift_socket_io(RiftVal sock, int op, int64_t max, RiftVal data,
@@ -7710,64 +7786,44 @@ static RiftVal rift_socket_io(RiftVal sock, int op, int64_t max, RiftVal data,
     to = ((RiftAddresses *)dest.data.p)->addresses;
   }
   int dir = rift_writes(op) ? RIFT_WRITABLE : RIFT_READABLE;
-  rift_lock();
-  const char *error = NULL;
-  for (;;) {
-    error = rift_stopped(s, dir);
-    if (!error && !s->busy[dir]) break;
-    if (!error && end >= 0 && rift_mono_ms() >= end) error = "timed out";
-    if (error) break;
-    s->waiters++;
-    rift_sleep_in(&s->turns, RIFT_FOR_SOCKET, end);
-    s->waiters--;
-  }
-  if (!error) s->busy[dir] = true;
-  rift_unlock();
+  const char *error = rift_claim(s, dir, end);
   RiftVal result;
   if (error) result = rift_net_error(error);
   else {
-    result = dir ? rift_do_io(s, &(RiftIo){ op, (uint8_t *)rift_bytes_ptr(data), (size_t)rift_bytes_len(data), 0, to }, end)
-                 : rift_do_read(s, op, max, end);
-    rift_lock();
-    const char *closed = NULL;
-    if (s->closed) closed = rift_closed(s);
-    else if (dir && s->half_closed) closed = "the connection is closed for writing";
-    rift_give_back(s, dir);
-    rift_unlock();
-    if (closed) {
+    RiftIo io = dir ? (RiftIo){ op, (uint8_t *)rift_bytes_ptr(data), (size_t)rift_bytes_len(data), 0, to }
+                    : rift_reading(op, max);
+    result = rift_do_io(s, &io, end);
+    error = rift_give_back(s, dir);
+    if (error) {
       rift_drop(result);
-      result = rift_net_error(closed);
+      result = rift_net_error(error);
     }
   }
   rift_drop(dest);
   return result;
 }
 
-/* Tries the operation of a socket arm. True when the arm is taken, and else the arm has
-   what it waits for. */
+/* Tries the operation of a socket arm, whose socket is pinned. True when the arm is taken,
+   and else the arm has what it waits for. */
 static bool rift_try_socket_arm(RiftArm *a, bool sure, RiftVal *result) {
   RiftSocket *s = a->target.data.p;
   RiftNeed need = { .fd = s->fd, .dir = RIFT_READABLE };
   rift_lock();
   const char *stopped = rift_stopped(s, false);
-  bool busy = s->busy[RIFT_READABLE];
+  bool busy = rift_state(s) & (RIFT_BUSY << RIFT_READABLE);
   if (busy) {
     s->wanted = true;
     need.seen = rift_seen(s->fd, RIFT_READABLE);
-  } else if (!stopped) s->busy[RIFT_READABLE] = true;
+  } else if (!stopped) rift_set_state(s, RIFT_BUSY << RIFT_READABLE);
   rift_unlock();
   if (stopped) {
     *result = rift_net_error(stopped);
     return true;
   }
   if (!busy) {
-    uint8_t buffer[RIFT_READ_MOST];
-    RiftIo io = rift_reading(a->io, a->value.data.i, buffer);
+    RiftIo io = rift_reading(a->io, a->value.data.i);
     bool taken = rift_try_io(s, &io, sure, result, &need);
-    rift_lock();
-    stopped = s->closed ? rift_closed(s) : NULL;
-    rift_give_back(s, RIFT_READABLE);
-    rift_unlock();
+    stopped = rift_give_back(s, RIFT_READABLE);
     if (stopped) {
       if (taken) rift_drop(*result);
       *result = rift_net_error(stopped);
@@ -7787,8 +7843,10 @@ static void rift_pin_sockets(RiftArm *arms, int64_t count, int by) {
   for (int64_t i = 0; i < count; i++) {
     if (arms[i].op != RIFT_READY) continue;
     RiftSocket *s = arms[i].target.data.p;
+    rift_set_state(s, RIFT_WATCHED);
     s->pins += by;
     if (by < 0) rift_release_fd(s);
+    rift_unwatch(s);
   }
   rift_unlock();
 }
@@ -7836,22 +7894,21 @@ static RiftVal rift_select_sockets(RiftArm *arms, int64_t count, int64_t ms, int
 }
 
 static RiftVal rift_take_for_tls(RiftSocket *s) {
-  rift_lock();
-  const char *error = s->closed ? rift_closed(s) :
-      s->half_closed ? "the connection is closed for writing" :
-      s->waiters || s->pins || s->busy[0] || s->busy[1] ? "the connection is in use" :
-      rift_is_tls(s) ? "the connection already uses TLS" : NULL;
+  rift_lock_socket(s);
+  const char *error = rift_refused(s, true);
+  if (!error && (s->waiters || s->pins || (rift_state(s) & RIFT_ALL_BUSY))) error = "the connection is in use";
+  if (!error && rift_is_tls(s)) error = "the connection already uses TLS";
   int fd = -1, err = 0;
   if (!error) {
     fd = fcntl(s->fd, F_DUPFD_CLOEXEC, 0);
     if (fd < 0) err = errno;
     else {
       rift_unpoll_fd(s->fd);
-      s->closed = true;
+      rift_set_state(s, RIFT_CLOSED);
       rift_release_fd(s);
     }
   }
-  rift_unlock();
+  rift_unlock_socket(s);
   if (error) return rift_net_error(error);
   if (fd < 0) return rift_os_error(err);
   rift_new_fd(fd);
@@ -7934,11 +7991,12 @@ static RiftVal rift_tls_setup(RiftSocket *s, bool server, RiftVal name, RiftVal 
 static RiftVal rift_tls_info(RiftVal sock, bool want_group) {
   RiftSocket *s = sock.data.p;
   rift_lock();
+  bool closed = rift_state(s) & RIFT_CLOSED;
   const char *out = NULL;
 #ifdef RIFT_NW_TLS
-  if (!s->closed && s->nw) out = rift_nw_info(s->nw, want_group);
+  if (!closed && s->nw) out = rift_nw_info(s->nw, want_group);
 #endif
-  if (!s->closed && s->ssl) {
+  if (!closed && s->ssl) {
     if (!want_group) {
       out = tls.SSL_get_version(s->ssl);
     } else {
