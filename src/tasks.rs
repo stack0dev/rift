@@ -835,6 +835,17 @@ struct Pool {
     aside: Aside,
 }
 
+impl Pool {
+    /// Takes the job that `Run::next_work` gives: the oldest for the thread that called the
+    /// run (`until_done`), and the newest for the others.
+    fn next_job(&mut self, until_done: bool) -> Option<Task> {
+        match until_done {
+            true => self.jobs.pop_front(),
+            false => self.jobs.pop_back(),
+        }
+    }
+}
+
 /// The least length at which a queue of jobs is searched for started tasks
 /// (`take_started`).
 const LEAST_JOBS_LIMIT: usize = 32;
@@ -910,7 +921,25 @@ struct Ready {
     parked: Mutex<Parked>,
     /// How many runs are in it, for a thread that looks for work without its lock.
     len: AtomicUsize,
+    /// The thread takes a job before the runs on this queue, once
+    /// (`Here::end_slice`). Only the thread itself reads and writes it and `job_turn`.
+    job_first: AtomicBool,
+    /// The next slice that ends on the thread is for a job, and the one after for the runs
+    /// on this queue.
+    job_turn: AtomicBool,
 }
+
+/// How long a task computes before it gives up its thread to one that is ready or to a job,
+/// in nanoseconds (`Here::end_slice`).
+const SLICE: u64 = 10_000_000;
+
+/// How many chunks of steps a task takes between two looks at the clock. In machine code
+/// they take some 250 microseconds.
+const SLICE_CHUNKS: u32 = 64;
+
+/// A task that computes gives up its thread to a job only while fewer stack runs live. Each
+/// job started this way is one more, and its stack is memory.
+const MOST_LIVE_FOR_A_SLICE: usize = 256;
 
 impl Ready {
     fn new() -> Ready {
@@ -919,6 +948,8 @@ impl Ready {
             runs: Lock::new(VecDeque::new()),
             parked: Mutex::new(Parked::default()),
             len: AtomicUsize::new(0),
+            job_first: AtomicBool::new(false),
+            job_turn: AtomicBool::new(true),
         }
     }
 
@@ -2584,6 +2615,8 @@ pub struct Run<'h> {
     /// Jobs run on stack runs of their own, and a `wait` leaves its thread
     /// (`Run::with_stack_runs`).
     stack_runs: bool,
+    /// A task that computes gives up its thread now and then (`Here::end_slice`).
+    slices: bool,
     /// The host records or replays the order of channel operations
     /// (`Host::orders_channels`): each operation goes to it.
     orders: bool,
@@ -2770,6 +2803,7 @@ impl<'h> Run<'h> {
             next_token: AtomicU64::new(ROOT + 1),
             blocked: AtomicUsize::new(0),
             stack_runs: false,
+            slices: false,
             orders,
             sockets,
             observes,
@@ -2892,6 +2926,14 @@ impl<'h> Run<'h> {
     /// task that runs on another (`Here::wait_blocking`).
     pub fn with_stack_runs(mut self) -> Run<'h> {
         self.stack_runs = self.tasks > 1 && switch::available();
+        self.slices = self.stack_runs;
+        self
+    }
+
+    /// This run without slices (`Here::end_slice`): a task leaves its thread only where it
+    /// waits. For a program that calls C, where a library can need one thread.
+    pub fn without_slices(mut self) -> Run<'h> {
+        self.slices = false;
         self
     }
 
@@ -2959,6 +3001,8 @@ impl<'h> Run<'h> {
             waited: None,
             ready_next: None,
             ready_aged: false,
+            chunks: 0,
+            slice_start: 0,
         }
     }
 
@@ -2990,6 +3034,8 @@ impl<'h> Run<'h> {
             waited: None,
             ready_next: None,
             ready_aged: false,
+            chunks: 0,
+            slice_start: 0,
         }
     }
 
@@ -3384,6 +3430,11 @@ impl<'h> Run<'h> {
         // Whether this thread flushed the host's output since it last slept.
         let mut flushed = false;
         loop {
+            if self.queues[me].job_first.load(Ordering::Relaxed)
+                && let Some(job) = self.job_for_a_slice(me, until_done)
+            {
+                return Some(job);
+            }
             if let Some(run) = self.take_ready(me) {
                 return Some(Work::Resume(run));
             }
@@ -3420,10 +3471,7 @@ impl<'h> Run<'h> {
                 }
                 continue;
             }
-            let job = match until_done {
-                true => p.jobs.pop_front(),
-                false => p.jobs.pop_back(),
-            };
+            let job = p.next_job(until_done);
             if let Some(task) = job {
                 self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
                 self.running.fetch_add(1, Ordering::AcqRel);
@@ -3498,6 +3546,21 @@ impl<'h> Run<'h> {
         }
     }
 
+    /// A job for the thread of a task that ended its slice (`Here::end_slice`).
+    #[cold]
+    #[inline(never)]
+    fn job_for_a_slice(&self, me: usize, until_done: bool) -> Option<Work> {
+        self.queues[me].job_first.store(false, Ordering::Relaxed);
+        let mut p = lock(&self.pool);
+        if self.stopping() || p.live.len() >= MOST_LIVE_FOR_A_SLICE {
+            return None;
+        }
+        let task = p.next_job(until_done)?;
+        self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
+        self.running.fetch_add(1, Ordering::AcqRel);
+        Some(Work::Job(task))
+    }
+
     /// The turn the tasks aside gave is over (`Wait::Turn`, `Pool::aside`): no stack run
     /// is ready on thread `me`. Puts every one of them on its queue, oldest first, where
     /// the count each holds in `running` is the queue's, and takes a job when one is
@@ -3513,10 +3576,7 @@ impl<'h> Run<'h> {
         let mut p = lock(&self.pool);
         let mut job = None;
         while job.is_none() && !self.stopping() {
-            let next = match until_done {
-                true => p.jobs.pop_front(),
-                false => p.jobs.pop_back(),
-            };
+            let next = p.next_job(until_done);
             match next {
                 Some(task) if task.has_job() => job = Some(task),
                 Some(task) => started.push(task),
@@ -5256,6 +5316,11 @@ pub struct Here<'r, 'h> {
     ready_next: Option<RunPtr>,
     /// `ready_next` was set before the last chunk of steps this task took.
     ready_aged: bool,
+    /// The chunks of steps this task took since it last looked at the clock
+    /// (`end_slice`), or since it last waited.
+    chunks: u32,
+    /// The time of its first look at the clock since it last waited, or 0.
+    slice_start: u64,
 }
 
 /// A `Here` moves between threads with the stack run whose frames hold it.
@@ -5431,6 +5496,8 @@ impl Here<'_, '_> {
     ///
     /// As for `suspend`.
     unsafe fn suspend_with(&mut self, leave: Leave, waits: Wait, s: Option<RunPtr>) {
+        self.chunks = 0;
+        self.slice_start = 0;
         leave.set_task(self.tree(), self.cancel_ready());
         let Some(s) = s else {
             if let Some(r) = self.ready_next.take() {
@@ -5887,6 +5954,42 @@ impl Here<'_, '_> {
         // resumed `leave` before, so no scheduler has to start.
         unsafe { self.suspend_with(leave, Wait::Yield, None) };
         self.run.holders.hold();
+    }
+
+    /// Gives up the thread when this task has computed for `SLICE` since it last waited and
+    /// a task is ready on the thread or a job is queued: without this, tasks that compute
+    /// on every thread would keep each of those from going on. True when it did.
+    ///
+    /// Only on more than one thread, where no order of the tasks is promised: a run on one
+    /// thread has the order its program fixes. A task that is ready on another thread's
+    /// queue is left to that thread, whose task ends its slice too.
+    #[cold]
+    #[inline(never)]
+    fn end_slice(&mut self) -> bool {
+        self.chunks = 0;
+        if !self.run.slices {
+            return false;
+        }
+        let now = poller::now();
+        if self.slice_start == 0 {
+            self.slice_start = now;
+            return false;
+        }
+        if now - self.slice_start < SLICE {
+            return false;
+        }
+        let queue = &self.run.queues[self.thread()];
+        let job = self.run.jobs_len.load(Ordering::Relaxed) > 0;
+        if !job && queue.len.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        // A job and the tasks on the queue have the thread in turn, so neither keeps the
+        // other from it.
+        if job && queue.job_turn.fetch_xor(true, Ordering::Relaxed) {
+            queue.job_first.store(true, Ordering::Relaxed);
+        }
+        self.give_up_thread(&mut || 0);
+        true
     }
 
     /// Suspends the task until the clock of the timers is at `deadline`: a flight with no
@@ -8040,6 +8143,10 @@ impl Effects for Here<'_, '_> {
             } else {
                 self.ready_aged = true;
             }
+        }
+        self.chunks += 1;
+        if self.chunks == SLICE_CHUNKS && self.end_slice() && self.is_cancelled() {
+            return Err(TASK_CANCELLED.into());
         }
         if !self.run.holders.limited && !self.run.stopping() {
             self.run.queues[self.thread()]
