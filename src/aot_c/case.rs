@@ -1,6 +1,6 @@
 //! The case of text by the rules of Unicode: the tables of `case_tables` as C, and the
 //! functions that read them.
-use crate::case_tables::{Mapping, Sigma};
+use crate::case_tables;
 use std::fmt::Write;
 
 pub(super) const RUNTIME: &str = include_str!("case.c");
@@ -17,18 +17,7 @@ typedef struct {
 ";
 
 pub(super) fn write_tables(out: &mut String) {
-    // Each reads every character, which takes some 30 ms.
-    let (upper, lower, sigma) = std::thread::scope(|s| {
-        let upper = s.spawn(Mapping::upper);
-        let lower = s.spawn(Mapping::lower);
-        let sigma = Sigma::new();
-        let joined = "a table is made without a panic";
-        (
-            upper.join().expect(joined),
-            lower.join().expect(joined),
-            sigma,
-        )
-    });
+    let (upper, lower, sigma) = case_tables::all();
     out.push_str(TYPES);
     for (name, map) in [("upper", upper), ("lower", lower)] {
         let runs =

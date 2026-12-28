@@ -1,15 +1,19 @@
 //! The functions of text whose positions count characters, and the case of text by the rules
-//! of Unicode, in compiled programs.
+//! of Unicode, in compiled programs and modules.
 
 mod common;
 #[path = "common/compiled.rs"]
 mod compiled;
 
-use compiled::{Random, agree_with_bytecode, compile, has_cc, output};
+use compiled::{Random, agree_in_wasm, agree_with_bytecode, compile, has_cc, output};
 use std::fmt::Write;
 use std::process::Command;
 
+/// `rift build --wasm` does not have `text_find_from`, so a module runs the program with
+/// `text_find` in its place.
 fn agree(name: &str, source: &str) {
+    let in_wasm = source.replace("text_find_from(t, part, from)", "text_find(t, part)");
+    agree_in_wasm(&format!("{name}_wasm"), &in_wasm);
     if has_cc() {
         let dir = common::TestDir::new(name);
         compile(&dir, source);
@@ -110,6 +114,30 @@ effects { io }
 }
 
 #[test]
+fn a_text_whose_length_was_read_is_equal_to_one_that_was_not_and_finds_its_key() {
+    let source = r#"module main
+
+function join(a: Text, b: Text) -> Text => a + b
+
+function main() -> Unit
+effects { io }
+{
+  var counts: Map<Text, I64> = map_empty()
+  for word in ["key", "clé"] {
+    const read = join(word, "!")
+    print(text_of_int(text_length(read)))
+    counts = map_set(counts, read, 1)
+    counts = map_set(counts, join(word, "!"), map_get_or(counts, join(word, "!"), 0) + 1)
+    print(if Some(read) == Some(join(word, "!")) { "equal" } else { "not equal" })
+    print(json_text(Json.Text(read)))
+  }
+  for key in list_sort(map_keys(counts)) { print(key + text_of_int(map_get_or(counts, key, 0))) }
+}
+"#;
+    agree("compiled_text_keys", source);
+}
+
+#[test]
 fn the_case_of_text_as_a_function_value_follows_unicode() {
     let source = r#"module main
 
@@ -127,12 +155,7 @@ effects { io }
 /// Reading four million characters in pieces of five takes a few milliseconds when a
 /// position is an offset. Counting from the start of the text for each piece would take
 /// 10^12 steps, which `bounded` ends.
-#[test]
-fn a_piece_of_a_long_ascii_text_is_found_without_reading_what_is_before_it() {
-    if !has_cc() {
-        return;
-    }
-    let source = r#"module main
+const LONG: &str = r#"module main
 
 function main() -> Unit
 effects { io }
@@ -142,12 +165,20 @@ effects { io }
   var found = 0
   var at = 0
   while at + 5 <= text_length(text) {
-    if text_slice(text, at, at + 5) == "abcde" && text_find_from(text, "a", at) == Some(at) { found += 1 }
+    if text_slice(text, at, at + 5) == "abcde" && FOUND { found += 1 }
     at += 5
   }
   print(text_of_int(found))
 }
 "#;
+
+#[test]
+fn a_piece_of_a_long_ascii_text_is_found_without_reading_what_is_before_it() {
+    agree_in_wasm("wasm_text_long", &LONG.replace("FOUND", "true"));
+    if !has_cc() {
+        return;
+    }
+    let source = &LONG.replace("FOUND", r#"text_find_from(text, "a", at) == Some(at)"#);
     let dir = common::TestDir::new("compiled_text_long");
     compile(&dir, source);
     let out = output(Command::new(dir.join("t")).env("ASAN_OPTIONS", "detect_leaks=0"));

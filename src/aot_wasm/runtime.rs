@@ -8,6 +8,8 @@ use super::array::{
 use super::encode::*;
 use super::f64_fmt::{F64FmtDeps, emit_f64_fmt_helpers};
 use super::json::{JsonDeps, emit_json_helpers};
+use super::text_case::{CaseDeps, emit_unicode_case};
+use super::text_chars::{build_text_ascii, build_text_length, build_text_slice};
 use super::text_ext::{TextExtDeps, TextExtHelpers, emit_text_ext_helpers};
 use super::values::{
     PartsEq, build_drop_at_body, build_drop_body, build_eq_at_body, build_parts_eq_body,
@@ -28,6 +30,8 @@ pub struct Features {
     pub f64_fmt: bool,
     pub text_ops: bool,
     pub text_ext: bool,
+    /// Whether the case of text is changed by the rules of Unicode.
+    pub unicode_case: bool,
     pub list_sort: bool,
     pub list_extra: bool,
     pub list_remove: bool,
@@ -92,8 +96,10 @@ pub struct Helpers {
     pub text_contains: Option<u32>,
     pub text_starts_with: Option<u32>,
     pub text_ends_with: Option<u32>,
-    pub text_upper: Option<u32>,
-    pub text_lower: Option<u32>,
+    pub text_upper_ascii: Option<u32>,
+    pub text_lower_ascii: Option<u32>,
+    /// Takes the text and whether to make it upper case.
+    pub text_unicode_case: Option<u32>,
     pub text_split: Option<u32>,
     pub list_alloc: u32,
     pub list_unique: u32,
@@ -349,6 +355,9 @@ pub fn emit_helpers(
         build_record_unique_body(alloc, memcpy, dup),
     );
 
+    let text_ascii = feat
+        .text_ops
+        .then(|| e.add(vec![TY_I32], vec![TY_I32], build_text_ascii()));
     let (
         text_length,
         text_slice,
@@ -356,16 +365,20 @@ pub fn emit_helpers(
         text_contains,
         text_starts_with,
         text_ends_with,
-        text_upper,
-        text_lower,
+        text_upper_ascii,
+        text_lower_ascii,
         text_split,
     ) = if feat.text_ops {
         (
-            Some(e.add(vec![TY_I32], vec![TY_I64], build_text_length_body())),
+            Some(e.add(
+                vec![TY_I32],
+                vec![TY_I64],
+                build_text_length(text_ascii.unwrap()),
+            )),
             Some(e.add(
                 vec![TY_I32, TY_I64, TY_I64],
                 vec![TY_I32],
-                build_text_slice_body(alloc, memcpy),
+                build_text_slice(alloc, memcpy, text_ascii.unwrap()),
             )),
             Some(e.add(
                 vec![TY_I32, TY_I32],
@@ -752,6 +765,19 @@ pub fn emit_helpers(
         None
     };
 
+    let text_unicode_case = feat.unicode_case.then(|| {
+        emit_unicode_case(
+            CaseDeps {
+                alloc,
+                text_ascii: text_ascii.expect("text_ascii for unicode_case"),
+                upper_ascii: text_upper_ascii.expect("text_upper_ascii for unicode_case"),
+                lower_ascii: text_lower_ascii.expect("text_lower_ascii for unicode_case"),
+            },
+            data,
+            |params, results, body| e.add(params, results, body),
+        )
+    });
+
     let text_ext = if feat.text_ext {
         Some(emit_text_ext_helpers(
             TextExtDeps {
@@ -795,8 +821,9 @@ pub fn emit_helpers(
         text_contains,
         text_starts_with,
         text_ends_with,
-        text_upper,
-        text_lower,
+        text_upper_ascii,
+        text_lower_ascii,
+        text_unicode_case,
         text_split,
         list_alloc,
         list_unique,
@@ -1569,182 +1596,6 @@ fn build_text_of_int_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.call(memcpy_idx);
     c.local_get(3);
     c.finish_body(&[(4, TY_I32), (1, TY_I64)])
-}
-
-fn build_text_length_body() -> Vec<u8> {
-    // param 0: text_ptr -> i64 (UTF-8 char count)
-    // locals: 1: blen, 2: i, 3: cnt
-    let mut c = Code::new();
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 8);
-    c.local_set(1);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    c.local_get(2);
-    c.local_get(1);
-    c.op(OP_I32_GE_U);
-    c.br_if(1);
-    c.local_get(0);
-    c.local_get(2);
-    c.op(OP_I32_ADD);
-    c.load(OP_I32_LOAD8_U, 0, 12);
-    c.i32_const(0xc0);
-    c.op(OP_I32_AND);
-    c.i32_const(0x80);
-    c.op(OP_I32_NE);
-    c.local_get(3);
-    c.op(OP_I32_ADD);
-    c.local_set(3);
-    c.local_get(2);
-    c.i32_const(1);
-    c.op(OP_I32_ADD);
-    c.local_set(2);
-    c.br(0);
-    c.op(OP_END);
-    c.op(OP_END);
-    c.local_get(3);
-    c.op(OP_I64_EXTEND_I32_U);
-    c.finish_body(&[(3, TY_I32)])
-}
-
-fn build_text_slice_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
-    // params: 0: text (i32), 1: start (i64), 2: end (i64) -> i32 (Text)
-    // locals: 3: blen, 4: i, 5: cp, 6: sb, 7: eb, 8: s32, 9: e32, 10: slen, 11: out
-    let mut c = Code::new();
-    // Load byte length first: a UTF-8 string has at most `blen` code points, so rejecting
-    // `end > blen` in 64-bit arithmetic prevents `i32.wrap_i64` from masking huge bounds.
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 8);
-    c.local_set(3);
-    c.local_get(1);
-    c.i64_const(0);
-    c.op(OP_I64_LT_S);
-    c.local_get(2);
-    c.local_get(1);
-    c.op(OP_I64_LT_S);
-    c.op(OP_I32_OR);
-    c.local_get(2);
-    c.local_get(3);
-    c.op(OP_I64_EXTEND_I32_U);
-    c.op(OP_I64_GT_S);
-    c.op(OP_I32_OR);
-    c.if_(TY_VOID);
-    c.op(OP_UNREACHABLE);
-    c.op(OP_END);
-    c.local_get(1);
-    c.op(OP_I32_WRAP_I64);
-    c.local_set(8);
-    c.local_get(2);
-    c.op(OP_I32_WRAP_I64);
-    c.local_set(9);
-    c.i32_const(-1);
-    c.local_set(6);
-    c.i32_const(-1);
-    c.local_set(7);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    {
-        c.local_get(5);
-        c.local_get(8);
-        c.op(OP_I32_EQ);
-        c.local_get(6);
-        c.i32_const(0);
-        c.op(OP_I32_LT_S);
-        c.op(OP_I32_AND);
-        c.if_(TY_VOID);
-        c.local_get(4);
-        c.local_set(6);
-        c.op(OP_END);
-
-        c.local_get(5);
-        c.local_get(9);
-        c.op(OP_I32_EQ);
-        c.if_(TY_VOID);
-        c.local_get(4);
-        c.local_set(7);
-        c.br(2);
-        c.op(OP_END);
-
-        c.local_get(4);
-        c.local_get(3);
-        c.op(OP_I32_GE_U);
-        c.br_if(1);
-
-        // Advance one UTF-8 character
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(4);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(4);
-        c.local_get(3);
-        c.op(OP_I32_GE_U);
-        c.br_if(1);
-        c.local_get(0);
-        c.local_get(4);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD8_U, 0, 12);
-        c.i32_const(0xc0);
-        c.op(OP_I32_AND);
-        c.i32_const(0x80);
-        c.op(OP_I32_NE);
-        c.br_if(1);
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(4);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.local_get(5);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(5);
-        c.br(0);
-    }
-    c.op(OP_END);
-    c.op(OP_END);
-    // Validate sb >= 0 && eb >= 0
-    c.local_get(6);
-    c.i32_const(0);
-    c.op(OP_I32_LT_S);
-    c.local_get(7);
-    c.i32_const(0);
-    c.op(OP_I32_LT_S);
-    c.op(OP_I32_OR);
-    c.if_(TY_VOID);
-    c.op(OP_UNREACHABLE);
-    c.op(OP_END);
-    c.local_get(7);
-    c.local_get(6);
-    c.op(OP_I32_SUB);
-    c.local_set(10);
-    c.i32_const(12);
-    c.local_get(10);
-    c.op(OP_I32_ADD);
-    c.call(alloc_idx);
-    c.local_tee(11);
-    c.i32_const(1);
-    c.store(OP_I32_STORE, 2, 0);
-    c.local_get(11);
-    c.i32_const(TAG_TEXT);
-    c.store(OP_I32_STORE, 2, 4);
-    c.local_get(11);
-    c.local_get(10);
-    c.store(OP_I32_STORE, 2, 8);
-    c.local_get(11);
-    c.i32_const(12);
-    c.op(OP_I32_ADD);
-    c.local_get(0);
-    c.i32_const(12);
-    c.op(OP_I32_ADD);
-    c.local_get(6);
-    c.op(OP_I32_ADD);
-    c.local_get(10);
-    c.call(memcpy_idx);
-    c.local_get(11);
-    c.finish_body(&[(9, TY_I32)])
 }
 
 fn build_text_join_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
@@ -3458,7 +3309,7 @@ fn build_list_sort_shell_body(list_unique_idx: u32, cmp_text_idx: u32) -> Vec<u8
                     c.op(OP_I32_ADD);
                     c.load(OP_I32_LOAD, 2, 0);
                     c.local_tee(10);
-                    c.load(OP_I32_LOAD, 2, 4);
+                    c.load_tag();
                     c.i32_const(TAG_TEXT);
                     c.op(OP_I32_EQ);
                     c.if_(TY_I32);
@@ -5049,7 +4900,7 @@ fn build_val_hash_body(random_get: Option<u32>) -> Vec<u8> {
     }
 
     c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 4);
+    c.load_tag();
     c.local_tee(TAG);
     c.i32_const(TAG_BOX);
     c.op(OP_I32_EQ);
