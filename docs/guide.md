@@ -1386,31 +1386,9 @@ effects { io, clock }
   then the first of the two that happens decides.
 - On a platform without stack switching, a `select` that must wait is a run-time error
   that says so.
-- A socket is no arm. A task that reads the connection and sends what it read on a
-  channel makes it one:
-
-  ```rift
-  function reads(conn: Conn, chunks: Channel<Bytes>) -> Unit
-  effects { net }
-  {
-    var going = true
-    while going {
-      match net_read(conn, 4096) {
-        Ok(bytes) => {
-          if bytes_length(bytes) == 0 {
-            going = false
-          } else {
-            send<Bytes>(chunks, bytes)
-          }
-        }
-        Err(_) => {
-          going = false
-        }
-      }
-    }
-    close<Bytes>(chunks)
-  }
-  ```
+- A socket arm can go on when a connection, bytes, a datagram, or the end of the stream
+  came, and when the socket is closed, which gives an `Err`. While another task reads the
+  same socket, the arm waits for its turn. A write is no arm.
 
 ## Laws
 
