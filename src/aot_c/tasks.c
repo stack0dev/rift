@@ -1,7 +1,7 @@
 /* A task is a job on a queue. As many threads as the machine has processors run
    jobs, each on a stack of its own (RiftFiber). A task that waits for another
-   task leaves its thread, which runs the next one; any thread goes on with it
-   later. One lock guards all of the state of tasks, channels, and sockets. */
+   task, a time, or a socket leaves its thread, which runs the next one; any thread
+   goes on with it later. One lock guards all of the state of tasks, channels, and sockets. */
 static pthread_mutex_t rift_task_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Without stacks to switch between, a task that waits blocks its thread. */
@@ -30,6 +30,8 @@ typedef struct RiftFiber {
   struct RiftFiber *next_ready;
   int kind;
   bool awake;
+  int64_t deadline; /* In `rift_timers`, */
+  size_t timer;     /* at this place, from 1 on. */
   bool mapped, parked, ended;
   struct RiftTask *task, *job; /* The task that runs, and the one to start with. */
   jmp_buf *catcher;            /* Where a run-time error of the task goes. */
@@ -66,16 +68,6 @@ static __attribute__((noinline)) RiftThread *rift_me(void) {
 
 static RiftFiber *rift_self(void) { return rift_me()->fiber; }
 static struct RiftTask *rift_current(void) { return rift_self()->task; }
-
-/* The address of `errno` is a constant of the function for glibc. */
-#ifdef __linux__
-static __attribute__((noinline)) int *rift_errno(void) {
-  __asm__ volatile("" : : : "memory");
-  return &errno;
-}
-#undef errno
-#define errno (*rift_errno())
-#endif
 
 static void rift_send_signals(void) {
   RiftThread *me = rift_me();
@@ -198,37 +190,20 @@ static void rift_cond_until(int64_t end) {
 #endif
 }
 
-static int rift_wake_pipe(int wake[2]) {
-  int pair[2];
-  if (pipe(pair) < 0) return errno;
-  if (fcntl(pair[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(pair[1], F_SETFD, FD_CLOEXEC) < 0) {
-    int err = errno;
-    close(pair[0]);
-    close(pair[1]);
-    return err;
-  }
-  wake[0] = pair[0];
-  wake[1] = pair[1];
-  return 0;
-}
-
-static void rift_wake(int wake[2]) {
-  if (wake[1] >= 0) { close(wake[1]); wake[1] = -1; }
-}
-
 /* The ancestry has no references to task results. A result may hold a child. */
 typedef struct RiftAncestry {
   int64_t rc;
   struct RiftAncestry *parent;
 } RiftAncestry;
 
-enum { RIFT_RECV, RIFT_SEND, RIFT_WAIT };
+enum { RIFT_RECV, RIFT_SEND, RIFT_WAIT, RIFT_READY };
 struct RiftChoice;
 
 /* One operation of a wait. While the task sleeps, the arm is in the queue of
    its target. `link` is the pointer to the arm there. */
 typedef struct RiftArm {
   int op;
+  int fd, dir; /* The target of RIFT_READY. */
   RiftVal target, value;
   struct RiftChoice *choice;
   struct RiftArm *next, **link;
@@ -327,6 +302,27 @@ static bool rift_new_thread(void *(*run)(void *), void *arg) {
   return ok;
 }
 
+/* The descriptors and the times that tasks wait for. One thread without work waits for
+   all of them (`rift_attend`), and runs a task that it wakes itself. */
+typedef struct {
+  RiftQueue waiting[2];
+  bool polled[2]; /* The poller reports the direction, */
+  bool ready[2];  /* and did so when no task waited for it. */
+  bool ended;     /* It said that nothing comes after the bytes that wait to be read, so
+                     no event follows. Of an event for the number before the descriptor
+                     was new, this can be wrong. */
+} RiftWatch;
+static RiftWatch **rift_watches; /* By descriptor. A watch is never freed or moved. */
+static int rift_watch_room;
+static int64_t rift_watching; /* Arms that wait for a descriptor. */
+static RiftFiber **rift_timers; /* A heap with the first deadline at its start. */
+static size_t rift_timer_count, rift_timer_room;
+static RiftFiber *rift_attendant;    /* The thread that waits, `awake` when it is called for a task, */
+static int64_t rift_attendant_until; /* and when it stops by itself. */
+
+/* Tasks wait for a descriptor or a time, and no thread does. */
+static bool rift_unattended(void) { return !rift_attendant && (rift_watching || rift_timer_count); }
+
 /* Starts a thread for a task that has none, unless the system has none to give. */
 static bool rift_add_worker(void) {
   if (rift_idle) {
@@ -334,6 +330,9 @@ static bool rift_add_worker(void) {
     rift_idle = s->next;
     s->awake = true;
     rift_signal(s);
+  } else if (rift_attendant && !rift_attendant->awake) {
+    rift_attendant->awake = true;
+    rift_interrupt_poller();
   } else if (!rift_new_thread(rift_worker, NULL)) {
     if (!rift_running) rift_die("cannot start a thread for a task");
     return false;
@@ -355,35 +354,48 @@ static bool rift_has_backlog(void) {
    a file, or a child process. When no thread took a task for this time while some
    wait, one thread more is started, so that such jobs cannot stop the others. */
 #define RIFT_PATIENCE_MS 10
+/* The same thread sees that nobody waits for the descriptors and the times, because
+   each thread runs a task, and starts one more for that. */
+#define RIFT_UNATTENDED_MS 1
 static RiftFiber *rift_monitor;
 static bool rift_monitor_sleeps;
+static uint64_t rift_attended; /* Counts the waits of attendants. */
 
 static void *rift_watch(void *unused) {
   (void)unused;
   rift_enter_thread(0);
   rift_monitor = rift_self();
   for (;;) {
-    while (!rift_has_backlog()) {
+    while (!rift_has_backlog() && !rift_unattended()) {
       rift_monitor_sleeps = true;
       rift_cond_until(-1);
     }
     rift_monitor_sleeps = false;
-    int64_t taken = rift_taken;
-    rift_cond_until(rift_mono_ms() + RIFT_PATIENCE_MS);
+    int64_t taken = rift_taken, end = rift_mono_ms() + RIFT_PATIENCE_MS;
+    while (rift_mono_ms() < end) {
+      uint64_t attended = rift_attended;
+      bool unattended = rift_unattended();
+      rift_cond_until(rift_mono_ms() + RIFT_UNATTENDED_MS);
+      if (unattended && attended == rift_attended && !rift_coming && rift_unattended()) rift_add_worker();
+    }
     if (rift_has_backlog() && taken == rift_taken) rift_add_worker();
   }
   return NULL;
 }
 
-static void rift_dispatch(void) {
+/* Has `rift_watch` look at what waits. */
+static void rift_alert(void) {
   static bool watched;
-  while (rift_has_backlog() && rift_running < rift_processors && rift_add_worker()) {}
-  if (!rift_has_backlog()) return;
   if (!watched) watched = rift_new_thread(rift_watch, NULL);
   else if (rift_monitor_sleeps) {
     rift_monitor_sleeps = false;
     rift_signal(rift_monitor);
   }
+}
+
+static void rift_dispatch(void) {
+  while (rift_has_backlog() && rift_running < rift_processors && rift_add_worker()) {}
+  if (rift_has_backlog()) rift_alert();
 }
 
 /* The thread stops running its task. The caller holds the lock. */
@@ -484,27 +496,76 @@ static void rift_leave_fiber(RiftFiber *f) { rift_go_to(f, rift_me()->own); }
 static void rift_leave_fiber(RiftFiber *f) { (void)f; }
 #endif
 
+static void rift_place_timer(size_t at, RiftFiber *f) {
+  rift_timers[at - 1] = f;
+  f->timer = at;
+}
+
+/* Puts `f` at the free place `at`, or where the order of the deadlines wants it. */
+static void rift_sift_timer(size_t at, RiftFiber *f) {
+  for (; at > 1 && rift_timers[at / 2 - 1]->deadline > f->deadline; at /= 2)
+    rift_place_timer(at, rift_timers[at / 2 - 1]);
+  for (;;) {
+    size_t child = at * 2;
+    if (child < rift_timer_count && rift_timers[child]->deadline < rift_timers[child - 1]->deadline) child++;
+    if (child > rift_timer_count || rift_timers[child - 1]->deadline >= f->deadline) break;
+    rift_place_timer(at, rift_timers[child - 1]);
+    at = child;
+  }
+  rift_place_timer(at, f);
+}
+
+/* False when the poller cannot open, or without memory. */
+static bool rift_set_timer(RiftFiber *f, int64_t end) {
+  if (rift_open_poller()) return false;
+  if (rift_timer_count == rift_timer_room) {
+    size_t room = rift_timer_room ? rift_timer_room * 2 : 16;
+    RiftFiber **timers = realloc(rift_timers, room * sizeof(*timers));
+    if (!timers) return false;
+    rift_timers = timers;
+    rift_timer_room = room;
+  }
+  f->deadline = end;
+  rift_timers[rift_timer_count++] = f; /* So that every place holds one. */
+  rift_sift_timer(rift_timer_count, f);
+  if (rift_attendant && end < rift_attendant_until) {
+    rift_attendant_until = end;
+    rift_interrupt_poller();
+  }
+  return true;
+}
+
+static void rift_clear_timer(RiftFiber *f) {
+  size_t at = f->timer;
+  if (!at) return;
+  f->timer = 0;
+  RiftFiber *last = rift_timers[--rift_timer_count];
+  if (last != f) rift_sift_timer(at, last);
+}
+
 /* A deadline that never comes is INT64_MAX, and none is negative. */
 static int rift_kind_until(int kind, int64_t end) {
   return end < 0 || end == INT64_MAX ? kind : RIFT_FOR_TIME;
 }
 
 /* Sleeps until another task wakes this one or the time comes. The caller holds
-   the lock and has put `rift_self()` where its waker looks. Without a time, the
-   task can go on with another thread. */
+   the lock and has put `rift_self()` where its waker looks. The task can go on
+   with another thread. */
 static void rift_sleep(int kind, int64_t end) {
   RiftFiber *me = rift_self();
   me->awake = false;
   me->kind = rift_kind_until(kind, end);
   if (end == INT64_MAX) end = -1;
   if (me->task) me->task->sleeper = me;
-  if (me->mapped && end < 0) {
+  if (me->mapped && (end < 0 || rift_set_timer(me, end))) {
     rift_sleeping[me->kind]++;
     rift_changes++;
     me->parked = true;
     rift_leave_fiber(me);
     me->parked = false;
+    rift_clear_timer(me);
   } else {
+    if (rift_unattended() && !rift_coming) rift_add_worker();
     rift_rest(me->kind);
     while (!me->awake && (end < 0 || rift_mono_ms() < end)) rift_cond_until(end);
   }
@@ -560,13 +621,27 @@ typedef struct {
 } RiftChannel;
 
 static RiftQueue *rift_queue_of(RiftArm *a) {
+  if (a->op == RIFT_READY) return &rift_watches[a->fd]->waiting[a->dir];
   if (a->op == RIFT_WAIT) return &((RiftTask *)a->target.data.p)->waiting;
   RiftChannel *c = a->target.data.p;
   return a->op == RIFT_RECV ? &c->receivers : &c->senders;
 }
 
+static void rift_join_queues(RiftChoice *choice) {
+  for (int64_t i = 0; i < choice->count; i++) {
+    RiftArm *a = &choice->arms[i];
+    a->choice = choice;
+    rift_enqueue(rift_queue_of(a), a);
+    rift_watching += a->op == RIFT_READY;
+  }
+}
+
 static void rift_leave_queues(RiftChoice *choice) {
-  for (int64_t i = 0; i < choice->count; i++) rift_dequeue(rift_queue_of(&choice->arms[i]), &choice->arms[i]);
+  for (int64_t i = 0; i < choice->count; i++) {
+    RiftArm *a = &choice->arms[i];
+    rift_dequeue(rift_queue_of(a), a);
+    rift_watching -= a->op == RIFT_READY;
+  }
 }
 
 /* Ends the wait of a task that sleeps with `a`. */
@@ -576,6 +651,83 @@ static void rift_commit(RiftArm *a, bool closed) {
   choice->selected = closed ? choice->count + 1 + at : at;
   rift_leave_queues(choice);
   rift_wake_sleeper(choice->sleeper);
+}
+
+/* The watch of `fd`, or NULL without memory. */
+static RiftWatch *rift_watch_of(int fd) {
+  if (fd >= rift_watch_room) {
+    int room = rift_watch_room ? rift_watch_room : 64;
+    while (room <= fd) room *= 2;
+    RiftWatch **watches = realloc(rift_watches, (size_t)room * sizeof(*watches));
+    if (!watches) return NULL;
+    memset(watches + rift_watch_room, 0, (size_t)(room - rift_watch_room) * sizeof(*watches));
+    rift_watches = watches;
+    rift_watch_room = room;
+  }
+  if (!rift_watches[fd]) rift_watches[fd] = calloc(1, sizeof(RiftWatch));
+  return rift_watches[fd];
+}
+
+/* `fd` is new, and what is known about its number is of a descriptor that was closed. */
+static void rift_new_fd(int fd) {
+  rift_lock();
+  if (fd < rift_watch_room && rift_watches[fd]) {
+    RiftWatch *w = rift_watches[fd];
+    for (int dir = 0; dir < 2; dir++) w->polled[dir] = w->ready[dir] = false;
+    w->ended = false;
+  }
+  rift_unlock();
+}
+
+/* The descriptor is ready, or a task that waits for it must look at its socket again.
+   The caller holds the lock. */
+static void rift_fd_ready(int fd, int dir) {
+  RiftWatch *w = rift_watch_of(fd);
+  if (!w) rift_die("out of memory");
+  RiftQueue *q = &w->waiting[dir];
+  if (!q->first) w->ready[dir] = true;
+  while (q->first) rift_commit(q->first, false);
+}
+
+/* Waits for descriptors and times, and wakes the tasks that wait for them, until there
+   is a task for this thread to run. The caller holds the lock and counts as not
+   running, and counts as running when it returns. True when `rift_add_worker` called
+   it. No other thread waits here meanwhile, since it would take the byte of that call. */
+static bool rift_attend(void) {
+  RiftFiber *me = rift_self();
+  RiftEvent events[RIFT_EVENTS];
+  me->awake = false;
+  rift_attendant = me;
+  for (;;) {
+    int64_t end = rift_timer_count ? rift_timers[0]->deadline : -1;
+    rift_attendant_until = end < 0 ? INT64_MAX : end;
+    rift_attended++;
+    rift_unlock();
+    int count = rift_poll(events, end);
+    rift_lock();
+    /* It counts as a thread that comes for a task, so none is started for the first. */
+    if (!me->awake) {
+      rift_coming++;
+      rift_running++;
+    }
+    for (int i = 0; i < count; i++) {
+      for (int dir = 0; dir < 2; dir++) if (events[i].ready[dir]) rift_fd_ready(events[i].fd, dir);
+      if (events[i].ended && events[i].fd < rift_watch_room) rift_watches[events[i].fd]->ended = true;
+    }
+    int64_t now = rift_timer_count ? rift_mono_ms() : 0;
+    while (rift_timer_count && rift_timers[0]->deadline <= now) {
+      RiftFiber *f = rift_timers[0];
+      rift_clear_timer(f);
+      rift_wake_sleeper(f);
+    }
+    rift_coming--;
+    if (me->awake) break;
+    if ((rift_jobs || rift_resumable) && rift_running <= rift_processors) break;
+    rift_running--;
+    if (rift_jobs || rift_resumable) rift_dispatch();
+  }
+  rift_attendant = NULL;
+  return me->awake;
 }
 
 static void rift_task_destroy(RiftHandle *handle, int depth, RiftDead *dead) {
@@ -715,6 +867,7 @@ static void rift_unmap_fiber(RiftFiber *f) {
 
 /* Goes on with `f` until its task waits or it has no more to do. */
 static void rift_run_fiber(RiftFiber *f) {
+  if (rift_unattended()) rift_alert();
   rift_go_to(rift_me()->own, f);
   if (!f->ended) return;
   if (rift_spare_count == rift_processors) { rift_unmap_fiber(f); return; }
@@ -754,11 +907,7 @@ static bool rift_run_next(void) {
   return true;
 }
 
-static int64_t rift_mono_us(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
-}
+static int64_t rift_mono_us(void) { return rift_mono_ns() / 1000; }
 
 /* A thread without work looks for some before it sleeps, because a sleeping
    thread takes several microseconds to wake. It leaves a task that is ready to
@@ -799,6 +948,7 @@ static bool rift_spin(void) {
 static bool rift_run_next(void) {
   RiftTask *job = rift_take_job();
   if (!job) return false;
+  if (rift_unattended()) rift_alert();
   rift_run_task(job);
   return true;
 }
@@ -809,17 +959,27 @@ static bool rift_spin(void) { return false; }
    `idle_ms`. The caller holds the lock. */
 static void rift_work(int64_t idle_ms) {
   RiftFiber *me = rift_self();
+  bool called = true;
   for (;;) {
     /* A thread that starts for a task that is ready spins first. */
     if (rift_jobs || !RIFT_FIBERS) while (rift_run_next()) {}
     rift_running--;
     rift_settle();
-    if (rift_spin()) {
-      rift_running++;
+    /* A thread that was called for a task looks for one before it attends. */
+    if (called || rift_jobs || rift_resumable || !rift_unattended()) {
+      called = false;
+      if (rift_spin()) {
+        rift_running++;
+        while (rift_run_next()) {}
+        continue;
+      }
+      if (rift_jobs || rift_resumable) rift_dispatch();
+    }
+    if (rift_unattended()) {
+      called = rift_attend();
       while (rift_run_next()) {}
       continue;
     }
-    if (rift_jobs || rift_resumable) rift_dispatch();
     me->next = rift_idle;
     rift_idle = me;
     me->awake = false;
@@ -827,6 +987,7 @@ static void rift_work(int64_t idle_ms) {
     while (!me->awake && (end < 0 || rift_mono_ms() < end)) rift_cond_until(end);
     if (!me->awake) break;
     rift_coming--;
+    called = true;
   }
   rift_unlink_sleeper(&rift_idle, me);
 }
@@ -962,6 +1123,11 @@ static RiftVal rift_take_value(RiftArm *a) {
    and wakes no other. */
 static bool rift_try_arm(RiftChoice *choice, int64_t i) {
   RiftArm *a = &choice->arms[i];
+  if (a->op == RIFT_READY) {
+    bool *ready = &rift_watches[a->fd]->ready[a->dir], was = *ready;
+    *ready = false;
+    return was;
+  }
   if (a->op == RIFT_WAIT) return ((RiftTask *)a->target.data.p)->done;
   RiftChannel *c = a->target.data.p;
   if (a->op == RIFT_SEND) {
@@ -987,28 +1153,28 @@ static bool rift_try_arm(RiftChoice *choice, int64_t i) {
   return true;
 }
 
-/* Does the first arm that can go on, or waits `ms` for one. `selected` is the
+/* Does the first arm that can go on, or waits for one until `end`. `selected` is the
    place of the arm, `count` when the time is over, `count + 1 + place` for a
    send to a closed channel, and -1 when the task is cancelled. */
-static RiftChoice rift_choose(RiftArm *arms, int64_t count, int64_t ms) {
+static RiftChoice rift_choose_until(RiftArm *arms, int64_t count, int kind, int64_t end) {
   RiftChoice choice = { arms, count, -1, rift_val_unit(), false, rift_self() };
-  int64_t end = rift_deadline(ms);
   rift_lock();
   for (int64_t i = 0; i < count && choice.selected < 0 && !rift_cancelled(); i++) {
     if (rift_try_arm(&choice, i) && choice.selected < 0) choice.selected = i;
   }
-  if (choice.selected < 0 && ms != 0 && !rift_cancelled()) {
-    for (int64_t i = 0; i < count; i++) {
-      arms[i].choice = &choice;
-      rift_enqueue(rift_queue_of(&arms[i]), &arms[i]);
-    }
-    rift_sleep(RIFT_FOR_TASK, end);
+  if (choice.selected < 0 && end != 0 && !rift_cancelled()) {
+    rift_join_queues(&choice);
+    rift_sleep(kind, end);
     if (choice.selected < 0) rift_leave_queues(&choice);
   }
   if (choice.selected < 0 && !rift_cancelled()) choice.selected = count;
   rift_unlock();
   for (int64_t i = 0; i < count; i++) rift_drop(arms[i].value);
   return choice;
+}
+
+static RiftChoice rift_choose(RiftArm *arms, int64_t count, int64_t ms) {
+  return rift_choose_until(arms, count, RIFT_FOR_TASK, ms ? rift_deadline(ms) : 0);
 }
 
 /* As rift_choose, with the Option of a receive, and Unit for another arm. */
@@ -1080,6 +1246,7 @@ static void rift_finish(bool failed) {
   rift_running--;
   rift_dispatch();
   while (rift_live) {
+    if (rift_unattended() && !rift_coming) rift_add_worker();
     int64_t end = -1;
     uint64_t changes = rift_changes;
     if (rift_is_still()) {

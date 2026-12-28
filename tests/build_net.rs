@@ -861,3 +861,310 @@ effects { io, clock }
     assert_eq!(compiled, interpreted);
     assert_eq!(compiled.0, Some(0), "{compiled:?}");
 }
+
+#[test]
+fn tasks_that_wait_for_a_time_or_a_connection_keep_no_thread() {
+    let source = r#"module app
+
+function nap(ms: I64) -> Unit effects { clock } { sleep_ms(ms) }
+
+function hold(c: Conn) -> Unit
+effects { net, clock }
+{
+  match net_read_within(c, 16, 60000) { Ok(_) => {} Err(_) => {} }
+}
+
+function main() -> Unit
+effects { io, net, clock }
+{
+  match net_listen("127.0.0.1:0") {
+    Err(e) => { print(e) }
+    Ok(l) => {
+      var kept: List<Conn> = []
+      for i in list_range(0, 200) {
+        const s = spawn nap(60000)
+        match net_connect(net_listener_address(l)) { Ok(c) => { kept = list_push<Conn>(kept, c) } Err(e) => { print(e) } }
+        match net_accept(l) { Ok(c) => { const h = spawn hold(c) } Err(e) => { print(e) } }
+      }
+      sleep_ms(50)
+      print("ready " + text_of_int(list_length<Conn>(kept)))
+      match read_line() { Some(_) => {} None => {} }
+      set_exit_status(0)
+    }
+  }
+}
+"#;
+    let dir = common::TestDir::new("waits-without-threads");
+    let src = dir.join("app.rift");
+    let exe = dir.join("app");
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    let mut child = Command::new(&exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    common::bounded("the connections", || out.read_line(&mut line).unwrap());
+    let count = threads(child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(line, "ready 200\n");
+    // One for each processor at most, the one that watches them, and one for `read_line`.
+    let most = std::thread::available_parallelism().unwrap().get() + 4;
+    assert!(count <= most, "{count} threads, and {most} at most");
+}
+
+#[test]
+fn a_time_that_ends_as_its_message_comes_loses_no_message() {
+    let source = r#"module app
+
+function nap(id: I64, out: Channel<I64>) -> Unit
+effects { clock }
+{
+  for r in list_range(0, 10) {
+    const ms = 1 + (id * 7 + r * 13) % 23
+    const start = now_ms()
+    sleep_ms(ms)
+    send<I64>(out, if now_ms() - start < ms - 1 { 1 } else { 0 })
+  }
+}
+
+function take(c: Channel<I64>, back: Channel<I64>) -> Unit
+effects { clock }
+{
+  var got = 0
+  for i in list_range(0, 200) {
+    match receive_within<I64>(c, 1 + i % 3) {
+      Ok(v) => { match v { Some(_) => { got = got + 1 } None => {} } }
+      Err(_) => {}
+    }
+  }
+  send<I64>(back, got)
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const naps = channel<I64>(0)
+  for i in list_range(0, 300) { const t = spawn nap(i, naps) }
+  var short = 0
+  for _ in list_range(0, 3000) { match receive<I64>(naps) { Some(n) => { short = short + n } None => {} } }
+  print("short " + text_of_int(short))
+  const c = channel<I64>(0)
+  const back = channel<I64>(8)
+  for _ in list_range(0, 8) { const t = spawn take(c, back) }
+  var left = 0
+  var ended = 0
+  while ended < 8 {
+    select {
+      send<I64>(c, 1) => { left = left + 1 }
+      receive<I64>(back) as v => {
+        ended = ended + 1
+        match v { Some(n) => { left = left - n } None => {} }
+      }
+      after 5 => {}
+    }
+  }
+  print("lost " + text_of_int(left))
+}
+"#;
+    both_agree("times-and-messages", source, 0, &["lost 0", "short 0"], "");
+}
+
+#[test]
+fn a_time_and_a_connection_go_on_while_every_processor_computes() {
+    // Each computation goes on until the task that waits told it to stop, so without a
+    // thread for the waits the program does not end.
+    let source = r#"module app
+
+function burn(stop: Channel<I64>) -> I64 {
+  var x = 1
+  var going = true
+  while going {
+    for i in list_range(0, 100000) { x = (x * 48271 + i) % 2147483647 }
+    select { receive<I64>(stop) => { going = false } otherwise => {} }
+  }
+  return x
+}
+
+function talk(l: Listener, stop: Channel<I64>) -> Result<Text, Text>
+effects { net, clock }
+{
+  const a = net_connect(net_listener_address(l))?
+  const b = net_accept(l)?
+  var said = ""
+  for i in list_range(0, 5) {
+    sleep_ms(5)
+    const text = "part " + text_of_int(i) + " "
+    const _ = net_write(a, bytes_of_text(text))?
+    const got = net_read_within(b, 100, 60000)?
+    match text_of_bytes(got) { Some(t) => { said = said + t } None => {} }
+  }
+  close<I64>(stop)
+  return Ok(said)
+}
+
+function main() -> Result<Unit, Text>
+effects { io, net, clock }
+{
+  const l = net_listen("127.0.0.1:0")?
+  const stop = channel<I64>(1)
+  var tasks: List<Task<I64>> = []
+  for i in list_range(0, 40) { tasks = list_push<Task<I64>>(tasks, spawn burn(stop)) }
+  print(talk(l, stop)?)
+  for t in tasks { const _ = wait<I64>(t) }
+  print("over")
+  return Ok(())
+}
+"#;
+    // The interpreter has no thread more for the task that waits, and does not end.
+    let dir = common::TestDir::new("busy-processors");
+    let src = dir.join("app.rift");
+    let exe = dir.join("app");
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    let out = common::bounded("the program", || output(&mut Command::new(&exe)));
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "part 0 part 1 part 2 part 3 part 4 \nover\n"
+    );
+}
+
+#[test]
+fn the_entry_of_a_program_that_calls_c_waits_for_a_connection() {
+    let source = r#"module app
+
+extern "C" "libc" function getpid() -> I32
+effects { ffi }
+
+function answer(l: Listener) -> Result<Unit, Text>
+effects { net, clock }
+{
+  const c = net_accept(l)?
+  for i in list_range(0, 20) {
+    const got = net_read(c, 16)?
+    sleep_ms(1)
+    const _ = net_write(c, got)?
+  }
+  net_close(c)
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { io, net, clock, ffi }
+{
+  const pid = getpid()
+  const l = net_listen("127.0.0.1:0")?
+  const t = spawn answer(l)
+  const c = net_connect(net_listener_address(l))?
+  var size = 0
+  for i in list_range(0, 20) {
+    const _ = net_write(c, b"ping")?
+    size = size + bytes_length(net_read(c, 16)?)
+  }
+  size = size + bytes_length(net_read(c, 16)?)
+  match wait<Result<Unit, Text>>(t) { Ok(_) => {} Err(e) => { print(e) } }
+  print(text_of_int(size))
+  match net_read_within(c, 16, 5) { Ok(b) => { print(text_of_int(bytes_length(b))) } Err(e) => { print(e) } }
+  match net_accept_within(l, 5) { Ok(_) => { print("a connection") } Err(e) => { print(e) } }
+  return Ok(())
+}
+"#;
+    both_agree(
+        "entry-that-calls-c",
+        source,
+        0,
+        &["0", "80", "timed out"],
+        "",
+    );
+}
+
+#[test]
+fn a_read_after_one_that_emptied_the_connection_sees_each_event() {
+    // The end of the stream comes before, with, and after the last bytes; a read with no
+    // time left still takes what came; and a close ends a read that waits.
+    let source = r#"module app
+
+function say(c: Conn, first: I64, gap: I64, ends: Bool) -> Result<Unit, Text>
+effects { net, clock }
+{
+  for i in list_range(0, 5) {
+    const _ = net_write(c, bytes_of_text(text_of_int(first + i)))?
+    if gap > 0 { sleep_ms(gap) }
+  }
+  if ends { net_close_write(c) }
+  return Ok(())
+}
+
+function hear(c: Conn) -> Result<Text, Text>
+effects { net }
+{
+  var all = ""
+  while true {
+    const part = net_read(c, 4096)?
+    if bytes_length(part) == 0 { return Ok(all) }
+    match text_of_bytes(part) { Some(t) => { all = all + t } None => {} }
+  }
+  return Ok(all)
+}
+
+function pair(l: Listener) -> Result<List<Conn>, Text>
+effects { net }
+{
+  const a = net_connect(net_listener_address(l))?
+  return Ok([a, net_accept(l)?])
+}
+
+function close_soon(c: Conn) -> Unit
+effects { net, clock }
+{
+  sleep_ms(20)
+  net_close(c)
+}
+
+function main() -> Result<Unit, Text>
+effects { io, net, clock }
+{
+  const l = net_listen("127.0.0.1:0")?
+  var same = 0
+  for i in list_range(0, 200) {
+    const p = pair(l)?
+    const t = spawn say(p[0], 10 + i * 5 % 80, i % 3 / 2, true)
+    const heard = hear(p[1])?
+    wait<Result<Unit, Text>>(t)?
+    if text_length(heard) == 10 { same = same + 1 }
+    net_close(p[0])
+    net_close(p[1])
+  }
+  print("whole " + text_of_int(same))
+  const p = pair(l)?
+  say(p[0], 10, 0, false)?
+  sleep_ms(20)
+  print("first " + text_of_int(bytes_length(net_read(p[1], 4096)?)))
+  say(p[0], 10, 0, false)?
+  sleep_ms(20)
+  print("no time " + text_of_int(bytes_length(net_read_within(p[1], 4096, 0)?)))
+  match net_read_within(p[1], 4096, 5) { Ok(_) => { print("a read") } Err(e) => { print("then " + e) } }
+  const t = spawn close_soon(p[1])
+  match net_read(p[1], 4096) { Ok(_) => { print("a read") } Err(e) => { print("then " + e) } }
+  wait<Unit>(t)
+  net_close(p[0])
+  return Ok(())
+}
+"#;
+    both_agree(
+        "drained-connections",
+        source,
+        0,
+        &[
+            "first 10",
+            "no time 10",
+            "then the connection is closed",
+            "then timed out",
+            "whole 200",
+        ],
+        "",
+    );
+}
