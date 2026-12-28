@@ -269,6 +269,9 @@ typedef struct RiftVal RiftVal;
 struct RiftVal {
   uint8_t tag;
   uint16_t vtag;
+  /* Of a text with vtag 0, a literal: its length in bytes above the lowest bit,
+     which is set when each byte is known to be a character. */
+  uint32_t literal;
   union {
     int64_t i;
     uint64_t u;
@@ -384,12 +387,18 @@ static inline RiftVal rift_val_f64(double f) {
   return v;
 }
 
-static inline RiftVal rift_val_text_lit(const char *s) {
+/* A text of the program. `s` can hold a zero byte. */
+static inline RiftVal rift_val_text_const(const char *s, uint32_t len, bool ascii) {
   RiftVal v;
   v.tag = RK_TEXT;
   v.vtag = 0;
-  v.data.s = s ? s : "";
+  v.literal = len << 1 | ascii;
+  v.data.s = s;
   return v;
+}
+
+static inline RiftVal rift_val_text_lit(const char *s) {
+  return rift_val_text_const(s, (uint32_t)strlen(s), false);
 }
 
 /* A non-null pool belongs to one caller. Only closed trees and read-only
@@ -491,7 +500,7 @@ static inline const char *rift_text_str(RiftVal v) {
 static inline size_t rift_text_byte_len(RiftVal v) {
   if (v.tag != RK_TEXT) return 0;
   if (v.vtag) return ((RiftText *)v.data.p)->len;
-  return v.data.s ? strlen(v.data.s) : 0;
+  return v.literal >> 1;
 }
 
 static inline RiftVal rift_val_list(RiftList *l) {
@@ -2685,6 +2694,7 @@ static bool rift_ascii_bytes(const char *s, size_t len) {
    text is read once: its answer stays after its end, until rift_append writes
    more. Two threads can find it at once, and both write the same. */
 static bool rift_text_ascii(RiftVal v) {
+  if (!v.vtag && (v.literal & 1)) return true;
   size_t len = rift_text_byte_len(v);
   if (!v.vtag || len < 32) return rift_ascii_bytes(rift_text_str(v), len);
   char *known = &((RiftText *)v.data.p)->data[len + 1];
@@ -3307,7 +3317,7 @@ static RiftVal rift_file_write_bytes(RiftVal path_v, RiftVal data_v) {
     RiftVariant *vr = (RiftVariant *)malloc(sizeof(RiftVariant) + sizeof(RiftVal));
     if (!vr) rift_trap("out of memory");
     vr->rc = 1; vr->len = 1; vr->fields[0] = rift_val_text_lit("cannot open file for writing");
-    RiftVal err = { RK_VARIANT, 1, { .p = vr } };
+    RiftVal err = { .tag = RK_VARIANT, .vtag = 1, .data.p = vr };
     return err;
   }
   int64_t len = rift_bytes_len(data_v);
@@ -3319,7 +3329,7 @@ static RiftVal rift_file_write_bytes(RiftVal path_v, RiftVal data_v) {
     RiftVariant *vr = (RiftVariant *)malloc(sizeof(RiftVariant) + sizeof(RiftVal));
     if (!vr) rift_trap("out of memory");
     vr->rc = 1; vr->len = 1; vr->fields[0] = rift_val_text_lit("file write failed");
-    RiftVal err = { RK_VARIANT, 1, { .p = vr } };
+    RiftVal err = { .tag = RK_VARIANT, .vtag = 1, .data.p = vr };
     return err;
   }
   return rift_val_some(rift_val_unit());
@@ -9342,11 +9352,14 @@ fn emit_inst(
                 Value::Text(t) => {
                     let text = t.as_str();
                     let lit = c_escape(text);
-                    if text.contains('\0') {
-                        // A borrowed C literal has no length field.
-                        let _ = writeln!(out, "  {d} = rift_text_new({lit}, {});", text.len());
+                    let len = text.len();
+                    // The length of a literal has 31 bits.
+                    if len < 1 << 31 {
+                        let ascii = text.is_ascii();
+                        let _ =
+                            writeln!(out, "  {d} = rift_val_text_const({lit}, {len}, {ascii});");
                     } else {
-                        let _ = writeln!(out, "  {d} = rift_val_text_lit({lit});");
+                        let _ = writeln!(out, "  {d} = rift_text_new({lit}, {len});");
                     }
                 }
                 Value::Bytes(b) => {
@@ -9778,6 +9791,20 @@ fn emit_inst(
             let _ = writeln!(
                 out,
                 "  {} = rift_concat({}, {});",
+                vname(dst.unwrap()),
+                vname(*a),
+                vname(*b)
+            );
+        }
+        Op::CompareText {
+            rel: rel @ (Rel::Eq | Rel::Ne),
+            a,
+            b,
+        } => {
+            let not = if *rel == Rel::Ne { "!" } else { "" };
+            let _ = writeln!(
+                out,
+                "  {} = {not}rift_val_eq({}, {});",
                 vname(dst.unwrap()),
                 vname(*a),
                 vname(*b)
