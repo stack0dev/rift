@@ -157,7 +157,7 @@ export default function Home() {
           title="Speed and memory"
           layout="stack"
           caption={<>
-            Compiled Rift uses less CPU time than Rust on 9 of our 10 core programs. The other one is close. Select a language or <a href="#tab-modes">compare both Rift modes</a>.
+            Compiled Rift uses less CPU time than Rust on all 10 core programs in this run. In another run, one of them (<code>loop</code>) was a tie. Select a language or <a href="#tab-modes">compare both Rift modes</a>.
             {" "}Rift AOT excludes build time. <code>rift run</code> includes compilation. Lower values are better.
           </>}
         >
