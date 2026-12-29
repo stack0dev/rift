@@ -1,0 +1,47 @@
+module noise
+
+// Chance and noise for the places of things. The same numbers come out each time.
+
+/// A number from 0 to 1 for a whole number.
+function chance(n: I64) -> F64 {
+  var x = (n * 747796405 + 2891336453) & 4294967295
+  x = (((x >> ((x >> 28) + 4)) ^ x) * 277803737) & 4294967295
+  return f64_of_int(((x >> 22) ^ x) & 4294967295) / 4294967296.0
+}
+
+function at(x: I64, z: I64, own: I64) -> F64 => chance(((x * 73856093) ^ (z * 19349663) ^ (own * 83492791)) & 4294967295)
+
+/// Smooth noise from 0 to 1.
+function smooth(x: F64, z: F64, own: I64) -> F64 {
+  const ix = int_of_f64(f64_floor(x))
+  const iz = int_of_f64(f64_floor(z))
+  const fx = x - f64_floor(x)
+  const fz = z - f64_floor(z)
+  const u = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
+  const v = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0)
+  const a = at(ix, iz, own) * (1.0 - u) + at(ix + 1, iz, own) * u
+  const b = at(ix, iz + 1, own) * (1.0 - u) + at(ix + 1, iz + 1, own) * u
+  return a * (1.0 - v) + b * v
+}
+
+/// Noise with smaller noise on it, around 0.
+function rough(x: F64, z: F64, steps: I64, own: I64) -> F64 {
+  var sum = 0.0
+  var much = 0.5
+  var px = x
+  var pz = z
+  for i in list_range(0, steps) {
+    sum += (smooth(px, pz, own + i) - 0.5) * much
+    const nx = px * 1.6 - pz * 1.2 + 11.3
+    pz = px * 1.2 + pz * 1.6 + 5.7
+    px = nx
+    much = much * 0.48
+  }
+  return sum
+}
+
+/// 0 below `low`, 1 above `high`, and smooth in between.
+function ramp(low: F64, high: F64, x: F64) -> F64 {
+  const t = f64_min(f64_max((x - low) / (high - low), 0.0), 1.0)
+  return t * t * (3.0 - 2.0 * t)
+}

@@ -1,0 +1,1125 @@
+module wgsl
+
+// Turns a shader in WGSL, the language of WebGPU, into the Metal shading language. A renderer then has one text for each
+// shader, for a web page and for a Mac.
+//
+// The functions of a module become the methods of a struct `Shader`, which holds what is bound, because Metal has no
+// global resources. Each group of a module becomes a struct `Group0_0` to `Group3_0` with eight bytes for each binding, so
+// the binding 5 is at byte 40 for every pipeline. A module can have more than one thing at a binding, for different shaders,
+// and then the second is in `Group0_1`, which reads the same bytes. `shim/prelude.metal.h` has the functions of WGSL that Metal does not have.
+// The Metal compiler finds the errors of types, and `#line` gives them the line of the WGSL text.
+//
+// What it does not take: `arrayLength`, `vec3` and `bool` in a struct that a buffer holds (their places differ), inputs of a
+// fragment shader outside a struct, and `override`. Memory of the kind `workgroup` does not start at zero.
+
+type Kind = union {
+  Name
+  Number
+  Sign
+  End
+}
+
+type Token = record {
+  kind: Kind
+  text: Text
+  line: I64
+  /// Whether the token before it ends where it starts.
+  glued: Bool
+}
+
+type Place = union {
+  /// A buffer with one value.
+  Value
+  /// A buffer with a list of values.
+  Values
+  /// A texture, a sampler, or something else that is a handle.
+  Handle
+  Workgroup
+  Private
+}
+
+type Global = record {
+  name: Text
+  kind: Text
+  place: Place
+  group: I64
+  binding: I64
+  /// How many globals before it have the same binding. Each shader uses one of them.
+  layer: I64
+  start: Text
+}
+
+type Field = record {
+  name: Text
+  kind: Text
+  marks: Map<Text, List<Text>>
+}
+
+type Struct = record {
+  name: Text
+  fields: List<Field>
+}
+
+type Function = record {
+  name: Text
+  marks: Map<Text, List<Text>>
+  takes: List<Field>
+  gives: Option<Field>
+  /// The number of the token that opens its body.
+  body: I64
+}
+
+type Constant = record {
+  name: Text
+  value: Text
+  /// Whether the compiler knows the value when it reads the text.
+  fixed: Bool
+}
+
+type Module = record {
+  tokens: List<Token>
+  aliases: Map<Text, Text>
+  structs: Map<Text, Struct>
+  globals: Map<Text, Global>
+  functions: Map<Text, Function>
+  constants: Map<Text, Constant>
+}
+
+type Reader = record {
+  unit: Module
+  at: I64
+  /// The names that hide those of the module.
+  own: Map<Text, Bool>
+  /// The globals and functions that the function in work names.
+  uses: Map<Text, Bool>
+  out: List<Text>
+}
+
+/// What the Metal backend needs of a shader.
+type Program = record {
+  text: Text
+  /// The size of a workgroup for each compute function.
+  sizes: Map<Text, List<I64>>
+}
+
+// --- Tokens ---
+
+function is_digit(b: U8) -> Bool => b >= b'0' && b <= b'9'
+
+function is_letter(b: U8) -> Bool => (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
+
+function signs() -> List<Bytes> => [b"<<=", b"->", b"==", b"!=", b"<=", b">=", b"&&", b"||", b"++", b"--", b"+=", b"-=", b"*=", b"/=", b"%=", b"&=", b"|=", b"^=", b"<<"]
+
+function part(b: Bytes, from: I64, to: I64) -> Text => text_of_bytes_lossy(bytes_slice(b, from, to))
+
+function tokens_of(text: Text) -> Result<List<Token>, Text> {
+  const b = bytes_of_text(text)
+  const size = bytes_length(b)
+  const long = signs()
+  var tokens: List<Token> = []
+  var line = 1
+  var i = 0
+  var ended = -1
+  while i < size {
+    const c = b[i]
+    if c == b'\n' {
+      line += 1
+      i += 1
+      continue
+    }
+    if c == b' ' || c == b'\t' || c == b'\r' {
+      i += 1
+      continue
+    }
+    if c == b'/' && i + 1 < size && b[i + 1] == b'/' {
+      while i < size && b[i] != b'\n' { i += 1 }
+      continue
+    }
+    if c == b'/' && i + 1 < size && b[i + 1] == b'*' {
+      var deep = 0
+      while i < size {
+        if b[i] == b'/' && i + 1 < size && b[i + 1] == b'*' {
+          deep += 1
+          i += 2
+        } else if b[i] == b'*' && i + 1 < size && b[i + 1] == b'/' {
+          deep -= 1
+          i += 2
+          if deep == 0 { break }
+        } else {
+          if b[i] == b'\n' { line += 1 }
+          i += 1
+        }
+      }
+      continue
+    }
+    const from = i
+    var kind = Kind.Sign
+    if is_letter(c) {
+      kind = Kind.Name
+      while i < size && (is_letter(b[i]) || is_digit(b[i])) { i += 1 }
+    } else if is_digit(c) || (c == b'.' && i + 1 < size && is_digit(b[i + 1])) {
+      kind = Kind.Number
+      const hex = c == b'0' && i + 1 < size && (b[i + 1] == b'x' || b[i + 1] == b'X')
+      while i < size {
+        const power = !hex && i > from && (b[i] == b'+' || b[i] == b'-') && (b[i - 1] == b'e' || b[i - 1] == b'E')
+        if !(is_digit(b[i]) || is_letter(b[i]) || b[i] == b'.' || power) { break }
+        i += 1
+      }
+    } else {
+      if !(c >= b'!' && c <= b'~') { return Err(f"{line}: the text has a character that WGSL does not have") }
+      i += 1
+      for sign in long {
+        const reach = from + bytes_length(sign)
+        if reach <= size && bytes_slice(b, from, reach) == sign {
+          i = reach
+          break
+        }
+      }
+    }
+    tokens = list_push(tokens, Token { kind: kind, text: part(b, from, i), line: line, glued: ended == from })
+    ended = i
+  }
+  return Ok(list_push(tokens, Token { kind: Kind.End, text: "the end", line: line, glued: false }))
+}
+
+// --- Reading ---
+
+function peek(r: Reader) -> Text => r.unit.tokens[r.at].text
+
+function peek_kind(r: Reader) -> Kind => r.unit.tokens[r.at].kind
+
+/// The text of the token after the next one.
+function peek_after(r: Reader) -> Text => r.unit.tokens[int_min(r.at + 1, list_length(r.unit.tokens) - 1)].text
+
+function step(inout r: Reader) -> Text {
+  const text = peek(r)
+  if r.at + 1 < list_length(r.unit.tokens) { r = Reader { ..r, at: r.at + 1 } }
+  return text
+}
+
+function wrong(r: Reader, text: Text) -> Text => f"{r.unit.tokens[r.at].line}: {text}, and the text has `{peek(r)}`"
+
+function want(inout r: Reader, text: Text) -> Result<Unit, Text> {
+  if peek(r) != text { return Err(wrong(r, f"`{text}` is missing")) }
+  const _ = step(inout r)
+  return Ok(())
+}
+
+/// Goes over the token if it is there.
+function skip(inout r: Reader, text: Text) -> Bool {
+  if peek(r) != text { return false }
+  const _ = step(inout r)
+  return true
+}
+
+function name(inout r: Reader) -> Result<Text, Text> {
+  if peek_kind(r) != Kind.Name { return Err(wrong(r, "a name is missing")) }
+  return Ok(step(inout r))
+}
+
+function put(inout r: Reader, text: Text) -> Unit { r = Reader { ..r, out: list_push(r.out, text) } }
+
+function use(inout r: Reader, what: Text) -> Unit { r = Reader { ..r, uses: map_set(r.uses, what, true) } }
+
+function hide(inout r: Reader, what: Text) -> Unit { r = Reader { ..r, own: map_set(r.own, what, true) } }
+
+/// A name as Metal can have it.
+function safe(text: Text) -> Text {
+  return match text {
+    "kernel" | "vertex" | "fragment" | "half" | "short" | "char" | "long" | "double" | "float" | "int" | "uint" | "ushort" | "uchar" => text + "_"
+    "device" | "constant" | "thread" | "threadgroup" | "texture" | "sampler" | "class" | "template" | "typename" | "this" | "new" => text + "_"
+    "delete" | "operator" | "private" | "public" | "protected" | "virtual" | "static" | "inline" | "auto" | "signed" | "unsigned" => text + "_"
+    "register" | "union" | "enum" | "namespace" | "using" | "try" | "catch" | "throw" | "goto" | "typedef" | "sizeof" | "and" => text + "_"
+    "or" | "not" | "xor" | "volatile" | "extern" | "friend" | "explicit" | "do" | "metal" | "size_t" | "level" | "bias" => text + "_"
+    "Shader" | "RayQuery" => text + "_"
+    _ => text
+  }
+}
+
+function has(marks: Map<Text, List<Text>>, mark: Text) -> Bool => map_has(marks, mark)
+
+/// The first number or name in a mark, as the 3 of `@location(3)`.
+function first_of(marks: Map<Text, List<Text>>, mark: Text) -> Text {
+  const all = map_get_or(marks, mark, [])
+  return if list_length(all) > 0 { all[0] } else { "" }
+}
+
+/// Marks such as `@group(0) @binding(3)`.
+function marks(inout r: Reader) -> Result<Map<Text, List<Text>>, Text> {
+  var all: Map<Text, List<Text>> = map_empty()
+  while skip(inout r, "@") {
+    const mark = name(inout r)?
+    var parts: List<Text> = []
+    if skip(inout r, "(") {
+      while peek(r) != ")" {
+        if peek_kind(r) == Kind.End { return Err(wrong(r, "`)` is missing")) }
+        parts = list_push(parts, step(inout r))
+        const _ = skip(inout r, ",")
+      }
+      want(inout r, ")")?
+    }
+    all = map_set(all, mark, parts)
+  }
+  return Ok(all)
+}
+
+// --- Types ---
+
+function scalar(text: Text) -> Text {
+  return match text {
+    "f32" | "f" => "float"
+    "i32" | "i" => "int"
+    "u32" | "u" => "uint"
+    "f16" | "h" => "half"
+    "bool" => "bool"
+    _ => ""
+  }
+}
+
+/// Whether a `<` after this name opens the parts of a type.
+function takes_types(text: Text) -> Bool {
+  return match text {
+    "vec2" | "vec3" | "vec4" | "array" | "ptr" | "atomic" | "bitcast" => true
+    _ => is_matrix(text, 6) || text_starts_with(text, "texture_")
+  }
+}
+
+/// `mat4x4` has 6 letters, and `mat4x4f` has 7.
+function is_matrix(text: Text, size: I64) -> Bool {
+  return text_length(text) == size && text_starts_with(text, "mat") && text_slice(text, 4, 5) == "x"
+}
+
+/// A type with a short name, such as `vec3f`, or an empty text.
+function short_type(text: Text) -> Text {
+  if scalar(text) != "" && text_length(text) > 1 { return scalar(text) }
+  if text_length(text) == 5 && text_starts_with(text, "vec") {
+    const of = scalar(text_slice(text, 4, 5))
+    return if of == "" { "" } else { of + text_slice(text, 3, 4) }
+  }
+  if is_matrix(text, 7) {
+    const of = scalar(text_slice(text, 6, 7))
+    return if of == "" { "" } else { of + text_slice(text, 3, 6) }
+  }
+  return match text {
+    "sampler" | "sampler_comparison" => "sampler"
+    "texture_depth_2d" => "depth2d<float>"
+    "texture_depth_2d_array" => "depth2d_array<float>"
+    "texture_depth_cube" => "depthcube<float>"
+    "acceleration_structure" => "instance_acceleration_structure"
+    "ray_query" => "RayQuery"
+    "RayDesc" | "RayIntersection" => text
+    _ => ""
+  }
+}
+
+function is_type(r: Reader, text: Text) -> Bool {
+  return short_type(text) != "" || takes_types(text) || map_has(r.unit.aliases, text) || map_has(r.unit.structs, text)
+}
+
+function texture_shape(text: Text) -> Text {
+  return match text {
+    "2d" => "texture2d"
+    "2d_array" => "texture2d_array"
+    "3d" => "texture3d"
+    "cube" => "texturecube"
+    "cube_array" => "texturecube_array"
+    _ => ""
+  }
+}
+
+/// The kind of number in a pixel of a format.
+function number_in(format: Text) -> Text {
+  if text_ends_with(format, "uint") { return "uint" }
+  return if text_ends_with(format, "sint") { "int" } else { "float" }
+}
+
+function type_of(inout r: Reader) -> Result<Text, Text> {
+  const what = name(inout r)?
+  if what == "array" {
+    want(inout r, "<")?
+    const of = type_of(inout r)?
+    const count = if skip(inout r, ",") { sum(inout r)? } else { "" }
+    want(inout r, ">")?
+    // A list with no size is behind a pointer, so its type is that of one value.
+    return Ok(if count == "" { of + "[]" } else { f"array<{of}, {count}>" })
+  }
+  if short_type(what) != "" { return Ok(short_type(what)) }
+  match map_get(r.unit.aliases, what) {
+    Some(own) => { return Ok(own) }
+    None => {}
+  }
+  if !takes_types(what) {
+    if map_has(r.unit.structs, what) { return Ok(safe(what)) }
+    return Err(wrong(r, f"there is no type `{what}`"))
+  }
+  want(inout r, "<")?
+  if text_starts_with(what, "texture_storage_") {
+    const format = name(inout r)?
+    want(inout r, ",")?
+    const way = name(inout r)?
+    want(inout r, ">")?
+    const shape = texture_shape(text_slice(what, 16, text_length(what)))
+    if shape == "" { return Err(wrong(r, f"`{what}` is not a texture of Metal")) }
+    return Ok(f"{shape}<{number_in(format)}, access::{way}>")
+  }
+  if what == "ptr" {
+    const space = name(inout r)?
+    want(inout r, ",")?
+    const to = type_of(inout r)?
+    if skip(inout r, ",") { const _ = name(inout r)? }
+    want(inout r, ">")?
+    const where_ = match space {
+      "function" | "private" => "thread"
+      "workgroup" => "threadgroup"
+      "uniform" => "constant"
+      _ => "device"
+    }
+    return Ok(f"{where_} {to}*")
+  }
+  const of = type_of(inout r)?
+  want(inout r, ">")?
+  if what == "atomic" { return Ok("atomic_" + of) }
+  if text_starts_with(what, "vec") { return Ok(of + text_slice(what, 3, 4)) }
+  if is_matrix(what, 6) { return Ok(of + text_slice(what, 3, 6)) }
+  if what == "bitcast" { return Ok(f"as_type<{of}>") }
+  const shape = texture_shape(text_slice(what, 8, text_length(what)))
+  if shape == "" { return Err(wrong(r, f"`{what}` is not a texture of Metal")) }
+  return Ok(f"{shape}<{of}>")
+}
+
+// --- Expressions ---
+
+function number(text: Text) -> Text {
+  if text_starts_with(text, "0x") || text_starts_with(text, "0X") || text_length(text) == 1 { return text }
+  const body = text_slice(text, 0, text_length(text) - 1)
+  if text_ends_with(text, "i") { return body }
+  const whole = !(text_contains(text, ".") || text_contains(text, "e") || text_contains(text, "E"))
+  if whole && text_ends_with(text, "f") { return body + ".0f" }
+  if whole && text_ends_with(text, "h") { return body + ".0h" }
+  return text
+}
+
+/// The function of Metal, or of the prelude, for a function of WGSL.
+function known(text: Text) -> Text {
+  return match text {
+    "inverseSqrt" => "rsqrt"
+    "dpdx" | "dpdxFine" | "dpdxCoarse" => "dfdx"
+    "dpdy" | "dpdyFine" | "dpdyCoarse" => "dfdy"
+    "fwidthFine" | "fwidthCoarse" => "fwidth"
+    "round" => "rint"
+    "countOneBits" => "popcount"
+    "countLeadingZeros" => "clz"
+    "countTrailingZeros" => "ctz"
+    "reverseBits" => "reverse_bits"
+    "extractBits" => "extract_bits"
+    "insertBits" => "insert_bits"
+    "select" => "wgsl_select"
+    "pack4x8unorm" => "pack_float_to_unorm4x8"
+    "pack4x8snorm" => "pack_float_to_snorm4x8"
+    "pack2x16unorm" => "pack_float_to_unorm2x16"
+    "pack2x16snorm" => "pack_float_to_snorm2x16"
+    "unpack4x8unorm" => "unpack_unorm4x8_to_float"
+    "unpack4x8snorm" => "unpack_snorm4x8_to_float"
+    "unpack2x16unorm" => "unpack_unorm2x16_to_float"
+    "unpack2x16snorm" => "unpack_snorm2x16_to_float"
+    "pack2x16float" => "wgsl_pack2x16float"
+    "unpack2x16float" => "wgsl_unpack2x16float"
+    _ => text
+  }
+}
+
+function arguments(inout r: Reader) -> Result<Text, Text> {
+  want(inout r, "(")?
+  var all: List<Text> = []
+  while peek(r) != ")" {
+    all = list_push(all, expression(inout r)?)
+    if !skip(inout r, ",") { break }
+  }
+  want(inout r, ")")?
+  return Ok(text_join(all, ", "))
+}
+
+/// How a function reads a global.
+function global_text(g: Global) -> Text {
+  const own = safe(g.name)
+  return match g.place {
+    Place.Value => f"(*g{g.group}_{g.layer}->{own})"
+    Place.Values | Place.Handle => f"g{g.group}_{g.layer}->{own}"
+    Place.Workgroup => f"(*{own})"
+    Place.Private => own
+  }
+}
+
+function primary(inout r: Reader) -> Result<Text, Text> {
+  match peek_kind(r) {
+    Kind.Number => { return Ok(number(step(inout r))) }
+    Kind.End => { return Err(wrong(r, "a value is missing")) }
+    Kind.Sign => {
+      if skip(inout r, "(") {
+        const inside = expression(inout r)?
+        want(inout r, ")")?
+        return Ok(f"({inside})")
+      }
+      return Err(wrong(r, "a value is missing"))
+    }
+    Kind.Name => {}
+  }
+  const what = peek(r)
+  if map_has(r.own, what) { return Ok(safe(step(inout r))) }
+  if map_has(r.unit.functions, what) && peek_after(r) == "(" {
+    const _ = step(inout r)
+    use(inout r, what)
+    return Ok(f"{safe(what)}({arguments(inout r)?})")
+  }
+  match map_get(r.unit.globals, what) {
+    Some(g) => {
+      const _ = step(inout r)
+      use(inout r, what)
+      return Ok(global_text(g))
+    }
+    None => {}
+  }
+  match map_get(r.unit.constants, what) {
+    Some(c) => {
+      const _ = step(inout r)
+      return Ok(if c.fixed { safe(what) } else { safe(what) + "()" })
+    }
+    None => {}
+  }
+  if what == "true" || what == "false" { return Ok(step(inout r)) }
+  if what == "array" && peek_after(r) == "(" {
+    const _ = step(inout r)
+    return Ok(f"wgsl_array({arguments(inout r)?})")
+  }
+  if is_type(r, what) {
+    const kind = type_of(inout r)?
+    const values = arguments(inout r)?
+    if text_starts_with(kind, "array<") { return Ok(if values == "" { kind + "{}" } else { f"{kind}{{{{{values}}}}}" }) }
+    if map_has(r.unit.structs, what) || what == "RayDesc" { return Ok(f"{kind}{{{values}}}") }
+    return Ok(if values == "" { f"{kind}(0)" } else { f"{kind}({values})" })
+  }
+  if what == "arrayLength" { return Err(wrong(r, "Metal does not have `arrayLength`; put the count in a buffer")) }
+  if peek_after(r) != "(" { return Err(wrong(r, f"there is no name `{what}`")) }
+  const _ = step(inout r)
+  return Ok(f"{known(what)}({arguments(inout r)?})")
+}
+
+function unary(inout r: Reader) -> Result<Text, Text> {
+  const sign = peek(r)
+  if sign == "-" || sign == "!" || sign == "~" || sign == "&" || sign == "*" {
+    const _ = step(inout r)
+    return Ok(sign + unary(inout r)?)
+  }
+  var text = primary(inout r)?
+  while true {
+    if skip(inout r, ".") {
+      text = f"{text}.{safe(name(inout r)?)}"
+    } else if skip(inout r, "[") {
+      const index = expression(inout r)?
+      want(inout r, "]")?
+      text = f"{text}[{index}]"
+    } else {
+      break
+    }
+  }
+  return Ok(text)
+}
+
+/// The operators that a type can have around it: all but `<` and `>`.
+function sum(inout r: Reader) -> Result<Text, Text> {
+  var text = unary(inout r)?
+  while true {
+    const sign = peek(r)
+    if !(sign == "+" || sign == "-" || sign == "*" || sign == "/" || sign == "%") { return Ok(text) }
+    const _ = step(inout r)
+    text = f"{text} {sign} {unary(inout r)?}"
+  }
+  return Ok(text)
+}
+
+function is_joining(sign: Text) -> Bool {
+  return match sign {
+    "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">=" | "&&" | "||" | "&" | "|" | "^" | "<<" => true
+    _ => false
+  }
+}
+
+function expression(inout r: Reader) -> Result<Text, Text> {
+  var text = unary(inout r)?
+  while peek_kind(r) == Kind.Sign {
+    var sign = peek(r)
+    if sign == ">" {
+      const _ = step(inout r)
+      if r.unit.tokens[r.at].glued && skip(inout r, ">") { sign = ">>" }
+    } else if is_joining(sign) {
+      const _ = step(inout r)
+    } else {
+      break
+    }
+    text = f"{text} {sign} {unary(inout r)?}"
+  }
+  return Ok(text)
+}
+
+// --- Statements ---
+
+function declared(inout r: Reader) -> Result<Text, Text> {
+  const word = step(inout r)
+  const own = name(inout r)?
+  const kind = if skip(inout r, ":") { type_of(inout r)? } else { "auto" }
+  const text = if skip(inout r, "=") {
+    const value = expression(inout r)?
+    f"{if word == "var" { "" } else { "const " }}{kind} {safe(own)} = {value}"
+  } else {
+    if kind == "RayQuery" { f"{kind} {safe(own)}" } else { f"{kind} {safe(own)} = {{}}" }
+  }
+  hide(inout r, own)
+  return Ok(text)
+}
+
+/// A statement that a `for` can have in its head.
+function simple(inout r: Reader) -> Result<Text, Text> {
+  const word = peek(r)
+  if word == "let" || word == "var" || word == "const" { return declared(inout r) }
+  if word == "_" {
+    const _ = step(inout r)
+    want(inout r, "=")?
+    return Ok(f"(void)({expression(inout r)?})")
+  }
+  const to = unary(inout r)?
+  const sign = peek(r)
+  if sign == "++" || sign == "--" { return Ok(to + step(inout r)) }
+  if sign == "=" || sign == "<<=" || (text_length(sign) == 2 && text_ends_with(sign, "=") && sign != "==" && sign != ">=" && sign != "<=" && sign != "!=") {
+    const _ = step(inout r)
+    return Ok(f"{to} {sign} {expression(inout r)?}")
+  }
+  if sign == ">" && peek_after(r) == ">=" {
+    const _ = step(inout r)
+    const _ = step(inout r)
+    return Ok(f"{to} >>= {expression(inout r)?}")
+  }
+  return Ok(to)
+}
+
+function block(inout r: Reader) -> Result<Unit, Text> {
+  const outside = r.own
+  want(inout r, "{")?
+  put(inout r, "{")
+  while peek(r) != "}" { statement(inout r)? }
+  want(inout r, "}")?
+  put(inout r, "}")
+  r = Reader { ..r, own: outside }
+  return Ok(())
+}
+
+function cases(inout r: Reader) -> Result<Unit, Text> {
+  want(inout r, "{")?
+  put(inout r, "{")
+  while !skip(inout r, "}") {
+    if skip(inout r, "default") {
+      put(inout r, "default:")
+    } else {
+      want(inout r, "case")?
+      while peek(r) != ":" && peek(r) != "{" {
+        if skip(inout r, "default") {
+          put(inout r, "default:")
+        } else {
+          const value = expression(inout r)?
+          put(inout r, f"case {value}:")
+        }
+        const _ = skip(inout r, ",")
+      }
+    }
+    const _ = skip(inout r, ":")
+    block(inout r)?
+    put(inout r, "break;")
+  }
+  put(inout r, "}")
+  return Ok(())
+}
+
+function statement(inout r: Reader) -> Result<Unit, Text> {
+  const word = peek(r)
+  if skip(inout r, ";") { return Ok(()) }
+  put(inout r, f"#line {r.unit.tokens[r.at].line}")
+  match word {
+    "{" => { return block(inout r) }
+    "if" => {
+      const _ = step(inout r)
+      const test = expression(inout r)?
+      put(inout r, f"if ({test})")
+      block(inout r)?
+      if skip(inout r, "else") {
+        put(inout r, "else")
+        return if peek(r) == "if" { statement(inout r) } else { block(inout r) }
+      }
+      return Ok(())
+    }
+    "while" => {
+      const _ = step(inout r)
+      const test = expression(inout r)?
+      put(inout r, f"while ({test})")
+      return block(inout r)
+    }
+    "loop" => {
+      const _ = step(inout r)
+      put(inout r, "while (true)")
+      return block(inout r)
+    }
+    "for" => {
+      const _ = step(inout r)
+      const outside = r.own
+      want(inout r, "(")?
+      const first = if peek(r) == ";" { "" } else { simple(inout r)? }
+      want(inout r, ";")?
+      const test = if peek(r) == ";" { "" } else { expression(inout r)? }
+      want(inout r, ";")?
+      const next = if peek(r) == ")" { "" } else { simple(inout r)? }
+      want(inout r, ")")?
+      put(inout r, f"for ({first}; {test}; {next})")
+      block(inout r)?
+      r = Reader { ..r, own: outside }
+      return Ok(())
+    }
+    "switch" => {
+      const _ = step(inout r)
+      const test = expression(inout r)?
+      put(inout r, f"switch ({test})")
+      return cases(inout r)
+    }
+    "return" => {
+      const _ = step(inout r)
+      const value = if peek(r) == ";" { "" } else { " " + expression(inout r)? }
+      put(inout r, f"return{value};")
+    }
+    "discard" => {
+      const _ = step(inout r)
+      put(inout r, "discard_fragment();")
+    }
+    "break" | "continue" => {
+      const _ = step(inout r)
+      put(inout r, word + ";")
+    }
+    "continuing" => { return Err(wrong(r, "a `loop` cannot have `continuing` here")) }
+    _ => {
+      const text = simple(inout r)?
+      put(inout r, text + ";")
+    }
+  }
+  return want(inout r, ";")
+}
+
+// --- The parts of a module ---
+
+/// Goes to the end of what starts here: after `;`, or after the `}` of its braces.
+function pass_by(inout r: Reader) -> Unit {
+  var deep = 0
+  while peek_kind(r) != Kind.End {
+    const sign = step(inout r)
+    if sign == "{" { deep += 1 }
+    if sign == "}" {
+      deep -= 1
+      if deep == 0 { return () }
+    }
+    if sign == ";" && deep == 0 { return () }
+  }
+}
+
+function named(inout r: Reader, taken: Map<Text, List<Text>>) -> Result<Field, Text> {
+  const own = name(inout r)?
+  want(inout r, ":")?
+  return Ok(Field { name: own, kind: type_of(inout r)?, marks: taken })
+}
+
+/// Reads all names of the module first, because a function can use what comes after it.
+function read_names(inout r: Reader) -> Result<Unit, Text> {
+  while peek_kind(r) != Kind.End {
+    const word = peek(r)
+    if word == "struct" {
+      const own = peek_after(r)
+      r = Reader { ..r, unit: Module { ..r.unit, structs: map_set(r.unit.structs, own, Struct { name: own, fields: [] }) } }
+    }
+    if word == "@" {
+      const _ = marks(inout r)?
+      continue
+    }
+    pass_by(inout r)
+  }
+  return Ok(())
+}
+
+function read_struct(inout r: Reader) -> Result<Unit, Text> {
+  const own = name(inout r)?
+  want(inout r, "{")?
+  var fields: List<Field> = []
+  while peek(r) != "}" {
+    const taken = marks(inout r)?
+    // Metal has no other place for a field than the one that its type gives it.
+    for mark in ["size", "align"] { if map_has(taken, mark) { return Err(wrong(r, f"a field with `@{mark}` has another place in Metal")) } }
+    fields = list_push(fields, named(inout r, taken)?)
+    if !skip(inout r, ",") { break }
+  }
+  want(inout r, "}")?
+  r = Reader { ..r, unit: Module { ..r.unit, structs: map_set(r.unit.structs, own, Struct { name: own, fields: fields }) } }
+  return Ok(())
+}
+
+function read_global(inout r: Reader, taken: Map<Text, List<Text>>) -> Result<Unit, Text> {
+  var space = ""
+  if skip(inout r, "<") {
+    space = name(inout r)?
+    // `read` or `read_write`, which Metal does not need.
+    if skip(inout r, ",") { space = space + " " + name(inout r)? }
+    want(inout r, ">")?
+  }
+  const f = named(inout r, taken)?
+  const start = if skip(inout r, "=") { expression(inout r)? } else { "" }
+  want(inout r, ";")?
+  const list = text_ends_with(f.kind, "[]")
+  const inside = if list { text_slice(f.kind, 0, text_length(f.kind) - 2) } else { f.kind }
+  const how = match space {
+    "" => (Place.Handle)
+    "private" => (Place.Private)
+    "workgroup" => (Place.Workgroup)
+    _ => if list { Place.Values } else { Place.Value }
+  }
+  const kind = match space {
+    "uniform" => f"constant {inside}*"
+    "storage" | "storage read" => f"const device {inside}*"
+    "storage read_write" => f"device {inside}*"
+    _ => inside
+  }
+  const index = fn(mark: Text) -> I64 { return option_unwrap_or(int_of_text(first_of(taken, mark)), -1) }
+  const group = index("group")
+  const binding = index("binding")
+  const before = list_filter(map_values(r.unit.globals), fn(o: Global) -> Bool { return o.group == group && o.binding == binding })
+  const g = Global { name: f.name, kind: kind, place: how, group: group, binding: binding, layer: list_length(before), start: start }
+  if how != Place.Private && how != Place.Workgroup && (g.group < 0 || g.group > 3 || g.binding < 0) { return Err(wrong(r, f"`{f.name}` has no place in a group from 0 to 3")) }
+  r = Reader { ..r, unit: Module { ..r.unit, globals: map_set(r.unit.globals, f.name, g) } }
+  return Ok(())
+}
+
+/// Whether a value is made of numbers, names, and types alone, so that Metal can keep it as a constant.
+function is_fixed(r: Reader, from: I64, to: I64) -> Bool {
+  for i in list_range(from, to - 1) {
+    const t = r.unit.tokens[i]
+    if t.kind == Kind.Name && r.unit.tokens[i + 1].text == "(" && !is_type(r, t.text) { return false }
+    match map_get(r.unit.constants, t.text) {
+      Some(c) => { if !c.fixed { return false } }
+      None => {}
+    }
+  }
+  return true
+}
+
+function read_constant(inout r: Reader) -> Result<Unit, Text> {
+  const own = name(inout r)?
+  const kind = if skip(inout r, ":") { type_of(inout r)? } else { "auto" }
+  want(inout r, "=")?
+  const from = r.at
+  const value = expression(inout r)?
+  const fixed = is_fixed(r, from, r.at)
+  want(inout r, ";")?
+  const text = if fixed { f"constexpr constant {kind} {safe(own)} = {value};" } else { f"inline {kind} {safe(own)}() {{ return {value}; }}" }
+  r = Reader { ..r, unit: Module { ..r.unit, constants: map_set(r.unit.constants, own, Constant { name: own, value: text, fixed: fixed }) } }
+  return Ok(())
+}
+
+function read_function(inout r: Reader, taken: Map<Text, List<Text>>) -> Result<Unit, Text> {
+  const own = name(inout r)?
+  want(inout r, "(")?
+  var takes: List<Field> = []
+  while peek(r) != ")" {
+    const own_marks = marks(inout r)?
+    takes = list_push(takes, named(inout r, own_marks)?)
+    if !skip(inout r, ",") { break }
+  }
+  want(inout r, ")")?
+  var gives: Option<Field> = None
+  if skip(inout r, "->") {
+    const own_marks = marks(inout r)?
+    gives = Some(Field { name: "value", kind: type_of(inout r)?, marks: own_marks })
+  }
+  const f = Function { name: own, marks: taken, takes: takes, gives: gives, body: r.at }
+  if peek(r) != "{" { return Err(wrong(r, "`{` is missing")) }
+  pass_by(inout r)
+  r = Reader { ..r, unit: Module { ..r.unit, functions: map_set(r.unit.functions, own, f) } }
+  return Ok(())
+}
+
+function read_parts(inout r: Reader) -> Result<Unit, Text> {
+  while peek_kind(r) != Kind.End {
+    const taken = marks(inout r)?
+    const word = step(inout r)
+    match word {
+      "struct" => {
+        read_struct(inout r)?
+        const _ = skip(inout r, ";")
+      }
+      "var" => read_global(inout r, taken)?
+      "const" => read_constant(inout r)?
+      "fn" => read_function(inout r, taken)?
+      "enable" | "requires" | "diagnostic" => pass_by(inout r)
+      ";" => {}
+      "alias" => {
+        const own = name(inout r)?
+        want(inout r, "=")?
+        const kind = type_of(inout r)?
+        want(inout r, ";")?
+        r = Reader { ..r, unit: Module { ..r.unit, aliases: map_set(r.unit.aliases, own, kind) } }
+      }
+      _ => { return Err(f"{r.unit.tokens[r.at].line}: `{word}` cannot start a part of a module") }
+    }
+  }
+  return Ok(())
+}
+
+// --- Writing ---
+
+/// The mark of Metal for what a shader gets or gives. `colors` is for what a fragment shader gives.
+function mark_text(f: Field, colors: Bool) -> Text {
+  if has(f.marks, "builtin") {
+    return match first_of(f.marks, "builtin") {
+      "position" => if has(f.marks, "invariant") { " [[position, invariant]]" } else { " [[position]]" }
+      "vertex_index" => " [[vertex_id]]"
+      "instance_index" => " [[instance_id]]"
+      "front_facing" => " [[front_facing]]"
+      "frag_depth" => " [[depth(any)]]"
+      "sample_index" => " [[sample_id]]"
+      "sample_mask" => " [[sample_mask]]"
+      "global_invocation_id" => " [[thread_position_in_grid]]"
+      "local_invocation_id" => " [[thread_position_in_threadgroup]]"
+      "local_invocation_index" => " [[thread_index_in_threadgroup]]"
+      "workgroup_id" => " [[threadgroup_position_in_grid]]"
+      "num_workgroups" => " [[threadgroups_per_grid]]"
+      _ => ""
+    }
+  }
+  if !has(f.marks, "location") { return "" }
+  const at = first_of(f.marks, "location")
+  if colors { return f" [[color({at})]]" }
+  return if first_of(f.marks, "interpolate") == "flat" { f" [[user(at{at}), flat]]" } else { f" [[user(at{at})]]" }
+}
+
+/// The structs in the order in which Metal can read them: each after those that it has inside.
+function in_order(m: Module) -> List<Struct> {
+  var done: Map<Text, Bool> = map_empty()
+  var all: List<Struct> = []
+  var more = true
+  while more {
+    more = false
+    for own in map_keys(m.structs) {
+      if map_has(done, own) { continue }
+      const s = match map_get(m.structs, own) { Some(found) => found, None => Struct { name: own, fields: [] } }
+      const known_ = done
+      const waits = list_any(s.fields, fn(f: Field) -> Bool {
+        return list_any(map_keys(m.structs), fn(o: Text) -> Bool { return !map_has(known_, o) && holds(f.kind, safe(o)) })
+      })
+      if waits { continue }
+      done = map_set(done, own, true)
+      all = list_push(all, s)
+      more = true
+    }
+  }
+  return all
+}
+
+/// Whether a type has another one inside: `array<Skin, 4>` has `Skin`.
+function holds(kind: Text, inside: Text) -> Bool {
+  return kind == inside || text_starts_with(kind, f"array<{inside},") || text_starts_with(kind, f"array<array<{inside},")
+}
+
+/// A `vec3` has 12 bytes in WGSL and 16 in Metal, so what comes after it would be at another place.
+function bad_field(m: Module, own: Text) -> Option<Text> {
+  const s = match map_get(m.structs, own) {
+    Some(found) => found
+    None => { return None }
+  }
+  for f in s.fields {
+    if f.kind == "bool" || f.kind == "float3" || f.kind == "int3" || f.kind == "uint3" || f.kind == "half3" || text_ends_with(f.kind, "x3") { return Some(f"{own}.{f.name}") }
+    for other in map_keys(m.structs) {
+      if other != own && holds(f.kind, safe(other)) {
+        const inside = bad_field(m, other)
+        if inside != None { return inside }
+      }
+    }
+  }
+  return None
+}
+
+function check_buffers(m: Module) -> Result<Unit, Text> {
+  for g in map_values(m.globals) {
+    if g.place != Place.Value && g.place != Place.Values { continue }
+    for own in map_keys(m.structs) {
+      if !(text_ends_with(g.kind, f" {safe(own)}*") || text_contains(g.kind, f"<{safe(own)},")) { continue }
+      match bad_field(m, own) {
+        Some(field) => { return Err(f"the buffer `{g.name}` has the field `{field}`, whose type has another place in Metal; use a `vec4`") }
+        None => {}
+      }
+    }
+  }
+  return Ok(())
+}
+
+/// A group, and which of the things at one binding: the numbers in the name of a struct such as `Group0_1`.
+type Side = record {
+  group: I64
+  layer: I64
+}
+
+function sides_of(m: Module) -> List<Side> {
+  var all: List<Side> = []
+  for g in map_values(m.globals) {
+    const side = Side { group: g.group, layer: g.layer }
+    if g.group >= 0 && !list_contains(all, side) { all = list_push(all, side) }
+  }
+  return all
+}
+
+function side_text(m: Module, side: Side) -> Text {
+  const own = list_filter(map_values(m.globals), fn(g: Global) -> Bool { return g.group == side.group && g.layer == side.layer })
+  var all = [f"struct Group{side.group}_{side.layer} {{"]
+  var last = -1
+  for g in own { last = int_max(last, g.binding) }
+  for i in list_range(0, last + 1) {
+    const line = match list_find(own, fn(g: Global) -> Bool { return g.binding == i }) {
+      Some(g) => f"  {g.kind} {safe(g.name)};"
+      None => f"  ulong gap_{i};"
+    }
+    all = list_push(all, line)
+  }
+  return text_join(list_push(all, "};"), "\n")
+}
+
+/// All that a function uses, together with what the functions that it calls use.
+function reach(m: Module, uses: Map<Text, Map<Text, Bool>>, start: Text) -> Map<Text, Bool> {
+  var seen: Map<Text, Bool> = map_empty()
+  var open = [start]
+  while list_length(open) > 0 {
+    const next = open[list_length(open) - 1]
+    open = list_slice(open, 0, list_length(open) - 1)
+    for other in map_keys(map_get_or(uses, next, map_empty())) {
+      if map_has(seen, other) { continue }
+      seen = map_set(seen, other, true)
+      if map_has(m.functions, other) { open = list_push(open, other) }
+    }
+  }
+  return seen
+}
+
+function stage_of(f: Function) -> Text {
+  if has(f.marks, "vertex") { return "vertex" }
+  if has(f.marks, "fragment") { return "fragment" }
+  return if has(f.marks, "compute") { "kernel" } else { "" }
+}
+
+/// The function of Metal that starts a shader.
+function start_text(m: Module, f: Function, stage: Text, used: Map<Text, Bool>) -> Text {
+  var takes: List<Text> = []
+  var gives: List<Text> = []
+  for p in f.takes {
+    const mark = if has(p.marks, "builtin") { mark_text(p, false) } else { " [[stage_in]]" }
+    takes = list_push(takes, f"{p.kind} {safe(p.name)}{mark}")
+    gives = list_push(gives, safe(p.name))
+  }
+  var parts: List<Text> = []
+  var before = ""
+  var groups: Map<I64, Side> = map_empty()
+  for side in sides_of(m) {
+    const kind = f"constant Group{side.group}_{side.layer}"
+    if !list_any(map_values(m.globals), fn(g: Global) -> Bool { return g.group == side.group && g.layer == side.layer && map_has(used, g.name) }) {
+      parts = list_push(parts, "nullptr")
+      continue
+    }
+    if !map_has(groups, side.group) {
+      groups = map_set(groups, side.group, side)
+      takes = list_push(takes, f"{kind}& g{side.group} [[buffer({side.group})]]")
+    }
+    parts = list_push(parts, f"({kind}*)&g{side.group}")
+  }
+  for g in map_values(m.globals) {
+    if g.place != Place.Workgroup { continue }
+    if map_has(used, g.name) {
+      before = before + f"  threadgroup {g.kind} {safe(g.name)};\n"
+      parts = list_push(parts, "&" + safe(g.name))
+    } else {
+      parts = list_push(parts, "nullptr")
+    }
+  }
+  const call = f"shader.{safe(f.name)}({text_join(gives, ", ")})"
+  const heading = f"({text_join(takes, ", ")}) {{\n{before}  Shader shader{{{text_join(parts, ", ")}}};\n"
+  return match f.gives {
+    None => f"{stage} void {safe(f.name)}{heading}  {call};\n}}\n"
+    Some(result) => if map_size(result.marks) == 0 {
+      f"{stage} {result.kind} {safe(f.name)}{heading}  return {call};\n}}\n"
+    } else {
+      const out = f"{safe(f.name)}_out"
+      f"struct {out} {{ {result.kind} value{mark_text(result, stage == "fragment")}; }};\n{stage} {out} {safe(f.name)}{heading}  return {out}{{{call}}};\n}}\n"
+    }
+  }
+}
+
+/// The three numbers of `@workgroup_size`, which can also be constants of the module.
+function size_of(m: Module, f: Function) -> Result<List<I64>, Text> {
+  var size: List<I64> = []
+  for word in map_get_or(f.marks, "workgroup_size", []) {
+    const text = match map_get(m.constants, word) {
+      Some(c) => text_trim_set(text_slice(c.value, option_unwrap_or(text_find(c.value, "="), 0) + 1, text_length(c.value)), " ;u")
+      None => text_trim_set(word, "u")
+    }
+    match int_of_text(text) {
+      Some(n) => { size = list_push(size, n) }
+      None => { return Err(f"the size of `{f.name}` is not a number") }
+    }
+  }
+  while list_length(size) < 3 { size = list_push(size, 1) }
+  return Ok(size)
+}
+
+/// Turns the text of a module into Metal. An error starts with the number of its line.
+function metal(text: Text) -> Result<Program, Text> {
+  const empty = Module { tokens: tokens_of(text)?, aliases: map_empty(), structs: map_empty(), globals: map_empty(), functions: map_empty(), constants: map_empty() }
+  var r = Reader { unit: empty, at: 0, own: map_empty(), uses: map_empty(), out: [] }
+  read_names(inout r)?
+  r = Reader { ..r, at: 0 }
+  read_parts(inout r)?
+  const m = r.unit
+  check_buffers(m)?
+  const functions = map_values(m.functions)
+
+  for c in map_values(m.constants) { put(inout r, c.value) }
+  for s in in_order(m) {
+    const colors = list_any(functions, fn(f: Function) -> Bool {
+      return has(f.marks, "fragment") && match f.gives { Some(g) => g.kind == safe(s.name), None => false }
+    })
+    put(inout r, f"struct {safe(s.name)} {{")
+    for f in s.fields { put(inout r, f"  {f.kind} {safe(f.name)}{mark_text(f, colors)};") }
+    put(inout r, "};")
+  }
+  for side in sides_of(m) { put(inout r, side_text(m, side)) }
+  put(inout r, "struct Shader {")
+  for side in sides_of(m) { put(inout r, f"  constant Group{side.group}_{side.layer}* g{side.group}_{side.layer};") }
+  for g in map_values(m.globals) { if g.place == Place.Workgroup { put(inout r, f"  threadgroup {g.kind}* {safe(g.name)};") } }
+  for g in map_values(m.globals) { if g.place == Place.Private { put(inout r, f"  {g.kind} {safe(g.name)} = {if g.start == "" { "{}" } else { g.start }};") } }
+
+  var uses: Map<Text, Map<Text, Bool>> = map_empty()
+  for f in functions {
+    r = Reader { ..r, at: f.body, own: map_empty(), uses: map_empty() }
+    for p in f.takes { hide(inout r, p.name) }
+    const takes = text_join(list_map(f.takes, fn(p: Field) -> Text { return f"{p.kind} {safe(p.name)}" }), ", ")
+    const kind = match f.gives { Some(g) => g.kind, None => "void" }
+    put(inout r, f"{kind} {safe(f.name)}({takes})")
+    block(inout r)?
+    uses = map_set(uses, f.name, r.uses)
+  }
+  put(inout r, "};")
+
+  var sizes: Map<Text, List<I64>> = map_empty()
+  for f in functions {
+    const stage = stage_of(f)
+    if stage == "" { continue }
+    put(inout r, start_text(m, f, stage, reach(m, uses, f.name)))
+    if stage == "kernel" { sizes = map_set(sizes, f.name, size_of(m, f)?) }
+  }
+  return Ok(Program { text: text_join(r.out, "\n") + "\n", sizes: sizes })
+}

@@ -2,7 +2,7 @@
 // number for each thing. Rift describes what it makes as JSON, and gives the commands of a frame as numbers.
 
 /** The commands of a frame, as in gpu.rift. */
-const COMMAND = { pass: 1, pipeline: 2, group: 3, draw: 4, end: 5, compute: 6, dispatch: 7, index: 8, drawIndexed: 9 };
+const COMMAND = { pass: 1, pipeline: 2, group: 3, draw: 4, end: 5, compute: 6, dispatch: 7, index: 8, drawIndexed: 9, drawIndirect: 10, drawIndexedIndirect: 11, dispatchIndirect: 12 };
 
 export function hasWebGpu() {
   return Boolean(globalThis.navigator?.gpu);
@@ -16,7 +16,9 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) throw new Error("This computer has no GPU that WebGPU can use.");
   const clock = measure && adapter.features.has("timestamp-query");
-  const device = await adapter.requestDevice({ requiredFeatures: clock ? ["timestamp-query"] : [] });
+  // Without the second one, a draw whose numbers are in a buffer has to start with the first time.
+  const wanted = [...(clock ? ["timestamp-query"] : []), "indirect-first-instance"];
+  const device = await adapter.requestDevice({ requiredFeatures: wanted.filter((name) => adapter.features.has(name)) });
   let failed = "";
   const report = (text) => {
     failed ||= text;
@@ -47,12 +49,14 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
     uniform: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     storage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     index: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    shared: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
   };
   const TEXTURE = {
     sample: GPUTextureUsage.TEXTURE_BINDING,
     draw: GPUTextureUsage.RENDER_ATTACHMENT,
     store: GPUTextureUsage.STORAGE_BINDING,
     write: GPUTextureUsage.COPY_DST,
+    pass: 0,
   };
 
   function moduleOf(name) {
@@ -143,6 +147,18 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
           if (drawn) pass.drawIndexed(c[i + 1], c[i + 2], 0, 0, c[i + 3]);
           i += 4;
           break;
+        case COMMAND.drawIndirect:
+          if (drawn) pass.drawIndirect(get(c[i + 1]), c[i + 2]);
+          i += 3;
+          break;
+        case COMMAND.drawIndexedIndirect:
+          if (drawn) pass.drawIndexedIndirect(get(c[i + 1]), c[i + 2]);
+          i += 3;
+          break;
+        case COMMAND.dispatchIndirect:
+          pass.dispatchWorkgroupsIndirect(get(c[i + 1]), c[i + 2]);
+          i += 3;
+          break;
         case COMMAND.dispatch:
           pass.dispatchWorkgroups(c[i + 1], c[i + 2], c[i + 3]);
           i += 4;
@@ -179,6 +195,10 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
       device.queue.writeBuffer(buffer, 0, bytes);
       return keep(buffer);
     },
+    gp_room: (kind, length) => keep(device.createBuffer({ size: Math.ceil(Number(length) / 4) * 4, usage: BUFFER[kind] })),
+    gp_write_at(id, at, bytes, _length) {
+      device.queue.writeBuffer(get(id), Number(at), bytes);
+    },
     gp_write(id, bytes, _length) {
       device.queue.writeBuffer(get(id), 0, bytes);
     },
@@ -186,17 +206,17 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
       const { usage, ...how } = JSON.parse(text);
       return keep(device.createTexture({ ...how, usage: usage.reduce((all, name) => all | TEXTURE[name], 0) }));
     },
-    gp_texture_write(id, bytes, _length, mip, row) {
+    gp_texture_write(id, bytes, _length, mip, row, layer) {
       const texture = get(id);
       const size = [texture.width >> Number(mip), texture.height >> Number(mip)];
-      device.queue.writeTexture({ texture, mipLevel: Number(mip) }, bytes, { bytesPerRow: Number(row) }, size);
+      device.queue.writeTexture({ texture, mipLevel: Number(mip), origin: [0, 0, Number(layer)] }, bytes, { bytesPerRow: Number(row) }, size);
     },
     gp_sampler: (text) => keep(device.createSampler(JSON.parse(text))),
     gp_layout(text) {
       const entries = JSON.parse(text).map((entry) => ({
         ...entry,
-        // A vertex shader cannot write to a texture.
-        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE | (entry.storageTexture ? 0 : GPUShaderStage.VERTEX),
+        // A vertex shader cannot write.
+        visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE | (entry.storageTexture || entry.buffer?.type === "storage" ? 0 : GPUShaderStage.VERTEX),
       }));
       return keep(device.createBindGroupLayout({ entries }));
     },

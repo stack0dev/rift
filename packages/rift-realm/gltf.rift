@@ -1,0 +1,267 @@
+module gltf
+
+// Reads a glTF file with one buffer next to it. It keeps what a renderer of solid things needs: the triangles with their
+// normals and the places on their pictures, and the names of the pictures.
+
+/// A part of a mesh with one material.
+type Part = record {
+  /// Three numbers for each corner.
+  points: List<F64>
+  normals: List<F64>
+  /// Two numbers for each corner.
+  places: List<F64>
+  triangles: List<I64>
+  material: I64
+}
+
+function no_part(material: I64) -> Part => Part { points: [], normals: [], places: [], triangles: [], material: material }
+
+type Mesh = record {
+  name: Text
+  parts: List<Part>
+}
+
+/// The pictures of a material, or empty texts.
+type Material = record {
+  name: Text
+  color: Text
+  normal: Text
+  /// The light in gaps, the roughness, and the metal, in red, green, and blue.
+  rough: Text
+}
+
+type Model = record {
+  meshes: List<Mesh>
+  materials: List<Material>
+}
+
+function field(value: Json, name: Text) -> Json {
+  return match value {
+    Json.Object(fields) => map_get_or(fields, name, Json.Null)
+    _ => Json.Null
+  }
+}
+
+function items(value: Json) -> List<Json> {
+  return match value {
+    Json.Array(all) => all
+    _ => []
+  }
+}
+
+function text(value: Json) -> Text {
+  return match value {
+    Json.Text(t) => t
+    _ => ""
+  }
+}
+
+function number(value: Json, other: F64) -> F64 {
+  return match value {
+    Json.Int(n) => f64_of_int(n)
+    Json.Float(n) => n
+    _ => other
+  }
+}
+
+function whole(value: Json, other: I64) -> I64 {
+  return match value {
+    Json.Int(n) => n
+    _ => other
+  }
+}
+
+/// The bytes of an accessor, whose items lie next to each other.
+function part_of(file: Json, buffer: Bytes, accessor: Json, size: I64) -> Result<Bytes, Text> {
+  const view = items(field(file, "bufferViews"))[whole(field(accessor, "bufferView"), 0)]
+  const stride = whole(field(view, "byteStride"), size)
+  if stride != size { return Err("the numbers of a buffer do not lie next to each other") }
+  const from = whole(field(view, "byteOffset"), 0) + whole(field(accessor, "byteOffset"), 0)
+  return Ok(bytes_slice(buffer, from, from + whole(field(accessor, "count"), 0) * size))
+}
+
+function floats(file: Json, buffer: Bytes, index: Json, each: I64) -> Result<List<F64>, Text> {
+  if index == Json.Null { return Ok([]) }
+  const accessor = items(field(file, "accessors"))[whole(index, 0)]
+  if whole(field(accessor, "componentType"), 0) != 5126 { return Err("the numbers of a corner are not 32-bit floats") }
+  return match bytes_unpack_f32_le(part_of(file, buffer, accessor, each * 4)?) {
+    Some(all) => Ok(all)
+    None => Err("the numbers of a corner are cut off")
+  }
+}
+
+function indexes(file: Json, buffer: Bytes, index: Json) -> Result<List<I64>, Text> {
+  const accessor = items(field(file, "accessors"))[whole(index, 0)]
+  const count = whole(field(accessor, "count"), 0)
+  var all: List<I64> = []
+  const kind = whole(field(accessor, "componentType"), 0)
+  match kind {
+    5123 => {
+      const bytes = part_of(file, buffer, accessor, 2)?
+      for i in list_range(0, count) { all = list_push(all, bytes_u16_le(bytes, i * 2)) }
+    }
+    5125 => {
+      const bytes = part_of(file, buffer, accessor, 4)?
+      for i in list_range(0, count) { all = list_push(all, int_of_u32(bytes_u32_le(bytes, i * 4))) }
+    }
+    _ => { return Err(f"the triangles have numbers of kind {kind}") }
+  }
+  return Ok(all)
+}
+
+function uri(file: Json, texture: Json) -> Text {
+  if texture == Json.Null { return "" }
+  const all = items(field(file, "textures"))
+  const image = field(all[whole(field(texture, "index"), 0)], "source")
+  return text(field(items(field(file, "images"))[whole(image, 0)], "uri"))
+}
+
+/// The pictures of some files lie on a part of a larger one, or repeat.
+function moved(places: List<F64>, texture: Json) -> List<F64> {
+  const how = field(field(texture, "extensions"), "KHR_texture_transform")
+  if how == Json.Null { return places }
+  const pair = fn(name: Text, other: F64) -> List<F64> {
+    const all = items(field(how, name))
+    return if list_length(all) == 2 { [number(all[0], other), number(all[1], other)] } else { [other, other] }
+  }
+  const scale = pair("scale", 1.0)
+  const offset = pair("offset", 0.0)
+  return list_map(list_range(0, list_length(places)), fn(i: I64) -> F64 { return places[i] * scale[i % 2] + offset[i % 2] })
+}
+
+/// The pictures of the materials of a file. fetch.py also loads the light in gaps and the roughness in one picture for files
+/// that name only a grey one with the roughness.
+function materials_of(folder: Text, file: Json) -> List<Material>
+effects { fs }
+{
+  const both = "textures/arm.jpg"
+  var materials: List<Material> = []
+  for m in items(field(file, "materials")) {
+    const pbr = field(m, "pbrMetallicRoughness")
+    const named = uri(file, field(pbr, "metallicRoughnessTexture"))
+    const rough = if !text_contains(named, "_arm_") && file_exists(f"{folder}/{both}") { both } else { named }
+    materials = list_push(materials, Material { name: text(field(m, "name")), color: uri(file, field(pbr, "baseColorTexture")), normal: uri(file, field(m, "normalTexture")), rough: rough })
+  }
+  return materials
+}
+
+/// The materials of a folder that fetch.py loaded: its glTF file has the same name.
+function materials_in(folder: Text) -> Result<List<Material>, Text>
+effects { fs }
+{
+  const names = text_split(folder, "/")
+  return Ok(materials_of(folder, json_parse(file_read(f"{folder}/{names[list_length(names) - 1]}.gltf")?)?))
+}
+
+/// How a node turns and scales what is in it: three columns of three numbers.
+function turn_of(node: Json) -> List<F64> {
+  const own = list_map(items(field(node, "matrix")), fn(v: Json) -> F64 { return number(v, 0.0) })
+  if list_length(own) == 16 { return [own[0], own[1], own[2], own[4], own[5], own[6], own[8], own[9], own[10]] }
+  const r = list_map(items(field(node, "rotation")), fn(v: Json) -> F64 { return number(v, 0.0) })
+  const s = list_map(items(field(node, "scale")), fn(v: Json) -> F64 { return number(v, 1.0) })
+  const turn = if list_length(r) == 4 { r } else { [0.0, 0.0, 0.0, 1.0] }
+  const size = if list_length(s) == 3 { s } else { [1.0, 1.0, 1.0] }
+  const x = turn[0]
+  const y = turn[1]
+  const z = turn[2]
+  const w = turn[3]
+  const columns = [
+    1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w),
+    2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w),
+    2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y),
+  ]
+  return list_map(list_range(0, 9), fn(i: I64) -> F64 { return columns[i] * size[i / 3] })
+}
+
+/// What `a` does after `b`.
+function after(a: List<F64>, b: List<F64>) -> List<F64> {
+  return list_map(list_range(0, 9), fn(i: I64) -> F64 {
+    const c = i / 3 * 3
+    return a[i % 3] * b[c] + a[3 + i % 3] * b[c + 1] + a[6 + i % 3] * b[c + 2]
+  })
+}
+
+/// The turn of each node with those of the nodes it is in. A node that is in itself is an error.
+function turns_of(nodes: List<Json>) -> Result<List<List<F64>>, Text> {
+  var parents = list_map(nodes, fn(_: Json) -> I64 { return -1 })
+  for i in list_range(0, list_length(nodes)) {
+    for child in items(field(nodes[i], "children")) { parents = list_set(parents, whole(child, 0), i) }
+  }
+  var all: List<List<F64>> = []
+  for i in list_range(0, list_length(nodes)) {
+    var turn = turn_of(nodes[i])
+    var up = parents[i]
+    var steps = 0
+    while up >= 0 {
+      if steps == list_length(nodes) { return Err("a node of the file is in itself") }
+      turn = after(turn_of(nodes[up]), turn)
+      up = parents[up]
+      steps += 1
+    }
+    all = list_push(all, turn)
+  }
+  return Ok(all)
+}
+
+/// A part whose node turns and scales it.
+function turned(p: Part, m: List<F64>) -> Part {
+  if m == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] { return p }
+  // Normals stay at right angles to the surface with the cofactors of the turn.
+  const n = list_map(list_range(0, 9), fn(i: I64) -> F64 {
+    const c = i / 3
+    const r = i % 3
+    const at = fn(column: I64, row: I64) -> F64 { return m[column % 3 * 3 + row % 3] }
+    return at(c + 1, r + 1) * at(c + 2, r + 2) - at(c + 2, r + 1) * at(c + 1, r + 2)
+  })
+  const mirrored = m[0] * n[0] + m[1] * n[1] + m[2] * n[2] < 0.0
+  const side = if mirrored { -1.0 } else { 1.0 }
+  const moves = fn(all: List<F64>, by: List<F64>, much: F64) -> List<F64> {
+    return list_map(list_range(0, list_length(all)), fn(i: I64) -> F64 {
+      const k = i / 3 * 3
+      return (by[i % 3] * all[k] + by[3 + i % 3] * all[k + 1] + by[6 + i % 3] * all[k + 2]) * much
+    })
+  }
+  // A mirror turns the triangles the other way round.
+  const triangles = if mirrored { list_map(list_range(0, list_length(p.triangles)), fn(i: I64) -> I64 { return p.triangles[if i % 3 == 0 { i } else { i / 3 * 3 + 3 - i % 3 }] }) } else { p.triangles }
+  return Part { ..p, points: moves(p.points, m, 1.0), normals: units(moves(p.normals, n, side)), triangles: triangles }
+}
+
+/// Directions with a length of 1.
+function units(all: List<F64>) -> List<F64> {
+  return list_map(list_range(0, list_length(all)), fn(i: I64) -> F64 {
+    const k = i / 3 * 3
+    const long = f64_sqrt(all[k] * all[k] + all[k + 1] * all[k + 1] + all[k + 2] * all[k + 2])
+    return if long > 0.0 { all[i] / long } else { all[i] }
+  })
+}
+
+/// Reads a file. Its folder also has the pictures and the buffer. Each mesh becomes a shape around the middle of its own
+/// node: the files of the library use the places of the nodes only to show the shapes next to each other.
+function read(folder: Text, name: Text) -> Result<Model, Text>
+effects { fs }
+{
+  const file = json_parse(file_read(f"{folder}/{name}")?)?
+  const buffer = file_read_bytes(f"{folder}/{text(field(items(field(file, "buffers"))[0], "uri"))}")?
+  const colors = list_map(items(field(file, "materials")), fn(m: Json) -> Json { return field(field(m, "pbrMetallicRoughness"), "baseColorTexture") })
+  var meshes: List<Mesh> = []
+  const nodes = items(field(file, "nodes"))
+  const turns = turns_of(nodes)?
+  for i in list_range(0, list_length(nodes)) {
+    const node = nodes[i]
+    if field(node, "mesh") == Json.Null { continue }
+    const mesh = items(field(file, "meshes"))[whole(field(node, "mesh"), 0)]
+    var parts: List<Part> = []
+    for p in items(field(mesh, "primitives")) {
+      const own = field(p, "attributes")
+      const material = whole(field(p, "material"), -1)
+      if material < 0 || material >= list_length(colors) { return Err(f"a part of {text(field(mesh, "name"))} has no material, and the renderer needs its pictures") }
+      parts = list_push(parts, turned(Part {
+        points: floats(file, buffer, field(own, "POSITION"), 3)?, normals: floats(file, buffer, field(own, "NORMAL"), 3)?,
+        places: moved(floats(file, buffer, field(own, "TEXCOORD_0"), 2)?, colors[material]),
+        triangles: indexes(file, buffer, field(p, "indices"))?, material: material,
+      }, turns[i]))
+    }
+    meshes = list_push(meshes, Mesh { name: text(field(node, "name")), parts: parts })
+  }
+  return Ok(Model { meshes: meshes, materials: materials_of(folder, file) })
+}

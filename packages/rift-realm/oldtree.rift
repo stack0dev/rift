@@ -1,0 +1,229 @@
+module oldtree
+
+import bake
+import gltf
+import leaves
+import noise
+import sculpt
+import space
+
+// Builds an old hollow tree in code, with roots, a door, ivy, and mushrooms, and the ivy of the gate of stone.rift:
+//
+//   rift run --entry oldtree.main packages/rift-realm packages/rift-gpu -- BARK OUT
+//
+// BARK is the folder of the material of the bark. The pictures of leaves.rift are in a folder `leaves` beside it.
+
+/// A round piece of the tree from `a` to `b`, with a radius at each end.
+type Bone = record {
+  a: space.P
+  b: space.P
+  wide: F64
+  end: F64
+}
+
+/// A line of bones that bends by chance. `rise` turns it up, or below 0 down, and then it does not bend up by chance.
+function limb(from: space.P, way: space.P, long: F64, wide: F64, end: F64, rise: F64, own: I64) -> List<Bone> {
+  const count = 6
+  var out: List<Bone> = []
+  var at = from
+  var to = space.unit(way)
+  for i in list_range(0, count) {
+    const next = space.plus(at, space.times(to, long / f64_of_int(count)))
+    const wide_at = fn(k: I64) -> F64 { return wide + (end - wide) * f64_of_int(k) / f64_of_int(count) }
+    out = list_push(out, Bone { a: at, b: next, wide: wide_at(i), end: wide_at(i + 1) })
+    at = next
+    const bend = space.times(leaves.any(own * 37 + i * 3), 0.42)
+    to = space.unit(space.plus(to, space.p(bend.x, if rise < 0.0 { rise } else { bend.y + rise }, bend.z)))
+  }
+  return out
+}
+
+function bones() -> List<Bone> {
+  var out = [
+    Bone { a: space.p(0.0, -0.6, 0.0), b: space.p(0.05, 1.6, 0.0), wide: 1.75, end: 1.38 }, Bone { a: space.p(0.05, 1.6, 0.0), b: space.p(-0.1, 3.6, -0.1), wide: 1.38, end: 1.2 },
+    Bone { a: space.p(-0.1, 3.6, -0.1), b: space.p(-0.15, 4.9, -0.15), wide: 1.2, end: 1.15 },
+  ]
+  // The roots, none of them in front of the door.
+  for i in list_range(0, 9) {
+    const turn = 1.5708 + 0.62 + f64_of_int(i) * (6.2832 - 1.24) / 8.0 + (noise.chance(i + 70) - 0.5) * 0.25
+    const way = space.p(f64_cos(turn), -0.24, f64_sin(turn))
+    out = list_concat(out, limb(space.p(way.x * 0.95, 0.42 + 0.3 * noise.chance(i + 80), way.z * 0.95), way, 2.6 + 1.3 * noise.chance(i + 90), 0.5, 0.1, -0.035, i + 300))
+  }
+  // The limbs.
+  for l in [[2.3, 0.75, 6.4, 0.78], [0.35, 0.62, 6.0, 0.72], [3.6, 0.95, 5.4, 0.62], [5.1, 0.9, 5.8, 0.68], [1.4, 1.9, 5.2, 0.6]] {
+    out = list_concat(out, limb(space.p(f64_cos(l[0]) * 0.45 - 0.12, 4.5, f64_sin(l[0]) * 0.45 - 0.12), space.p(f64_cos(l[0]), l[1], f64_sin(l[0])), l[2], l[3], 0.16, 0.05, int_of_f64(l[0] * 100.0)))
+  }
+  return out
+}
+
+/// How far a place is along a bone from 0 to 1, and its distance to the bone.
+function on_bone(p: space.P, b: Bone) -> List<F64> {
+  const ab = space.minus(b.b, b.a)
+  const t = f64_min(f64_max(space.dot(space.minus(p, b.a), ab) / space.dot(ab, ab), 0.0), 1.0)
+  return [t, space.long(space.minus(p, space.plus(b.a, space.times(ab, t)))) - b.wide - (b.end - b.wide) * t]
+}
+
+/// The smaller of two distances, round where they meet.
+function joined(a: F64, b: F64, round: F64) -> F64 {
+  const h = f64_max(round - f64_abs(a - b), 0.0) / round
+  return f64_min(a, b) - h * h * round * 0.25
+}
+
+/// The room in the tree and its door.
+function hollow(p: space.P) -> F64 {
+  const room = (space.long(space.p(p.x / 0.92, (p.y - 1.1) / 1.75, p.z / 0.92)) - 1.0) * 0.9
+  // The door gets narrow to its top.
+  const high = f64_min(f64_max((p.y - 0.1) / 1.95, 0.0), 1.0)
+  const wide = 0.52 - 0.42 * high * high + 0.05 * f64_sin(p.y * 5.0)
+  const middle = 0.12 * f64_sin(p.y * 1.7)
+  const door = f64_max(f64_max(f64_abs(p.x - middle) - wide, 0.0 - p.z), f64_max(p.y - 2.05, -0.6 - p.y))
+  return joined(room, door, 0.3)
+}
+
+/// The distance to the tree. Without `fine` it is the form without its bark.
+function far(all: List<Bone>, p: space.P, fine: Bool) -> F64 {
+  var out = 1000.0
+  // The way out of the bones near the place, and how far along them it is. Near a joint all of its bones count.
+  var sum = 0.000001
+  var way = space.p(0.0, 0.0, 0.0)
+  var along = 0.0
+  var wide = 0.0
+  for i in list_range(0, list_length(all)) {
+    const b = all[i]
+    const at = on_bone(p, b)
+    out = joined(out, at[1], 0.42)
+    if fine && at[1] < 0.6 {
+      const much = f64_exp(0.0 - at[1] * 11.0)
+      const middle = space.plus(b.a, space.times(space.minus(b.b, b.a), at[0]))
+      sum += much
+      way = space.plus(way, space.times(space.unit(space.minus(p, middle)), much))
+      along += much * (middle.y + if i < 3 { 0.0 } else { middle.x * 0.7 - middle.z * 0.7 })
+      wide += much * (b.wide + (b.end - b.wide) * at[0])
+    }
+  }
+  if out < 0.8 {
+    // Lumps, then folds that go up and turn, and then the lines of the bark.
+    out += noise.rough(p.x * 0.9 + p.y * 0.5, p.z * 0.9 - p.y * 0.4, 2, 7) * 0.5
+    if fine {
+      // The lines are as far apart on a thin limb as on the trunk, but lower.
+      const size = wide / sum
+      const low = f64_min(0.35 + size * 0.6, 1.0)
+      const n = space.times(space.unit(way), size / 1.3 + 0.12)
+      const x = n.x + n.y * 0.6
+      const z = n.z - n.y * 0.6
+      const up = along / sum
+      const folds = noise.smooth(x * 3.4 + up * 0.5, z * 3.4 - up * 0.4, 13)
+      const lines = noise.smooth(x * 9.0 + up * 0.9 + folds, z * 9.0 - up * 0.7, 17)
+      const small = noise.smooth(x * 19.0 + up * 1.7, z * 19.0 - up * 1.5, 19)
+      out -= ((1.0 - f64_abs(folds * 2.0 - 1.0)) * 0.13 + (1.0 - f64_abs(lines * 2.0 - 1.0)) * 0.075 + (1.0 - f64_abs(small * 2.0 - 1.0)) * 0.02 - 0.11) * low
+    }
+  }
+  const inner = hollow(p)
+  return 0.0 - joined(0.0 - out, inner, 0.16)
+}
+
+/// Puts the picture of the bark around the bones: each triangle takes the bone that it is nearest to.
+function wrap(skin: sculpt.Skin, all: List<Bone>) -> gltf.Part {
+  const tile = 1.1
+  const at = fn(v: I64) -> space.P { return space.p(skin.points[v * 3], skin.points[v * 3 + 1], skin.points[v * 3 + 2]) }
+  // Where each bone starts along its limb.
+  var starts: List<F64> = []
+  for i in list_range(0, list_length(all)) {
+    const same = i > 0 && space.long(space.minus(all[i].a, all[i - 1].b)) < 0.001
+    starts = list_push(starts, if same { starts[i - 1] + space.long(space.minus(all[i - 1].b, all[i - 1].a)) } else { 0.0 })
+  }
+  var known: Map<I64, I64> = map_empty()
+  var points: List<F64> = []
+  var places: List<F64> = []
+  var triangles: List<I64> = []
+  for t in list_range(0, list_length(skin.triangles) / 3) {
+    const three = [skin.triangles[t * 3], skin.triangles[t * 3 + 1], skin.triangles[t * 3 + 2]]
+    const middle = space.times(space.plus(at(three[0]), space.plus(at(three[1]), at(three[2]))), 1.0 / 3.0)
+    var bone = 0
+    var least = 1000.0
+    for i in list_range(0, list_length(all)) {
+      const d = on_bone(middle, all[i])[1]
+      if d < least {
+        least = d
+        bone = i
+      }
+    }
+    const b = all[bone]
+    const axis = space.unit(space.minus(b.b, b.a))
+    const side = space.unit(space.cross(axis, if f64_abs(axis.z) < 0.8 { space.p(0.0, 0.0, -1.0) } else { space.p(1.0, 0.0, 0.0) }))
+    const other = space.cross(axis, side)
+    const around = f64_max(f64_round((b.wide + b.end) * 3.1416 / tile), 1.0)
+    const turn = fn(p: space.P) -> F64 { return f64_atan2(space.dot(space.minus(p, b.a), other), space.dot(space.minus(p, b.a), side)) / 6.28318530718 }
+    const first = turn(middle)
+    for v in three {
+      const p = at(v)
+      const own = turn(p)
+      // The turn that is nearest to that of the middle, so that no triangle goes back around the bone.
+      const more = f64_round(first - own)
+      const key = (v * 64 + bone) * 4 + int_of_f64(more) + 1
+      const found = map_get_or(known, key, -1)
+      if found >= 0 {
+        triangles = list_push(triangles, found)
+        continue
+      }
+      const next = list_length(points) / 3
+      known = map_set(known, key, next)
+      triangles = list_push(triangles, next)
+      points = list_push(list_push(list_push(points, p.x), p.y), p.z)
+      places = list_push(list_push(places, (own + more) * around), (starts[bone] + space.dot(space.minus(p, b.a), axis)) / tile)
+    }
+  }
+  return gltf.Part { points: points, normals: [], places: places, triangles: triangles, material: 0 }
+}
+
+/// The side of the gate of stone.rift that ivy climbs.
+function gate(p: space.P) -> F64 {
+  const wide = f64_max(f64_abs(p.x) - 4.3, f64_abs(p.z) - if f64_abs(p.x) > 3.72 { 0.74 } else { 0.45 })
+  const hole = f64_max(1.35 - f64_abs(p.x), p.y - 4.6)
+  return f64_max(wide, hole)
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env, clock }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder of the bark and the file to write") }
+  const bark_material = gltf.materials_in(args[0])?[0]
+  const all = bones()
+  const start = now_ms()
+  const skin = sculpt.skin(space.p(-6.4, -0.9, -6.4), 0.032, 400, 340, 400, 0.45, fn(p: space.P) -> F64 { return far(all, p, true) })
+  print(f"{list_length(skin.triangles) / 3} triangles in {now_ms() - start} ms")
+  const bark = wrap(skin, all)
+
+  const plain = fn(p: space.P) -> F64 { return far(all, p, false) }
+  var ivy = leaves.plant(1)
+  for i in list_range(0, 11) {
+    // Beside the door and around the tree.
+    const turn = 1.5708 + (if i % 2 == 0 { 1.0 } else { -1.0 }) * (0.5 + 0.34 * f64_of_int(i / 2) + 0.12 * noise.chance(i + 400))
+    const from = space.p(f64_cos(turn) * 1.9, 0.15 + 0.5 * noise.chance(i + 410), f64_sin(turn) * 1.9)
+    leaves.add_ivy(inout ivy, plain, from, space.p(0.0, 1.0, 0.0), 3.4 + 2.6 * noise.chance(i + 420), 0.15, i * 7 + 5)
+  }
+  var shelves = gltf.no_part(3)
+  for i in list_range(0, 13) {
+    const turn = 1.5708 + (if i % 2 == 0 { 1.0 } else { -1.0 }) * (0.55 + 0.9 * noise.chance(i + 500))
+    const count = 3 + int_of_f64(noise.chance(i + 510) * 4.0)
+    for k in list_range(0, count) {
+      var at = space.p(f64_cos(turn + 0.12 * noise.chance(i * 9 + k)) * 1.8, 0.7 + 3.6 * noise.chance(i + 520) + 0.24 * f64_of_int(k), f64_sin(turn + 0.12 * noise.chance(i * 9 + k)) * 1.8)
+      for _ in list_range(0, 5) { at = space.minus(at, space.times(leaves.out_of(plain, at), plain(at))) }
+      leaves.add_shelf(inout shelves, at, leaves.out_of(plain, at), 0.15 + 0.2 * noise.chance(i * 13 + k), i * 13 + k)
+    }
+  }
+  var climb = leaves.plant(1)
+  for i in list_range(0, 13) {
+    const x = [3.9, 3.3, 2.9, 2.5, 4.2, 3.6, -3.6, -4.1, -2.9, 3.1, 2.7, -3.9, 4.0][i]
+    leaves.add_ivy(inout climb, gate, space.p(x, 0.0, if i % 4 == 3 { -0.6 } else { 0.7 }), space.p(0.0 - 0.1 * x, 1.0, 0.0), 2.2 + 3.6 * noise.chance(i + 610), 0.12, i * 11 + 901)
+  }
+  const drawn = leaves.materials("../leaves")
+  const materials = list_push(list_concat([bark_material], drawn), gltf.Material { ..drawn[1], name: "mushroom" })
+  return bake.write(args[0], gltf.Model {
+    meshes: [
+      gltf.Mesh { name: "tree", parts: [bark] }, gltf.Mesh { name: "tree_ivy", parts: [ivy.green, ivy.wood, shelves] }, gltf.Mesh { name: "gate_ivy", parts: [climb.green, climb.wood] },
+    ],
+    materials: materials,
+  }, args[1], 1200000)
+}

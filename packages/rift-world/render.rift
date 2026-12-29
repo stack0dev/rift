@@ -335,8 +335,8 @@ effects { ffi }
     }
     None => {}
   }
-  const samples = gpu.texture(gpu.Texture { ..gpu.plain(wide, high, "rgba16float", ["draw"]), samples: 4 })
-  const depth = gpu.texture(gpu.Texture { ..gpu.plain(wide, high, "depth32float", ["draw"]), samples: 4 })
+  const samples = gpu.texture(gpu.Texture { ..gpu.plain(wide, high, "rgba16float", ["draw", "pass"]), samples: 4 })
+  const depth = gpu.texture(gpu.Texture { ..gpu.plain(wide, high, "depth32float", ["draw", "pass"]), samples: 4 })
   const whole = picture(wide, high, 1, "rgba16float", ["draw", "sample"])
   const down = picture(int_max(64, wide / 2), int_max(64, high / 2), 6, "rgba16float", ["draw", "sample"])
   const up = picture(int_max(64, wide / 2), int_max(64, high / 2), 5, "rgba16float", ["draw", "sample"])

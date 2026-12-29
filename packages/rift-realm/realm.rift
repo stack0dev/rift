@@ -1,0 +1,99 @@
+module realm
+
+import forest
+import mac
+import render
+import space
+import yard
+
+// Flies through a scene in a window on a Mac, or writes a picture of it:
+//
+//   realm.main SOLID ASSETS SCENE
+//   realm.main SOLID ASSETS SCENE FILE X HEIGHT Z TURN TILT
+//
+// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, or `yard:`
+// and the names of models with commas between them. HEIGHT is above the land.
+
+type Place = record {
+  scene: render.Scene
+  mood: render.Mood
+  height: fn(F64, F64) -> F64
+}
+
+function place(solid: Text, assets: Text, name: Text) -> Result<Place, Text>
+effects { fs, io }
+{
+  if name == "forest" { return Ok(Place { scene: forest.scene(solid, assets)?, mood: forest.mood(), height: forest.height }) }
+  if text_starts_with(name, "yard:") { return Ok(Place { scene: yard.scene(solid, assets, text_split(text_slice(name, 5, text_length(name)), ","))?, mood: yard.mood(), height: yard.height }) }
+  return Err(f"There is no scene {name}")
+}
+
+function shaders() -> Text => "packages/rift-realm/shaders"
+
+function camera(p: Place, x: F64, up: F64, z: F64, turn: F64, tilt: F64) -> space.Camera {
+  const height = p.height
+  return space.Camera { at: space.p(x, height(x, z) + up, z), turn: turn, tilt: tilt, high: 0.5 }
+}
+
+function held(input: mac.Input, key: I64, arrow: I64) -> F64 {
+  return if list_contains(input.keys, key) || list_contains(input.keys, arrow) { 1.0 } else { 0.0 }
+}
+
+function picture(p: Place, file: Text, from: space.Camera) -> Result<Unit, Text>
+effects { clock, ffi, fs, io }
+{
+  const wide = 1920
+  const high = 1080
+  mac.picture(wide, high)?
+  var r = render.start(shaders(), p.scene, wide, high)?
+  // The first frames find the light. The last ones go into the picture and are measured.
+  var start = 0
+  for i in list_range(0, 64) {
+    if i == 24 { start = now_ms() }
+    r = render.draw(r, from, p.mood, 3.0 + f64_of_int(i) / 60.0, wide, high)?
+  }
+  const grown = mac.numbers(r.made, 1)?[0]
+  print(f"{text_of_f64_fixed(f64_of_int(now_ms() - start) / 40.0, 1)} ms for each frame, {grown} things grown")
+  mac.shot(file)?
+  for i in list_range(0, 5) {
+    const n = mac.numbers(r.founds[i].counts, 32)?
+    print(f"view {i}: {n[0] / 3} + {n[5] / 3} triangles, then {n[16] / 3} + {n[21] / 3}, {n[14]} of {n[13]} clusters")
+  }
+  for t in mac.times()? { print(f"{t.name} {text_of_f64_fixed(t.ms, 2)} ms") }
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { clock, env, ffi, fs, io }
+{
+  const args = program_args()
+  if list_length(args) != 3 && list_length(args) != 9 { return Err("give the folder of the models, the folder of the pictures, and the scene, and for a picture its file, x, height, z, turn, and tilt") }
+  const p = place(args[0], args[1], args[2])?
+  if list_length(args) == 9 {
+    const number = fn(i: I64) -> F64 { return option_unwrap_or(f64_of_text(args[i]), 0.0) }
+    return picture(p, args[3], camera(p, number(4), number(5), number(6), number(7), number(8)))
+  }
+  mac.open("Realm", 1440.0, 810.0, true)?
+  const first = mac.input()?
+  var r = render.start(shaders(), p.scene, first.wide, first.high)?
+  var c = camera(p, 0.0, 1.7, 8.0, 0.0, 0.0)
+  const start = now_ms()
+  var last = start
+  while true {
+    const input = mac.input()?
+    if input.closed { break }
+    const now = now_ms()
+    const step = f64_of_int(int_min(now - last, 100)) / 1000.0
+    last = now
+    const speed = if list_contains(input.keys, 56) { 24.0 } else { 3.0 }
+    const front = space.ahead(c)
+    const right = space.p(f64_cos(c.turn), 0.0, f64_sin(c.turn))
+    const go = space.plus(space.times(front, held(input, 13, 126) - held(input, 1, 125)), space.times(right, held(input, 2, 124) - held(input, 0, 123)))
+    c = space.Camera { ..c, at: space.plus(c.at, space.times(go, speed * step)), turn: c.turn + input.right * 0.0024, tilt: f64_min(f64_max(c.tilt - input.down * 0.0024, -1.5), 1.5) }
+    const floor = camera(p, c.at.x, 0.4, c.at.z, c.turn, c.tilt)
+    if c.at.y < floor.at.y { c = floor }
+    r = render.draw(r, c, p.mood, f64_of_int(now - start) / 1000.0, input.wide, input.high)?
+  }
+  mac.close()
+  return Ok(())
+}

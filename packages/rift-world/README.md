@@ -58,7 +58,7 @@ BAKE=1 sh packages/rift-world/build_web.sh hills site/public/hills
 | `steps.py`, `steps.bin` | cuts the steps out of recordings, and the steps, with a byte for each sample |
 | `hear.rift`, `web/sound.mjs` | what the traveller hears in each frame and from which side, and the player |
 | `render.rift` | the pipelines and the passes of a frame |
-| `gpu.rift`, `web/host.mjs` | the calls of WebGPU, and the library that does them in a page |
+| `mac_world.rift`, `mac.sh` | the same world in a window on a Mac |
 | `world.rift`, `web/world.mjs` | the functions that the page calls, and the loop, the keys, and the stick |
 | `shaders/` | the parts of the shaders that both worlds use |
 | `worlds/` | a folder for each world, below |
@@ -68,9 +68,7 @@ makes the land, the places, and the plants and writes the baked file, a module w
 module with its traveller, the ground and the birds that are heard, the light, the colours, and the materials in WGSL, and `page.sh` with the
 words of the page. A new world is a new folder.
 
-`gpu.rift` and `web/host.mjs` do not depend on the worlds, so another program can use them. Rift
-describes each buffer, texture, and pipeline as JSON once, and gives the commands of a frame as a
-list of numbers.
+The calls of the GPU are in [rift-gpu](../rift-gpu/), which another program can use too.
 
 ## A frame
 

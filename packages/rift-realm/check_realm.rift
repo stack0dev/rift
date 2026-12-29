@@ -1,0 +1,224 @@
+module check_realm
+
+import bake
+import gltf
+import render
+import sculpt
+import solid
+import space
+import wgsl
+
+// Checks of the matrices, the forms of a mesh, shapes made in code, the lamps, and the shaders. They need no GPU.
+
+function near(a: F64, b: F64, by: F64) -> Bool => f64_abs(a - b) <= by
+
+/// A ball of `n` by `2n` cells with a radius of 1, whose corners are shared.
+function ball(n: I64) -> solid.Form {
+  var triangles: List<I64> = []
+  for j in list_range(0, n) {
+    for i in list_range(0, n * 2) {
+      const a = j * (n * 2 + 1) + i
+      const b = a + n * 2 + 1
+      if j > 0 { triangles = list_concat(triangles, [a, a + 1, b]) }
+      if j < n - 1 { triangles = list_concat(triangles, [a + 1, b + 1, b]) }
+    }
+  }
+  return solid.Form { triangles: triangles, error: 0.0 }
+}
+
+function ball_points(n: I64) -> List<F64> {
+  var points: List<F64> = []
+  for j in list_range(0, n + 1) {
+    for i in list_range(0, n * 2 + 1) {
+      // The last column is the first one again, and each pole is one place.
+      const turn = f64_of_int(i % (n * 2)) / f64_of_int(n) * 3.14159265358979
+      const down = f64_of_int(j) / f64_of_int(n) * 3.14159265358979
+      const wide = if j == 0 || j == n { 0.0 } else { f64_sin(down) }
+      points = list_concat(points, [wide * f64_cos(turn), f64_cos(down), wide * f64_sin(turn)])
+    }
+  }
+  return points
+}
+
+function inverses() -> Bool {
+  const m = space.seen(space.Camera { at: space.p(3.0, 1.7, -8.0), turn: 0.7, tilt: -0.2, high: 0.5 }, 1.78, 0.001, -0.002)
+  const back = space.inverse(m)
+  var fine = true
+  for c in list_range(0, 4) {
+    for r in list_range(0, 4) {
+      var sum = 0.0
+      for k in list_range(0, 4) { sum += m[k * 4 + r] * back[c * 4 + k] }
+      if !near(sum, if r == c { 1.0 } else { 0.0 }, 0.000001) { fine = false }
+    }
+  }
+  return fine
+}
+
+/// Each form of a ball has fewer triangles than the one before, and stays as close to the ball as it says.
+function forms() -> Bool {
+  const points = ball_points(24)
+  const full = ball(24)
+  const all = solid.forms_of(points, full.triangles, 100000, 6)
+  var fine = list_length(all) >= 3
+  var before = list_length(full.triangles) + 1
+  for form in all {
+    if list_length(form.triangles) >= before { fine = false }
+    before = list_length(form.triangles)
+    for t in list_range(0, list_length(form.triangles) / 3) {
+      const at = fn(k: I64) -> F64 { return (points[form.triangles[t * 3] * 3 + k] + points[form.triangles[t * 3 + 1] * 3 + k] + points[form.triangles[t * 3 + 2] * 3 + k]) / 3.0 }
+      const long = space.long(space.p(at(0), at(1), at(2)))
+      if long > 1.000001 || long < 0.55 { fine = false }
+    }
+  }
+  return fine
+}
+
+/// The clusters of a mesh have each of its triangles once and are small enough for 7 bits.
+function clusters() -> Bool {
+  const full = ball(24)
+  const all = solid.clusters_of(ball_points(24), full)
+  var seen: Map<Text, Bool> = map_empty()
+  var count = 0
+  for c in all {
+    if list_length(c.triangles) / 3 > solid.most_triangles() || list_length(c.corners) > 256 { return false }
+    for t in list_range(0, list_length(c.triangles) / 3) {
+      const own = list_map([0, 1, 2], fn(k: I64) -> I64 { return c.corners[c.triangles[t * 3 + k]] })
+      // The first corner of a triangle has its number.
+      if c.triangles[t * 3] != t { return false }
+      seen = map_set(seen, text_join(list_map(list_sort(own), text_of_int), " "), true)
+      count += 1
+    }
+  }
+  return count == list_length(full.triangles) / 3 && map_size(seen) == count
+}
+
+/// Triangles that share no corner also fit the 256 corners of a cluster.
+function loose_clusters() -> Bool {
+  const count = 1000
+  const points = list_map(list_range(0, count * 9), fn(i: I64) -> F64 { return f64_of_int(i / 9) + f64_of_int(i * 7 % 5) * 0.1 })
+  const all = solid.clusters_of(points, solid.Form { triangles: list_range(0, count * 3), error: 0.0 })
+  var triangles = 0
+  for c in all {
+    if list_length(c.corners) > solid.most_corners() { return false }
+    triangles += list_length(c.triangles) / 3
+  }
+  return triangles == count && list_length(all) < 30
+}
+
+/// A mesh turns and scales with its node and the nodes around it, and a mirror keeps its outside outside.
+function nodes() -> Result<Bool, Text> {
+  const file = json_parse("[{\"scale\":[2,2,2],\"children\":[1]},{\"rotation\":[0,0.70710678,0,0.70710678]},{\"scale\":[-1,1,1]}]")?
+  const turns = gltf.turns_of(gltf.items(file))?
+  const part = gltf.Part { points: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], normals: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], places: [], triangles: [0, 1, 2], material: 0 }
+  const same = fn(a: List<F64>, b: List<F64>) -> Bool { return list_length(a) == list_length(b) && list_all(list_range(0, list_length(a)), fn(i: I64) -> Bool { return near(a[i], b[i], 0.00001) }) }
+  const inner = gltf.turned(part, turns[1])
+  const mirrored = gltf.turned(part, turns[2])
+  const in_itself = gltf.turns_of(gltf.items(json_parse("[{\"children\":[0]}]")?))
+  match in_itself {
+    Ok(_) => { return Ok(false) }
+    Err(_) => {}
+  }
+  const turned = same(inner.points, [0.0, 0.0, 0.0, 0.0, 0.0, -2.0, 0.0, 2.0, 0.0]) && same(list_slice(inner.normals, 0, 3), [1.0, 0.0, 0.0]) && inner.triangles == [0, 1, 2]
+  return Ok(turned && same(list_slice(mirrored.points, 3, 6), [-1.0, 0.0, 0.0]) && same(list_slice(mirrored.normals, 0, 3), [0.0, 0.0, 1.0]) && mirrored.triangles == [0, 2, 1])
+}
+
+/// Two directions that bake.rift packs come back within the step of 12 bits.
+function directions() -> Bool {
+  for d in [space.p(0.0, 1.0, 0.0), space.p(0.0, 0.0, -1.0), space.p(-1.0, 0.0, 0.0), space.unit(space.p(0.3, -0.5, -0.8)), space.unit(space.p(-0.7, 0.2, 0.4))] {
+    const packed = int_of_f64(bake.direction(d.x, d.y, d.z))
+    const x = f64_of_int(packed / 4096) / 4095.0 * 2.0 - 1.0
+    const y = f64_of_int(packed % 4096) / 4095.0 * 2.0 - 1.0
+    const z = 1.0 - f64_abs(x) - f64_abs(y)
+    const t = f64_max(-z, 0.0)
+    const back = space.unit(space.p(x + if x >= 0.0 { -t } else { t }, y + if y >= 0.0 { -t } else { t }, z))
+    if space.dot(back, d) < 0.99999 { return false }
+  }
+  return true
+}
+
+/// A thing keeps its shape: its three directions stand on each other and are as long as its size.
+function things() -> Bool {
+  const t = render.thing(3, space.p(1.0, 2.0, 3.0), 1.1, 0.2, -0.1, 2.5, 70000, 1.0, 40.0)
+  const x = space.p(t[0], t[4], t[8])
+  const y = space.p(t[1], t[5], t[9])
+  const z = space.p(t[2], t[6], t[10])
+  const square = near(space.dot(x, y), 0.0, 0.000001) && near(space.dot(y, z), 0.0, 0.000001) && near(space.dot(z, x), 0.0, 0.000001)
+  const long = near(space.long(x), 2.5, 0.000001) && near(space.long(y), 2.5, 0.000001) && near(space.long(z), 2.5, 0.000001)
+  // It is not a mirror image.
+  return square && long && space.dot(space.cross(x, y), z) > 0.0 && list_length(t) == 16
+}
+
+/// A ball that is given as a distance becomes a closed skin with its outside outside, at the right size.
+function skins() -> Bool {
+  const skin = sculpt.skin(space.p(-1.3, -1.3, -1.3), 0.1, 26, 26, 26, 0.0, fn(p: space.P) -> F64 { return space.long(p) - 1.0 })
+  const at = fn(i: I64) -> space.P { return space.p(skin.points[i * 3], skin.points[i * 3 + 1], skin.points[i * 3 + 2]) }
+  var volume = 0.0
+  // Each edge goes one way in one triangle and the other way in one other.
+  var edges: Map<I64, I64> = map_empty()
+  const count = list_length(skin.points) / 3
+  for t in list_range(0, list_length(skin.triangles) / 3) {
+    const three = [skin.triangles[t * 3], skin.triangles[t * 3 + 1], skin.triangles[t * 3 + 2]]
+    volume += space.dot(at(three[0]), space.cross(at(three[1]), at(three[2]))) / 6.0
+    for k in list_range(0, 3) {
+      const edge = three[k] * count + three[(k + 1) % 3]
+      edges = map_set(edges, edge, map_get_or(edges, edge, 0) + 1)
+    }
+  }
+  for edge in map_keys(edges) {
+    if map_get_or(edges, edge, 0) != 1 || map_get_or(edges, edge % count * count + edge / count, 0) != 1 { return false }
+  }
+  return near(volume, 4.18879, 0.06)
+}
+
+/// The lamps nearest to the camera come first, and no more of them than there is room for.
+function lamps() -> Bool {
+  const all = list_map(list_range(0, 100), fn(i: I64) -> render.Lamp {
+    return render.Lamp { at: space.p(f64_of_int(100 - i), 0.0, 0.0), reach: 5.0, light: [1.0, 1.0, 1.0], size: 0.1, flicker: 0.0 }
+  })
+  const n = render.lamps_near(all, space.p(0.0, 0.0, 0.0), 0.0)
+  return n[0] == 64.0 && list_length(n) == 4 + 64 * 8 && n[4] == 1.0 && n[4 + 63 * 8] == 64.0
+}
+
+/// Each shader of the renderer can be turned into Metal.
+function shaders(folder: Text) -> Result<Bool, Text>
+effects { fs }
+{
+  for line in text_split(text_trim(file_read(folder + "/parts.txt")?), "\n") {
+    var parts: List<Text> = []
+    for part in text_split(line, " ") { parts = list_push(parts, file_read(f"{folder}/{part}.wgsl")?) }
+    if text_length(wgsl.metal(text_join(parts, "\n"))?.text) == 0 { return Ok(false) }
+  }
+  return Ok(true)
+}
+
+/// A buffer whose fields have other places in Metal is refused.
+function places() -> Bool {
+  for field in ["a: vec3f", "a: vec3h", "a: mat3x3f", "@size(32) a: f32", "@align(16) a: f32"] {
+    match wgsl.metal("struct S {\n  " + field + ",\n  b: f32,\n}\n@group(0) @binding(0) var<storage, read> all: array<S>;\n") {
+      Ok(_) => { return false }
+      Err(_) => {}
+    }
+  }
+  return true
+}
+
+/// The argument is the folder of the shaders.
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const args = program_args()
+  if list_length(args) != 1 { return Err("give the folder of the shaders") }
+  var failed = 0
+  const all = [
+    f"{inverses()} a matrix times its inverse changes nothing", f"{forms()} the forms of a ball stay close to it", f"{clusters()} clusters have each triangle once",
+    f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
+    f"{directions()} a packed direction comes back", f"{things()} a thing is turned and not bent",
+    f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
+    f"{shaders(args[0])?} the shaders turn into Metal",
+  ]
+  for line in all {
+    print(line)
+    if text_starts_with(line, "false") { failed += 1 }
+  }
+  return if failed == 0 { Ok(()) } else { Err(f"{failed} checks failed") }
+}

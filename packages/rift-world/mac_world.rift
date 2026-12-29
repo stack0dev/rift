@@ -1,0 +1,53 @@
+module mac_world
+
+import mac
+import world
+
+// Walks in a world in a window on a Mac, with the same renderer and shaders as the web page. The arguments are the folder
+// that build_web.sh wrote, with world.bin next to it as gunzip gives it, and for a picture with no window its file and the
+// x, the z, and the turn of a place.
+
+function open_world(folder: Text) -> Result<world.Kept<world.Session>, Text>
+effects { ffi, fs }
+{
+  const common = file_read(folder + "/shaders/common.wgsl")?
+  for part in ["paint", "land", "things", "water", "air", "after"] {
+    mac.shader(part + ".wgsl", common + "\n" + file_read(f"{folder}/shaders/{part}.wgsl")?)?
+  }
+  return world.start(file_read_bytes(folder + "/world.bin")?, false)
+}
+
+function held(input: mac.Input, key: I64, arrow: I64) -> F64 {
+  return if list_contains(input.keys, key) || list_contains(input.keys, arrow) { 1.0 } else { 0.0 }
+}
+
+function main() -> Result<Unit, Text>
+effects { clock, env, ffi, fs, io }
+{
+  const args = program_args()
+  if list_length(args) == 5 {
+    const number = fn(i: I64) -> F64 { return option_unwrap_or(f64_of_text(args[i]), 0.0) }
+    mac.picture(1920, 1080)?
+    var still = world.go_to(open_world(args[0])?, number(2), number(3), number(4))
+    for i in list_range(0, 24) {
+      still = world.advance(still, f64_of_int(i) / 60.0)
+      still = world.draw(still, 1920, 1080)?
+    }
+    mac.shot(args[1])?
+    for t in mac.times()? { print(f"{t.name} {text_of_f64_fixed(t.ms, 2)} ms") }
+    return Ok(())
+  }
+  mac.open("World", 1440.0, 810.0, true)?
+  var session = open_world(args[0])?
+  while true {
+    const input = mac.input()?
+    if input.closed { break }
+    session = world.turn(session, input.right * 0.0026, input.down * 0.0022)
+    session = world.steer(session, held(input, 2, 124) - held(input, 0, 123), held(input, 13, 126) - held(input, 1, 125), list_contains(input.keys, 56))
+    session = world.nearer(session, f64_exp(input.rolled * -0.06))
+    session = world.advance(session, f64_of_int(now_ms()) / 1000.0)
+    session = world.draw(session, input.wide, input.high)?
+  }
+  mac.close()
+  return Ok(())
+}

@@ -9,7 +9,7 @@ rift=${RIFT:-rift}
 world=${1:?the first argument is the world: shore or hills}
 out=${2:-target/$world-web}
 own=packages/rift-world
-packages="$own packages/rift-film packages/rift-ui packages/rift-native"
+packages="$own packages/rift-film packages/rift-ui packages/rift-gpu packages/rift-native"
 if [ ! -f "$own/worlds/$world/page.sh" ]; then
   echo "There is no world with the name $world." >&2
   exit 1
@@ -25,7 +25,7 @@ fi
 mv "$out/world.mjs" "$out/world-app.mjs"
 "$rift" build $packages --wasm --js --entry sound -o "$out/sound.wasm"
 mv "$out/sound.mjs" "$out/sound-app.mjs"
-cp $own/web/host.mjs $own/steps.bin "$out"
+cp packages/rift-gpu/web/host.mjs $own/steps.bin "$out"
 # A shader is the shared part and the part of the world.
 for part in paint land things water air; do
   cat "$own/shaders/$part.wgsl" "$own/worlds/$world/$part.wgsl" > "$out/shaders/$part.wgsl"
