@@ -45,6 +45,8 @@ type Material = record {
 type Model = record {
   meshes: List<Mesh>
   materials: List<Material>
+  /// Whether the parts are made of many solid pieces, such as stones. The many pieces of any other part are leaves.
+  pieced: Bool
 }
 
 function field(value: Json, name: Text) -> Json {
@@ -275,5 +277,5 @@ effects { fs }
     }
     meshes = list_push(meshes, Mesh { name: text(field(node, "name")), parts: parts, far: [] })
   }
-  return Ok(Model { meshes: meshes, materials: materials_of(folder, file) })
+  return Ok(Model { meshes: meshes, materials: materials_of(folder, file), pieced: false })
 }

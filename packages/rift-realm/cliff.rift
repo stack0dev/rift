@@ -116,5 +116,5 @@ effects { io, fs, env }
   const args = program_args()
   if list_length(args) != 2 { return Err("give the folder of the material and the file to write") }
   const meshes = list_concat(list_map(list_range(0, 4), piece), list_map(list_range(0, 6), block))
-  return bake.write(args[0], gltf.Model { meshes: meshes, materials: gltf.materials_in(args[0])? }, args[1], 1000000)
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: gltf.materials_in(args[0])?, pieced: false }, args[1], 1000000)
 }
