@@ -4,7 +4,6 @@ import models
 import noise
 import render
 import space
-import terrain
 
 // A lake below a ring of cliffs, with water that falls into it. The camera stands on a meadow on the open side.
 
@@ -64,22 +63,6 @@ function cover_at(x: F64, z: F64) -> List<F64> {
   const open = (1.0 - gravel) * (1.0 - rock) * (1.0 - bare)
   const dry = 0.6 * noise.ramp(0.5, 0.75, noise.smooth(x / 17.0, z / 17.0, 54) + rough * 0.4)
   return [open * (1.0 - dry), open * dry, bare, 0.0, 0.0, gravel, 0.0, rock]
-}
-
-function make_land() -> render.Land {
-  const n = pixels()
-  const step = side() / f64_of_int(n - 1)
-  const place = fn(i: I64) -> F64 { return f64_of_int(i) * step - side() * 0.5 }
-  const high = terrain.rows(n, fn(j: I64) -> List<F64> { return list_map(list_range(0, n), fn(i: I64) -> F64 { return height(place(i), place(j)) }) })
-  const cover = terrain.rows(n, fn(j: I64) -> List<F64> { return list_flat_map(list_range(0, n), fn(i: I64) -> List<F64> { return cover_at(place(i), place(j)) }) })
-  const part = fn(from: I64) -> Bytes {
-    var out = bytes_empty()
-    for i in list_range(0, n * n) {
-      for k in list_range(from, from + 4) { out = bytes_push(out, u8_wrap(int_of_f64(f64_min(f64_max(cover[i * 8 + k], 0.0), 1.0) * 255.0))) }
-    }
-    return out
-  }
-  return render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: n, heights: bytes_pack_f32_le(high), cover_pixels: n, covers: [part(0), part(4)] }
 }
 
 /// Where the water falls, as a direction from the lake.
@@ -196,7 +179,7 @@ effects { fs, io }
   return Ok(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [], water: render.Water { high: 0.0, waves: 0.05, clear: 1.7, foam: 0.6, color: [0.06, 0.115, 0.14] },
     falls: [render.Fall { top: space.p(from.x, cliff_high() - 3.0, from.z), wide: 6.0, turn: edge + 3.14159265359, speed: 3.2, low: 0.0 }],
-    grounds: grounds, land: make_land(),
+    grounds: grounds, land: render.land_from(side(), pixels(), height, cover_at),
   })
 }
 

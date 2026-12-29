@@ -1,0 +1,306 @@
+module mason
+
+import gltf
+import noise
+import space
+import stone
+
+// Builds walls, arches, windows, battlements, and roofs from single stones, slates, and beams.
+//
+// A wall is flat or round: a function `at(u, y, d)` gives the place of a point `u` metres along it, at the height `y`, and `d`
+// metres out of its face. Seen from outside, `u` goes to the right.
+
+/// An opening with a pointed top. `wide` is half of its width, and `arc` the radius of its two arcs, which start at the height
+/// `spring`. With `arc` equal to `wide` the top is round, and with 0 it is flat.
+type Open = record {
+  x: F64
+  low: F64
+  wide: F64
+  spring: F64
+  arc: F64
+}
+
+/// Half of the width at a height, or a number below 0. `more` metres around the opening count too.
+function half_at(o: Open, y: F64, more: F64) -> F64 {
+  if y < o.low { return -1.0 }
+  if y <= o.spring { return o.wide + more }
+  if o.arc == 0.0 { return -1.0 }
+  const high = y - o.spring
+  const reach = o.arc + more
+  return if high >= reach { -1.0 } else { f64_sqrt(reach * reach - high * high) - (o.arc - o.wide) }
+}
+
+/// The height of the point of an opening.
+function point_of(o: Open) -> F64 => if o.arc == 0.0 { o.spring } else { o.spring + f64_sqrt(o.arc * o.arc - (o.arc - o.wide) * (o.arc - o.wide)) }
+
+/// The height of an opening at `x`, from its middle.
+function top_at(o: Open, x: F64) -> F64 {
+  if o.arc == 0.0 { return o.spring }
+  const from = f64_abs(x) + o.arc - o.wide
+  return if from >= o.arc { o.low } else { o.spring + f64_sqrt(o.arc * o.arc - from * from) }
+}
+
+/// A flat wall whose face looks along (sin turn, cos turn) in x and z.
+function flat(x: F64, z: F64, turn: F64) -> fn(F64, F64, F64) -> space.P {
+  const c = f64_cos(turn)
+  const s = f64_sin(turn)
+  return fn(u: F64, y: F64, d: F64) -> space.P { return space.p(x + u * c + d * s, y, z - u * s + d * c) }
+}
+
+/// A round wall, with u = 0 on the side of z.
+function round(x: F64, z: F64, radius: F64) -> fn(F64, F64, F64) -> space.P {
+  return fn(u: F64, y: F64, d: F64) -> space.P { return space.p(x + f64_sin(u / radius) * (radius + d), y, z + f64_cos(u / radius) * (radius + d)) }
+}
+
+/// The corners of a box on a wall.
+function box(at: fn(F64, F64, F64) -> space.P, u0: F64, u1: F64, y0: F64, y1: F64, d0: F64, d1: F64) -> List<space.P> {
+  return [at(u0, y0, d0), at(u1, y0, d0), at(u0, y1, d0), at(u1, y1, d0), at(u0, y0, d1), at(u1, y0, d1), at(u0, y1, d1), at(u1, y1, d1)]
+}
+
+/// Courses of stones from `from` to `to` along a wall, around the openings and `more` metres of frame around each.
+function courses(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, low: F64, high: F64, opens: List<Open>, more: F64, deep: F64, seed: I64) -> Unit {
+  var own = seed * 100000
+  var y = low
+  var course = 0
+  while y < high - 0.01 {
+    course += 1
+    var next = y + 0.26 + 0.2 * noise.chance(seed * 131 + course)
+    if high - next < 0.2 { next = high }
+    var spans = [[from, to]]
+    for o in opens {
+      const half = f64_max(f64_max(half_at(o, y, more), half_at(o, next, more)), half_at(o, (y + next) * 0.5, more))
+      if half <= 0.0 { continue }
+      spans = list_flat_map(spans, fn(s: List<F64>) -> List<List<F64>> {
+        return list_filter([[s[0], f64_min(s[1], o.x - half)], [f64_max(s[0], o.x + half), s[1]]], fn(p: List<F64>) -> Bool { return p[1] - p[0] > 0.04 })
+      })
+    }
+    for s in spans {
+      own += 1
+      // What is between the stones, so that no light comes through.
+      var x = s[0]
+      while x < s[1] - 0.01 {
+        const end = if s[1] - x < 1.6 { s[1] } else { x + 1.0 }
+        stone.add_rounded(inout out, box(at, x, end, y - 0.01, next + 0.01, 0.0 - deep, -0.05), own, 0.004)
+        x = end
+      }
+      // The stones at an end are long and short in turn.
+      x = s[0]
+      while x < s[1] - 0.01 {
+        own += 1
+        var end = x + 0.38 + 0.62 * noise.chance(own)
+        if x == s[0] { end = x + if course % 2 == 0 { 0.36 } else { 0.72 } }
+        if s[1] - end < 0.26 { end = s[1] }
+        stone.add_stone(inout out, box(at, x + 0.007, end - 0.007, y + 0.007, next - 0.007, -0.3, 0.035 * (noise.chance(own + 7) - 0.4)), own)
+        x = end
+      }
+    }
+    y = next
+  }
+}
+
+/// Stones around an opening, between `from` and `to` metres outside it, with their faces at `front`.
+function ring(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, o: Open, from: F64, to: F64, back: F64, front: F64, seed: I64) -> Unit {
+  var own = seed * 1000
+  const put = fn(p: List<List<F64>>) -> List<space.P> { return list_concat(list_map(p, fn(q: List<F64>) -> space.P { return at(q[0], q[1], back) }), list_map(p, fn(q: List<F64>) -> space.P { return at(q[0], q[1], front) })) }
+  const aside = o.arc - o.wide
+  const middle = o.arc + (from + to) * 0.5
+  const most = f64_atan2(f64_sqrt(middle * middle - aside * aside), aside)
+  const count = int_max(int_of_f64(most * middle / 0.36), 4)
+  for side in [-1.0, 1.0] {
+    const pair = fn(a: List<F64>, b: List<F64>) -> List<List<F64>> { return if side > 0.0 { [a, b] } else { [b, a] } }
+    var y = o.low
+    while y < o.spring - 0.02 {
+      own += 1
+      const next = if o.spring - y < 0.6 { o.spring } else { y + 0.28 + 0.2 * noise.chance(own) }
+      const under = y
+      const row = fn(h: F64) -> List<List<F64>> { return pair([o.x + (o.wide + from) * side, h], [o.x + (o.wide + to) * side, h]) }
+      stone.add_stone(inout out, put(list_concat(row(under + 0.004), row(next - 0.004))), own)
+      y = next
+    }
+    for i in list_range(0, count) {
+      own += 1
+      const row = fn(turn: F64) -> List<List<F64>> {
+        const place = fn(r: F64) -> List<F64> { return [o.x + f64_max(r * f64_cos(turn) - aside, -0.01) * side, o.spring + r * f64_sin(turn)] }
+        return pair(place(o.arc + from), place(o.arc + to))
+      }
+      const each = most / f64_of_int(count)
+      stone.add_stone(inout out, put(list_concat(row(each * f64_of_int(i) + 0.002), row(each * f64_of_int(i + 1) - 0.002))), own)
+    }
+  }
+}
+
+/// A round ring of stones.
+function circle(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, x: F64, y: F64, inner: F64, outer: F64, back: F64, front: F64, seed: I64) -> Unit {
+  const count = 12
+  for i in list_range(0, count) {
+    const place = fn(r: F64, k: I64) -> List<F64> {
+      const turn = f64_of_int(k) / f64_of_int(count) * 6.28318530718
+      return [x + r * f64_cos(turn), y + r * f64_sin(turn)]
+    }
+    const four = [place(inner, i), place(outer, i), place(inner, i + 1), place(outer, i + 1)]
+    stone.add_rounded(inout out, list_concat(list_map(four, fn(q: List<F64>) -> space.P { return at(q[0], q[1], back) }), list_map(four, fn(q: List<F64>) -> space.P { return at(q[0], q[1], front) })), seed * 1000 + i, 0.012)
+  }
+}
+
+/// A row of long stones that stands out of a wall.
+function ledge(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, low: F64, high: F64, front: F64, seed: I64) -> Unit {
+  var own = seed * 1000
+  var x = from
+  while x < to - 0.01 {
+    own += 1
+    var end = x + 0.6 + 0.5 * noise.chance(own)
+    if to - end < 0.4 { end = to }
+    stone.add_rounded(inout out, box(at, x + 0.004, end - 0.004, low, high, -0.2, front), own, 0.035)
+    x = end
+  }
+}
+
+/// A walk on top of a wall: small stones carry a ledge, and on it stands a low wall with teeth. The wall ends at the height `y`.
+function battlement(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, y: F64, seed: I64) -> Unit {
+  const long = to - from
+  const teeth = int_max(int_of_f64(long / 1.75 + 0.5), 1)
+  const each = long / f64_of_int(teeth)
+  var own = seed * 100000 + 50000
+  for i in list_range(0, teeth * 2) {
+    const x = from + (f64_of_int(i) + 0.5) * each * 0.5
+    own += 2
+    stone.add_rounded(inout out, box(at, x - 0.15, x + 0.15, y - 0.62, y - 0.32, -0.2, 0.2), own, 0.05)
+    stone.add_rounded(inout out, box(at, x - 0.16, x + 0.16, y - 0.32, y, -0.2, 0.38), own + 1, 0.05)
+  }
+  ledge(inout out, at, from, to, y, y + 0.2, 0.52, seed + 1)
+  const outer = fn(u: F64, h: F64, d: F64) -> space.P { return at(u, h, d + 0.4) }
+  courses(inout out, outer, from, to, y + 0.2, y + 0.92, [], 0.0, 0.42, seed + 2)
+  for i in list_range(0, teeth) {
+    const x = from + (f64_of_int(i) + 0.5) * each
+    const half = each * 0.31
+    // Here and there a tooth is broken.
+    const high = y + 1.75 - if noise.chance(seed * 7 + i) > 0.86 { 0.45 } else { 0.0 }
+    courses(inout out, outer, x - half, x + half, y + 0.92, high, [], 0.0, 0.42, seed * 50 + i)
+    if high > y + 1.6 { stone.add_rounded(inout out, box(outer, x - half - 0.07, x + half + 0.07, high, high + 0.14, -0.5, 0.08), own + 500 + i, 0.045) }
+  }
+}
+
+/// A pillar against a wall, which gets thinner in steps.
+function buttress(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, x: F64, half: F64, low: F64, high: F64, out_by: F64, seed: I64) -> Unit {
+  var own = seed * 1000
+  var y = low
+  var before = out_by + 0.12
+  while y < high {
+    own += 3
+    const next = f64_min(y + 0.32 + 0.14 * noise.chance(own), high)
+    const part = (y - low) / (high - low)
+    const front = if part < 0.08 { out_by + 0.12 } else if part < 0.45 { out_by } else if part < 0.8 { out_by * 0.68 } else { out_by * 0.4 }
+    if front < before - 0.01 {
+      // The step has a stone with a slope.
+      const slope = box(at, x - half - 0.05, x + half + 0.05, y, y + 0.3, -0.1, before + 0.05)
+      stone.add_rounded(inout out, list_set(list_set(slope, 6, at(x - half - 0.05, y + 0.42, front)), 7, at(x + half + 0.05, y + 0.42, front)), own + 700, 0.03)
+      before = front
+    }
+    const cut = x + half * if own % 2 == 0 { 0.3 } else { -0.3 }
+    stone.add_stone(inout out, box(at, x - half, cut - 0.004, y + 0.005, next - 0.005, -0.1, front + 0.02 * noise.chance(own + 1)), own + 1)
+    stone.add_stone(inout out, box(at, cut + 0.004, x + half, y + 0.005, next - 0.005, -0.1, front + 0.02 * noise.chance(own + 2)), own + 2)
+    y = next
+  }
+}
+
+/// A beam between two points. `face` is the direction of its front.
+function beam(inout out: gltf.Part, a: space.P, b: space.P, face: space.P, wide: F64, deep: F64, seed: I64) -> Unit {
+  const along = space.unit(space.minus(b, a))
+  const up = space.times(space.unit(space.cross(face, along)), wide * 0.5)
+  const forth = space.times(space.unit(space.cross(along, up)), deep * 0.5)
+  const corner = fn(p: space.P, v: F64, w: F64) -> space.P { return space.plus(p, space.plus(space.times(up, v), space.times(forth, w))) }
+  stone.add_rounded(inout out, [corner(a, -1.0, -1.0), corner(b, -1.0, -1.0), corner(a, 1.0, -1.0), corner(b, 1.0, -1.0), corner(a, -1.0, 1.0), corner(b, -1.0, 1.0), corner(a, 1.0, 1.0), corner(b, 1.0, 1.0)], seed, f64_min(wide, deep) * 0.12)
+}
+
+/// A beam on a wall between two places along it, with its front at `d`.
+function beam_on(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: List<F64>, to: List<F64>, d: F64, wide: F64, seed: I64) -> Unit {
+  const a = at(from[0], from[1], d - 0.09)
+  const face = space.minus(at(from[0], from[1], d), a)
+  beam(inout out, a, at(to[0], to[1], d - 0.09), face, wide, 0.18, seed)
+}
+
+/// A flat part with corners along a wall, which go against the clock.
+function panel(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, corners: List<List<F64>>, d: F64) -> Unit {
+  const first = list_length(out.points) / 3
+  for c in corners {
+    const p = at(c[0], c[1], d)
+    out = gltf.Part { ..out, points: list_concat(out.points, [p.x, p.y, p.z]), places: list_concat(out.places, [c[0] / 2.5, 0.0 - c[1] / 2.5]) }
+  }
+  for i in list_range(1, list_length(corners) - 1) { out = gltf.Part { ..out, triangles: list_concat(out.triangles, [first, first + i, first + i + 1]) } }
+}
+
+/// Panes with bars of lead, inside an opening.
+function glass(inout panes: gltf.Part, inout lead: gltf.Part, at: fn(F64, F64, F64) -> space.P, o: Open, d: F64, seed: I64) -> Unit {
+  const top = point_of(o)
+  var right: List<List<F64>> = [[o.x + o.wide, o.low], [o.x + o.wide, o.spring]]
+  var left: List<List<F64>> = [[o.x - o.wide, o.low], [o.x - o.wide, o.spring]]
+  for i in list_range(1, 6) {
+    if o.arc == 0.0 { continue }
+    const y = o.spring + (top - o.spring) * f64_of_int(i) / 6.0
+    const half = half_at(o, y, 0.0)
+    right = list_push(right, [o.x + half, y])
+    left = list_push(left, [o.x - half, y])
+  }
+  panel(inout panes, at, list_concat(list_push(right, [o.x, top]), list_reverse(left)), d)
+  const rows = int_max(int_of_f64((top - o.low) / 0.24), 2)
+  for i in list_range(1, rows) {
+    const y = o.low + (top - o.low) * f64_of_int(i) / f64_of_int(rows)
+    const half = half_at(o, y, 0.0)
+    if half > 0.03 { stone.add_rounded(inout lead, box(at, o.x - half, o.x + half, y - 0.009, y + 0.009, d, d + 0.022), seed + i, 0.003) }
+  }
+  const sides = int_max(int_of_f64(o.wide * 2.0 / 0.17), 2)
+  for i in list_range(1, sides) {
+    const x = o.wide * (2.0 * f64_of_int(i) / f64_of_int(sides) - 1.0)
+    stone.add_rounded(inout lead, box(at, o.x + x - 0.009, o.x + x + 0.009, o.low, top_at(o, x), d, d + 0.026), seed + 50 + i, 0.003)
+  }
+}
+
+/// A window with a frame of two rings, a sill, and, when it is wide, two smaller arches with a round light above them.
+function window(inout out: gltf.Part, inout panes: gltf.Part, inout lead: gltf.Part, at: fn(F64, F64, F64) -> space.P, o: Open, seed: I64) -> Unit {
+  ring(inout out, at, o, 0.0, 0.17, -0.42, 0.04, seed)
+  ring(inout out, at, Open { ..o, low: o.spring - 0.12 }, 0.175, 0.32, -0.15, 0.13, seed + 1)
+  ledge(inout out, at, o.x - o.wide - 0.36, o.x + o.wide + 0.36, o.low - 0.2, o.low, 0.2, seed + 2)
+  glass(inout panes, inout lead, at, o, -0.34, seed * 100)
+  if o.wide < 0.42 { return () }
+  const half = o.wide * 0.5
+  for side in [-1.0, 1.0] { ring(inout out, at, Open { x: o.x + half * side, low: o.low, wide: half - 0.055, spring: o.spring, arc: half * 1.15 }, 0.0, 0.055, -0.32, -0.14, seed + 3 + int_of_f64(side)) }
+  const y = (point_of(o) + o.spring + half * 1.1) * 0.5
+  circle(inout out, at, o.x, y, o.wide * 0.24, o.wide * 0.24 + 0.06, -0.32, -0.14, seed + 6)
+}
+
+/// Rows of slates on a slope. `at(u, v, d)` gives a place on it, with `v` going up. A row goes from `from(v)` to `to(v)`, and
+/// each slate is `wide(v)` large along u.
+function slates(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, long: F64, from: fn(F64) -> F64, to: fn(F64) -> F64, wide: fn(F64) -> F64, seed: I64) -> Unit {
+  const row = 0.2
+  var own = seed * 100000
+  for j in list_range(0, int_of_f64(long / row)) {
+    const v = f64_of_int(j) * row
+    const each = wide(v)
+    const end = to(v)
+    var u = from(v) - each * 0.5 * noise.chance(own + 3)
+    while u < end - each * 0.2 {
+      own += 1
+      const next = u + each * (0.75 + 0.5 * noise.chance(own))
+      const low = v - 0.05 * noise.chance(own + 1)
+      const lift = 0.045 + 0.02 * noise.chance(own + 2)
+      const high = f64_min(v + row * 1.7, long)
+      const gap = each * 0.02
+      stone.add_rounded(inout out, [
+        at(u + gap, low, lift - 0.024), at(next - gap, low, lift - 0.024), at(u + gap, high, -0.024), at(next - gap, high, -0.024),
+        at(u + gap, low, lift), at(next - gap, low, lift), at(u + gap, high, 0.0), at(next - gap, high, 0.0),
+      ], own, 0.006)
+      u = next
+    }
+  }
+}
+
+/// A round pointed roof of slates.
+function cone(inout out: gltf.Part, x: F64, z: F64, radius: F64, y: F64, high: F64, seed: I64) -> Unit {
+  const long = f64_sqrt(radius * radius + high * high)
+  const wide = fn(v: F64) -> F64 { return radius * f64_max(1.0 - v / long, 0.02) }
+  const at = fn(u: F64, v: F64, d: F64) -> space.P {
+    const far = radius * (1.0 - v / long) + d * high / long
+    return space.p(x + f64_sin(u) * far, y + high * v / long + d * radius / long, z + f64_cos(u) * far)
+  }
+  slates(inout out, at, long, fn(_: F64) -> F64 { return 0.0 }, fn(_: F64) -> F64 { return 6.28318530718 }, fn(v: F64) -> F64 { return f64_min(0.26 / wide(v), 1.0) }, seed)
+}

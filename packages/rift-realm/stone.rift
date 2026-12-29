@@ -56,7 +56,8 @@ function add_rounded(inout out: gltf.Part, corners: List<space.P>, own: I64, rou
   const long = fn(a: I64, b: I64) -> F64 { return space.long(space.minus(corners[b], corners[a])) * 0.5 }
   const half = [f64_max(long(0, 1), long(2, 3)), f64_max(long(0, 2), long(1, 3)), long(0, 4)]
   const inner = list_map(half, fn(h: F64) -> F64 { return f64_max(h - round, 0.0) })
-  const shift_u = noise.chance(own + 1)
+  // Each 16 of u are a tone of their own (`render.Look.pieces`).
+  const shift_u = noise.chance(own + 1) + 8.0 + 16.0 * f64_floor(noise.chance(own + 11) * 8.0)
   const shift_v = noise.chance(own + 2)
   for side in list_range(0, 6) {
     const axis = side / 2
@@ -369,5 +370,5 @@ effects { io, fs, env }
     dry_wall(inout piece, 1.5, 0.78, if i == 3 { 0.12 } else { 0.78 }, 20 + i)
     meshes = list_push(meshes, gltf.Mesh { name: f"wall_{i}", parts: [piece], far: [] })
   }
-  return bake.write(args[0], gltf.Model { meshes: meshes, materials: materials }, args[1], 1500000)
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: materials, pieced: true }, args[1], 1500000)
 }

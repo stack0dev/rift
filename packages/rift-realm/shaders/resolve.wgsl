@@ -168,6 +168,14 @@ fn laid(p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, layer: i32, wide: f32, bumpy: 
   return Laid(color * (0.6 + 0.8 * tone), normalize(n + lean), rough, gaps);
 }
 
+// What rain and dirt leave on walls: long dark lines, and a dark foot.
+fn stain(p: vec3f) -> vec3f {
+  let along = p.x + p.z;
+  let lines = smoothstep(0.35, 0.7, fbm2(vec2f(along * 0.9, p.y * 0.13), 4));
+  let patches = smoothstep(0.3, 0.7, fbm2(vec2f(along * 0.21 + 9.0, p.y * 0.27), 4));
+  return mix(vec3f(0.5, 0.5, 0.49), vec3f(1.12, 1.1, 1.07), lines * 0.6 + patches * 0.4);
+}
+
 fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let one = seen[number >> 7u];
   let thing = thing_of(one.x);
@@ -221,11 +229,13 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   var shade = color.rgb * tint.rgb * mix(1.0, own, tint.a);
   // The plants of leaves.rift have a tone for each leaf in the whole part of u.
   if ((flags & 2u) != 0u && uv.x >= 1.0) { shade *= mix(vec3f(0.62, 0.7, 0.75), vec3f(1.65, 1.3, 0.8), clamp(floor(uv.x) / 7.0, 0.0, 1.0)); }
+  // The pieces of stone.rift have theirs in each 16 of u.
+  if ((flags & 16u) != 0u) { shade *= mix(vec3f(0.6, 0.61, 0.64), vec3f(1.3, 1.24, 1.14), clamp(floor(uv.x / 16.0) / 7.0, 0.0, 1.0)) * stain(now * i.at); }
   if ((flags & 8u) != 0u) {
     let size = size_of(thing);
     let at = mat3x3f(a.place, b.place, c.place) * size;
     let own_n = normalize(a.normal * i.at.x + b.normal * i.at.y + c.normal * i.at.z);
-    let l = laid(at * i.at + f32(thing.own & 63u) * 5.3, at * i.x, at * i.y, own_n, i32(layer), f32(flags >> 4u) / 16.0, m.w);
+    let l = laid(at * i.at + f32(thing.own & 63u) * 5.3, at * i.x, at * i.y, own_n, i32(layer), f32(flags >> 5u) / 16.0, m.w);
     var out_n = normalize(turned(thing, l.normal));
     let d2 = dot(out_n, eye_way);
     if (d2 < 0.05) { out_n = normalize(out_n + eye_way * (0.05 - d2)); }

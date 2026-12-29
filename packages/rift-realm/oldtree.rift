@@ -224,6 +224,6 @@ effects { io, fs, env, clock }
     meshes: [
       gltf.Mesh { name: "tree", parts: [bark], far: [] }, gltf.Mesh { name: "tree_ivy", parts: [ivy.green, ivy.wood, shelves], far: [] }, gltf.Mesh { name: "gate_ivy", parts: [climb.green, climb.wood], far: [] },
     ],
-    materials: materials,
+    materials: materials, pieced: false,
   }, args[1], 1200000)
 }

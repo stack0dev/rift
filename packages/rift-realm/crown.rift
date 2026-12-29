@@ -242,5 +242,5 @@ effects { env, fs, io }
     tree(Shape { ..wide, name: "round", stem: 2.2, high: 7.0, wide: 4.2, lobes: 9, points: 4200, own: 8 }),
     tree(Shape { ..wide, name: "young", stem: 1.4, high: 4.6, wide: 2.1, lobes: 7, points: 1800, step: 0.2, leaf_size: 0.12, own: 12 }),
   ]
-  return bake.write(args[0], gltf.Model { meshes: meshes, materials: list_push(list_take(leaves.materials("../leaves"), 2), gltf.materials_in(args[0])?[0]) }, args[1], 500000)
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: list_push(list_take(leaves.materials("../leaves"), 2), gltf.materials_in(args[0])?[0]), pieced: false }, args[1], 500000)
 }

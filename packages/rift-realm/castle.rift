@@ -1,0 +1,440 @@
+module castle
+
+import bake
+import gltf
+import mason
+import noise
+import sculpt
+import space
+import stone
+
+// Builds the parts of a castle from single stones, beams, and slates. `names` lists them in the order of the file. Each part
+// stands on the height 0 and looks along z.
+//
+//   rift run --entry castle.main packages/rift-realm packages/rift-gpu -- ASSETS OUT
+//
+// ASSETS is the folder of the materials that fetch.py loaded.
+
+function names() -> List<Text> => ["gatehouse", "house", "keep", "tower", "curtain", "gate", "stag", "banner_red", "banner_blue", "bracket"]
+
+/// The materials, by their numbers in the parts.
+function stones() -> I64 => 0
+
+function wood() -> I64 => 1
+
+function plaster() -> I64 => 2
+
+function slate() -> I64 => 3
+
+function iron() -> I64 => 4
+
+function panes() -> I64 => 5
+
+function gold() -> I64 => 6
+
+function red() -> I64 => 7
+
+function blue() -> I64 => 8
+
+/// How far the walls go below the ground.
+function deep() -> F64 => -1.5
+
+function mesh(name: Text, parts: List<gltf.Part>) -> gltf.Mesh => gltf.Mesh { name: name, parts: list_filter(parts, fn(p: gltf.Part) -> Bool { return list_length(p.triangles) > 0 }), far: [] }
+
+/// A window with a frame, at a place along a wall.
+function opening(x: F64, low: F64, half: F64, spring: F64) -> mason.Open => mason.Open { x: x, low: low, wide: half, spring: spring, arc: half * 1.7 }
+
+function gateway() -> mason.Open => mason.Open { x: 0.0, low: deep(), wide: 2.3, spring: 2.6, arc: 3.6 }
+
+/// The rings around the gate are each 0.24 m wide.
+function gate_rings() -> I64 => 5
+
+/// The front with the gate, 10 m wide, and the way through it.
+function gatehouse() -> gltf.Mesh {
+  var rock = gltf.no_part(stones())
+  var glass = gltf.no_part(panes())
+  const at = mason.flat(0.0, 0.0, 0.0)
+  const way = gateway()
+  const slits = [opening(-3.9, 7.0, 0.13, 8.1), opening(3.9, 7.0, 0.13, 8.1)]
+  const frame = 0.24 * f64_of_int(gate_rings())
+  // Around the gate the frame is wide, and around the slits it is narrow.
+  mason.courses(inout rock, at, -5.0, 5.0, deep(), 11.0, list_push(slits, mason.Open { ..way, wide: way.wide + frame - 0.2, arc: way.arc + frame - 0.2 }), 0.1, 0.9, 1)
+  for i in list_range(0, gate_rings()) {
+    const from = 0.24 * f64_of_int(i)
+    mason.ring(inout rock, at, way, from, from + 0.236, -1.5, -0.95 + 0.27 * f64_of_int(i), 10 + i)
+  }
+  mason.ring(inout rock, at, way, 1.24, 1.42, -0.2, 0.26, 16)
+  // The way through is a row of arches.
+  for i in list_range(0, 8) {
+    const back = -1.5 - f64_of_int(i)
+    mason.ring(inout rock, at, way, 0.05, 0.6, back - 1.0, back - 0.004, 20 + i)
+    if i % 3 == 2 { mason.ring(inout rock, at, way, -0.16, 0.1, back - 0.7, back - 0.3, 30 + i) }
+  }
+  for i in [0, 1] {
+    mason.ring(inout rock, at, slits[i], 0.0, 0.2, -0.45, 0.05, 40 + i)
+    mason.ledge(inout rock, at, slits[i].x - 0.4, slits[i].x + 0.4, 6.8, 7.0, 0.14, 42 + i)
+    mason.panel(inout glass, at, [[slits[i].x - 0.2, 7.0], [slits[i].x + 0.2, 7.0], [slits[i].x + 0.2, 8.4], [slits[i].x - 0.2, 8.4]], -0.44)
+  }
+  mason.buttress(inout rock, at, -4.45, 0.5, deep(), 9.6, 0.85, 45)
+  mason.buttress(inout rock, at, 4.45, 0.5, deep(), 9.6, 0.85, 47)
+  mason.battlement(inout rock, at, -5.0, 5.0, 11.0, 5)
+  // The back wall and the floor of the walk.
+  mason.courses(inout rock, mason.flat(0.0, -9.6, 3.14159265359), -5.0, 5.0, deep(), 11.0, [mason.Open { ..way, wide: way.wide + 0.4, arc: way.arc + 0.4 }], 0.0, 0.7, 2)
+  stone.add_rounded(inout rock, mason.box(at, -5.0, 5.0, 10.6, 10.9, -9.6, -0.3), 77, 0.02)
+  return mesh("gatehouse", [rock, glass])
+}
+
+/// A house 7 m wide and 9 m deep: stone below, and a gable of beams and plaster.
+function house() -> gltf.Mesh {
+  var rock = gltf.no_part(stones())
+  var lead = gltf.no_part(iron())
+  var glass = gltf.no_part(panes())
+  var beams = gltf.no_part(wood())
+  var white = gltf.no_part(plaster())
+  var roof = gltf.no_part(slate())
+  const eaves = 13.0
+  const top = 18.6
+  const front = mason.flat(0.0, 0.0, 0.0)
+  const low = opening(0.6, 2.2, 0.32, 3.7)
+  const large = opening(0.0, 10.0, 0.78, 11.2)
+  mason.courses(inout rock, front, -3.5, 3.5, deep(), eaves, [low, large], 0.24, 0.6, 3)
+  for w in [low, large] { mason.window(inout rock, inout glass, inout lead, front, w, 60 + int_of_f64(w.low)) }
+  mason.ledge(inout rock, front, -3.5, 3.5, 5.1, 5.35, 0.16, 70)
+  mason.ledge(inout rock, front, -3.5, 3.5, 9.2, 9.45, 0.16, 71)
+  mason.buttress(inout rock, front, -3.1, 0.45, deep(), 9.0, 0.7, 72)
+  for side in [-1.0, 1.0] {
+    const wall = mason.flat(3.5 * side, -4.5, 1.57079632679 * side)
+    const lights = [opening(-1.8, 6.4, 0.36, 7.7), opening(1.8, 6.4, 0.36, 7.7), opening(0.0, 2.2, 0.32, 3.4)]
+    mason.courses(inout rock, wall, -4.48, 4.48, deep(), eaves, lights, 0.24, 0.6, 4 + int_of_f64(side))
+    for i in list_range(0, 3) { mason.window(inout rock, inout glass, inout lead, wall, lights[i], 90 + i * 8 + 40 * int_of_f64(side + 1.0)) }
+    mason.ledge(inout rock, wall, -4.48, 4.48, 9.2, 9.45, 0.16, 73 + int_of_f64(side))
+  }
+
+  // The room that stands out, on stones, with a window of many panes.
+  const out = 0.85
+  for i in list_range(0, 5) {
+    const x = -1.3 + 0.65 * f64_of_int(i)
+    for k in list_range(0, 3) {
+      const reach = 0.3 + 0.24 * f64_of_int(k)
+      stone.add_rounded(inout rock, mason.box(front, x - 0.13, x + 0.13, 5.6 + 0.22 * f64_of_int(k), 5.815 + 0.22 * f64_of_int(k), -0.2, reach), 800 + i * 5 + k, 0.04)
+    }
+  }
+  const bay = mason.flat(0.0, out, 0.0)
+  mason.panel(inout white, bay, [[-1.55, 6.3], [1.55, 6.3], [1.55, 8.9], [-1.55, 8.9]], -0.06)
+  for i in list_range(0, 3) {
+    const x = -0.95 + 0.95 * f64_of_int(i)
+    mason.glass(inout glass, inout lead, bay, mason.Open { x: x, low: 7.05, wide: 0.42, spring: 8.55, arc: 0.0 }, -0.02, 900 + i * 100)
+  }
+  for x in [-1.5, -0.475, 0.475, 1.5] { mason.beam_on(inout beams, bay, [x, 6.2], [x, 9.0], 0.08, 0.15, 1200 + int_of_f64(x * 10.0)) }
+  for y in [6.28, 7.0, 8.62, 8.98] { mason.beam_on(inout beams, bay, [-1.62, y], [1.62, y], 0.1, 0.15, 1300 + int_of_f64(y * 10.0)) }
+  for i in list_range(0, 11) { mason.beam_on(inout beams, bay, [-1.4 + 0.28 * f64_of_int(i), 6.3], [-1.4 + 0.28 * f64_of_int(i), 7.0], 0.04, 0.26, 1400 + i) }
+  for side in [-1.0, 1.0] {
+    const cheek = mason.flat(1.55 * side, out * 0.5, 1.57079632679 * side)
+    mason.panel(inout white, cheek, [[-0.45, 6.3], [0.45, 6.3], [0.45, 9.0], [-0.45, 9.0]], 0.0)
+    for y in [6.28, 7.0, 8.98] { mason.beam_on(inout beams, cheek, [-0.5, y], [0.5, y], 0.07, 0.15, 1500 + int_of_f64(y * 10.0 + side)) }
+  }
+  const small = fn(u: F64, v: F64, d: F64) -> space.P { return space.p(u, 9.0 + v * 0.5 + d * 0.87, out + 0.3 - v * 0.87 + d * 0.5) }
+  mason.slates(inout roof, small, 1.35, fn(_: F64) -> F64 { return -1.8 }, fn(_: F64) -> F64 { return 1.8 }, fn(_: F64) -> F64 { return 0.24 }, 6)
+
+  stone.add_rounded(inout beams, mason.box(small, -1.78, 1.78, 0.04, 1.33, -0.1, -0.02), 1599, 0.01)
+
+  // Open shutters beside the low window.
+  for side in [-1.0, 1.0] {
+    const x = low.x + 0.86 * side
+    for i in list_range(0, 3) { mason.beam_on(inout beams, front, [x + 0.13 * f64_of_int(i - 1), 2.25], [x + 0.13 * f64_of_int(i - 1), 3.95], 0.1, 0.125, 1560 + i + 4 * int_of_f64(side)) }
+    for y in [2.5, 3.65] { mason.beam_on(inout lead, front, [x - 0.19, y], [x + 0.19, y], 0.115, 0.05, 1570 + int_of_f64(y * 2.0 + side)) }
+  }
+
+  // The gable, which stands out a little on a row of beams.
+  const slope = (top - eaves) / 3.85
+  for back in [0.0, 1.0] {
+    const gable = if back == 0.0 { mason.flat(0.0, 0.3, 0.0) } else { mason.flat(0.0, -9.3, 3.14159265359) }
+    mason.panel(inout white, gable, [[-3.7, eaves], [3.7, eaves], [0.0, top - 0.2]], -0.05)
+    for i in list_range(0, 13) { mason.beam_on(inout beams, gable, [-3.6 + 0.6 * f64_of_int(i) - 0.09, eaves - 0.16], [-3.6 + 0.6 * f64_of_int(i) + 0.09, eaves - 0.16], 0.02, 0.2, 1600 + i) }
+    mason.beam_on(inout beams, gable, [-3.8, eaves + 0.05], [3.8, eaves + 0.05], 0.12, 0.24, 1620)
+    mason.beam_on(inout beams, gable, [-2.0, eaves + 2.55], [2.0, eaves + 2.55], 0.08, 0.2, 1621)
+    for i in list_range(0, 7) {
+      const x = -2.7 + 0.9 * f64_of_int(i)
+      if f64_abs(x) < 0.8 { continue }
+      mason.beam_on(inout beams, gable, [x, eaves + 0.1], [x, f64_min(top - f64_abs(x) * slope - 0.2, eaves + 2.5)], 0.06, 0.19, 1630 + i)
+    }
+    for side in [-1.0, 1.0] {
+      mason.beam_on(inout beams, gable, [3.3 * side, eaves + 0.15], [1.8 * side, eaves + 1.9], 0.05, 0.17, 1640 + int_of_f64(side))
+      mason.beam_on(inout beams, gable, [0.9 * side, eaves + 0.15], [1.8 * side, eaves + 1.3], 0.05, 0.17, 1644 + int_of_f64(side))
+      mason.beam_on(inout beams, gable, [4.05 * side, eaves - 0.35], [0.0, top + 0.05], 0.36, 0.3, 1648 + int_of_f64(side))
+    }
+    mason.beam_on(inout beams, gable, [0.0, eaves + 2.6], [0.0, top + 0.7], 0.2, 0.2, 1652)
+  }
+  const light = opening(0.0, eaves + 0.6, 0.55, eaves + 1.45)
+  mason.window(inout rock, inout glass, inout lead, mason.flat(0.0, 0.68, 0.0), light, 180)
+  const long = f64_sqrt(4.2 * 4.2 + (4.2 * slope) * (4.2 * slope))
+  for side in [-1.0, 1.0] {
+    const c = 4.2 / long
+    const s = 4.2 * slope / long
+    const plane = fn(u: F64, v: F64, d: F64) -> space.P { return space.p((4.2 - v * c + d * s) * side, top - 4.2 * slope + v * s + d * c, -4.5 - u * side) }
+    mason.slates(inout roof, plane, long, fn(_: F64) -> F64 { return -5.2 }, fn(_: F64) -> F64 { return 5.2 }, fn(_: F64) -> F64 { return 0.26 }, 7 + int_of_f64(side))
+    // The boards below the slates.
+    stone.add_rounded(inout beams, mason.box(plane, -5.15, 5.15, 0.0, long, -0.12, -0.03), 1700 + int_of_f64(side), 0.01)
+  }
+  mason.beam(inout beams, space.p(0.0, top + 0.1, 0.75), space.p(0.0, top + 0.1, -9.75), space.p(1.0, 0.0, 0.0), 0.24, 0.24, 1710)
+  return mesh("house", [rock, beams, white, roof, lead, glass])
+}
+
+/// A square tower of 7.5 m by 9 m, with a small turret on its right corner.
+function keep() -> gltf.Mesh {
+  var rock = gltf.no_part(stones())
+  var lead = gltf.no_part(iron())
+  var glass = gltf.no_part(panes())
+  var roof = gltf.no_part(slate())
+  const high = 19.0
+  const faces = [[0.0, 0.0, 0.0, 3.75], [3.75, -4.5, 1.57079632679, 4.5], [0.0, -9.0, 3.14159265359, 3.75], [-3.75, -4.5, -1.57079632679, 4.5]]
+  for f in list_range(0, 4) {
+    const at = mason.flat(faces[f][0], faces[f][1], faces[f][2])
+    const half = faces[f][3] - if f % 2 == 1 { 0.02 } else { 0.0 }
+    const lights = if f % 2 == 0 {
+      [opening(0.0, 2.2, 0.34, 3.7), opening(0.0, 6.4, 0.46, 7.6), opening(0.0, 10.3, 0.46, 11.4), opening(0.0, 13.6, 0.95, 15.6)]
+    } else {
+      [opening(-2.0, 6.4, 0.36, 7.7), opening(2.0, 6.4, 0.36, 7.7), opening(-2.0, 13.8, 0.5, 15.4), opening(2.0, 13.8, 0.5, 15.4)]
+    }
+    mason.courses(inout rock, at, 0.0 - half, half, deep(), high, lights, 0.24, 0.6, 10 + f)
+    for i in list_range(0, 4) { mason.window(inout rock, inout glass, inout lead, at, lights[i], 200 + f * 40 + i * 8) }
+    for y in [5.1, 9.2, 12.7] { mason.ledge(inout rock, at, 0.0 - half - 0.1, half + 0.1, y, y + 0.25, 0.17, 400 + f * 20 + int_of_f64(y)) }
+    for side in [-1.0, 1.0] { mason.buttress(inout rock, at, (half - 0.42) * side, 0.42, deep(), 12.6, 0.6, 500 + f * 4 + int_of_f64(side)) }
+    mason.battlement(inout rock, at, 0.0 - half - 0.4, half + 0.4, high, 20 + f * 4)
+  }
+  stone.add_rounded(inout rock, mason.box(mason.flat(0.0, 0.0, 0.0), -3.7, 3.7, high - 0.3, high, -8.9, -0.1), 78, 0.02)
+  const x = 3.75
+  const turret = mason.round(x, 0.0, 1.15)
+  const around = 1.15 * 3.14159265359
+  // It grows out of the corner.
+  for k in list_range(0, 6) {
+    const radius = 0.3 + 0.17 * f64_of_int(k)
+    mason.ledge(inout rock, mason.round(x, 0.0, radius), -3.14159265359 * radius, 3.14159265359 * radius, 15.2 + 0.3 * f64_of_int(k), 15.49 + 0.3 * f64_of_int(k), 0.0, 520 + k)
+  }
+  const slits = [opening(0.6, 18.6, 0.12, 19.5), opening(-1.2, 18.6, 0.12, 19.5), opening(2.4, 18.6, 0.12, 19.5)]
+  mason.courses(inout rock, turret, 0.0 - around, around, 17.0, 21.4, slits, 0.1, 0.3, 40)
+  for i in list_range(0, 3) { mason.ring(inout rock, turret, slits[i], 0.0, 0.14, -0.3, 0.05, 540 + i) }
+  mason.ledge(inout rock, turret, 0.0 - around, around, 21.4, 21.62, 0.2, 545)
+  mason.cone(inout roof, x, 0.0, 1.5, 21.6, 2.7, 41)
+  stone.add_rounded(inout lead, mason.box(mason.flat(x, 0.0, 0.0), -0.025, 0.025, 24.1, 25.6, -0.025, 0.025), 546, 0.005)
+  stone.add_rounded(inout lead, mason.box(mason.flat(x, 0.0, 0.0), -0.35, 0.35, 25.0, 25.05, -0.02, 0.02), 547, 0.005)
+  return mesh("keep", [rock, roof, lead, glass])
+}
+
+/// A round tower with a radius of 4.6 m and a roof of slates.
+function tower() -> gltf.Mesh {
+  var rock = gltf.no_part(stones())
+  var lead = gltf.no_part(iron())
+  var glass = gltf.no_part(panes())
+  var roof = gltf.no_part(slate())
+  var beams = gltf.no_part(wood())
+  const radius = 4.6
+  const at = mason.round(0.0, 0.0, radius)
+  const half = radius * 3.14159265359
+  var lights: List<mason.Open> = []
+  for i in list_range(0, 7) {
+    const x = (f64_of_int(i) - 3.0) / 7.0 * 2.0 * half
+    lights = list_concat(lights, [opening(x, 1.7, 0.42, 3.0), opening(x + 1.4, 6.4, 0.36, 7.4)])
+  }
+  mason.courses(inout rock, at, 0.0 - half, half, deep(), 10.4, lights, 0.24, 0.6, 50)
+  for i in list_range(0, list_length(lights)) { mason.window(inout rock, inout glass, inout lead, at, lights[i], 600 + i * 8) }
+  for y in [0.3, 4.9, 9.3] { mason.ledge(inout rock, at, 0.0 - half, half, y, y + 0.27, 0.2, 720 + int_of_f64(y)) }
+  // A walk of wood below the roof.
+  const posts = 14
+  for i in list_range(0, posts) {
+    const x = (f64_of_int(i) / f64_of_int(posts) * 2.0 - 1.0) * half
+    const next = x + 2.0 * half / f64_of_int(posts)
+    stone.add_rounded(inout rock, mason.box(at, x - 0.17, x + 0.17, 9.9, 10.4, -0.2, 0.42), 740 + i, 0.05)
+    mason.beam_on(inout beams, at, [x, 10.4], [x, 12.7], 0.4, 0.24, 1800 + i)
+    // The boards below the roof, which no light comes through.
+    stone.add_rounded(inout beams, mason.box(at, x, next, 12.68, 12.78, -1.2, 0.8), 1810 + i, 0.01)
+    for y in [10.52, 11.4, 12.62] { mason.beam_on(inout beams, at, [x, y], [next, y], 0.44, 0.2, 1820 + i * 3 + int_of_f64(y)) }
+    mason.beam_on(inout beams, at, [x, 12.0], [x + 0.6, 12.6], 0.36, 0.14, 1880 + i)
+    mason.beam_on(inout beams, at, [next, 12.0], [next - 0.6, 12.6], 0.36, 0.14, 1900 + i)
+    for k in list_range(0, 7) {
+      const u = x + (next - x) * (f64_of_int(k) + 0.5) / 7.0
+      mason.beam_on(inout beams, at, [u, 10.5], [u, 11.4], 0.3, 0.25, 1920 + i * 7 + k)
+    }
+  }
+  mason.courses(inout rock, mason.round(0.0, 0.0, radius - 0.9), -11.6, 11.6, 10.4, 12.9, [], 0.0, 0.4, 51)
+  mason.cone(inout roof, 0.0, 0.0, radius + 1.0, 12.5, 6.2, 52)
+  return mesh("tower", [rock, beams, roof, lead, glass])
+}
+
+/// Eight metres of the wall around the castle.
+function curtain() -> gltf.Mesh {
+  var rock = gltf.no_part(stones())
+  const at = mason.flat(0.0, 0.0, 0.0)
+  mason.courses(inout rock, at, -4.0, 4.0, deep(), 5.6, [], 0.0, 0.9, 60)
+  mason.ledge(inout rock, at, -4.0, 4.0, 0.4, 0.66, 0.16, 760)
+  mason.buttress(inout rock, at, -3.5, 0.5, deep(), 4.6, 0.7, 762)
+  mason.battlement(inout rock, at, -4.0, 4.0, 5.6, 61)
+  stone.add_rounded(inout rock, mason.box(at, -4.0, 4.0, 5.3, 5.7, -1.8, -0.1), 79, 0.02)
+  return mesh("curtain", [rock])
+}
+
+/// The gate of iron bars, whose foot is at the height 0.
+function gate() -> gltf.Mesh {
+  var bars = gltf.no_part(iron())
+  const at = mason.flat(0.0, 0.0, 0.0)
+  const way = gateway()
+  for i in list_range(0, 15) {
+    const x = (f64_of_int(i) - 7.0) * 0.31
+    stone.add_rounded(inout bars, mason.box(at, x - 0.03, x + 0.03, 0.0, mason.top_at(way, x), -0.03, 0.03), i, 0.012)
+    stone.add_rounded(inout bars, [at(x - 0.004, -0.26, -0.004), at(x + 0.004, -0.26, -0.004), at(x - 0.05, 0.02, -0.05), at(x + 0.05, 0.02, -0.05), at(x - 0.004, -0.26, 0.004), at(x + 0.004, -0.26, 0.004), at(x - 0.05, 0.02, 0.05), at(x + 0.05, 0.02, 0.05)], 20 + i, 0.002)
+  }
+  for i in list_range(0, 14) {
+    const y = 0.2 + 0.38 * f64_of_int(i)
+    const half = mason.half_at(way, y, 0.0)
+    if half > 0.2 { stone.add_rounded(inout bars, mason.box(at, 0.0 - half, half, y - 0.035, y + 0.035, 0.0, 0.055), 40 + i, 0.01) }
+  }
+  return mesh("gate", [bars])
+}
+
+/// An arm of iron on a wall for a lantern, which hangs at the place 0, half a metre before the wall.
+function bracket() -> gltf.Mesh {
+  var bars = gltf.no_part(iron())
+  const side = space.p(1.0, 0.0, 0.0)
+  mason.beam(inout bars, space.p(0.0, -0.35, -0.49), space.p(0.0, 0.3, -0.49), space.p(0.0, 0.0, 1.0), 0.09, 0.03, 1)
+  mason.beam(inout bars, space.p(0.0, 0.18, -0.5), space.p(0.0, 0.18, 0.08), side, 0.035, 0.035, 2)
+  mason.beam(inout bars, space.p(0.0, 0.18, 0.0), space.p(0.0, -0.01, 0.0), side, 0.02, 0.02, 3)
+  // The stay below the arm is a quarter of a ring.
+  const place = fn(i: I64) -> space.P {
+    const turn = 1.57079632679 * f64_of_int(i) / 7.0
+    return space.p(0.0, 0.16 - 0.42 * (1.0 - f64_sin(turn)), -0.48 + 0.42 * (1.0 - f64_cos(turn)))
+  }
+  for i in list_range(0, 7) { mason.beam(inout bars, place(i), place(i + 1), side, 0.028, 0.028, 4 + i) }
+  return mesh("bracket", [bars])
+}
+
+/// How far a place is from a rod that gets thinner.
+function rod(p: space.P, a: space.P, b: space.P, from: F64, to: F64) -> F64 {
+  const along = space.minus(b, a)
+  const t = f64_min(f64_max(space.dot(space.minus(p, a), along) / space.dot(along, along), 0.0), 1.0)
+  return space.long(space.minus(p, space.plus(a, space.times(along, t)))) - from - (to - from) * t
+}
+
+function egg(p: space.P, at: space.P, x: F64, y: F64, z: F64) -> F64 {
+  const q = space.p((p.x - at.x) / x, (p.y - at.y) / y, (p.z - at.z) / z)
+  return (space.long(q) - 1.0) * f64_min(x, f64_min(y, z))
+}
+
+/// Two shapes with a soft line where they meet.
+function joined(a: F64, b: F64, soft: F64) -> F64 {
+  const h = f64_max(soft - f64_abs(a - b), 0.0) / soft
+  return f64_min(a, b) - h * h * soft * 0.25
+}
+
+/// The head of a stag in stone, on a round shield. Its two sides are the same.
+function stag_far(q: space.P) -> F64 {
+  const p = space.p(f64_abs(q.x), q.y, q.z)
+  // The skull, the nose, the brow, and the neck.
+  var d = egg(p, space.p(0.0, 0.1, 0.42), 0.24, 0.3, 0.27)
+  d = joined(d, rod(p, space.p(0.0, 0.0, 0.55), space.p(0.0, -0.5, 0.82), 0.185, 0.115), 0.12)
+  d = joined(d, egg(p, space.p(0.0, -0.53, 0.84), 0.13, 0.1, 0.11), 0.05)
+  d = joined(d, rod(p, space.p(0.0, -0.05, 0.3), space.p(0.0, -0.62, 0.1), 0.24, 0.36), 0.16)
+  d = joined(d, rod(p, space.p(0.1, 0.17, 0.62), space.p(0.21, 0.12, 0.55), 0.05, 0.045), 0.05)
+  d = f64_max(d, 0.0 - egg(p, space.p(0.2, 0.05, 0.62), 0.045, 0.035, 0.06))
+  d = f64_max(d, 0.0 - egg(p, space.p(0.055, -0.53, 0.94), 0.028, 0.02, 0.05))
+  // The ear.
+  const ear = f64_max(rod(p, space.p(0.2, 0.22, 0.38), space.p(0.55, 0.3, 0.42), 0.09, 0.02), 0.0 - rod(p, space.p(0.28, 0.24, 0.47), space.p(0.5, 0.29, 0.5), 0.05, 0.015))
+  d = joined(d, ear, 0.05)
+  // The antler: a bent beam with points.
+  const line = [space.p(0.1, 0.32, 0.4), space.p(0.28, 0.6, 0.34), space.p(0.62, 0.8, 0.3), space.p(0.98, 1.05, 0.3), space.p(1.12, 1.42, 0.34)]
+  const tips = [space.p(0.2, 0.62, 0.68), space.p(0.5, 1.12, 0.42), space.p(0.82, 1.42, 0.42), space.p(1.38, 1.2, 0.38)]
+  var horn = 9.0
+  for i in list_range(0, 4) {
+    const thick = 0.075 - 0.012 * f64_of_int(i)
+    horn = joined(horn, rod(p, line[i], line[i + 1], thick, thick - 0.012), 0.03)
+    horn = joined(horn, rod(p, line[i], space.times(space.plus(line[i], tips[i]), 0.5), thick * 0.85, thick * 0.7), 0.04)
+    horn = joined(horn, rod(p, space.times(space.plus(line[i], tips[i]), 0.5), space.plus(tips[i], space.p(0.0, 0.06, 0.0)), thick * 0.7, 0.012), 0.02)
+  }
+  d = joined(d, horn, 0.05)
+  // The shield with its ring.
+  const flat = f64_sqrt(p.x * p.x + (p.y + 0.05) * (p.y + 0.05))
+  const shield = f64_max(flat - 0.95, f64_abs(p.z - 0.05) - 0.07)
+  const edge = f64_sqrt((flat - 0.9) * (flat - 0.9) + (p.z - 0.12) * (p.z - 0.12)) - 0.075
+  return f64_min(d, f64_min(shield, edge)) + noise.rough(q.x * 7.0 + q.z * 3.0, q.y * 7.0 - q.z * 5.0, 3, 61) * 0.012
+}
+
+function stag() -> gltf.Mesh {
+  const skin = sculpt.skin(space.p(-1.6, -1.2, -0.1), 0.0125, 256, 230, 90, 0.12, stag_far)
+  var places: List<F64> = []
+  for i in list_range(0, list_length(skin.points) / 3) { places = list_push(list_push(places, skin.points[i * 3] * 0.6), skin.points[i * 3 + 1] * 0.6 + skin.points[i * 3 + 2] * 0.4) }
+  return mesh("stag", [gltf.Part { ..gltf.no_part(stones()), points: skin.points, places: places, triangles: skin.triangles }])
+}
+
+/// Whether a banner has gold thread at a place: `x` from its middle, and `y` down from its top, in metres.
+function is_gold(x: F64, y: F64, half: F64, long: F64) -> Bool {
+  const side = f64_abs(x)
+  const edge = f64_min(half - side, long - y)
+  if edge > 0.05 && edge < 0.085 || y > long - 0.12 { return true }
+  // A tree in a frame that stands on a corner.
+  const down = y - long * 0.4
+  const frame = side * 1.6 + f64_abs(down)
+  if frame > 0.5 && frame < 0.57 { return true }
+  if side < 0.02 && down > -0.3 && down < 0.36 { return true }
+  const bough = (down + 0.3) - f64_floor((down + 0.3) / 0.13) * 0.13
+  return down > -0.3 && down < 0.22 && side < (down + 0.34) * 0.36 && f64_abs(bough - side * 0.45) < 0.028
+}
+
+/// A banner of 0.96 m by 2.6 m that hangs from a rod. Its top is at the height 0.
+function banner(name: Text, material: I64) -> gltf.Mesh {
+  const cell = 0.012
+  const half = 0.48
+  const long = 2.6
+  const nx = 80
+  const ny = 216
+  var points: List<F64> = []
+  var places: List<F64> = []
+  for j in list_range(0, ny + 1) {
+    for i in list_range(0, nx + 1) {
+      const x = f64_of_int(i) * cell - half
+      const y = f64_of_int(j) * cell
+      const loose = f64_min(y / long + 0.15, 1.0)
+      const fold = f64_sin(x * 11.0 + y * 0.7 + f64_of_int(material)) * 0.045 * loose + noise.rough(x * 3.0, y * 1.3 + f64_of_int(material) * 7.0, 3, 62) * 0.09 * loose
+      points = list_concat(points, [x * (1.0 - 0.05 * loose), 0.0 - y, 0.12 + fold])
+      places = list_push(list_push(places, x * 1.5), y * 1.5)
+    }
+  }
+  var cloth: List<I64> = []
+  var thread: List<I64> = []
+  for j in list_range(0, ny) {
+    for i in list_range(0, nx) {
+      const x = (f64_of_int(i) + 0.5) * cell - half
+      const y = (f64_of_int(j) + 0.5) * cell
+      // The fringe has gaps, and one corner is torn.
+      if y > long - 0.09 && i % 3 == 2 { continue }
+      if y > long - 0.4 * noise.smooth(x * 9.0 + f64_of_int(material) * 5.0, 0.5, 63) + 0.16 && x > 0.1 { continue }
+      const a = j * (nx + 1) + i
+      const b = a + nx + 1
+      const two = [a, b, b + 1, a, b + 1, a + 1]
+      if is_gold(x, y, half, long) { thread = list_concat(thread, two) } else { cloth = list_concat(cloth, two) }
+    }
+  }
+  const part = gltf.Part { ..gltf.no_part(material), points: points, places: places, triangles: cloth }
+  var pole = gltf.no_part(wood())
+  mason.beam(inout pole, space.p(-0.6, 0.02, 0.12), space.p(0.6, 0.02, 0.12), space.p(0.0, 0.0, 1.0), 0.05, 0.05, 5)
+  var knobs = gltf.Part { ..part, material: gold(), triangles: thread }
+  for side in [-1.0, 1.0] { stone.add_rounded(inout knobs, mason.box(mason.flat(0.61 * side, 0.12, 0.0), -0.045, 0.045, -0.025, 0.065, -0.045, 0.045), 9, 0.04) }
+  return mesh(name, [part, knobs, pole])
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder of the materials and the file to write") }
+  const from = args[0]
+  const take = fn(folder: Text, name: Text) -> Result<gltf.Material, Text> effects { fs } {
+    const m = gltf.materials_in(f"{from}/{folder}")?[0]
+    return Ok(gltf.Material { name: name, color: f"../{folder}/{m.color}", normal: f"../{folder}/{m.normal}", rough: f"../{folder}/{m.rough}" })
+  }
+  const rock = "rock_boulder_dry"
+  const materials = [
+    take(rock, "stones")?, take("weathered_brown_planks", "wood")?, take("beige_wall_001", "plaster")?, take(rock, "slate")?, take("rust_coarse_01", "iron")?,
+    take("beige_wall_001", "panes")?, take("rough_linen", "gold")?, take("rough_linen", "red")?, take("rough_linen", "blue")?,
+  ]
+  const meshes = [gatehouse(), house(), keep(), tower(), curtain(), gate(), stag(), banner("banner_red", red()), banner("banner_blue", blue()), bracket()]
+  return bake.write(f"{from}/{rock}", gltf.Model { meshes: meshes, materials: materials, pieced: true }, args[1], 1500000)
+}

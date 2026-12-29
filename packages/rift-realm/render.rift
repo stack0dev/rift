@@ -6,6 +6,7 @@ import mac
 import models
 import rays
 import space
+import terrain
 
 // The renderer. The GPU finds what can be seen, draws the number of a triangle into each pixel, and then works out the
 // material and the light of each pixel once, so a scene can have many more triangles than pixels.
@@ -42,6 +43,23 @@ type Land = record {
   /// How much there is of the first four materials and of the next four, in bytes, for a square of `cover_pixels`.
   cover_pixels: I64
   covers: List<Bytes>
+}
+
+/// A square of land, `wide` metres large, around the place 0, with `pixels` heights and covers on a side. `cover` gives how much
+/// there is of each of the eight materials, from 0 to 1.
+function land_from(wide: F64, pixels: I64, height: fn(F64, F64) -> F64, cover: fn(F64, F64) -> List<F64>) -> Land {
+  const step = wide / f64_of_int(pixels - 1)
+  const place = fn(i: I64) -> F64 { return f64_of_int(i) * step - wide * 0.5 }
+  const heights = terrain.rows(pixels, fn(j: I64) -> List<F64> { return list_map(list_range(0, pixels), fn(i: I64) -> F64 { return height(place(i), place(j)) }) })
+  const covers = terrain.rows(pixels, fn(j: I64) -> List<F64> { return list_flat_map(list_range(0, pixels), fn(i: I64) -> List<F64> { return cover(place(i), place(j)) }) })
+  const four = fn(from: I64) -> Bytes {
+    var out = bytes_empty()
+    for i in list_range(0, pixels * pixels) {
+      for k in list_range(from, from + 4) { out = bytes_push(out, u8_wrap(int_of_f64(f64_min(f64_max(covers[i * 8 + k], 0.0), 1.0) * 255.0))) }
+    }
+    return out
+  }
+  return Land { x: wide * -0.5, z: wide * -0.5, wide: wide, pixels: pixels, heights: bytes_pack_f32_le(heights), cover_pixels: pixels, covers: [four(0), four(4)] }
 }
 
 /// Sixteen numbers for a thing, as in common.wgsl. `bend` is how much the wind moves it, or below 0 how much settles on it.
@@ -139,9 +157,11 @@ type Look = record {
   glow: F64
   /// The metres that the pictures cover when they lie on a thing by the place of each point, or 0 for the places in the model.
   by_place: F64
+  /// Whether each stone, beam, or slate of stone.rift has a tone of its own, with marks of rain on the whole.
+  pieces: Bool
 }
 
-function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0, by_place: 0.0 }
+function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0, by_place: 0.0, pieces: false }
 
 /// The light and the air.
 type Mood = record {
@@ -496,7 +516,7 @@ effects { ffi, fs }
       const m = model.materials[i]
       const look = map_get_or(scene.looks, f"{name}/{i}", map_get_or(scene.looks, name, plain_look()))
       mac.material(colors, details, layer, m)
-      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 }) + if look.by_place > 0.0 { 8 + 16 * int_of_f64(look.by_place * 16.0) } else { 0 }
+      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 }) + (if look.pieces { 16 } else { 0 }) + if look.by_place > 0.0 { 8 + 32 * int_of_f64(look.by_place * 16.0) } else { 0 }
       about = list_concat(about, list_concat([f64_of_int(layer), f64_of_int(flags), if look.glow > 0.0 { look.glow } else { look.rough }, look.bumpy], list_push(look.tint, look.differ)))
       layer += 1
     }

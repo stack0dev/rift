@@ -428,6 +428,18 @@ function add_shelf(inout out: gltf.Part, at: space.P, away: space.P, size: F64, 
   }
 }
 
+/// Ivy on a flat wall whose face is at z = 0. `wide` is how far apart its stems start, and `long` how far they climb.
+function ivy(name: Text, stems: I64, wide: F64, long: F64, own: I64) -> gltf.Mesh {
+  var out = plant(0)
+  const wall = fn(p: space.P) -> F64 { return p.z }
+  for i in list_range(0, stems) {
+    const n = own * 100 + i * 4
+    const x = (noise.chance(n) - 0.5) * wide
+    add_ivy(inout out, wall, space.p(x, -0.1, 0.02), space.p(x * 0.35 / wide, 1.0, 0.0), long * (0.45 + 0.55 * noise.chance(n + 1)), 0.13, n + 2)
+  }
+  return gltf.Mesh { name: name, parts: [out.green, out.wood], far: [] }
+}
+
 function main() -> Result<Unit, Text>
 effects { io, fs, env }
 {
@@ -444,6 +456,7 @@ effects { io, fs, env }
     bush("light_1", light, 9, 0.7, 0.9, 6), bush("light_2", light, 12, 0.6, 1.2, 7),
     tuft("grass_1", 90, 0.34, 0.16, 8), tuft("grass_2", 80, 0.42, 0.14, 9), tuft("grass_3", 100, 0.27, 0.18, 10),
     tuft("meadow_1", 260, 0.4, 0.42, 11), tuft("meadow_2", 240, 0.34, 0.42, 12),
+    ivy("ivy_1", 9, 1.4, 5.5, 13), ivy("ivy_2", 6, 0.8, 4.0, 14), ivy("ivy_3", 10, 2.0, 3.0, 15),
   ]
-  return bake.write(args[0], gltf.Model { meshes: meshes, materials: materials(".") }, args[1], 300000)
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: materials("."), pieced: false }, args[1], 300000)
 }
