@@ -5443,6 +5443,9 @@ function main() -> Unit effects { io } {
 }
 "#;
     let c = compare_aot_with_bytecode("sums", source);
+    if common::audits_proofs() {
+        return;
+    }
     let room = |l: &str| l.contains("int64_t _n = rift_list_len(v");
     assert!(c.lines().any(room), "{c}");
     // The loop changed: it has the remainder on a side of its own.
@@ -5472,6 +5475,9 @@ function main() -> Unit effects { io } {
 }
 "#;
     let c = compare_aot_with_bytecode("after", source);
+    if common::audits_proofs() {
+        return;
+    }
     for kind in ["LK_INT", "LK_F64"] {
         let room = |l: &str| l.contains("_n = rift_list_len(v") && l.contains(kind);
         assert!(c.lines().any(room), "{kind}: {c}");

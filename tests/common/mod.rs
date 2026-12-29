@@ -265,6 +265,12 @@ impl Drop for TestDir {
     }
 }
 
+/// Whether the compiler audits proofs. It then keeps every check, so a compiled program has
+/// no copy of a loop without checks, and only what the program does can be compared.
+pub fn audits_proofs() -> bool {
+    std::env::var_os("RIFT_AUDIT_PROOFS").is_some_and(|v| v == "1")
+}
+
 pub fn build(files: &[(&str, &str)]) -> Workspace {
     let inputs = files
         .iter()
