@@ -1,39 +1,123 @@
-//! Hash a key once for all the map operations on it, and reuse the lookup when a map
-//! update reads and writes the same key.
+//! Hash a key once for all the map operations on it, and look for it once for those on
+//! the same map.
 use super::*;
+use tir::Part;
 use tir::dominance::Dominance;
+use tir::positions::Sources;
 
-/// The value whose contents `v` has: a copy and a boxed number hash as their source.
-fn source(facts: &Facts, mut v: Val) -> Val {
-    while let Some(&(Op::Dup { a } | Op::Box { a })) = facts.def(v) {
-        v = a;
+/// How many reads one inside another `Contents` follows.
+const MOST_NESTED: usize = 32;
+
+/// How a value is read. Two values with one `Read` have the same contents.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Read {
+    Int(i64),
+    Bool(bool),
+    Constant(u32),
+    Field(Val, u16),
+    Payload(Val, u16),
+    Element(Val, Val),
+}
+
+/// Names the contents of values. Values with the same name have the same contents: copies,
+/// boxed numbers, equal constants, and reads of the same part of one value, which never
+/// changes.
+struct Contents<'a> {
+    facts: &'a Facts<'a>,
+    names: BTreeMap<Val, Val>,
+    reads: BTreeMap<Read, Val>,
+}
+
+impl<'a> Contents<'a> {
+    fn new(facts: &'a Facts<'a>) -> Self {
+        Self {
+            facts,
+            names: BTreeMap::new(),
+            reads: BTreeMap::new(),
+        }
     }
-    v
+
+    fn name(&mut self, v: Val, nested: usize) -> Val {
+        if let Some(&name) = self.names.get(&v) {
+            return name;
+        }
+        if nested == MOST_NESTED {
+            return v;
+        }
+        let nested = nested + 1;
+        let read = match self.facts.def(v) {
+            Some(&(Op::Dup { a } | Op::Box { a })) => {
+                let name = self.name(a, nested);
+                self.names.insert(v, name);
+                return name;
+            }
+            Some(&Op::Const(Const::Int(n))) => Read::Int(n),
+            Some(&Op::Const(Const::Bool(b))) => Read::Bool(b),
+            Some(&Op::ConstValue(at)) => Read::Constant(at),
+            Some(
+                &(Op::Field { record, index }
+                | Op::FieldNumber { record, index }
+                | Op::TakeField { record, index }
+                | Op::Borrow {
+                    holder: record,
+                    part: Part::Field(index),
+                }),
+            ) => Read::Field(self.name(record, nested), index),
+            Some(
+                &(Op::Payload { a, index }
+                | Op::PayloadNumber { a, index }
+                | Op::Borrow {
+                    holder: a,
+                    part: Part::Payload(index),
+                }),
+            ) => Read::Payload(self.name(a, nested), index),
+            Some(
+                &(Op::Index { list, index }
+                | Op::ListGet { list, index }
+                | Op::Borrow {
+                    holder: list,
+                    part: Part::Element(index),
+                }),
+            ) => Read::Element(self.name(list, nested), self.name(index, nested)),
+            _ => return v,
+        };
+        let name = *self.reads.entry(read).or_insert(v);
+        self.names.insert(v, name);
+        name
+    }
+}
+
+/// The map operations of `f`, each with its block, an operation after those that dominate
+/// it. `None` when there are fewer than two.
+fn operations(f: &Func, facts: &Facts) -> Option<(Vec<(usize, MapOp)>, Dominance)> {
+    let mut ops = Vec::new();
+    for (bi, block) in f.blocks.iter().enumerate() {
+        ops.extend(block.insts.iter().filter_map(|i| Some((bi, MapOp::of(i)?))));
+    }
+    if ops.len() < 2 {
+        return None;
+    }
+    let jumps_to = |from: &[(usize, _)]| from.iter().map(|&(b, _)| b).collect();
+    let preds: Vec<Vec<usize>> = facts.incoming.iter().map(jumps_to).collect();
+    let dominance = Dominance::new(f, &preds).ok()?;
+    ops.sort_by_key(|&(bi, _)| dominance.rank(bi));
+    Some((ops, dominance))
 }
 
 impl Plan {
     /// Finds the operations that use the hash of another. The first operation on a key
     /// writes the hash to a C local, and every operation it dominates reads the local. A
-    /// value never changes, and a new pass of a loop defines its key again before the
-    /// first operation, so the local always holds the hash of the key.
+    /// value never changes, and a new pass of a loop defines what its key is read from
+    /// again before the first operation, so the local always holds the hash of the key.
     pub(super) fn shared_hashes(&mut self, f: &Func, facts: &Facts) {
-        let mut ops = Vec::new();
-        for (bi, block) in f.blocks.iter().enumerate() {
-            ops.extend(block.insts.iter().filter_map(|i| Some((bi, MapOp::of(i)?))));
-        }
-        if ops.len() < 2 {
-            return;
-        }
-        let jumps_to = |from: &[(usize, _)]| from.iter().map(|&(b, _)| b).collect();
-        let preds: Vec<Vec<usize>> = facts.incoming.iter().map(jumps_to).collect();
-        let Ok(dominance) = Dominance::new(f, &preds) else {
+        let Some((ops, dominance)) = operations(f, facts) else {
             return;
         };
-        ops.sort_by_key(|&(bi, _)| dominance.rank(bi));
+        let mut contents = Contents::new(facts);
         // The operations that write a hash, by the source of the key.
         let mut writers: BTreeMap<Val, Vec<(usize, MapOp)>> = BTreeMap::new();
         for (bi, op) in ops {
-            let key = source(facts, op.key);
+            let key = contents.name(op.key, 0);
             let writers = writers.entry(key).or_default();
             let Some((_, writer)) = writers.iter().find(|w| dominance.dominates(w.0, bi)) else {
                 writers.push((bi, op));
@@ -88,40 +172,80 @@ impl Plan {
         }
     }
 
+    /// Looks for a key once for the operations on one map. The first lookup writes the
+    /// number of the entry, or -1, to a C local, and every operation it dominates reads the
+    /// local. The number stays right until the map is given up: a map has the same entries
+    /// at the same places for as long as a value names it, and `rift_map_unique` copies each
+    /// entry to its place. `map_update` can have written an operation already.
+    pub(super) fn shared_lookups(&mut self, f: &Func, facts: &Facts) {
+        let Some((ops, dominance)) = operations(f, facts) else {
+            return;
+        };
+        let sources = Sources::new(f, facts);
+        let mut contents = Contents::new(facts);
+        let mut lookups: BTreeMap<(Val, Val), Vec<(usize, MapOp)>> = BTreeMap::new();
+        for (bi, op) in ops {
+            if self.code.contains_key(&op.dst) {
+                continue;
+            }
+            let of = (contents.name(op.map, 0), contents.name(op.key, 0));
+            let lookups = lookups.entry(of).or_default();
+            let Some((_, first)) = lookups.iter().find(|l| dominance.dominates(l.0, bi)) else {
+                if !op.changes_entries() {
+                    lookups.push((bi, op));
+                }
+                continue;
+            };
+            let at = format!("_at_{}", first.dst);
+            if !self.code.contains_key(&first.dst) {
+                let _ = writeln!(self.declarations, "  int64_t {at} = -1;");
+                let find = self.find(f, first, sources.position(first.map, first.key));
+                let read = first.code_at(f, "", &at);
+                self.code
+                    .insert(first.dst, format!("{at} = {find}; {read}"));
+            }
+            let code = op.code_at(f, &self.hashes[&op.dst], &at);
+            self.code.insert(op.dst, code);
+        }
+    }
+
+    /// The expression that looks for the key of `op`, which can be at `near`, where the key
+    /// was listed.
+    fn find(&mut self, f: &Func, op: &MapOp, near: Option<Val>) -> String {
+        let map = op.map;
+        let key = box_expr(f.kind(op.key), op.key);
+        let hash = self.hashes.get(&op.dst);
+        let Some(near) = near else {
+            let hash = hash.map_or_else(|| format!("rift_hash_val({key})"), String::clone);
+            return format!("rift_map_find({map}.data.p, {key}, {hash})");
+        };
+        // Only a hash that another operation shares is needed when the entry is there.
+        if let Some(code) = self.hash_code.get_mut(&op.dst) {
+            let hash = &self.hashes[&op.dst];
+            *code = format!("{hash} = rift_hash_near({map}, {key}, {near});");
+        }
+        match hash {
+            Some(hash) => format!("rift_map_find_near({map}, {key}, {hash}, {near})"),
+            None => format!("rift_map_seek_near({map}, {key}, {near})"),
+        }
+    }
+
     /// Looks for a key from `map_keys` of the same map at its position there first
-    /// (`tir::positions`), and takes its hash from there. `map_update` can have written the
-    /// read already.
+    /// (`tir::positions`), and takes its hash from there. `map_update` or
+    /// `shared_lookups` can have written the read already.
     pub(super) fn near_keys(&mut self, f: &Func, facts: &Facts) {
-        let sources = tir::positions::Sources::new(f, facts);
+        let sources = Sources::new(f, facts);
         for op in f.blocks.iter().flat_map(|b| &b.insts).filter_map(MapOp::of) {
-            if !matches!(op.name, "rift_map_get" | "rift_map_get_or") {
+            if !matches!(op.name, "rift_map_get" | "rift_map_get_or")
+                || self.code.contains_key(&op.dst)
+            {
                 continue;
             }
             let Some(near) = sources.position(op.map, op.key) else {
                 continue;
             };
-            let (dst, map) = (op.dst, op.map);
-            let boxed = |v: Val| box_expr(f.kind(v), v);
-            let key = boxed(op.key);
-            // Only a hash that another operation shares is needed when the entry is there.
-            if let Some(code) = self.hash_code.get_mut(&dst) {
-                let hash = &self.hashes[&dst];
-                *code = format!("{hash} = rift_hash_near({map}, {key}, {near});");
-            }
-            let at = match self.hashes.get(&dst) {
-                Some(hash) => format!("rift_map_find_near({map}, {key}, {hash}, {near})"),
-                None => format!("rift_map_seek_near({map}, {key}, {near})"),
-            };
-            let read = match op.value {
-                Some(default) => {
-                    let read = format!("rift_map_lookup({map}, {at}, {})", boxed(default));
-                    unbox_expr(f.kind(dst), &read)
-                }
-                None => format!("rift_map_found({map}, {at})"),
-            };
-            self.code
-                .entry(dst)
-                .or_insert_with(|| format!("{dst} = {read};"));
+            let at = self.find(f, &op, Some(near));
+            self.code.insert(op.dst, op.code_at(f, "", &at));
         }
     }
 
