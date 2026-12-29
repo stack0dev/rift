@@ -6164,5 +6164,114 @@ fn aot_c_a_part_that_is_changed_and_put_back_moves_and_matches_bytecode() {
     }
     source += &format!("\nfunction main() -> Unit\neffects {{ io }}\n{{\n{calls}}}\n");
     let code = compare_aot_with_bytecode("moved_parts", &source);
-    assert!(code.matches("= rift_map_take_at(").count() > 20);
+    assert!(code.matches("= rift_map_take_found(").count() > 20);
+}
+
+/// The bits of `F64`s whose shortest decimals are hard to find: the ends of each power of
+/// two, decimals of few digits and their neighbours, numbers half way between two decimals,
+/// and some of every exponent.
+fn hard_f64s() -> Vec<u64> {
+    let mut bits = vec![0, 1 << 63];
+    for exponent in 0..=2047_u64 {
+        let first = exponent << 52;
+        bits.extend((0..8).map(|n| first + n));
+        bits.extend((1..8).map(|n| first.wrapping_sub(n) & (u64::MAX >> 1)));
+    }
+    for power in -330..=308 {
+        for digits in [1, 2, 5, 9, 17, 123, 9007, 99999] {
+            let x: f64 = format!("{digits}e{power}").parse().unwrap();
+            bits.extend([x.to_bits(), x.to_bits() + 1, x.to_bits().wrapping_sub(1)]);
+        }
+    }
+    for power in 1..=1074 {
+        // 2^-24 is half way between 5.960464477539062e-8 and 5.960464477539063e-8.
+        let unit = 2.0_f64.powi(-power / 2) * 2.0_f64.powi(power / 2 - power);
+        bits.extend((1..16).step_by(2).map(|n| (f64::from(n) * unit).to_bits()));
+    }
+    let mut random = 0x9e37_79b9_7f4a_7c15_u64;
+    for n in 0..200_000 {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        bits.push(match n % 4 {
+            0 => random,
+            1 => ((random >> 11) as f64 / (1_u64 << 53) as f64).to_bits(),
+            2 => ((random % 10_000_000) as f64 / 1000.0).to_bits(),
+            _ => ((random >> (random % 64)) as f64).to_bits(),
+        });
+    }
+    bits
+}
+
+#[cfg(unix)]
+#[test]
+fn a_compiled_program_prints_each_f64_as_the_interpreter_does() {
+    let dir = common::TestDir::new("aot-decimals");
+    let src = dir.join("app.rift");
+    std::fs::write(
+        &src,
+        "module app\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_f64(0.1))\n}\n",
+    )
+    .unwrap();
+    let app = dir.join("app.c");
+    let emit = Command::new(rift_bin())
+        .args(["build", "--emit-c"])
+        .args([&app, &src])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&emit.stderr);
+    assert!(emit.status.success(), "{error}");
+    let probe = dir.join("probe.c");
+    std::fs::write(
+        &probe,
+        r#"#define main app_main
+#include "app.c"
+#undef main
+int main(void) {
+  double x;
+  while (fread(&x, sizeof(x), 1, stdin) == 1) {
+    /* A block of its own, so a sanitizer sees a write past the text. */
+    char *text = malloc(32);
+    size_t n = rift_format_f64(x, text, true);
+    if (strlen(text) != n) return 1;
+    puts(text);
+    free(text);
+  }
+  return 0;
+}
+"#,
+    )
+    .unwrap();
+    let bits = hard_f64s();
+    let input = dir.join("numbers");
+    std::fs::write(
+        &input,
+        bits.iter()
+            .flat_map(|b| b.to_ne_bytes())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    // The second build multiplies without a type of 128 bits.
+    for (name, flags) in [("wide", "-O2"), ("narrow", "-U__SIZEOF_INT128__")] {
+        let exe = dir.join(name);
+        let build = Command::new("cc")
+            .args([flags, "-w", "-o"])
+            .args([&exe, &probe])
+            .arg("-lm")
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&build.stderr);
+        assert!(build.status.success(), "{error}");
+        let run = Command::new(&exe)
+            .stdin(std::fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
+        assert!(run.status.success());
+        let texts = String::from_utf8(run.stdout).unwrap();
+        assert_eq!(texts.lines().count(), bits.len());
+        for (text, &bits) in texts.lines().zip(&bits) {
+            let x = f64::from_bits(bits);
+            assert_eq!(text, format!("{x:?}"), "{name} {bits:#x}");
+        }
+    }
 }

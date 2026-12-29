@@ -284,6 +284,7 @@ impl Plan {
         plan.pushes(f, &facts);
         plan.arrays(f, &facts);
         plan.listed(f, &facts);
+        plan.shared_lookups(f, &facts);
         plan.near_keys(f, &facts);
         plan.use_shared_hashes(f);
         plan.buffers(f, &facts);
