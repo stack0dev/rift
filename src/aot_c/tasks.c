@@ -1333,14 +1333,93 @@ static __attribute__((noreturn)) void rift_run_entry(void) {
   exit(rift_exit_code(result));
 }
 
+#ifdef __linux__
+/* Reads the start of the file `name` in `dir` as text. False when there is none. */
+static bool rift_read_start(const char *dir, const char *name, char *to, size_t size) {
+  char path[PATH_MAX];
+  if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) return false;
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  ssize_t n = read(fd, to, size - 1);
+  close(fd);
+  to[n > 0 ? n : 0] = 0;
+  return n > 0;
+}
+
+/* The processors that the time limit of the control group in the directory `dir`
+   allows, at least one, or LONG_MAX when it has no limit. */
+static long rift_group_limit(const char *dir, bool version_2) {
+  char text[64];
+  long long quota = 0, period = 0;
+  if (version_2) {
+    /* "200000 100000", or "max 100000" */
+    if (!rift_read_start(dir, "cpu.max", text, sizeof text)) return LONG_MAX;
+    if (sscanf(text, "%lld %lld", &quota, &period) != 2) return LONG_MAX;
+  } else {
+    /* The quota is -1 without a limit. */
+    if (rift_read_start(dir, "cpu.cfs_quota_us", text, sizeof text)) quota = atoll(text);
+    if (rift_read_start(dir, "cpu.cfs_period_us", text, sizeof text)) period = atoll(text);
+  }
+  if (quota <= 0 || period <= 0) return LONG_MAX;
+  return quota < period ? 1 : (long)(quota / period);
+}
+
+/* The lowest limit of the control group of this process and of those above it. A
+   container can see its own group at the root, so the walk goes up to there. */
+static long rift_time_limit(void) {
+  char groups[4096];
+  long least = LONG_MAX;
+  if (!rift_read_start("/proc/self", "cgroup", groups, sizeof groups)) return least;
+  char *rest = groups;
+  for (char *line; (line = strsep(&rest, "\n"));) {
+    /* "0::/path" in version 2, "4:cpu,cpuacct:/path" in version 1 */
+    char *group = line;
+    if (!strsep(&group, ":")) continue;
+    char *kinds = strsep(&group, ":");
+    if (!kinds || !group || *group != '/') continue;
+    bool version_2 = !*kinds, has_time = version_2;
+    for (char *kind; (kind = strsep(&kinds, ","));) has_time |= !strcmp(kind, "cpu");
+    if (!has_time) continue;
+    const char *root = version_2 ? "/sys/fs/cgroup" : "/sys/fs/cgroup/cpu";
+    char dir[PATH_MAX];
+    if (snprintf(dir, sizeof dir, "%s%s", root, group) >= (int)sizeof dir) continue;
+    for (;;) {
+      long limit = rift_group_limit(dir, version_2);
+      if (limit < least) least = limit;
+      char *end = strrchr(dir, '/');
+      if ((size_t)(end - dir) < strlen(root)) break;
+      *end = 0;
+    }
+  }
+  return least;
+}
+#endif
+
+/* How many processors this process can use, by the rules of `rift run`
+   (std::thread::available_parallelism): on Linux those it may run on (`taskset`),
+   and no more than the time limit of its control group (a container) allows. */
+static int rift_count_processors(void) {
+  long count = sysconf(_SC_NPROCESSORS_ONLN);
+#ifdef __linux__
+  unsigned long mask[128];
+  long bytes = syscall(SYS_sched_getaffinity, 0, sizeof mask, mask);
+  if (bytes > 0) {
+    count = 0;
+    for (size_t i = 0; i < (size_t)bytes / sizeof *mask; i++) count += __builtin_popcountl(mask[i]);
+  }
+  long limit = rift_time_limit();
+  if (limit < count) count = limit;
+#endif
+  return count > 1 ? (int)count : 1;
+}
+
 /* Runs the program on the first thread. */
 static __attribute__((noreturn)) void rift_run_program(void) {
   struct rlimit limit;
   size_t stack = (size_t)8 << 20;
   if (!getrlimit(RLIMIT_STACK, &limit) && limit.rlim_cur != RLIM_INFINITY) stack = (size_t)limit.rlim_cur;
   rift_enter_thread(stack / 4);
-  long processors = sysconf(_SC_NPROCESSORS_ONLN);
-  rift_processors = processors > 1 ? (int)processors : 1;
+  rift_processors = rift_count_processors();
   rift_on_trap = rift_end_task;
 #if RIFT_FIBERS && !defined(RIFT_CALLS_C)
   RiftFiber *entry = rift_map_fiber(NULL, stack > RIFT_TASK_STACK ? stack : RIFT_TASK_STACK);

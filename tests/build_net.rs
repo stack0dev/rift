@@ -608,8 +608,10 @@ fn threads(pid: u32) -> usize {
     String::from_utf8(listing).unwrap().lines().count() - 1
 }
 
-#[test]
-fn thousands_of_small_tasks_start_few_threads() {
+/// Runs a program that makes 8,190 tasks with `before` (a command and its arguments) in
+/// front of it, and counts the threads it has after them. A thread without work stays for
+/// a second.
+fn threads_of_small_tasks(label: &str, before: &[&str]) -> usize {
     let source = r#"module app
 
 function sum(seed: I64, depth: I64) -> I64 {
@@ -626,12 +628,20 @@ effects { io }
   match read_line() { Some(_) => {} None => {} }
 }
 "#;
-    let dir = common::TestDir::new("few-threads");
+    let dir = common::TestDir::new(label);
     let src = dir.join("app.rift");
     let exe = dir.join("app");
     fs::write(&src, source).unwrap();
     compile(&src, &exe);
-    let mut child = Command::new(&exe)
+    let mut command = match before {
+        [] => Command::new(&exe),
+        [first, rest @ ..] => {
+            let mut command = Command::new(first);
+            command.args(rest).arg(&exe);
+            command
+        }
+    };
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -639,11 +649,25 @@ effects { io }
     let mut line = String::new();
     let mut out = BufReader::new(child.stdout.take().unwrap());
     common::bounded("the sum", || out.read_line(&mut line).unwrap());
-    // A thread without work stays for a second. The program made 8,190 tasks.
     let count = threads(child.id());
     drop(child.stdin.take());
     assert!(common::bounded("the end", || child.wait().unwrap()).success());
+    count
+}
+
+#[test]
+fn thousands_of_small_tasks_start_few_threads() {
+    let count = threads_of_small_tasks("few-threads", &[]);
     assert!(count < 400, "{count} threads");
+}
+
+/// Before, the program counted every processor of the machine, and 16 of them started 17
+/// threads on the one it could use.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_may_use_one_processor_starts_no_more_threads_than_it_needs() {
+    let count = threads_of_small_tasks("one-processor", &["taskset", "-c", "0"]);
+    assert!(count <= 3, "{count} threads");
 }
 
 #[test]
