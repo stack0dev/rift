@@ -182,11 +182,14 @@ stops the daemon; it also stops after an hour without a client.
 
 The [scorecard](docs/scorecard.md) compares agent tasks, run times, and memory.
 It separates ahead-of-time builds from `rift run`. It also shows the effect of
-tuning the Rust and Go implementations. On 2026-12-28, programs built with `--aot-c`
-used less CPU time than Rust on 9 of the 10 core programs, and about the same on the
-other one (`loop`). Eight of the Rust programs are tuned versions. The Rift programs
+tuning the Rust and Go implementations. On 2026-12-29, programs built with `--aot-c`
+used less CPU time than Rust on 9 of the 10 core programs. The other one (`loop`) was
+0.16 ms faster in this run and about the same in another run of that night. Eight of the Rust programs are tuned versions. The Rift programs
 used less memory on 4 and more on 6. `rift run`, whose time includes compiling, used less
-CPU time than Rust on 2 (`sort` and `strings`) and than Go on 7. See the
+CPU time than Rust on 2 (`sort` and `strings`) and than Go on 7. A compiled JSON
+[server](docs/scorecard.md#http-json-responses) answered 112,279 requests a second with 64
+connections, against 105,996 for Rust and 102,540 for Go. It used 40 µs of CPU time
+for a request, more than Rust (23 µs) and less than Go (52 µs). See the
 [method and requirements](bench/lang/README.md) to reproduce the results on macOS or Linux.
 
 ```sh
