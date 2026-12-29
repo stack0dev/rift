@@ -49,6 +49,8 @@ struct Frame {
   // How far the camera went and the wind did not since the picture that is shown, and the part of the next one that this
   // frame makes, or -1 for all of it.
   clouds_move: vec4f,
+  // Two falls, as falls.wgsl reads them. One that is 0 metres wide is not there.
+  falls: array<vec4f, 4>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

@@ -1,0 +1,208 @@
+module falls
+
+import models
+import noise
+import render
+import space
+import terrain
+
+// A lake below a ring of cliffs, with water that falls into it. The camera stands on a meadow on the open side.
+
+function side() -> F64 => 1024.0
+
+function pixels() -> I64 => 2048
+
+/// The middle of the lake, whose water stands at the height 0, and how far its shore is from there.
+function lake() -> space.P => space.p(40.0, 0.0, -58.0)
+
+function shore(turn: F64) -> F64 => 44.0 + 20.0 * (noise.smooth(f64_cos(turn) * 1.4 + 9.0, f64_sin(turn) * 1.4 + 9.0, 21) - 0.5) + 10.0 * (noise.smooth(f64_cos(turn) * 4.0 + 9.0, f64_sin(turn) * 4.0 + 9.0, 22) - 0.5)
+
+/// How much of a cliff there is in a direction from the lake: none towards the camera.
+function wall(turn: F64) -> F64 => 1.0 - noise.ramp(0.3, 0.62, f64_cos(turn - 2.6))
+
+function cliff_high() -> F64 => 62.0
+
+/// A place as the lake sees it: the direction, and the metres from the shore, which are below 0 in the water.
+type Side = record {
+  turn: F64
+  away: F64
+}
+
+function side_at(x: F64, z: F64) -> Side {
+  const dx = x - lake().x
+  const dz = z - lake().z
+  const turn = f64_atan2(dz, dx)
+  return Side { turn: turn, away: f64_sqrt(dx * dx + dz * dz) - shore(turn) }
+}
+
+function height(x: F64, z: F64) -> F64 {
+  const at = side_at(x, z)
+  const away = at.away
+  const much = wall(at.turn)
+  const small = noise.rough(x / 13.0, z / 13.0, 4, 31)
+  const bed = f64_max(away * 0.2 + small * 2.0, -6.0)
+  // The meadow goes up to the cliffs on both of its sides.
+  const slope = f64_max(away, 0.0)
+  const meadow = slope * 0.33 + slope * slope * 0.002 + noise.rough(x / 38.0, z / 38.0, 4, 33) * 9.0 * noise.ramp(4.0, 40.0, away) + small * 1.3 * noise.ramp(1.0, 14.0, away)
+  // Behind the edge of a cliff the land goes on to hills.
+  const hill = cliff_high() - 4.0 + noise.rough(x / 70.0, z / 70.0, 5, 35) * 26.0 * noise.ramp(18.0, 80.0, away) + f64_max(away - 30.0, 0.0) * 0.16
+  const cliff = -1.0 + (hill + 1.0) * noise.ramp(15.0, 19.0, away)
+  const dry = f64_min(meadow, hill) * (1.0 - much) + cliff * much
+  return if away < 0.0 { bed } else { f64_max(dry, bed) }
+}
+
+/// The materials are grass, dry grass, earth, small stones, the floor of a wood, gravel, the meadow, and rock.
+function cover_at(x: F64, z: F64) -> List<F64> {
+  const here = height(x, z)
+  const slope = f64_max(f64_abs(height(x + 0.6, z) - here), f64_abs(height(x, z + 0.6) - here)) / 0.6
+  const rough = noise.rough(x * 0.13, z * 0.13, 3, 51)
+  const rock = noise.ramp(0.85, 1.2, slope + rough * 0.6)
+  // The foot of a cliff is all stones.
+  const foot = noise.ramp(0.3, 0.7, wall(side_at(x, z).turn)) * (1.0 - noise.ramp(cliff_high() - 14.0, cliff_high() - 8.0, here))
+  const gravel = f64_max(1.0 - noise.ramp(0.3, 1.1, here + rough * 1.6), foot) * (1.0 - rock)
+  const bare = noise.ramp(0.68, 0.78, noise.smooth(x / 5.0, z / 5.0, 52) * 0.7 + noise.smooth(x / 1.7, z / 1.7, 53) * 0.3) * (1.0 - gravel) * (1.0 - rock)
+  const open = (1.0 - gravel) * (1.0 - rock) * (1.0 - bare)
+  const dry = 0.6 * noise.ramp(0.5, 0.75, noise.smooth(x / 17.0, z / 17.0, 54) + rough * 0.4)
+  return [open * (1.0 - dry), open * dry, bare, 0.0, 0.0, gravel, 0.0, rock]
+}
+
+function make_land() -> render.Land {
+  const n = pixels()
+  const step = side() / f64_of_int(n - 1)
+  const place = fn(i: I64) -> F64 { return f64_of_int(i) * step - side() * 0.5 }
+  const high = terrain.rows(n, fn(j: I64) -> List<F64> { return list_map(list_range(0, n), fn(i: I64) -> F64 { return height(place(i), place(j)) }) })
+  const cover = terrain.rows(n, fn(j: I64) -> List<F64> { return list_flat_map(list_range(0, n), fn(i: I64) -> List<F64> { return cover_at(place(i), place(j)) }) })
+  const part = fn(from: I64) -> Bytes {
+    var out = bytes_empty()
+    for i in list_range(0, n * n) {
+      for k in list_range(from, from + 4) { out = bytes_push(out, u8_wrap(int_of_f64(f64_min(f64_max(cover[i * 8 + k], 0.0), 1.0) * 255.0))) }
+    }
+    return out
+  }
+  return render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: n, heights: bytes_pack_f32_le(high), cover_pixels: n, covers: [part(0), part(4)] }
+}
+
+/// Where the water falls, as a direction from the lake.
+function fall_turn() -> F64 => -0.62
+
+function scene(solid: Text, assets: Text) -> Result<render.Scene, Text>
+effects { fs, io }
+{
+  var loaded = models.nothing(8)
+  for name in ["cliff", "crown", "leaves", "fir_sapling_medium", "grass_medium_01", "dandelion_01", "shrub_sorrel_01", "rock_moss_set_01"] {
+    loaded = models.add(loaded, name, f"{solid}/{name}.solid")?
+  }
+  const all = loaded.models
+  const first = fn(name: Text) -> I64 { return match map_get(all, name) {
+    Some(m) => m.first
+    None => 0
+  } }
+  const count = fn(name: Text) -> I64 { return match map_get(all, name) {
+    Some(m) => list_length(m.shapes)
+    None => 0
+  } }
+  const c = lake()
+  const around = fn(turn: F64, away: F64) -> space.P {
+    const far = shore(turn) + away
+    return space.p(c.x + f64_cos(turn) * far, 0.0, c.z + f64_sin(turn) * far)
+  }
+  const block = fn(p: space.P, size: F64, own: I64) -> List<F64> {
+    return render.thing(first("cliff") + 4 + own % 6, p, noise.chance(own * 5) * 6.28, (noise.chance(own * 5 + 1) - 0.5) * 0.7, (noise.chance(own * 5 + 2) - 0.5) * 0.7, size, own, -0.6, 0.0)
+  }
+
+  var things: List<F64> = []
+  // The cliffs stand around the lake, with their faces to it.
+  const pieces = 26
+  for i in list_range(0, pieces) {
+    const turn = f64_of_int(i) / f64_of_int(pieces) * 6.28318530718 - 3.14159265359
+    const much = wall(turn)
+    if much < 0.12 { continue }
+    const p = around(turn, 7.0 + 3.0 * noise.chance(i * 3 + 400))
+    const size = 1.32 + 0.22 * noise.chance(i * 3 + 401)
+    things = list_concat(things, render.thing(first("cliff") + i % 4, space.p(p.x, (much - 1.0) * 30.0 - 1.0, p.z), turn + 3.14159265359 + (noise.chance(i * 3 + 402) - 0.5) * 0.35, 0.0, 0.0, size, i * 7, -0.7, 0.0))
+    // What fell from them lies at the shore.
+    for k in list_range(0, 9) {
+      const own = i * 50 + k
+      const q = around(turn + (noise.chance(own + 1200) - 0.5) * 0.25, 3.5 - 9.0 * noise.chance(own + 1500) * noise.chance(own + 1600))
+      const large = 0.6 + 2.4 * noise.chance(own + 1700) * noise.chance(own + 1800)
+      things = list_concat(things, block(space.p(q.x, height(q.x, q.z) + large * 0.25, q.z), large, own))
+    }
+  }
+  // A heap of large blocks below the fall.
+  const edge = fall_turn()
+  for k in list_range(0, 60) {
+    const near = noise.chance(k + 2200)
+    const q = around(edge + 0.2 + (noise.chance(k + 2100) - 0.5) * 0.5 * near, -5.0 + (noise.chance(k + 2210) - 0.5) * 20.0 * near)
+    const large = 1.8 + 2.4 * noise.chance(k + 2300)
+    const heap = 7.0 * (1.0 - near) * noise.chance(k + 2350)
+    things = list_concat(things, block(space.p(q.x, f64_max(height(q.x, q.z), -2.0) + heap + large * 0.2, q.z), large, k + 2400))
+  }
+  // Rocks on the meadow, in a line that goes down to the lake.
+  for k in list_range(0, 30) {
+    const t = f64_of_int(k) / 30.0
+    const x = -17.0 + 25.0 * t + (noise.chance(k + 3000) - 0.5) * 4.0
+    const z = -25.0 + 15.0 * t + (noise.chance(k + 3100) - 0.5) * 3.0
+    const large = (0.35 + 1.1 * noise.chance(k + 3200)) * (1.7 - t)
+    things = list_concat(things, block(space.p(x, height(x, z) + large * 0.1, z), large, k + 3300))
+  }
+  // Trees on the hills behind the cliffs.
+  for j in list_range(-60, 60) {
+    for i in list_range(-60, 60) {
+      const x = (f64_of_int(i) + noise.at(i, j, 1) * 0.9) * 8.0
+      const z = (f64_of_int(j) + noise.at(i, j, 2) * 0.9) * 8.0
+      const from_lake = side_at(x, z)
+      const wood = noise.ramp(0.35, 0.6, noise.smooth(x / 60.0, z / 60.0, 41)) * noise.ramp(19.0, 28.0, from_lake.away) * wall(from_lake.turn)
+      if noise.at(i, j, 3) > wood { continue }
+      const fir = noise.smooth(x / 90.0, z / 90.0, 42) > 0.55
+      const shape = (if fir { first("fir_sapling_medium") } else { first("crown") }) + int_of_f64(noise.at(i, j, 6) * 2.99)
+      things = list_concat(things, render.thing(shape, space.p(x, height(x, z) - 0.2, z), noise.at(i, j, 7) * 6.28, 0.0, 0.0, (0.95 + 0.7 * noise.at(i, j, 4)) * if fir { 2.6 } else { 1.0 }, i * 71 + j, 1.0, 0.0))
+    }
+  }
+
+  const kind = fn(name: Text, cell: F64, far: F64, least: F64, most: F64, on: List<F64>) -> render.Kind {
+    return render.Kind { first: first(name), count: count(name), cell: cell, far: far, least: least, most: most, bend: 1.0, steep: 0.6, on: on, clump: 3.0, clumped: 1.0, lean: 0.5, sink: 0.01 }
+  }
+  const tuft = fn(shape: I64, shapes: I64, cell: F64, far: F64, least: F64, most: F64, on: List<F64>) -> render.Kind {
+    return render.Kind { ..kind("leaves", cell, far, least, most, on), first: first("leaves") + 7 + shape, count: shapes, clump: 5.0, clumped: 0.2 }
+  }
+  const kinds = [
+    tuft(0, 3, 0.2, 34.0, 1.2, 2.8, [1.0, 0.9, 0.1, 0.0, 0.0, 0.03, 0.0, 0.1]),
+    tuft(3, 2, 0.5, 130.0, 1.1, 2.4, [1.0, 0.9, 0.05, 0.0, 0.0, 0.03, 0.0, 0.12]),
+    render.Kind { ..kind("grass_medium_01", 0.3, 60.0, 1.6, 3.4, [0.8, 0.95, 0.2, 0.0, 0.0, 0.04, 0.0, 0.1]), clumped: 0.4 },
+    render.Kind { ..kind("dandelion_01", 0.5, 35.0, 0.8, 1.4, [0.5, 0.3, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0]), clump: 3.5 },
+    render.Kind { ..kind("shrub_sorrel_01", 0.7, 40.0, 0.8, 1.5, [0.35, 0.35, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0]), clump: 4.5 },
+    render.Kind { ..kind("leaves", 2.4, 150.0, 0.7, 1.5, [0.03, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1]), count: 5, clump: 8.0, lean: 0.25, sink: 0.02 },
+    render.Kind { ..kind("rock_moss_set_01", 1.1, 90.0, 0.05, 0.35, [0.1, 0.2, 0.5, 0.0, 0.0, 0.7, 0.0, 0.5]), bend: 0.0, clumped: 0.4, lean: 1.0, sink: 0.08 },
+  ]
+
+  const leaf = render.Look { ..render.plain_look(), leaf: true, differ: 0.6 }
+  var looks: Map<Text, render.Look> = map_empty()
+  looks = map_set(looks, "cliff", render.Look { ..render.plain_look(), tint: [0.47, 0.455, 0.46], differ: 0.4, by_place: 5.0 })
+  looks = map_set(looks, "leaves/0", render.Look { ..leaf, differ: 0.3 })
+  looks = map_set(looks, "leaves/2", render.Look { ..leaf, differ: 0.7, rough: 1.5, tint: [0.68, 0.7, 0.4] })
+  looks = map_set(looks, "crown/0", render.Look { ..leaf, differ: 1.0 })
+  looks = map_set(looks, "fir_sapling_medium/1", render.Look { ..leaf, tint: [0.5, 0.62, 0.52] })
+  for name in ["grass_medium_01", "dandelion_01", "shrub_sorrel_01"] { looks = map_set(looks, name, render.Look { ..leaf, tint: [0.62, 0.7, 0.55] }) }
+  const ground = fn(name: Text, wide: F64, high: F64, tint: List<F64>) -> Result<render.Ground, Text> effects { fs } {
+    return Ok(render.Ground { ..render.scanned(assets, name, wide, high)?, tint: tint })
+  }
+  const lush = [0.36, 0.5, 0.24]
+  const grounds = [
+    ground("forrest_ground_01", 2.4, 0.08, lush)?, ground("leafy_grass", 2.6, 0.06, [0.42, 0.5, 0.3])?, ground("rocky_trail", 2.6, 0.1, [0.7, 0.66, 0.6])?, ground("grassy_cobblestone", 2.6, 0.12, [0.8, 0.9, 1.0])?,
+    ground("forest_ground_04", 3.4, 0.12, [0.36, 0.46, 0.24])?, ground("rocky_trail", 3.0, 0.08, [0.75, 0.8, 0.85])?, ground("leafy_grass", 6.0, 0.06, lush)?, ground("rock_boulder_dry", 5.0, 0.3, [0.47, 0.455, 0.46])?,
+  ]
+  const from = around(edge, 2.5)
+  print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
+  return Ok(render.Scene {
+    loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [], water: render.Water { high: 0.0, waves: 0.05, clear: 1.7, foam: 0.6, color: [0.06, 0.115, 0.14] },
+    falls: [render.Fall { top: space.p(from.x, cliff_high() - 3.0, from.z), wide: 6.0, turn: edge + 3.14159265359, speed: 3.2, low: 0.0 }],
+    grounds: grounds, land: make_land(),
+  })
+}
+
+function mood() -> render.Mood {
+  return render.Mood {
+    turn: 0.0 - 2.35, height: 0.75, sun: [22.0, 21.0, 19.5], sky: 1.0, settles: 4, fog: 0.0017, fog_high: 60.0, fog_low: 0.0, fog_color: [0.78, 0.9, 1.06], fog_forward: 0.6, fog_far: 500.0,
+    wind: [0.8, 0.6, 0.8], exposure: 1.1, shades: [9.0, 36.0, 130.0, 520.0], clouds: render.Clouds { cover: 0.45, low: 1300.0, high: 3400.0, thick: 0.045 },
+  }
+}

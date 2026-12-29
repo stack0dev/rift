@@ -1,0 +1,120 @@
+module cliff
+
+import bake
+import gltf
+import noise
+import sculpt
+import space
+
+// Builds pieces of a high cliff with layers, blocks, and cracks, and large blocks that fell out of it. It writes a file for
+// the renderer with four pieces first and then six blocks.
+//
+//   rift run --entry cliff.main packages/rift-realm packages/rift-gpu -- FOLDER OUT
+//
+// FOLDER has the material of the rock. The renderer puts it on by the place of each point (`render.Look.by_place`), so the
+// pieces need no seams.
+
+/// Half of how wide a piece is, and its height. The face looks along z.
+function half_wide() -> F64 => 15.0
+
+function high() -> F64 => 46.0
+
+function cell() -> F64 => 0.14
+
+/// Where a piece takes its noise from, so that no two are the same.
+function shift(own: I64) -> F64 => f64_of_int(own) * 37.7
+
+/// How far a layer or a block stands out where `t` goes from 0 to 1 over it: flat, with round edges.
+function bulge(t: F64, edge: F64) -> F64 => noise.ramp(0.0, edge, f64_min(t, 1.0 - t))
+
+/// How far a calm part stands out: slabs with layers that are not level, and some of them thin.
+function slabs(x: F64, y: F64, own: I64) -> F64 {
+  const k = shift(own)
+  const slope = y + noise.rough((x + k) / 16.0, y / 16.0, 2, 83) * 3.4 + x * 0.08
+  const count = slope / 2.6 + noise.smooth(slope / 4.0, k, 84) * 2.6
+  const layer = f64_floor(count)
+  return (noise.at(int_of_f64(layer), own, 85) - 0.5) * 0.7 + (bulge(count - layer, 0.1) - 1.0) * 0.35 * noise.smooth(x / 6.0 + k, y / 2.0, 95)
+}
+
+/// How far a rough part stands out: narrow pillars, cut into blocks at heights of their own. `aside` is `x` on a pillar that
+/// stands straight.
+function pillars(x: F64, y: F64, aside: F64, own: I64) -> F64 {
+  const k = shift(own)
+  const across = (aside + noise.rough(y / 5.0, x / 5.0 + k, 3, 88) * 2.4) / 2.3
+  const pillar = int_of_f64(f64_floor(across))
+  const up = (y + noise.rough(x / 2.6, y / 3.0 + k, 3, 87) * 1.6) / (1.3 + 3.2 * noise.at(pillar, own, 89)) + noise.at(pillar, own, 94) * 9.0
+  const block = int_of_f64(f64_floor(up))
+  const out = (noise.at(pillar, own, 96) - 0.5) * 2.4 + (noise.at(pillar * 31 + own, block, 90) - 0.5) * 2.2
+  const cracks = (bulge(across - f64_floor(across), 0.3) - 1.0) * 1.3 + (bulge(up - f64_floor(up), 0.22) - 1.0) * 0.8
+  const lumps = noise.rough(aside / 1.9 + k, y / 2.3, 4, 91) * 2.6
+  return out + cracks + lumps + 1.5
+}
+
+/// How far the face stands out at a place.
+function face(x: F64, y: F64, own: I64) -> F64 {
+  const k = shift(own)
+  // High bays and rough parts, which lean a little.
+  const aside = x + noise.rough(y / 17.0, k, 2, 80) * 7.0
+  const large = noise.rough((aside + k) / 9.0, y / 60.0 + k, 2, 81) * 10.0 + noise.rough((x - k) / 19.0, y / 26.0, 2, 82) * 6.0
+  const wild = noise.ramp(0.44, 0.6, noise.smooth((aside + k) / 7.5, y / 40.0, 86))
+  const small = noise.rough(x * 0.7 + k, y * 1.9, 4, 97) * 0.6 + noise.rough(x * 3.1, y * 4.0 + k, 3, 92) * 0.2
+  // The sides and the top go back into the hill.
+  const side = noise.ramp(half_wide() - 6.0, half_wide(), f64_abs(x) + noise.rough(y / 4.0, k, 3, 98) * 2.5)
+  const top = noise.ramp(high() - 5.0, high(), y + noise.rough(x / 5.0, k, 2, 93) * 4.0)
+  return large + slabs(x, y, own) * (1.0 - wild) + pillars(x, y, aside, own) * wild + small - side * side * 16.0 - top * top * 8.0
+}
+
+function piece(own: I64) -> gltf.Mesh {
+  const nx = int_of_f64(half_wide() * 2.0 / cell())
+  const ny = int_of_f64(high() / cell())
+  var points: List<F64> = []
+  var places: List<F64> = []
+  for j in list_range(0, ny + 1) {
+    for i in list_range(0, nx + 1) {
+      const x = f64_of_int(i) * cell() - half_wide()
+      const y = f64_of_int(j) * cell() - 3.0
+      const z = face(x, y, own)
+      points = list_push(list_push(list_push(points, x), y), z)
+      places = list_push(list_push(places, x / 4.0), 0.0 - y / 4.0)
+    }
+  }
+  var triangles: List<I64> = []
+  for j in list_range(0, ny) {
+    for i in list_range(0, nx) {
+      const a = j * (nx + 1) + i
+      const b = a + nx + 1
+      triangles = list_concat(triangles, [a, a + 1, b + 1, a, b + 1, b])
+    }
+  }
+  return gltf.Mesh { name: f"cliff_{own}", parts: [gltf.Part { points: points, normals: [], places: places, triangles: triangles, material: 0 }], far: [] }
+}
+
+/// A block with flat sides, about one metre from its middle to them.
+function block(own: I64) -> gltf.Mesh {
+  const seed = own * 100 + 7000
+  const sides = list_map(list_range(0, 9), fn(i: I64) -> List<F64> {
+    const y = noise.chance(seed + i * 3) * 2.0 - 1.0
+    const turn = (f64_of_int(i) + noise.chance(seed + i * 3 + 1)) * 2.4
+    const flat = f64_sqrt(1.0 - y * y)
+    return [f64_cos(turn) * flat, y, f64_sin(turn) * flat, 0.55 + 0.3 * noise.chance(seed + i * 3 + 2)]
+  })
+  const box = [0.85 + 0.3 * noise.chance(seed + 90), 0.55 + 0.25 * noise.chance(seed + 91), 0.75 + 0.25 * noise.chance(seed + 92)]
+  const far = fn(p: space.P) -> F64 {
+    const flat = f64_max(f64_max(f64_abs(p.x) - box[0], f64_abs(p.y) - box[1]), f64_abs(p.z) - box[2])
+    const cut = list_fold(sides, flat, fn(d: F64, s: List<F64>) -> F64 { return f64_max(d, p.x * s[0] + p.y * s[1] + p.z * s[2] - s[3]) })
+    return cut + noise.rough(p.x * 1.4 + p.y * 0.9, p.z * 1.4 - p.y * 1.2, 5, seed) * 0.09
+  }
+  const skin = sculpt.skin(space.p(-1.4, -1.4, -1.4), 0.04, 70, 70, 70, 0.12, far)
+  var places: List<F64> = []
+  for i in list_range(0, list_length(skin.points) / 3) { places = list_concat(places, [skin.points[i * 3] / 4.0, skin.points[i * 3 + 1] / 4.0]) }
+  return gltf.Mesh { name: f"block_{own}", parts: [gltf.Part { points: skin.points, normals: [], places: places, triangles: skin.triangles, material: 0 }], far: [] }
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder of the material and the file to write") }
+  const meshes = list_concat(list_map(list_range(0, 4), piece), list_map(list_range(0, 6), block))
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: gltf.materials_in(args[0])? }, args[1], 1000000)
+}

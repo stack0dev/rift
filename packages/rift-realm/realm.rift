@@ -1,5 +1,6 @@
 module realm
 
+import falls
 import forest
 import mac
 import render
@@ -12,7 +13,7 @@ import yard
 //   realm.main SOLID ASSETS SCENE
 //   realm.main SOLID ASSETS SCENE FILE X HEIGHT Z TURN TILT
 //
-// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, or `yard:`
+// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, `falls`, or `yard:`
 // and the names of models with commas between them. HEIGHT is above the land.
 
 type Place = record {
@@ -25,6 +26,7 @@ function place(solid: Text, assets: Text, name: Text) -> Result<Place, Text>
 effects { fs, io }
 {
   if name == "forest" { return Ok(Place { scene: forest.scene(solid, assets)?, mood: forest.mood(), height: forest.height }) }
+  if name == "falls" { return Ok(Place { scene: falls.scene(solid, assets)?, mood: falls.mood(), height: falls.height }) }
   if name == "valley" {
     const land = valley.read(solid)?
     return Ok(Place { scene: valley.scene(solid, assets, land)?, mood: valley.mood(), height: fn(x: F64, z: F64) -> F64 { return valley.height(land, x, z) } })

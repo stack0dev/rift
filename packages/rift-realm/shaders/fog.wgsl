@@ -25,7 +25,7 @@ fn scatter(@builtin(global_invocation_id) id: vec3u) {
   let high = max(p.y - mix(frame.fog.z, ground, 0.65), 0.0);
   let drift = p.xz * 0.045 - frame.wind.xy * frame.eye.w * 0.03;
   let clump = 0.45 + 1.1 * fbm2(drift + p.y * 0.05, 3);
-  let much = frame.fog.x * exp(-high / frame.fog.y) * clump;
+  let much = frame.fog.x * exp(-high / frame.fog.y) * clump + spray(p) * clump;
   let day = cloud_shade(p);
   let sun = shade_once(maps, compare, p) * day;
   let g = frame.fog_color.w;

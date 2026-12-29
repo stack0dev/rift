@@ -115,15 +115,57 @@ fn canopy(s: Seen, place: vec3f, pixel: f32, thing: Thing, differ: f32) -> Seen 
     tone += (here - 0.5) * much;
     wide *= 0.45;
   }
-  out.normal = normalize(s.normal - turned(thing, bump) / size_of(thing) * 1.5);
+  out.normal = normalize(s.normal - turned(thing, bump) / size_of(thing) * 2.2);
   // Between two bunches of leaves one looks into the dark of the crown.
   let open = smoothstep(-0.6, 0.6, tone * 1.5 + (s.gaps - 0.5) * 0.6);
   out.gaps = mix(0.25, 1.0, open);
   let tree = chance(own + 77u);
   let kind = chance(own + 78u);
   let hue = mix(vec3f(0.5, 0.66, 0.72), vec3f(1.6, 1.08, 0.55), tree * tree * 0.8 + clamp(tone + 0.5, 0.0, 1.0) * 0.25);
-  out.color = s.color * mix(vec3f(1.0), hue, differ) * mix(0.25, 1.1, open) * (0.7 + 0.45 * kind);
+  out.color = s.color * mix(vec3f(1.0), hue, differ) * mix(0.12, 1.25, open) * (0.6 + 0.6 * kind);
   return out;
+}
+
+// The colour, and the numbers of the other picture, for rock whose pictures lie on it by its place: from the side to which a
+// part looks most, and from the others where they meet. `n` is the normal there.
+struct Laid {
+  color: vec3f,
+  normal: vec3f,
+  rough: f32,
+  gaps: f32,
+}
+
+fn laid(p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, layer: i32, wide: f32, bumpy: f32) -> Laid {
+  var much = pow(abs(n), vec3f(6.0));
+  much /= much.x + much.y + much.z;
+  var color = vec3f(0.0);
+  var lean = vec3f(0.0);
+  var rough = 0.0;
+  var gaps = 0.0;
+  let mean = textureSampleLevel(colors, repeated, vec2f(0.5), layer, 11.0).rgb;
+  for (var i = 0; i < 3; i++) {
+    let m = much[i];
+    if (m < 0.02) { continue; }
+    var u = vec3f(1.0, 0.0, 0.0);
+    var v = vec3f(0.0, -1.0, 0.0);
+    if (i == 0) { u = vec3f(0.0, 0.0, 1.0); }
+    if (i == 1) { v = vec3f(0.0, 0.0, 1.0); }
+    let at = vec2f(dot(p, u), dot(p, v)) / wide;
+    let at_x = vec2f(dot(dx, u), dot(dx, v)) / wide;
+    let at_y = vec2f(dot(dy, u), dot(dy, v)) / wide;
+    let c = textureSampleGrad(colors, repeated, at, layer, at_x, at_y).rgb;
+    let d = textureSampleGrad(details, repeated, at, layer, at_x, at_y);
+    // The same picture much larger hides that it repeats.
+    let again = textureSampleGrad(colors, repeated, at * 0.17 + 0.37, layer, at_x * 0.17, at_y * 0.17).rgb;
+    color += mix(c, c * again / max(mean, vec3f(0.02)), 0.6) * m;
+    let b = (d.xy * 2.0 - 1.0) * bumpy;
+    lean += (u * b.x - v * b.y) * m;
+    rough += d.z * m;
+    gaps += d.w * m;
+  }
+  // Layers of rock have tones of their own.
+  let tone = noise2(vec2f(p.y * 0.55 + noise2(p.xz * 0.12) * 3.0, (p.x + p.z) * 0.03));
+  return Laid(color * (0.6 + 0.8 * tone), normalize(n + lean), rough, gaps);
 }
 
 fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
@@ -179,6 +221,19 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   var shade = color.rgb * tint.rgb * mix(1.0, own, tint.a);
   // The plants of leaves.rift have a tone for each leaf in the whole part of u.
   if ((flags & 2u) != 0u && uv.x >= 1.0) { shade *= mix(vec3f(0.62, 0.7, 0.75), vec3f(1.65, 1.3, 0.8), clamp(floor(uv.x) / 7.0, 0.0, 1.0)); }
+  if ((flags & 8u) != 0u) {
+    let size = size_of(thing);
+    let at = mat3x3f(a.place, b.place, c.place) * size;
+    let own_n = normalize(a.normal * i.at.x + b.normal * i.at.y + c.normal * i.at.z);
+    let l = laid(at * i.at + f32(thing.own & 63u) * 5.3, at * i.x, at * i.y, own_n, i32(layer), f32(flags >> 4u) / 16.0, m.w);
+    var out_n = normalize(turned(thing, l.normal));
+    let d2 = dot(out_n, eye_way);
+    if (d2 < 0.05) { out_n = normalize(out_n + eye_way * (0.05 - d2)); }
+    let rock = Seen(l.color * tint.rgb * mix(1.0, own, tint.a), l.gaps, out_n, face, max(l.rough * m.z, 0.04), 0.0, motion);
+    if (thing.bend >= 0.0) { return rock; }
+    let place = now * i.at;
+    return settled(rock, place, -thing.bend, distance(place, frame.eye.xyz) / frame.how.w);
+  }
   if (cluster.canopy) {
     let own_place = a.place * i.at.x + b.place * i.at.y + c.place * i.at.z;
     let leaf = textureSampleLevel(colors, repeated, a.uv, layer, 5.0);
@@ -243,6 +298,15 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
   }
   // Large patches, so that the pictures do not show that they repeat.
   color *= 0.7 + 0.6 * fbm2(place.xz * 0.23, 3);
+  // Far away the plants on the land are not drawn: their tufts and the patches of other kinds are tones of the land.
+  let wild = smoothstep(50.0, 160.0, far) * (1.0 - steep);
+  if (wild > 0.0) {
+    let pixel = far / frame.how.w;
+    let tufts = (noise2(place.xz * 0.9) - 0.5) * clamp(1.1 / pixel - 0.5, 0.0, 1.0) + (noise2(place.xz * 0.31 + 7.0) - 0.5) * clamp(3.2 / pixel - 0.5, 0.0, 1.0);
+    let patches = fbm2(place.xz * 0.045 + 31.0, 4);
+    let kinds = mix(vec3f(0.62, 0.78, 0.7), vec3f(1.3, 1.08, 0.8), smoothstep(0.35, 0.65, patches));
+    color *= mix(vec3f(1.0), kinds * max(0.8 + tufts * 1.1, 0.2), wild);
+  }
   // The two ways of a picture on the land and on a wall, each on the slope. v goes along z and down, and the green of a normal
   // goes the other way.
   let tilt = vec3f(bump.x, wall_bump.y, -bump.y) + wall_bump.x * vec3f(side.x, 0.0, side.y);

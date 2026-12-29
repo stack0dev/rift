@@ -83,6 +83,28 @@ type Scene = record {
   kinds: List<Kind>
   lamps: List<Lamp>
   water: Water
+  falls: List<Fall>
+}
+
+/// Water that falls from an edge, `wide` metres at `top`, to the height `low`. It leaves the edge in the direction `turn` with
+/// `speed` metres in a second.
+type Fall = record {
+  top: space.P
+  wide: F64
+  turn: F64
+  speed: F64
+  low: F64
+}
+
+/// The most falls of a scene.
+function most_falls() -> I64 => 2
+
+/// The falls as falls.wgsl reads them.
+function fall_numbers(all: List<Fall>) -> List<F64> {
+  var out: List<F64> = []
+  for f in list_take(all, most_falls()) { out = list_concat(out, [f.top.x, f.top.y, f.top.z, f.wide, f64_cos(f.turn), f64_sin(f.turn), f.speed, f.low]) }
+  while list_length(out) < most_falls() * 8 { out = list_push(out, 0.0) }
+  return out
 }
 
 /// Water that stands at a height, or below the land for a scene without water. `waves` is how much it leans, `clear` the metres
@@ -115,9 +137,11 @@ type Look = record {
   leaf: Bool
   /// How much light the surface sends out, or 0.
   glow: F64
+  /// The metres that the pictures cover when they lie on a thing by the place of each point, or 0 for the places in the model.
+  by_place: F64
 }
 
-function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0 }
+function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0, by_place: 0.0 }
 
 /// The light and the air.
 type Mood = record {
@@ -337,6 +361,7 @@ type Renderer = record {
   land: Land
   lamps: List<Lamp>
   water: Water
+  falls: List<Fall>
   lamp_room: I64
   shared: Shared
   sized: Sized
@@ -471,7 +496,7 @@ effects { ffi, fs }
       const m = model.materials[i]
       const look = map_get_or(scene.looks, f"{name}/{i}", map_get_or(scene.looks, name, plain_look()))
       mac.material(colors, details, layer, m)
-      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 })
+      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 }) + if look.by_place > 0.0 { 8 + 16 * int_of_f64(look.by_place * 16.0) } else { 0 }
       about = list_concat(about, list_concat([f64_of_int(layer), f64_of_int(flags), if look.glow > 0.0 { look.glow } else { look.rough }, look.bumpy], list_push(look.tint, look.differ)))
       layer += 1
     }
@@ -581,7 +606,7 @@ effects { ffi, fs }
   return Ok(Renderer {
     layouts: l, pipes: p, frame: frame, scene: seen_group, scene_growing: growing_group, views: views, culls: culls, draws: draws, founds: founds,
     shade_passes: shade_passes, sky_groups: sky_groups, sky_on: CloudsMade { shown: 0, next: 0, at: space.p(0.0, 0.0, 0.0), time: 0.0, next_at: space.p(0.0, 0.0, 0.0), next_time: 0.0 }, cloud_groups: cloud_groups, grow: grow, grow_sides: sides, made: made,
-    probe: probe, parts: met.most, placed: placed, land: land, lamps: scene.lamps, water: scene.water, lamp_room: lamps, shared: shared, sized: sized(l, shared, wide, high), number: 0, shades: [], before: [], eye_before: space.p(0.0, 0.0, 0.0), time_before: 0.0, sky_for: [],
+    probe: probe, parts: met.most, placed: placed, land: land, lamps: scene.lamps, water: scene.water, falls: scene.falls, lamp_room: lamps, shared: shared, sized: sized(l, shared, wide, high), number: 0, shades: [], before: [], eye_before: space.p(0.0, 0.0, 0.0), time_before: 0.0, sky_for: [],
   })
 }
 
@@ -722,7 +747,7 @@ effects { ffi }
     [1.25, 0.35, 1.75, 0.0], [f64_of_int(probes_wide()), f64_of_int(probe_layers()), f64_of_int(probes_wide()), f64_of_int(r.parts)], [f64_of_int(r.placed), space.near(), 0.03125, focal], [mood.sky, f64_of_int(mood.settles), 0.0, 0.0],
     [r.water.high, r.water.waves, r.water.clear, r.water.foam], list_push(r.water.color, 0.0),
     [mood.clouds.cover, mood.clouds.low, mood.clouds.high, mood.clouds.thick], [sky_on.next_at.x, sky_on.next_at.y, sky_on.next_at.z, sky_on.next_time],
-    [moved.x, moved.y, moved.z, if new_sky { -1.0 } else { f64_of_int(sky_on.next) }],
+    [moved.x, moved.y, moved.z, if new_sky { -1.0 } else { f64_of_int(sky_on.next) }], fall_numbers(r.falls),
   ] { numbers = list_concat(numbers, more) }
   gpu.write(r.frame, bytes_pack_f32_le(numbers))
   gpu.write(r.lamp_room, bytes_pack_f32_le(lamps_near(r.lamps, camera.at, time)))

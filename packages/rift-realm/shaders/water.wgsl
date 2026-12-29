@@ -56,9 +56,18 @@ fn water_seen(place: vec3f, way: vec3f, below: vec3f, long: f32, wide: f32, nois
   let time = frame.eye.w;
   let edge = 1.0 - smoothstep(0.02, 0.3, high + 0.09 * sin(time * 0.7 + fbm2(place.xz * 0.3, 2) * 9.0));
   let foam = edge * smoothstep(0.42, 0.62, fbm2(place.xz * 3.1 + frame.wind.xy * time * 0.1, 4) + edge * 0.16) * frame.water.w;
+  // White water where a fall comes down, in rings that go out.
+  var white = 0.0;
+  for (var i = 0; i < FALLS; i++) {
+    let fall = fall_of(i);
+    if (fall.wide <= 0.0) { continue; }
+    let d = distance(place.xz, fall_end(fall).xz) / fall.wide;
+    let churn = fbm2(place.xz * 1.7 - normalize(place.xz - fall_end(fall).xz + 1.0e-4) * time * 1.6, 4);
+    white = max(white, smoothstep(0.25, 0.75, churn + 0.95 - d * 0.55) * smoothstep(3.2, 0.8, d));
+  }
   let above = sky_seen(r) * frame.sky.x;
   color = mix(color, mirrored_by(place + vec3f(0.0, 0.02, 0.0), r, above), mirror);
   let rough = clamp(0.06 + 0.25 * smoothstep(0.02, 1.2, wide), 0.06, 0.3);
   color += sun * shine(n, -way, frame.sun.xyz, rough, vec3f(0.02)) * max(frame.sun.y, 0.0);
-  return mix(color, vec3f(0.75) * (sun * max(frame.sun.y, 0.0) / PI + around(vec3f(0.0, 1.0, 0.0)) * frame.sky.x), foam);
+  return mix(color, vec3f(0.75) * (sun * max(frame.sun.y, 0.0) / PI + around(vec3f(0.0, 1.0, 0.0)) * frame.sky.x), max(foam, white * 0.9));
 }
