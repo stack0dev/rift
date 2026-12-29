@@ -156,7 +156,9 @@ struct Body<'a> {
 
 impl<'a> Body<'a> {
     /// `None` when `func` is not small, has a loop, makes or calls a function value of its
-    /// own, or never returns.
+    /// own, or never returns, or when it has a block with instructions that leads only to a
+    /// stop, as a `select` makes. The caller gives up what it holds after the call, so in
+    /// such a block it would hold a value that nothing reads again, which `verify` refuses.
     fn of(func: &'a Func, symbol: Option<SymbolId>, proved: bool) -> Option<Body<'a>> {
         // A function value's code belongs to the definition it is written in. One lowered
         // in place of its call has no code.
@@ -172,7 +174,7 @@ impl<'a> Body<'a> {
         };
         let mut reached = vec![false; func.blocks.len()];
         reached[0] = true;
-        let (mut cost, mut returns) = (0, false);
+        let mut cost = 0;
         for (i, b) in func.blocks.iter().enumerate() {
             if !reached[i] {
                 continue;
@@ -187,7 +189,6 @@ impl<'a> Body<'a> {
             cost += (b.insts.iter())
                 .filter(|i| !matches!(i.op, Op::Const(_) | Op::Step))
                 .count();
-            returns |= matches!(b.end, End::Return(_));
             for t in body.end(b).each_target() {
                 // A jump back is a loop.
                 if t.block.0 as usize <= i {
@@ -196,7 +197,20 @@ impl<'a> Body<'a> {
                 reached[t.block.0 as usize] = true;
             }
         }
-        (returns && cost <= MOST_INSTS && body.blocks.len() <= MOST_BLOCKS).then_some(body)
+        if cost > MOST_INSTS || body.blocks.len() > MOST_BLOCKS {
+            return None;
+        }
+        // Every jump goes to a later block, so one pass from the last block finds them.
+        let mut returns = vec![false; func.blocks.len()];
+        for &i in body.blocks.iter().rev() {
+            let end = body.end(&func.blocks[i]);
+            returns[i] = matches!(end, End::Return(_))
+                || end.each_target().any(|t| returns[t.block.0 as usize]);
+            if !returns[i] && !func.blocks[i].insts.is_empty() {
+                return None;
+            }
+        }
+        returns[0].then_some(body)
     }
 
     /// The end of block `b` of the function, for this call.
@@ -408,6 +422,30 @@ mod tests {
         };
         let after = calls(g.as_ref().unwrap_or(f));
         (g, calls(f), after)
+    }
+
+    #[test]
+    fn a_body_with_a_select_stays_a_call_where_the_caller_holds_a_value() {
+        // The blocks after the last arm of a `select` lead only to a stop.
+        let (g, before, after) = inlined(
+            "type Pool = record { idle: Channel<I64>, closed: Channel<Bool>, id: I64 }
+function close(p: Pool) -> I64 {
+  const sent = select {
+    receive<I64>(p.idle) => false
+    send<Bool>(p.closed, true) => true
+  }
+  if sent { return p.id }
+  return 0
+}
+function id(p: Pool) -> I64 { return p.id }
+function f(p: Pool) -> I64 {
+  const q = Pool { ..p, id: 1 }
+  const n = id(q) + close(q)
+  return n
+}",
+        );
+        assert_eq!((before, after), (2, 1));
+        crate::tir::verify(&g.unwrap(), false).unwrap();
     }
 
     #[test]
