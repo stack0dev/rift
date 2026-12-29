@@ -171,6 +171,15 @@ pub fn specialize(ws: &Workspace, roots: &[SymbolId]) -> Result<SpecializedProgr
     let reachable = find_reachable(&funcs, roots);
     funcs.retain(|id, _| reachable.contains(id));
 
+    // The instructions that made a box or a function value for a call are gone when the
+    // specialized call does not take it, and `verify` refuses a value that nothing defines.
+    for f in funcs.values_mut() {
+        super::own::compact(f);
+        for lambda in f.lambdas.iter_mut().filter(|l| l.has_code()) {
+            super::own::compact(lambda);
+        }
+    }
+
     Ok(SpecializedProgram { funcs })
 }
 
@@ -1889,10 +1898,13 @@ function run_all(n: I64) -> I64 {
         let mut specialized = 0;
         for f in spec.funcs.values() {
             specialized += usize::from(f.name.contains("__spec"));
-            let mut form = f.clone();
-            crate::tir::own::compact(&mut form);
-            if let Err(why) = crate::tir::verify(&form, false) {
-                panic!("{why}\n{form}");
+            for body in std::iter::once(f)
+                .chain(&f.lambdas)
+                .filter(|b| b.has_code())
+            {
+                if let Err(why) = crate::tir::verify(body, false) {
+                    panic!("{why}\n{body}");
+                }
             }
         }
         assert_eq!(specialized, 5);
