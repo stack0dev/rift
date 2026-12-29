@@ -913,3 +913,50 @@ fn shop_runs_its_entry_as_machine_code() {
     ran_as_machine_code(&stats, "shop");
     assert_eq!(o.output, "Desk left: 1\nmissing\n");
 }
+
+#[test]
+fn a_name_in_a_pattern_can_be_a_scrutinee_that_is_a_number() {
+    let src = r#"function whole(x: F64) -> I64 => int_of_f64(x)
+
+function small(x: I64) -> U8 => u8_wrap(x)
+
+function is_even(x: I64) -> Bool => x % 2 == 0
+
+function word(x: F64) -> Text {
+  return match whole(x) {
+    1 => "one"
+    2 | 3 => "few"
+    n => { f"{n + 1}" }
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  for i in list_range(1, 5) {
+    print(word(f64_of_int(i)))
+    match small(i * 100) {
+      200 => { print("200") }
+      b => { print(f"byte {b}") }
+    }
+    print(match is_even(i) { true => "even" other => f"{other}" })
+    print(match i { 4 => "last" same => { f"{same * 9223372036854775807 / same}" } })
+  }
+  return Ok(())
+}
+"#;
+    let ws = workspace(&[("t.rift", &program(src))]);
+    assert_eq!(qualifies(&ws, "main"), Ok(()));
+    let (full, _) = agree_typed(M, &ws, None, "whole");
+    assert_eq!(
+        full.output,
+        "one\nbyte 100\nfalse\n9223372036854775807\nfew\n200\neven\n"
+    );
+    assert_eq!(
+        message(&full),
+        "integer overflow: the result of `*` does not fit in I64"
+    );
+    for limit in 1..=full.steps {
+        agree_typed(M, &ws, Some(limit), &format!("limit {limit}"));
+    }
+}
