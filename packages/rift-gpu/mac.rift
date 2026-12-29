@@ -1,0 +1,214 @@
+module mac
+
+import wgsl
+
+// A window on a Mac, or a picture with no window, for a renderer that uses gpu.rift.
+
+extern "C" "librift_gpu" function gp_shader(name: Text, metal: Text, workgroups: Text) -> Bool
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_material(color: I64, detail: I64, layer: I64, paths: Text) -> Unit
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_loaded() -> Bool
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_picture(texture: I64, layer: I64, path: Text, edge: F64) -> Bool
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_error() -> Text
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_finish() -> Bool
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_times() -> Text
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_numbers(own: I64, count: I64) -> Text
+effects { ffi }
+
+extern "C" "librift_gpu" function gw_picture(wide: I64, high: I64) -> Bool
+effects { ffi }
+
+extern "C" "librift_gpu" function gw_open(title: Text, wide: F64, high: F64, mouse: Bool) -> Bool
+effects { ffi }
+
+extern "C" "librift_gpu" function gw_frame() -> Text
+effects { ffi }
+
+extern "C" "librift_gpu" function gw_close() -> Unit
+effects { ffi }
+
+extern "C" "librift_gpu" function gw_shot(path: Text) -> Bool
+effects { ffi }
+
+/// What happened since the last frame.
+type Input = record {
+  /// The size of the picture in pixels.
+  wide: I64
+  high: I64
+  /// The keys that are down, with the numbers of a Mac keyboard. 1000 and 1001 are the buttons of the mouse.
+  keys: List<I64>
+  pressed: List<I64>
+  /// How far the mouse and its wheel moved.
+  right: F64
+  down: F64
+  rolled: F64
+  closed: Bool
+}
+
+function done(ok: Bool) -> Result<Unit, Text>
+effects { ffi }
+{
+  return if ok { Ok(()) } else { Err(gp_error()) }
+}
+
+/// Turns a shader in WGSL into Metal and compiles it. A pipeline then finds it by its name.
+function shader(name: Text, text: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  const program = match wgsl.metal(text) {
+    Ok(p) => p
+    Err(e) => { return Err(f"{name}:{e}") }
+  }
+  const size = fn(own: Text) -> Text {
+    return f"\"{own}\":[{text_join(list_map(map_get_or(program.sizes, own, []), text_of_int), ",")}]"
+  }
+  return done(gp_shader(name, program.text, "{" + text_join(list_map(map_keys(program.sizes), size), ",") + "}"))
+}
+
+/// The files of a scanned material. `alpha` can be an empty text, and `rough` has the light in gaps in red and the
+/// roughness in green.
+type Material = record {
+  color: Text
+  alpha: Text
+  normal: Text
+  rough: Text
+}
+
+/// Fills a layer of two textures while the program goes on: `color` with the colours and the cover, and `detail` with the
+/// normals in x and y, the roughness, and the light in gaps. `loaded` waits for all of them.
+function material(color: I64, detail: I64, layer: I64, from: Material) -> Unit
+effects { ffi }
+{
+  gp_material(color, detail, layer, json_text(Json.Array([Json.Text(from.color), Json.Text(from.alpha), Json.Text(from.normal), Json.Text(from.rough)])))
+}
+
+function loaded() -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(gp_loaded())
+}
+
+/// Fills all sizes of a layer of a texture with four bytes for a pixel.
+function picture_file(texture: I64, layer: I64, path: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  return if gp_picture(texture, layer, path, 0.0) { Ok(()) } else { Err(f"the picture {path} cannot be read") }
+}
+
+/// A picture with no window.
+function picture(wide: I64, high: I64) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(gw_picture(wide, high))
+}
+
+/// Opens a window. With `mouse`, a click in it takes the mouse, and the escape key gives it back.
+function open(title: Text, wide: F64, high: F64, mouse: Bool) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(gw_open(title, wide, high, mouse))
+}
+
+function close() -> Unit
+effects { ffi }
+{
+  gw_close()
+}
+
+/// Writes the picture of the last frame to a PNG file.
+function shot(path: Text) -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(gw_shot(path))
+}
+
+/// Waits until the GPU did all that it got.
+function finish() -> Result<Unit, Text>
+effects { ffi }
+{
+  return done(gp_finish())
+}
+
+function numbers_of(value: Json) -> List<F64> {
+  return match value {
+    Json.Array(items) => list_map(items, fn(item: Json) -> F64 {
+      return match item {
+        Json.Int(n) => f64_of_int(n)
+        Json.Float(n) => n
+        _ => 0.0
+      }
+    })
+    _ => []
+  }
+}
+
+function input() -> Result<Input, Text>
+effects { ffi }
+{
+  const fields = match json_parse(gw_frame())? {
+    Json.Object(f) => f
+    _ => map_empty()
+  }
+  const read = fn(name: Text) -> List<F64> { return numbers_of(map_get_or(fields, name, Json.Null)) }
+  const size = read("size")
+  const moved = read("moved")
+  const rolled = numbers_of(Json.Array([map_get_or(fields, "rolled", Json.Null)]))
+  return Ok(Input {
+    wide: int_of_f64(size[0]), high: int_of_f64(size[1]), keys: list_map(read("keys"), int_of_f64), pressed: list_map(read("pressed"), int_of_f64),
+    right: moved[0], down: moved[1], rolled: rolled[0], closed: map_get_or(fields, "closed", Json.Null) == Json.Bool(true),
+  })
+}
+
+type Spent = record {
+  name: Text
+  ms: F64
+}
+
+/// The first `count` whole numbers in a buffer, once the GPU did all that it got. This waits, so it is for tests.
+function numbers(buffer: I64, count: I64) -> Result<List<I64>, Text>
+effects { ffi }
+{
+  return match json_parse(gp_numbers(buffer, count))? {
+    Json.Array(items) => Ok(list_map(items, fn(n: Json) -> I64 { return match n {
+      Json.Int(v) => v
+      _ => 0
+    } }))
+    _ => Err("The GPU gave no numbers.")
+  }
+}
+
+/// The time of each pass of the last frame that the GPU ended, by the name of its first pipeline.
+function times() -> Result<List<Spent>, Text>
+effects { ffi }
+{
+  const all = match json_parse(gp_times())? {
+    Json.Array(items) => items
+    _ => []
+  }
+  var out: List<Spent> = []
+  for one in all {
+    match one {
+      Json.Array(parts) => {
+        match parts[0] {
+          Json.Text(name) => { out = list_push(out, Spent { name: name, ms: numbers_of(one)[1] }) }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+  }
+  return Ok(out)
+}

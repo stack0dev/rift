@@ -1,0 +1,49 @@
+module yard
+
+import models
+import render
+import space
+
+// Shows the shapes of models beside each other on flat land, to look at them.
+
+function side() -> F64 => 512.0
+
+function height(_x: F64, _z: F64) -> F64 => 0.0
+
+/// `names` are the models. Their shapes stand in a row along x from 0, the largest side of each beside the next.
+function scene(solid: Text, assets: Text, names: List<Text>) -> Result<render.Scene, Text>
+effects { fs, io }
+{
+  var loaded = models.nothing(8)
+  for name in names { loaded = models.add(loaded, name, f"{solid}/{name}.solid")? }
+  var things: List<F64> = []
+  var x = 0.0
+  for i in list_range(0, list_length(loaded.shapes) / 12) {
+    const middle = loaded.shapes[i * 12]
+    const wide = loaded.shapes[i * 12 + 3]
+    x += wide
+    print(f"shape {i} is at {text_of_f64_fixed(x, 1)} and {text_of_f64_fixed(wide * 2.0, 2)} metres large")
+    things = list_concat(things, render.thing(i, space.p(x - middle, 0.0, 0.0 - loaded.shapes[i * 12 + 2]), 0.0, 0.0, 0.0, 1.0, i, 0.0, 0.0))
+    x += wide * 1.05
+  }
+  const n = 16
+  var heights: List<F64> = []
+  var first = bytes_empty()
+  var second = bytes_empty()
+  for _ in list_range(0, n * n) {
+    heights = list_push(heights, 0.0)
+    for v in [u8_wrap(255), u8_wrap(0), u8_wrap(0), u8_wrap(0)] { first = bytes_push(first, v) }
+    for _ in list_range(0, 4) { second = bytes_push(second, u8_wrap(0)) }
+  }
+  return Ok(render.Scene {
+    loaded: loaded, looks: map_empty(), things: things, kinds: [], grounds: [render.scanned(assets, "stone_pathway", 3.0, 0.05)?],
+    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: n, heights: bytes_pack_f32_le(heights), cover_pixels: n, covers: [first, second] },
+  })
+}
+
+function mood() -> render.Mood {
+  return render.Mood {
+    turn: 0.0 - 2.3, height: 0.7, sun: [22.0, 21.0, 19.5], sky: 1.0, fog: 0.0004, fog_high: 60.0, fog_low: 0.0, fog_color: [0.95, 0.97, 1.0], fog_forward: 0.6, fog_far: 160.0,
+    wind: [0.8, 0.6, 0.6], exposure: 1.0,
+  }
+}

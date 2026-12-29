@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 rift=${RIFT:-rift}
 world=${1:?the first argument is the world: shore or hills}
 out=${2:-target/$world-web}
-packages="packages/rift-world packages/rift-film packages/rift-ui packages/rift-native"
+packages="packages/rift-world packages/rift-film packages/rift-ui packages/rift-gpu packages/rift-native"
 "$rift" check $packages
 "$rift" run --entry check_world.main $packages
 RIFT="$rift" sh packages/rift-world/build_web.sh "$world" "$out"

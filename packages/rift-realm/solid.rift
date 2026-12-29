@@ -1,0 +1,512 @@
+module solid
+
+// Meshes for a renderer that draws small groups of triangles, called clusters: simpler forms of a mesh for each distance,
+// and the clusters of each form.
+//
+// A mesh is flat lists: `points` has x, y, and z of each corner, and `triangles` has three corners for each triangle. The
+// simpler forms use the same corners, so only their triangles differ.
+
+/// A simpler form of a mesh. `error` is how far its surface is from the full one, in the unit of the points.
+type Form = record {
+  triangles: List<I64>
+  error: F64
+}
+
+/// The most triangles in a cluster. The number of a triangle in its cluster has seven bits.
+function most_triangles() -> I64 => 128
+
+// --- Corners at one place ---
+
+type Bounds = record {
+  low: List<F64>
+  high: List<F64>
+}
+
+function bounds_of(points: List<F64>) -> Bounds {
+  var low = [1000000000000000000000000000000.0, 1000000000000000000000000000000.0, 1000000000000000000000000000000.0]
+  var high = [-1000000000000000000000000000000.0, -1000000000000000000000000000000.0, -1000000000000000000000000000000.0]
+  for i in list_range(0, list_length(points)) {
+    const k = i % 3
+    if points[i] < low[k] { low = list_set(low, k, points[i]) }
+    if points[i] > high[k] { high = list_set(high, k, points[i]) }
+  }
+  return Bounds { low: low, high: high }
+}
+
+/// For each corner, the first corner at the same place. The corners of two parts of a texture lie on each other.
+function places_of(points: List<F64>) -> List<I64> {
+  const b = bounds_of(points)
+  const wide = f64_max(f64_max(b.high[0] - b.low[0], b.high[1] - b.low[1]), f64_max(b.high[2] - b.low[2], 0.0000000010))
+  const steps = 2097151.0 / wide
+  var seen: Map<I64, I64> = map_empty()
+  var places: List<I64> = []
+  for v in list_range(0, list_length(points) / 3) {
+    const x = int_of_f64((points[v * 3] - b.low[0]) * steps)
+    const y = int_of_f64((points[v * 3 + 1] - b.low[1]) * steps)
+    const z = int_of_f64((points[v * 3 + 2] - b.low[2]) * steps)
+    const key = (((x << 21) | y) << 21) | z
+    const first = map_get_or(seen, key, v)
+    if first == v { seen = map_set(seen, key, v) }
+    places = list_push(places, first)
+  }
+  return places
+}
+
+/// The normal of each corner, for a mesh that has none: the mean of the triangles at its place, by their size.
+function normals_of(points: List<F64>, triangles: List<I64>) -> List<F64> {
+  const places = places_of(points)
+  var sums = filled(list_length(points), 0.0)
+  for t in list_range(0, list_length(triangles) / 3) {
+    const a = triangles[t * 3] * 3
+    const b = triangles[t * 3 + 1] * 3
+    const c = triangles[t * 3 + 2] * 3
+    const u = [points[b] - points[a], points[b + 1] - points[a + 1], points[b + 2] - points[a + 2]]
+    const v = [points[c] - points[a], points[c + 1] - points[a + 1], points[c + 2] - points[a + 2]]
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    for i in list_range(0, 3) {
+      const at = places[triangles[t * 3 + i]] * 3
+      for k in list_range(0, 3) { sums = list_set(sums, at + k, sums[at + k] + n[k]) }
+    }
+  }
+  const all = sums
+  return list_map(list_range(0, list_length(points)), fn(i: I64) -> F64 { return all[places[i / 3] * 3 + i % 3] })
+}
+
+// --- Simpler forms ---
+//
+// An edge collapses when one of its corners goes to the other. The cost is the distance to the planes that lay around both
+// corners in the full mesh (Garland and Heckbert). A corner at which parts of a texture meet can go only along the seam:
+// each corner at that place needs an edge to a corner at the other.
+
+function filled(count: I64, value: F64) -> List<F64> {
+  var all: List<F64> = []
+  for _ in list_range(0, count) { all = list_push(all, value) }
+  return all
+}
+
+function filled_with(count: I64, value: I64) -> List<I64> {
+  var all: List<I64> = []
+  for _ in list_range(0, count) { all = list_push(all, value) }
+  return all
+}
+
+/// Adds a plane `(nx, ny, nz, d)` with a weight to the ten numbers of a place, and the weight to the eleventh.
+function add_plane(inout q: List<F64>, place: I64, nx: F64, ny: F64, nz: F64, d: F64, weight: F64) -> Unit {
+  const at = place * 11
+  q = list_set(q, at, q[at] + nx * nx * weight)
+  q = list_set(q, at + 1, q[at + 1] + nx * ny * weight)
+  q = list_set(q, at + 2, q[at + 2] + nx * nz * weight)
+  q = list_set(q, at + 3, q[at + 3] + nx * d * weight)
+  q = list_set(q, at + 4, q[at + 4] + ny * ny * weight)
+  q = list_set(q, at + 5, q[at + 5] + ny * nz * weight)
+  q = list_set(q, at + 6, q[at + 6] + ny * d * weight)
+  q = list_set(q, at + 7, q[at + 7] + nz * nz * weight)
+  q = list_set(q, at + 8, q[at + 8] + nz * d * weight)
+  q = list_set(q, at + 9, q[at + 9] + d * d * weight)
+  q = list_set(q, at + 10, q[at + 10] + weight)
+}
+
+/// The mean square of the distance from a point to the planes of a place.
+function cost_at(q: List<F64>, place: I64, x: F64, y: F64, z: F64) -> F64 {
+  const at = place * 11
+  const sum = q[at] * x * x + 2.0 * q[at + 1] * x * y + 2.0 * q[at + 2] * x * z + 2.0 * q[at + 3] * x + q[at + 4] * y * y + 2.0 * q[at + 5] * y * z + 2.0 * q[at + 6] * y + q[at + 7] * z * z + 2.0 * q[at + 8] * z + q[at + 9]
+  return f64_abs(sum) / f64_max(q[at + 10], 0.0000000000000000000000000000010)
+}
+
+function planes_of(points: List<F64>, places: List<I64>, triangles: List<I64>) -> List<F64> {
+  const corners = list_length(places)
+  var q = filled(corners * 11, 0.0)
+  var edges: Map<I64, Bool> = map_empty()
+  for i in list_range(0, list_length(triangles)) {
+    const from = places[triangles[i]]
+    const to = places[triangles[if i % 3 == 2 { i - 2 } else { i + 1 }]]
+    edges = map_set(edges, from * corners + to, true)
+  }
+  for t in list_range(0, list_length(triangles) / 3) {
+    const a = places[triangles[t * 3]]
+    const b = places[triangles[t * 3 + 1]]
+    const c = places[triangles[t * 3 + 2]]
+    const ux = points[b * 3] - points[a * 3]
+    const uy = points[b * 3 + 1] - points[a * 3 + 1]
+    const uz = points[b * 3 + 2] - points[a * 3 + 2]
+    const vx = points[c * 3] - points[a * 3]
+    const vy = points[c * 3 + 1] - points[a * 3 + 1]
+    const vz = points[c * 3 + 2] - points[a * 3 + 2]
+    const nx = uy * vz - uz * vy
+    const ny = uz * vx - ux * vz
+    const nz = ux * vy - uy * vx
+    const size = f64_sqrt(nx * nx + ny * ny + nz * nz)
+    if size < 0.000000000000000000010 { continue }
+    const d = -(nx * points[a * 3] + ny * points[a * 3 + 1] + nz * points[a * 3 + 2]) / size
+    for place in [a, b, c] { add_plane(inout q, place, nx / size, ny / size, nz / size, d, size) }
+    // An edge with a triangle on one side only keeps its shape with a plane that stands on it.
+    for k in list_range(0, 3) {
+      const from = places[triangles[t * 3 + k]]
+      const to = places[triangles[t * 3 + (k + 1) % 3]]
+      if from == to || map_has(edges, to * corners + from) { continue }
+      const ex = points[to * 3] - points[from * 3]
+      const ey = points[to * 3 + 1] - points[from * 3 + 1]
+      const ez = points[to * 3 + 2] - points[from * 3 + 2]
+      const wx = ey * nz - ez * ny
+      const wy = ez * nx - ex * nz
+      const wz = ex * ny - ey * nx
+      const long = f64_sqrt(wx * wx + wy * wy + wz * wz)
+      if long < 0.000000000000000000010 { continue }
+      const w = -(wx * points[from * 3] + wy * points[from * 3 + 1] + wz * points[from * 3 + 2]) / long
+      const weight = (ex * ex + ey * ey + ez * ez) * 10.0
+      for place in [from, to] { add_plane(inout q, place, wx / long, wy / long, wz / long, w, weight) }
+    }
+  }
+  return q
+}
+
+/// The triangles at each place: those of place `p` are in `items` from `starts[p]` to `starts[p + 1]`.
+type Around = record {
+  starts: List<I64>
+  items: List<I64>
+}
+
+function around(places: List<I64>, triangles: List<I64>) -> Around {
+  const corners = list_length(places)
+  var starts = filled_with(corners + 1, 0)
+  for v in triangles { starts = list_set(starts, places[v] + 1, starts[places[v] + 1] + 1) }
+  for p in list_range(0, corners) { starts = list_set(starts, p + 1, starts[p + 1] + starts[p]) }
+  var next = list_slice(starts, 0, corners)
+  var items = filled_with(list_length(triangles), 0)
+  for i in list_range(0, list_length(triangles)) {
+    const p = places[triangles[i]]
+    items = list_set(items, next[p], i / 3)
+    next = list_set(next, p, next[p] + 1)
+  }
+  return Around { starts: starts, items: items }
+}
+
+/// Whether a triangle turns over, or gets much thinner, when its corner at `from` goes to `to`.
+function turns(points: List<F64>, a: I64, b: I64, c: I64, from: I64, to: I64) -> Bool {
+  const x = fn(p: I64, k: I64) -> F64 { return points[p * 3 + k] }
+  const normal = fn(i: I64, j: I64, k: I64) -> List<F64> {
+    const ux = x(j, 0) - x(i, 0)
+    const uy = x(j, 1) - x(i, 1)
+    const uz = x(j, 2) - x(i, 2)
+    const vx = x(k, 0) - x(i, 0)
+    const vy = x(k, 1) - x(i, 1)
+    const vz = x(k, 2) - x(i, 2)
+    return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]
+  }
+  const goes = fn(p: I64) -> I64 { return if p == from { to } else { p } }
+  const n = normal(a, b, c)
+  const m = normal(goes(a), goes(b), goes(c))
+  const before = n[0] * n[0] + n[1] * n[1] + n[2] * n[2]
+  const after = m[0] * m[0] + m[1] * m[1] + m[2] * m[2]
+  const along = n[0] * m[0] + n[1] * m[1] + n[2] * m[2]
+  return along <= 0.0 || along * along < before * after * 0.06
+}
+
+/// Collapses edges until about `target` triangles are left, or until no edge can go.
+function simpler(points: List<F64>, places: List<I64>, full: Form, target: I64) -> Form {
+  const corners = list_length(places)
+  var triangles = full.triangles
+  var worst = 0.0
+  var q = planes_of(points, places, triangles)
+  for _ in list_range(0, 60) {
+    const count = list_length(triangles) / 3
+    if count <= target { break }
+    const near = around(places, triangles)
+    // Each edge once, with the end that costs less.
+    var froms: List<I64> = []
+    var tos: List<I64> = []
+    var costs: List<F64> = []
+    for i in list_range(0, list_length(triangles)) {
+      const a = places[triangles[i]]
+      const b = places[triangles[if i % 3 == 2 { i - 2 } else { i + 1 }]]
+      if a >= b { continue }
+      const at_b = cost_at(q, a, points[b * 3], points[b * 3 + 1], points[b * 3 + 2]) + cost_at(q, b, points[b * 3], points[b * 3 + 1], points[b * 3 + 2])
+      const at_a = cost_at(q, a, points[a * 3], points[a * 3 + 1], points[a * 3 + 2]) + cost_at(q, b, points[a * 3], points[a * 3 + 1], points[a * 3 + 2])
+      froms = list_push(froms, if at_b <= at_a { a } else { b })
+      tos = list_push(tos, if at_b <= at_a { b } else { a })
+      costs = list_push(costs, f64_min(at_a, at_b))
+    }
+    const order = list_sort_by_keys(list_range(0, list_length(costs)), costs)
+    if list_length(order) == 0 { break }
+    // Only the cheap ones in one pass, because each collapse changes the costs around it.
+    const enough = int_max(target, count * 4 / 5)
+    var goes = list_range(0, corners)
+    var busy = filled_with(corners, 0)
+    var left = count
+    for e in order {
+      if left <= enough { break }
+      const a = froms[e]
+      const b = tos[e]
+      if busy[a] != 0 || busy[b] != 0 { continue }
+      var fine = true
+      var moved: List<I64> = []
+      var partners: List<I64> = []
+      var lost = 0
+      for k in list_range(near.starts[a], near.starts[a + 1]) {
+        const t = near.items[k]
+        const v0 = triangles[t * 3]
+        const v1 = triangles[t * 3 + 1]
+        const v2 = triangles[t * 3 + 2]
+        const p0 = places[goes[v0]]
+        const p1 = places[goes[v1]]
+        const p2 = places[goes[v2]]
+        const own = if places[v0] == a { v0 } else if places[v1] == a { v1 } else { v2 }
+        const partner = if p0 == b { goes[v0] } else if p1 == b { goes[v1] } else if p2 == b { goes[v2] } else { -1 }
+        if !list_contains(moved, own) {
+          moved = list_push(moved, own)
+          partners = list_push(partners, partner)
+        } else if partner >= 0 {
+          for m in list_range(0, list_length(moved)) { if moved[m] == own && partners[m] < 0 { partners = list_set(partners, m, partner) } }
+        }
+        if partner >= 0 {
+          lost += 1
+        } else if turns(points, p0, p1, p2, a, b) {
+          fine = false
+          break
+        }
+      }
+      if !fine || list_contains(partners, -1) || lost == 0 { continue }
+      for m in list_range(0, list_length(moved)) { goes = list_set(goes, moved[m], partners[m]) }
+      for k in list_range(0, 11) { q = list_set(q, b * 11 + k, q[b * 11 + k] + q[a * 11 + k]) }
+      busy = list_set(busy, a, 1)
+      busy = list_set(busy, b, 1)
+      left -= lost
+      worst = f64_max(worst, costs[e])
+    }
+    if left > count - 2 { break }
+    var next: List<I64> = []
+    for t in list_range(0, count) {
+      const v0 = goes[triangles[t * 3]]
+      const v1 = goes[triangles[t * 3 + 1]]
+      const v2 = goes[triangles[t * 3 + 2]]
+      if places[v0] == places[v1] || places[v1] == places[v2] || places[v2] == places[v0] { continue }
+      next = list_push(list_push(list_push(next, v0), v1), v2)
+    }
+    triangles = next
+  }
+  return Form { triangles: triangles, error: f64_max(full.error, f64_sqrt(worst)) }
+}
+
+/// A form with at most about `first` triangles and its simpler ones, each with about 40% of the triangles of the one
+/// before, while that works.
+function forms_of(points: List<F64>, triangles: List<I64>, first: I64, most: I64) -> List<Form> {
+  const places = places_of(points)
+  var last = Form { triangles: triangles, error: 0.0 }
+  if list_length(triangles) / 3 > first { last = simpler(points, places, last, first) }
+  var all = [last]
+  while list_length(all) < most && list_length(last.triangles) / 3 > most_triangles() {
+    const count = list_length(last.triangles) / 3
+    const next = simpler(points, places, last, int_max(count * 2 / 5, 64))
+    if list_length(next.triangles) / 3 > count * 4 / 5 { break }
+    last = next
+    all = list_push(all, next)
+  }
+  return all
+}
+
+// --- Leaves ---
+//
+// A leaf cannot lose triangles and stay a leaf. So a simpler form of a plant has fewer leaves, and each that stays is
+// larger, so the plant covers as much as before (Cook and others, "Stochastic Simplification of Aggregate Detail").
+
+/// The leaves of a plant.
+type Leaves = record {
+  /// The leaf of each corner, from 0.
+  own: List<I64>
+  count: I64
+  /// Four numbers for each leaf: its middle and its radius.
+  balls: List<F64>
+}
+
+function leaves_of(points: List<F64>, triangles: List<I64>) -> Leaves {
+  const first = parts_of(places_of(points), triangles)
+  var numbers: Map<I64, I64> = map_empty()
+  var own: List<I64> = []
+  var low: List<F64> = []
+  var high: List<F64> = []
+  for v in list_range(0, list_length(first)) {
+    const next = map_size(numbers)
+    const leaf = map_get_or(numbers, first[v], next)
+    if leaf == next {
+      numbers = map_set(numbers, first[v], leaf)
+      for k in list_range(0, 3) {
+        low = list_push(low, points[v * 3 + k])
+        high = list_push(high, points[v * 3 + k])
+      }
+    }
+    own = list_push(own, leaf)
+    for k in list_range(0, 3) {
+      low = list_set(low, leaf * 3 + k, f64_min(low[leaf * 3 + k], points[v * 3 + k]))
+      high = list_set(high, leaf * 3 + k, f64_max(high[leaf * 3 + k], points[v * 3 + k]))
+    }
+  }
+  var balls: List<F64> = []
+  for leaf in list_range(0, map_size(numbers)) {
+    var wide = 0.0
+    for k in list_range(0, 3) {
+      const size = high[leaf * 3 + k] - low[leaf * 3 + k]
+      wide += size * size
+      balls = list_push(balls, (high[leaf * 3 + k] + low[leaf * 3 + k]) * 0.5)
+    }
+    balls = list_push(balls, f64_sqrt(wide) * 0.5)
+  }
+  return Leaves { own: own, count: map_size(numbers), balls: balls }
+}
+
+/// A form with a part of the leaves. The leaves of a form with a smaller part are also in this one.
+type Fewer = record {
+  points: List<F64>
+  triangles: List<I64>
+  error: F64
+}
+
+function fewer(points: List<F64>, triangles: List<I64>, leaves: Leaves, part: F64) -> Fewer {
+  if part >= 1.0 { return Fewer { points: points, triangles: triangles, error: 0.0 } }
+  const larger = f64_min(f64_sqrt(1.0 / part), 7.0)
+  var moved: List<F64> = []
+  for i in list_range(0, list_length(points)) {
+    const middle = leaves.balls[leaves.own[i / 3] * 4 + i % 3]
+    moved = list_push(moved, middle + (points[i] - middle) * larger)
+  }
+  var kept: List<I64> = []
+  for i in list_range(0, list_length(triangles)) {
+    if chance(leaves.own[triangles[i - i % 3]]) < part { kept = list_push(kept, triangles[i]) }
+  }
+  var size = 0.0
+  for leaf in list_range(0, leaves.count) { size += leaves.balls[leaf * 4 + 3] }
+  return Fewer { points: moved, triangles: kept, error: size / f64_of_int(int_max(leaves.count, 1)) * (f64_sqrt(1.0 / part) - 1.0) * 0.04 }
+}
+
+/// The first corner of the part of a mesh that each corner is joined to.
+function parts_of(places: List<I64>, triangles: List<I64>) -> List<I64> {
+  var up = list_range(0, list_length(places))
+  for t in list_range(0, list_length(triangles) / 3) {
+    var a = places[triangles[t * 3]]
+    while up[a] != a {
+      up = list_set(up, a, up[up[a]])
+      a = up[a]
+    }
+    for k in list_range(1, 3) {
+      var b = places[triangles[t * 3 + k]]
+      while up[b] != b {
+        up = list_set(up, b, up[up[b]])
+        b = up[b]
+      }
+      if a < b { up = list_set(up, b, a) }
+      if b < a {
+        up = list_set(up, a, b)
+        a = b
+      }
+    }
+  }
+  var parts: List<I64> = []
+  for v in list_range(0, list_length(places)) {
+    var p = places[v]
+    while up[p] != p { p = up[p] }
+    parts = list_push(parts, p)
+  }
+  return parts
+}
+
+/// A number from 0 to 1 that looks as if it came by chance.
+function chance(n: I64) -> F64 {
+  var x = n * 2654435761 + 40503
+  x = (x ^ (x >> 16)) & 4294967295
+  x = (x * 73244475) & 4294967295
+  x = (x ^ (x >> 15)) & 4294967295
+  x = (x * 73244475) & 4294967295
+  return f64_of_int((x ^ (x >> 16)) & 4294967295) / 4294967296.0
+}
+
+// --- Clusters ---
+
+/// A part of a form: up to 128 triangles that lie together.
+type Cluster = record {
+  /// The corners of the mesh. The first ones start a triangle each, in the order of the triangles, because a shader knows a
+  /// triangle by the number of its first corner.
+  corners: List<I64>
+  /// Three places in `corners` for each triangle.
+  triangles: List<I64>
+}
+
+/// Splits triangles at the middle of the longest side of their box until each part fits a cluster.
+function split(points: List<F64>, triangles: List<I64>, all: List<I64>) -> List<List<I64>> {
+  const count = list_length(all)
+  if count <= most_triangles() { return [all] }
+  var low = [1000000000000000000000000000000.0, 1000000000000000000000000000000.0, 1000000000000000000000000000000.0]
+  var high = [-1000000000000000000000000000000.0, -1000000000000000000000000000000.0, -1000000000000000000000000000000.0]
+  const middle = fn(t: I64, k: I64) -> F64 { return points[triangles[t * 3] * 3 + k] + points[triangles[t * 3 + 1] * 3 + k] + points[triangles[t * 3 + 2] * 3 + k] }
+  for t in all {
+    for k in list_range(0, 3) {
+      const m = middle(t, k)
+      if m < low[k] { low = list_set(low, k, m) }
+      if m > high[k] { high = list_set(high, k, m) }
+    }
+  }
+  const x = high[0] - low[0]
+  const y = high[1] - low[1]
+  const z = high[2] - low[2]
+  const axis = if x >= y && x >= z { 0 } else if y >= z { 1 } else { 2 }
+  const keys = list_map(all, fn(t: I64) -> F64 { return middle(t, axis) })
+  const order = list_sort_by_keys(all, keys)
+  const full = most_triangles()
+  const half = int_clamp((count / 2 + full / 2) / full * full, 1, count - 1)
+  return list_concat(split(points, triangles, list_slice(order, 0, half)), split(points, triangles, list_slice(order, half, count)))
+}
+
+/// Gives each triangle a first corner of its own, by turning triangles, and by a copy of a corner where that does not help.
+function cluster_of(triangles: List<I64>, all: List<I64>) -> Cluster {
+  var corners: List<I64> = []
+  var taken: Map<I64, I64> = map_empty()
+  var turned: List<I64> = []
+  for t in all {
+    const v = [triangles[t * 3], triangles[t * 3 + 1], triangles[t * 3 + 2]]
+    var first = 0
+    while first < 3 && map_has(taken, v[first]) { first += 1 }
+    const k = if first == 3 { 0 } else { first }
+    if first < 3 { taken = map_set(taken, v[k], list_length(corners)) }
+    corners = list_push(corners, v[k])
+    turned = list_push(list_push(turned, v[(k + 1) % 3]), v[(k + 2) % 3])
+  }
+  var out: List<I64> = []
+  for i in list_range(0, list_length(all)) {
+    out = list_push(out, i)
+    for v in [turned[i * 2], turned[i * 2 + 1]] {
+      if !map_has(taken, v) {
+        taken = map_set(taken, v, list_length(corners))
+        corners = list_push(corners, v)
+      }
+      out = list_push(out, map_get_or(taken, v, 0))
+    }
+  }
+  return Cluster { corners: corners, triangles: out }
+}
+
+function clusters_of(points: List<F64>, form: Form) -> List<Cluster> {
+  const all = list_range(0, list_length(form.triangles) / 3)
+  return list_map(split(points, form.triangles, all), fn(part: List<I64>) -> Cluster { return cluster_of(form.triangles, part) })
+}
+
+/// A ball around some corners: x, y, z, and the radius.
+function ball(points: List<F64>, corners: List<I64>) -> List<F64> {
+  var low = [1000000000000000000000000000000.0, 1000000000000000000000000000000.0, 1000000000000000000000000000000.0]
+  var high = [-1000000000000000000000000000000.0, -1000000000000000000000000000000.0, -1000000000000000000000000000000.0]
+  for v in corners {
+    for k in list_range(0, 3) {
+      const m = points[v * 3 + k]
+      if m < low[k] { low = list_set(low, k, m) }
+      if m > high[k] { high = list_set(high, k, m) }
+    }
+  }
+  const x = (low[0] + high[0]) * 0.5
+  const y = (low[1] + high[1]) * 0.5
+  const z = (low[2] + high[2]) * 0.5
+  var far = 0.0
+  for v in corners {
+    const dx = points[v * 3] - x
+    const dy = points[v * 3 + 1] - y
+    const dz = points[v * 3 + 2] - z
+    far = f64_max(far, dx * dx + dy * dy + dz * dz)
+  }
+  return [x, y, z, f64_sqrt(far)]
+}

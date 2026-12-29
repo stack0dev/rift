@@ -1,0 +1,70 @@
+module models
+
+import gltf
+import mac
+
+// Loads the files that bake.rift wrote into the buffers of the renderer.
+
+type Model = record {
+  shapes: List<Text>
+  /// The number of its first shape.
+  first: I64
+  materials: List<mac.Material>
+}
+
+type Loaded = record {
+  shapes: List<F64>
+  forms: Bytes
+  clusters: Bytes
+  corners: Bytes
+  triangles: Bytes
+  materials: I64
+  models: Map<Text, Model>
+}
+
+function nothing(materials: I64) -> Loaded {
+  return Loaded { shapes: [], forms: bytes_empty(), clusters: bytes_empty(), corners: bytes_empty(), triangles: bytes_empty(), materials: materials, models: map_empty() }
+}
+
+function words(value: Json, name: Text) -> List<Text> => list_map(gltf.items(gltf.field(value, name)), gltf.text)
+
+function add(to: Loaded, name: Text, path: Text) -> Result<Loaded, Text>
+effects { fs }
+{
+  const file = file_read_bytes(path)?
+  const head = fn(i: I64) -> I64 { return int_of_u32(bytes_u32_le(file, i * 4)) }
+  if bytes_length(file) < 36 || head(0) != 1145852754 || head(1) != 2 { return Err(f"{path} is not a file of bake.rift") }
+  const text = match text_of_bytes(bytes_slice(file, 36, 36 + head(2))) {
+    Some(t) => t
+    None => { return Err(f"{path} has a text that is not UTF-8") }
+  }
+  const about = json_parse(text)?
+  var at = 36 + head(2)
+  const part = fn(from: I64, count: I64, numbers: I64) -> Bytes { return bytes_slice(file, from, from + count * numbers * 4) }
+  const shapes = option_unwrap_or(bytes_unpack_f32_le(part(at, head(3), 12)), [])
+  at += head(3) * 48
+  const forms = part(at, head(4), 4)
+  at += head(4) * 16
+  const clusters = part(at, head(5), 8)
+  at += head(5) * 32
+  const corners = part(at, head(6), 6)
+  at += head(6) * 24
+  const triangles = part(at, head(7), 1)
+  // The numbers of a shape count from the start of its file.
+  const more = [0, 0, 0, 0, bytes_length(to.forms) / 16, 0, bytes_length(to.clusters) / 32, bytes_length(to.corners) / 24, bytes_length(to.triangles) / 4, to.materials, 0, 0]
+  const moved = list_map(list_range(0, list_length(shapes)), fn(i: I64) -> F64 { return shapes[i] + f64_of_int(more[i % 12]) })
+  const folder = gltf.text(gltf.field(about, "folder"))
+  const path_of = fn(own: Text) -> Text { return if own == "" { "" } else { f"{folder}/{own}" } }
+  const colors = words(about, "color")
+  const alphas = words(about, "alpha")
+  const normals = words(about, "normal")
+  const roughs = words(about, "rough")
+  const materials = list_map(list_range(0, list_length(colors)), fn(i: I64) -> mac.Material {
+    return mac.Material { color: path_of(colors[i]), alpha: path_of(alphas[i]), normal: path_of(normals[i]), rough: path_of(roughs[i]) }
+  })
+  return Ok(Loaded {
+    shapes: list_concat(to.shapes, moved), forms: bytes_concat(to.forms, forms), clusters: bytes_concat(to.clusters, clusters),
+    corners: bytes_concat(to.corners, corners), triangles: bytes_concat(to.triangles, triangles), materials: to.materials + list_length(materials),
+    models: map_set(to.models, name, Model { shapes: words(about, "shapes"), first: list_length(to.shapes) / 12, materials: materials }),
+  })
+}

@@ -1,0 +1,108 @@
+module space
+
+// Points, directions, and the matrices of cameras. y is up, and lengths are in metres.
+
+type P = record {
+  x: F64
+  y: F64
+  z: F64
+}
+
+function p(x: F64, y: F64, z: F64) -> P => P { x: x, y: y, z: z }
+
+function plus(a: P, b: P) -> P => p(a.x + b.x, a.y + b.y, a.z + b.z)
+
+function minus(a: P, b: P) -> P => p(a.x - b.x, a.y - b.y, a.z - b.z)
+
+function times(a: P, by: F64) -> P => p(a.x * by, a.y * by, a.z * by)
+
+function dot(a: P, b: P) -> F64 => a.x * b.x + a.y * b.y + a.z * b.z
+
+function cross(a: P, b: P) -> P => p(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+
+function long(a: P) -> F64 => f64_sqrt(dot(a, a))
+
+function unit(a: P) -> P => times(a, 1.0 / f64_max(long(a), 0.000000001))
+
+// A matrix is sixteen numbers, its columns one after another, as a shader wants it.
+
+/// The matrix whose rows are four planes: a direction and what is added.
+function rows(x: P, x_by: F64, y: P, y_by: F64, z: P, z_by: F64, w: P, w_by: F64) -> List<F64> {
+  return [x.x, y.x, z.x, w.x, x.y, y.y, z.y, w.y, x.z, y.z, z.z, w.z, x_by, y_by, z_by, w_by]
+}
+
+function inverse(m: List<F64>) -> List<F64> {
+  // Gauss and Jordan, with the largest number of a column first. Rows of eight numbers: the matrix and the one that grows.
+  var a: List<F64> = []
+  for r in list_range(0, 4) {
+    for c in list_range(0, 4) { a = list_push(a, m[c * 4 + r]) }
+    for c in list_range(0, 4) { a = list_push(a, if c == r { 1.0 } else { 0.0 }) }
+  }
+  for c in list_range(0, 4) {
+    var best = c
+    for r in list_range(c, 4) { if f64_abs(a[r * 8 + c]) > f64_abs(a[best * 8 + c]) { best = r } }
+    for k in list_range(0, 8) {
+      const other = a[c * 8 + k]
+      a = list_set(a, c * 8 + k, a[best * 8 + k])
+      a = list_set(a, best * 8 + k, other)
+    }
+    const by = 1.0 / a[c * 8 + c]
+    for k in list_range(0, 8) { a = list_set(a, c * 8 + k, a[c * 8 + k] * by) }
+    for r in list_range(0, 4) {
+      if r == c { continue }
+      const much = a[r * 8 + c]
+      for k in list_range(0, 8) { a = list_set(a, r * 8 + k, a[r * 8 + k] - much * a[c * 8 + k]) }
+    }
+  }
+  var out: List<F64> = []
+  for c in list_range(0, 4) { for r in list_range(0, 4) { out = list_push(out, a[r * 8 + 4 + c]) } }
+  return out
+}
+
+/// A camera: where it is, where it looks (in radians, 0 is along -z), and half the height of its picture one metre ahead.
+type Camera = record {
+  at: P
+  turn: F64
+  tilt: F64
+  high: F64
+}
+
+function ahead(c: Camera) -> P => p(f64_sin(c.turn) * f64_cos(c.tilt), f64_sin(c.tilt), 0.0 - f64_cos(c.turn) * f64_cos(c.tilt))
+
+/// The metres from the camera to the near side of its view.
+function near() -> F64 => 0.05
+
+/// World to screen, with the depth 1 at the near side and 0 far away. `x` and `y` move the picture by parts of its half.
+function seen(c: Camera, aspect: F64, x: F64, y: F64) -> List<F64> {
+  const front = ahead(c)
+  const right = p(f64_cos(c.turn), 0.0, f64_sin(c.turn))
+  const up = cross(right, front)
+  const px = plus(times(right, 1.0 / (c.high * aspect)), times(front, x))
+  const py = plus(times(up, 1.0 / c.high), times(front, y))
+  return rows(px, 0.0 - dot(px, c.at), py, 0.0 - dot(py, c.at), p(0.0, 0.0, 0.0), near(), front, 0.0 - dot(front, c.at))
+}
+
+/// A view from the sun on a square around `middle`, with the depth 0 at the sun. `deep` is half of how far it sees. It moves
+/// by whole pixels, so that the edges of shadows stay still.
+function from_sun(sun: P, middle: P, half: F64, deep: F64, pixels: I64) -> List<F64> {
+  const front = times(sun, -1.0)
+  const right = unit(cross(front, if f64_abs(front.y) > 0.99 { p(1.0, 0.0, 0.0) } else { p(0.0, 1.0, 0.0) }))
+  const up = cross(right, front)
+  const pixel = 2.0 * half / f64_of_int(pixels)
+  const snap = fn(v: F64) -> F64 { return f64_floor(v / pixel) * pixel }
+  const z = times(front, 0.5 / deep)
+  return rows(times(right, 1.0 / half), 0.0 - snap(dot(right, middle)) / half, times(up, 1.0 / half), 0.0 - snap(dot(up, middle)) / half, z, 0.5 - dot(z, middle), p(0.0, 0.0, 0.0), 1.0)
+}
+
+/// A number of a row of points that fill a line evenly (Halton).
+function spread(index: I64, base: I64) -> F64 {
+  var part = 1.0
+  var sum = 0.0
+  var left = index
+  while left > 0 {
+    part = part / f64_of_int(base)
+    sum += part * f64_of_int(left % base)
+    left = left / base
+  }
+  return sum
+}

@@ -302,6 +302,8 @@ jobs left on a queue when a run stops are freed with their arguments.
 | `src/format.rs`, `src/report.rs`, `src/prelude.rift` | Formatter, JSON diagnostics, built-in prelude |
 | `packages/rift-std/`, `packages/rift-web/`, `packages/rift-ui/`, `packages/rift-tui/`, `packages/rift-react/` | Pure-Rift standard library, web/DB/serverless stack, UI framework for WASM and native windows, terminal UI framework, and React bridge |
 | `packages/rift-film/` | films as Rift programs: scenes, text, solids, music, and MP4 files on macOS |
+| `packages/rift-gpu/` | one set of GPU calls and WGSL shaders for WebGPU and Metal |
+| `packages/rift-realm/` | a renderer for large outdoor scenes with scanned models, on Metal |
 | `packages/rift-world/` | a shore to walk around in a web page: land, plants, a traveller, and a WebGPU renderer |
 | `packages/rift-native/`, `packages/rift-ui-native/`, `packages/rift-engine-native/`, `packages/rift-sheet/`, `packages/rift-chat/` | macOS and iOS window, input, and GPU drawing for `rift-ui` and `rift-engine`, a spreadsheet app, and a chat app |
 | `packages/rift-browser/`, `packages/rift-engine/`, `packages/rift-agent/`, `packages/rift-3d/`, `packages/rift-vision/` | Pure-Rift agent browser, deterministic 3D game engine, coding agent, 3D SDF/CAD/roof-mesh/PNG/STL/OBJ/GLB engine (+ validator & live studio), and computer vision package |

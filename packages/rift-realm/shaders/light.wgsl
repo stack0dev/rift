@@ -1,0 +1,108 @@
+// The light of each pixel: the sun with its shadows, the sky, and the fog in between.
+
+@group(1) @binding(0) var pixels: texture_2d<u32>;
+@group(1) @binding(1) var depths: texture_depth_2d;
+@group(1) @binding(2) var maps: texture_depth_2d_array;
+@group(1) @binding(3) var compare: sampler_comparison;
+@group(1) @binding(4) var<storage, read> light: array<vec4f, 16>;
+@group(1) @binding(5) var sky: texture_2d<f32>;
+@group(1) @binding(6) var gaps: texture_2d<f32>;
+@group(1) @binding(7) var fog: texture_3d<f32>;
+@group(1) @binding(8) var out: texture_storage_2d<rgba16float, write>;
+
+// The light from all sides on a surface, divided by pi.
+fn around(n: vec3f) -> vec3f {
+  let e = light[0].rgb * 0.282095 + light[1].rgb * 0.488603 * n.y + light[2].rgb * 0.488603 * n.z + light[3].rgb * 0.488603 * n.x
+    + light[4].rgb * 1.092548 * n.x * n.y + light[5].rgb * 1.092548 * n.y * n.z + light[6].rgb * 0.315392 * (3.0 * n.z * n.z - 1.0)
+    + light[7].rgb * 1.092548 * n.x * n.z + light[8].rgb * 0.546274 * (n.x * n.x - n.y * n.y);
+  return max(e, vec3f(0.0));
+}
+
+fn shine(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f) -> vec3f {
+  let h = normalize(v + l);
+  let nh = max(dot(n, h), 0.0);
+  let nv = max(dot(n, v), 1.0e-3);
+  let nl = max(dot(n, l), 1.0e-3);
+  let a = rough * rough;
+  let a2 = a * a;
+  let d = a2 / (PI * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0));
+  let g = 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2));
+  let f = f0 + (1.0 - f0) * pow(1.0 - max(dot(v, h), 0.0), 5.0);
+  return min(d * g, 40.0) * f;
+}
+
+// The part of the light from all sides that a surface throws back like a mirror (Karis).
+fn mirror_part(f0: vec3f, rough: f32, nv: f32) -> vec3f {
+  let r = rough * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+  let a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+  let ab = vec2f(-1.04, 1.04) * a + r.zw;
+  return f0 * ab.x + ab.y;
+}
+
+fn sky_seen(d: vec3f) -> vec3f { return clear_sky(sky, d, normalize(frame.sun.xz + vec2f(1.0e-6, 0.0))); }
+
+// The fog behind the boxes, which has no shadows.
+fn far_fog(color: vec3f, way: vec3f, away: f32) -> vec3f {
+  let from = frame.fog.w;
+  if (away <= from) { return color; }
+  let high = frame.eye.y - frame.fog.z;
+  let start = high + way.y * from;
+  let k = way.y / frame.fog.y;
+  let long = away - from;
+  let part = select((1.0 - exp(-clamp(k * long, -20.0, 20.0))) / k, long, abs(k) < 1.0e-4);
+  let much = frame.fog.x * exp(-max(start, 0.0) / frame.fog.y) * min(part, 1.0e5);
+  let g = frame.fog_color.w;
+  let c = dot(way, frame.sun.xyz);
+  let forward = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * c, 1.5));
+  let shade = (light[9].rgb * mix(1.0 / (4.0 * PI), forward, 0.8) * 0.8 + light[0].rgb * 0.282095 / PI) * frame.fog_color.rgb;
+  return mix(shade, color, exp(-much));
+}
+
+@compute @workgroup_size(8, 8)
+fn shine_on(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= u32(frame.size.x) || id.y >= u32(frame.size.y)) { return; }
+  let depth = textureLoad(depths, id.xy, 0);
+  let uv = (vec2f(id.xy) + 0.5) * frame.size.zw;
+  let noise = dither(vec2f(id.xy), frame.sun.w);
+  var color: vec3f;
+  var away = 1.0e5;
+  let way = normalize(world_at(uv, max(depth, 1.0e-6)) - frame.eye.xyz);
+  if (depth <= 0.0) {
+    color = sky_seen(normalize(vec3f(way.x, max(way.y, 0.002), way.z)));
+    let c = dot(way, frame.sun.xyz);
+    color += light[9].rgb * smoothstep(0.99996, 0.99998, c) * 400.0;
+  } else {
+    let place = world_at(uv, depth);
+    away = distance(place, frame.eye.xyz);
+    let p = unpack(textureLoad(pixels, id.xy, 0));
+    let v = -way;
+    let l = frame.sun.xyz;
+    let gap = textureSampleLevel(gaps, smooth_edge, uv, 0.0);
+    let open_way = normalize(gap.xyz * 2.0 - 1.0);
+    let open = min(gap.a, p.gaps);
+    let f0 = vec3f(0.04);
+    let nl = dot(p.normal, l);
+    let facing = dot(p.flat_normal, l);
+    var lit = 0.0;
+    if (facing > 0.0 || p.through > 0.0) { lit = shade_soft(maps, compare, place, select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
+    let sun = light[9].rgb * lit;
+    color = sun * max(nl, 0.0) * select(0.0, 1.0, facing > 0.0) * (p.color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
+    // A leaf is bright from behind, with more of its own colour.
+    let behind = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 0.8 + 0.4;
+    color += sun * p.through * max(-nl, 0.0) * behind * p.color * (p.color * 1.6 + 0.35) / PI;
+    let from = around(normalize(p.normal + open_way * 0.7)) * frame.sky.x;
+    // Light that bounces in a gap takes the colour of its walls (Jimenez and others).
+    let bounced = max(vec3f(open), ((open * (2.0404 * p.color - 0.3324) + (-4.7951 * p.color + 0.6417)) * open + (2.7552 * p.color + 0.6903)) * open);
+    color += from * bounced * p.color * 0.9;
+    let r = reflect(-v, p.normal);
+    let nv = max(dot(p.normal, v), 0.0);
+    let hidden = clamp(pow(nv + open, exp2(-16.0 * p.rough - 1.0)) - 1.0 + open, 0.0, 1.0);
+    let mirrored = mix(sky_seen(vec3f(r.x, abs(r.y), r.z)), around(r), smoothstep(0.1, 0.7, p.rough)) * frame.sky.x;
+    color += mirrored * mirror_part(f0, p.rough, nv) * hidden;
+  }
+  color = far_fog(color, way, away);
+  let slice = log(max(min(away, frame.fog.w), 0.3) / 0.3) / log(frame.fog.w / 0.3);
+  let near = textureSampleLevel(fog, smooth_edge, vec3f(uv, slice), 0.0);
+  color = color * near.a + near.rgb;
+  textureStore(out, id.xy, vec4f(color, away));
+}

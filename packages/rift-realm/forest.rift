@@ -1,0 +1,158 @@
+module forest
+
+import models
+import noise
+import render
+import space
+
+// The first scene: a path through an old forest of firs, with rocks and the ruins of a gate.
+
+function side() -> F64 => 512.0
+
+function pixels() -> I64 => 1024
+
+/// Where the middle of the path is at `z`.
+function path_x(z: F64) -> F64 => f64_sin(z * 0.035) * 7.0 + f64_sin(z * 0.013 + 1.0) * 9.0 - f64_sin(1.0) * 9.0
+
+/// How far a point is from the path.
+function from_path(x: F64, z: F64) -> F64 {
+  const slope = f64_cos(z * 0.035) * 0.245 + f64_cos(z * 0.013 + 1.0) * 0.117
+  return f64_abs(x - path_x(z)) / f64_sqrt(1.0 + slope * slope)
+}
+
+function height(x: F64, z: F64) -> F64 {
+  const away = from_path(x, z)
+  const wild = noise.ramp(1.0, 16.0, away)
+  const hills = noise.rough(x * 0.011, z * 0.011, 4, 3) * 34.0 * noise.ramp(4.0, 60.0, away)
+  const bank = noise.ramp(1.4, 5.0, away) * (0.5 + 1.6 * noise.smooth(x * 0.05, z * 0.05, 9))
+  const humps = noise.rough(x * 0.16, z * 0.16, 3, 21) * 1.5 * wild
+  const ruts = (0.0 - f64_exp(0.0 - (away - 0.75) * (away - 0.75) * 18.0)) * 0.07
+  return hills + bank + humps + ruts + noise.rough(x * 0.7, z * 0.7, 2, 33) * 0.12 + z * 0.012
+}
+
+type Ground = record {
+  heights: Bytes
+  covers: List<Bytes>
+}
+
+function make_ground() -> Ground {
+  const n = pixels()
+  const step = side() / f64_of_int(n - 1)
+  var high: List<F64> = []
+  for j in list_range(0, n) { for i in list_range(0, n) { high = list_push(high, height(f64_of_int(i) * step - side() * 0.5, f64_of_int(j) * step - side() * 0.5)) } }
+  var first = bytes_empty()
+  var second = bytes_empty()
+  const byte = fn(v: F64) -> U8 { return u8_wrap(int_of_f64(f64_min(f64_max(v, 0.0), 1.0) * 255.0)) }
+  for j in list_range(0, n) {
+    for i in list_range(0, n) {
+      const x = f64_of_int(i) * step - side() * 0.5
+      const z = f64_of_int(j) * step - side() * 0.5
+      const away = from_path(x, z) + noise.rough(x * 0.45, z * 0.45, 2, 51) * 1.6
+      const path = 1.0 - noise.ramp(1.0, 2.1, away)
+      const stones = noise.ramp(0.42, 0.62, noise.smooth(x * 0.12, z * 0.12, 61))
+      const moss = noise.ramp(0.45, 0.65, noise.smooth(x * 0.09, z * 0.09, 71) + noise.rough(x * 0.6, z * 0.6, 2, 73) * 0.4)
+      const leaves = noise.ramp(0.45, 0.7, noise.smooth(x * 0.2, z * 0.2, 81))
+      const k = j * n + i
+      const dx = high[int_min(k + 1, n * n - 1)] - high[int_max(k - 1, 0)]
+      const dz = high[int_min(k + n, n * n - 1)] - high[int_max(k - n, 0)]
+      const steep = noise.ramp(0.85, 1.4, f64_sqrt(dx * dx + dz * dz) / (2.0 * step))
+      const wild = (1.0 - path) * (1.0 - steep)
+      // The floor of needles, leaves, the earth of the path, its stones, moss, cobbles, roots, and bare rock.
+      for v in [wild * (1.0 - moss) * (1.0 - leaves), wild * (1.0 - moss) * leaves, path * (1.0 - stones), path * stones] { first = bytes_push(first, byte(v)) }
+      for v in [wild * moss, 0.0, 0.0, steep] { second = bytes_push(second, byte(v)) }
+    }
+  }
+  return Ground { heights: bytes_pack_f32_le(high), covers: [first, second] }
+}
+
+function scene(solid: Text, assets: Text) -> Result<render.Scene, Text>
+effects { fs, io }
+{
+  var loaded = models.nothing(8)
+  for name in ["fir_sapling_medium", "fir_sapling", "tree_small_02", "fern_02", "grass_medium_01", "grass_medium_02", "nettle_plant", "shrub_04", "celandine_01", "rock_moss_set_01", "rock_moss_set_02", "boulder_01", "dead_tree_trunk_02", "tree_stump_01", "tree_stump_02", "root_cluster_01", "pine_roots", "bark_debris_01", "dry_branches_medium_01", "rock_07", "stone_01", "modular_fort_01", "wooden_lantern_01"] {
+    loaded = models.add(loaded, name, f"{solid}/{name}.solid")?
+  }
+  const all = loaded.models
+  const first = fn(name: Text) -> I64 { return match map_get(all, name) {
+    Some(m) => m.first
+    None => 0
+  } }
+  const count = fn(name: Text) -> I64 { return match map_get(all, name) {
+    Some(m) => list_length(m.shapes)
+    None => 0
+  } }
+
+  var things: List<F64> = []
+  // Trees, one at most in each square of 4.6 metres.
+  for j in list_range(-54, 54) {
+    for i in list_range(-54, 54) {
+      const own = (j + 100) * 211 + i + 100
+      const x = (f64_of_int(i) + noise.at(i, j, 1) * 0.9) * 4.6
+      const z = (f64_of_int(j) + noise.at(i, j, 2) * 0.9) * 4.6
+      const away = from_path(x, z)
+      if away < 3.4 || noise.at(i, j, 3) > 0.72 { continue }
+      const size = 1.5 + 1.7 * noise.at(i, j, 4) * noise.at(i, j, 5) + if away > 8.0 { 0.6 } else { 0.0 }
+      const at = space.p(x, height(x, z) - 0.1, z)
+      const lean = 0.05
+      things = list_concat(things, render.thing(first("fir_sapling_medium") + int_of_f64(noise.at(i, j, 6) * 2.99), at, noise.at(i, j, 7) * 6.28, (noise.at(i, j, 8) - 0.5) * lean, (noise.at(i, j, 9) - 0.5) * lean, size, own, 1.0, 0.0))
+    }
+  }
+  // Rocks with moss, more of them near the path.
+  for j in list_range(-60, 60) {
+    for i in list_range(-60, 60) {
+      const x = (f64_of_int(i) + noise.at(i, j, 11)) * 4.0
+      const z = (f64_of_int(j) + noise.at(i, j, 12)) * 4.0
+      const away = from_path(x, z)
+      if away < 2.3 || noise.at(i, j, 13) > (if away < 7.0 { 0.42 } else { 0.16 }) { continue }
+      const big = noise.at(i, j, 14)
+      const set = if noise.at(i, j, 15) < 0.5 { "rock_moss_set_01" } else { "rock_moss_set_02" }
+      const size = 0.25 + big * big * 0.8
+      things = list_concat(things, render.thing(first(set) + int_of_f64(noise.at(i, j, 16) * 0.999 * f64_of_int(count(set))), space.p(x, height(x, z) - 0.15 * size, z), noise.at(i, j, 17) * 6.28, (noise.at(i, j, 18) - 0.5) * 0.5, (noise.at(i, j, 19) - 0.5) * 0.5, size, i * 7 + j, 0.0, 0.0))
+    }
+  }
+  for at in [[-3.2, -9.0, 0.7, 1.0], [4.6, -17.0, 2.1, 1.2], [-5.5, -27.0, 4.0, 1.1]] {
+    const x = path_x(at[1]) + at[0]
+    things = list_concat(things, render.thing(first("dead_tree_trunk_02"), space.p(x, height(x, at[1]) + 0.1, at[1]), at[2], 0.0, 0.1, at[3], 5, 0.0, 0.0))
+  }
+  for at in [[2.9, -5.5, 0.7, 1.3], [-3.6, -14.0, 2.1, 1.5], [4.2, -24.0, 4.0, 1.2]] {
+    const x = path_x(at[1]) + at[0]
+    things = list_concat(things, render.thing(first(if at[3] > 1.4 { "tree_stump_01" } else { "tree_stump_02" }), space.p(x, height(x, at[1]) - 0.05, at[1]), at[2], 0.0, 0.1, at[3], 5, 0.0, 0.0))
+  }
+
+  const kind = fn(name: Text, cell: F64, far: F64, least: F64, most: F64, on: List<F64>) -> render.Kind {
+    return render.Kind { first: first(name), count: count(name), cell: cell, far: far, least: least, most: most, bend: 1.0, steep: 0.6, on: on, clump: 3.0, clumped: 1.0, lean: 0.5, sink: 0.01 }
+  }
+  const kinds = [
+    kind("grass_medium_01", 0.13, 45.0, 1.0, 2.2, [0.45, 0.35, 0.05, 0.0, 0.95, 0.0, 0.4, 0.0]),
+    kind("grass_medium_02", 0.2, 45.0, 1.0, 2.0, [0.4, 0.3, 0.05, 0.0, 0.9, 0.0, 0.4, 0.0]),
+    render.Kind { ..kind("fern_02", 0.6, 80.0, 0.8, 1.8, [0.6, 0.5, 0.0, 0.0, 0.7, 0.0, 0.2, 0.0]), clump: 5.0 },
+    render.Kind { ..kind("nettle_plant", 1.1, 60.0, 0.7, 1.2, [0.10, 0.1, 0.0, 0.0, 0.35, 0.0, 0.1, 0.0]), clump: 7.0 },
+    render.Kind { ..kind("fir_sapling", 2.4, 90.0, 0.7, 1.6, [0.18, 0.12, 0.0, 0.0, 0.2, 0.0, 0.1, 0.0]), clump: 9.0 },
+    render.Kind { ..kind("celandine_01", 0.6, 25.0, 0.8, 1.3, [0.05, 0.0, 0.05, 0.0, 0.4, 0.0, 0.0, 0.0]), clump: 2.0 },
+    render.Kind { ..kind("dry_branches_medium_01", 1.0, 40.0, 0.7, 1.4, [0.35, 0.4, 0.12, 0.05, 0.1, 0.0, 0.3, 0.1]), bend: 0.0, clumped: 0.3, lean: 1.0, sink: 0.0 },
+    render.Kind { ..kind("bark_debris_01", 1.3, 30.0, 0.5, 1.0, [0.3, 0.3, 0.1, 0.0, 0.1, 0.0, 0.3, 0.0]), bend: 0.0, clumped: 0.3, lean: 1.0, sink: 0.0 },
+    render.Kind { ..kind("rock_moss_set_01", 0.9, 50.0, 0.04, 0.16, [0.25, 0.2, 0.12, 0.3, 0.25, 0.0, 0.3, 0.5]), bend: 0.0, clumped: 0.4, lean: 1.0, sink: 0.05 },
+  ]
+
+  const leaf = render.Look { ..render.plain_look(), leaf: true, differ: 0.6 }
+  var looks: Map<Text, render.Look> = map_empty()
+  for name in ["fern_02", "grass_medium_01", "grass_medium_02", "nettle_plant", "celandine_01", "shrub_04", "fir_sapling/1", "fir_sapling_medium/1", "tree_small_02/0"] { looks = map_set(looks, name, leaf) }
+  const grounds = [
+    render.scanned(assets, "forrest_ground_01", 2.4, 0.10)?, render.scanned(assets, "forest_leaves_02", 2.6, 0.08)?, render.scanned(assets, "mud_forest", 2.6, 0.12)?, render.scanned(assets, "rock_path", 2.6, 0.14)?,
+    render.scanned(assets, "aerial_grass_rock", 5.0, 0.2)?, render.scanned(assets, "mossy_cobblestone", 2.4, 0.12)?, render.scanned(assets, "forest_ground_04", 2.6, 0.12)?, render.scanned(assets, "rock_wall_08", 3.0, 0.3)?,
+  ]
+  const made = make_ground()
+  print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {loaded.materials} materials, {bytes_length(loaded.corners) / 1048576} MB of corners")
+  return Ok(render.Scene {
+    loaded: loaded, looks: looks, things: things, kinds: kinds,
+    grounds: grounds,
+    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: made.heights, cover_pixels: pixels(), covers: made.covers },
+  })
+}
+
+function mood() -> render.Mood {
+  return render.Mood {
+    turn: 0.55, height: 0.52, sun: [22.0, 21.0, 19.5], sky: 1.0, fog: 0.020, fog_high: 9.0, fog_low: 0.0, fog_color: [0.92, 0.96, 1.0], fog_forward: 0.72, fog_far: 160.0,
+    wind: [0.8, 0.6, 0.8], exposure: 1.0,
+  }
+}

@@ -1,0 +1,13 @@
+module translate
+
+import wgsl
+
+/// Prints shaders in WGSL, one after the other, as one shader for Metal. The arguments are the files.
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  var parts: List<Text> = []
+  for path in program_args() { parts = list_push(parts, file_read(path)?) }
+  print(wgsl.metal(text_join(parts, "\n"))?.text)
+  return Ok(())
+}

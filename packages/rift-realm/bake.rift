@@ -1,0 +1,188 @@
+module bake
+
+import gltf
+import solid
+
+// Turns a scanned model into a file that the renderer puts into the memory of the GPU as it is.
+//
+//   rift run --entry bake.main packages/rift-realm -- FOLDER NAME.gltf OUT MOST
+//
+// MOST is the most triangles in a shape. The file has 9 whole numbers of 32 bits, a text in JSON with the names and the
+// pictures, and then five lists. All but the last are 32-bit floats, and a float holds each whole number in them exactly:
+//
+//   shapes     12: ball (x, y, z, radius), first form, forms, first cluster, first corner, first triangle, first material,
+//                  height, parts
+//   forms       4: first cluster, clusters, error, triangles. Each part of a shape has as many forms as the shape says, the
+//                  most detailed one first, and a view picks one for each part
+//   clusters    8: ball, first corner, first triangle, corners * 256 + triangles, material
+//   corners     6: x, y, z, normal, u, v
+//   triangles   1: three places in the corners of the cluster, 8 bits each
+//
+// The numbers of a shape count from the start of the file, and those of a form and a cluster from the ones of the shape.
+
+/// The most forms of a shape, and the part of the triangles that each has of the one before.
+function most_forms() -> I64 => 9
+
+function step() -> F64 => 0.4
+
+/// One part of a mesh in one form.
+type Piece = record {
+  points: List<F64>
+  form: solid.Form
+}
+
+type Out = record {
+  shapes: List<F64>
+  forms: List<F64>
+  clusters: List<F64>
+  corners: List<F64>
+  triangles: Bytes
+}
+
+/// A direction as two numbers of 12 bits on the faces of an octahedron.
+function direction(x: F64, y: F64, z: F64) -> F64 {
+  const all = f64_max(f64_abs(x) + f64_abs(y) + f64_abs(z), 0.000000000000001)
+  const sign = fn(v: F64) -> F64 { return if v < 0.0 { -1.0 } else { 1.0 } }
+  const px = x / all
+  const py = y / all
+  const ox = if z >= 0.0 { px } else { (1.0 - f64_abs(py)) * sign(px) }
+  const oy = if z >= 0.0 { py } else { (1.0 - f64_abs(px)) * sign(py) }
+  const whole = fn(v: F64) -> F64 { return f64_floor((v * 0.5 + 0.5) * 4095.0 + 0.5) }
+  return whole(ox) * 4096.0 + whole(oy)
+}
+
+/// The forms of a part. A plant loses leaves, and anything else gets simpler.
+function pieces(part: gltf.Part, cutout: Bool, share: F64) -> List<Piece> {
+  const count = list_length(part.triangles) / 3
+  const leaves = solid.leaves_of(part.points, part.triangles)
+  const plant = cutout || leaves.count > 60 && count / leaves.count < 200
+  var all: List<Piece> = []
+  if plant {
+    // A leaf first loses the triangles that only bend it, down to about five. After that a form has fewer leaves.
+    const full = solid.Form { triangles: part.triangles, error: 0.0 }
+    const places = solid.places_of(part.points)
+    const most = int_of_f64(f64_of_int(count) * share)
+    const plain = if count > leaves.count * 8 { solid.simpler(part.points, places, full, leaves.count * 5) } else { full }
+    const start = if count <= most { full } else { solid.simpler(part.points, places, full, int_max(most, leaves.count * 5)) }
+    if list_length(start.triangles) > list_length(plain.triangles) * 3 / 2 && list_length(start.triangles) / 3 <= most * 5 / 4 {
+      all = list_push(all, Piece { points: part.points, form: start })
+    }
+    const left = list_length(plain.triangles) / 3
+    var keep = f64_min(1.0, f64_of_int(most) / f64_of_int(left))
+    var first = 0.0
+    while list_length(all) < most_forms() {
+      const form = solid.fewer(part.points, plain.triangles, leaves, keep)
+      if list_length(form.triangles) == 0 { break }
+      if list_length(all) == 0 { first = form.error }
+      const error = plain.error + form.error - first
+      all = list_push(all, Piece { points: form.points, form: solid.Form { triangles: form.triangles, error: if list_length(all) == 0 { 0.0 } else { error } } })
+      if list_length(form.triangles) / 3 < 16 { break }
+      keep = keep * step()
+    }
+    return all
+  }
+  for form in solid.forms_of(part.points, part.triangles, int_of_f64(f64_of_int(count) * share), most_forms()) {
+    all = list_push(all, Piece { points: part.points, form: form })
+  }
+  return all
+}
+
+function add_cluster(inout out: Out, part: gltf.Part, normals: List<F64>, points: List<F64>, c: solid.Cluster, first_corner: I64, first_triangle: I64) -> Unit {
+  const at = list_length(out.corners) / 6 - first_corner
+  const from = bytes_length(out.triangles) / 4 - first_triangle
+  const each = list_length(c.triangles) / 3
+  const about = list_concat(solid.ball(points, c.corners), list_map([at, from, list_length(c.corners) * 256 + each, part.material], f64_of_int))
+  var corners: List<F64> = []
+  var words = bytes_empty()
+  for v in c.corners {
+    for k in list_range(0, 3) { corners = list_push(corners, points[v * 3 + k]) }
+    corners = list_push(corners, direction(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]))
+    for k in list_range(0, 2) { corners = list_push(corners, if list_length(part.places) > 0 { part.places[v * 2 + k] } else { 0.0 }) }
+  }
+  for t in list_range(0, each) { words = bytes_push_u32_le(words, u32_wrap(c.triangles[t * 3] | (c.triangles[t * 3 + 1] << 8) | (c.triangles[t * 3 + 2] << 16))) }
+  out = Out { ..out, clusters: list_concat(out.clusters, about), corners: list_concat(out.corners, corners), triangles: bytes_concat(out.triangles, words) }
+}
+
+function add_shape(inout out: Out, mesh: gltf.Mesh, cutouts: List<Bool>, most: I64) -> Text {
+  var count = 0
+  for p in mesh.parts { count += list_length(p.triangles) / 3 }
+  const share = f64_min(1.0, f64_of_int(most) / f64_of_int(count))
+  const parts = list_map(mesh.parts, fn(p: gltf.Part) -> List<Piece> { return pieces(p, cutouts[p.material], share) })
+  const forms = list_fold(parts, 0, fn(n: I64, p: List<Piece>) -> I64 { return int_max(n, list_length(p)) })
+
+  const first_cluster = list_length(out.clusters) / 8
+  const first_corner = list_length(out.corners) / 6
+  const first_triangle = bytes_length(out.triangles) / 4
+  var points: List<F64> = []
+  for p in mesh.parts { points = list_concat(points, p.points) }
+  const whole = solid.ball(points, list_range(0, list_length(points) / 3))
+  var height = 0.0
+  for v in list_range(0, list_length(points) / 3) { height = f64_max(height, points[v * 3 + 1]) }
+  const full = list_filter(list_range(0, list_length(parts)), fn(i: I64) -> Bool { return list_length(parts[i]) > 0 })
+  const numbers = list_map([list_length(out.forms) / 4, forms, first_cluster, first_corner, first_triangle, 0], f64_of_int)
+  out = Out { ..out, shapes: list_concat(out.shapes, list_concat(whole, list_concat(numbers, [height, f64_of_int(list_length(full))]))) }
+
+  var said = f"{mesh.name}: {count} triangles"
+  for i in full {
+    const part = mesh.parts[i]
+    const normals = if list_length(part.normals) > 0 { part.normals } else { solid.normals_of(part.points, part.triangles) }
+    var about: List<F64> = []
+    said = said + "\n  "
+    for piece in parts[i] {
+      const start = list_length(out.clusters) / 8 - first_cluster
+      const triangles = list_length(piece.form.triangles) / 3
+      for c in solid.clusters_of(piece.points, piece.form) { add_cluster(inout out, part, normals, piece.points, c, first_corner, first_triangle) }
+      about = [f64_of_int(start), f64_of_int(list_length(out.clusters) / 8 - first_cluster - start), piece.form.error, f64_of_int(triangles)]
+      out = Out { ..out, forms: list_concat(out.forms, about) }
+      said = f"{said} {triangles} ({f64_round(piece.form.error * 10000.0) / 10.0} mm)"
+    }
+    // A part with fewer forms than the shape has its last one again.
+    for _ in list_range(list_length(parts[i]), forms) { out = Out { ..out, forms: list_concat(out.forms, about) } }
+  }
+  return said
+}
+
+/// The picture of the holes of a colour picture, when the folder has one.
+function holes(folder: Text, color: Text) -> Text
+effects { fs }
+{
+  const path = text_replace(text_replace(color, "_diff_", "_alpha_"), ".jpg", ".png")
+  return if path != color && file_exists(f"{folder}/{path}") { path } else { "" }
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 4 { return Err("give a folder, the name of the glTF file, the file to write, and the most triangles") }
+  const most = match int_of_text(args[3]) {
+    Some(n) => n
+    None => { return Err(f"{args[3]} is not a number") }
+  }
+  const model = gltf.read(args[0], args[1])?
+  var alphas: List<Text> = []
+  for m in model.materials { alphas = list_push(alphas, holes(args[0], m.color)) }
+  const cutouts = list_map(alphas, fn(a: Text) -> Bool { return a != "" })
+  var out = Out { shapes: [], forms: [], clusters: [], corners: [], triangles: bytes_empty() }
+  for mesh in model.meshes { print(add_shape(inout out, mesh, cutouts, most)) }
+
+  var about_file: Map<Text, Json> = map_set(map_empty(), "folder", Json.Text(args[0]))
+  const put = fn(fields: Map<Text, Json>, name: Text, all: List<Text>) -> Map<Text, Json> { return map_set(fields, name, Json.Array(list_map(all, fn(t: Text) -> Json { return Json.Text(t) }))) }
+  about_file = put(about_file, "shapes", list_map(model.meshes, fn(m: gltf.Mesh) -> Text { return m.name }))
+  about_file = put(about_file, "names", list_map(model.materials, fn(m: gltf.Material) -> Text { return m.name }))
+  about_file = put(about_file, "color", list_map(model.materials, fn(m: gltf.Material) -> Text { return m.color }))
+  about_file = put(about_file, "alpha", alphas)
+  about_file = put(about_file, "normal", list_map(model.materials, fn(m: gltf.Material) -> Text { return m.normal }))
+  about_file = put(about_file, "rough", list_map(model.materials, fn(m: gltf.Material) -> Text { return m.rough }))
+  const about = json_text(Json.Object(about_file))
+  var text = bytes_of_text(about)
+  while bytes_length(text) % 4 != 0 { text = bytes_push(text, b' ') }
+  var head = bytes_empty()
+  for n in [1145852754, 2, bytes_length(text), list_length(out.shapes) / 12, list_length(out.forms) / 4, list_length(out.clusters) / 8, list_length(out.corners) / 6, bytes_length(out.triangles) / 4, list_length(model.materials)] {
+    head = bytes_push_u32_le(head, u32_wrap(n))
+  }
+  file_write_bytes(args[2], bytes_concat(head, text))?
+  for list in [out.shapes, out.forms, out.clusters, out.corners] { file_append_bytes(args[2], bytes_pack_f32_le(list))? }
+  file_append_bytes(args[2], out.triangles)?
+  return Ok(())
+}

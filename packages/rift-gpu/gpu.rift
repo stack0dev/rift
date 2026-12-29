@@ -1,18 +1,25 @@
 module gpu
 
-// WebGPU for a renderer in Rift. `web/host.mjs` has the functions. What is made has a number, and is described as JSON
-// with the names of WebGPU. The commands of a frame are numbers in one list.
+// The GPU for a renderer in Rift. `web/host.mjs` has the functions for a web page, on WebGPU, and
+// `shim/rift_gpu_macos.m` those for a Mac, on Metal. What is made has a number, and is described as JSON with the names of
+// WebGPU. The commands of a frame are numbers in one list.
 
 extern "C" "librift_gpu" function gp_buffer(kind: Text, bytes: Bytes, length: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_room(kind: Text, length: I64) -> I64
 effects { ffi }
 
 extern "C" "librift_gpu" function gp_write(buffer: I64, bytes: Bytes, length: I64) -> Unit
 effects { ffi }
 
+extern "C" "librift_gpu" function gp_write_at(buffer: I64, at: I64, bytes: Bytes, length: I64) -> Unit
+effects { ffi }
+
 extern "C" "librift_gpu" function gp_texture(how: Text) -> I64
 effects { ffi }
 
-extern "C" "librift_gpu" function gp_texture_write(texture: I64, bytes: Bytes, length: I64, mip: I64, row: I64) -> Unit
+extern "C" "librift_gpu" function gp_texture_write(texture: I64, bytes: Bytes, length: I64, mip: I64, row: I64, layer: I64) -> Unit
 effects { ffi }
 
 extern "C" "librift_gpu" function gp_sampler(how: Text) -> I64
@@ -39,7 +46,8 @@ effects { ffi }
 extern "C" "librift_gpu" function gp_error() -> Text
 effects { ffi }
 
-/// `kind` is `uniform`, `storage`, or `index`.
+/// `kind` is `uniform`, `storage`, `index`, or `shared` for a buffer that shaders write. A `shared` buffer can also have
+/// the numbers of a draw.
 function buffer(kind: Text, bytes: Bytes) -> I64
 effects { ffi }
 {
@@ -50,6 +58,20 @@ function write(buffer: I64, bytes: Bytes) -> Unit
 effects { ffi }
 {
   gp_write(buffer, bytes, bytes_length(bytes))
+}
+
+/// A buffer of `length` bytes that are all zero.
+function room(kind: Text, length: I64) -> I64
+effects { ffi }
+{
+  return gp_room(kind, length)
+}
+
+/// Writes a part of a buffer. `at` and the length are multiples of four.
+function write_at(buffer: I64, at: I64, bytes: Bytes) -> Unit
+effects { ffi }
+{
+  gp_write_at(buffer, at, bytes, bytes_length(bytes))
 }
 
 /// A texture of `wide` times `high` pixels. `usage` has some of `sample`, `draw`, `store`, and `write`.
@@ -74,11 +96,24 @@ effects { ffi }
   return gp_texture(f"{{\"size\":[{t.wide},{t.high},{t.layers}],\"mipLevelCount\":{t.mips},\"sampleCount\":{t.samples},\"format\":\"{t.format}\",\"usage\":[{usage}]}}")
 }
 
+/// A texture with a third side.
+function box(wide: I64, high: I64, deep: I64, format: Text) -> I64
+effects { ffi }
+{
+  return gp_texture(f"{{\"size\":[{wide},{high},{deep}],\"dimension\":\"3d\",\"format\":\"{format}\",\"usage\":[\"sample\",\"store\"]}}")
+}
+
 /// Fills one of the sizes of a texture. Its rows have `row` bytes.
 function fill(texture: I64, mip: I64, row: I64, bytes: Bytes) -> Unit
 effects { ffi }
 {
-  gp_texture_write(texture, bytes, bytes_length(bytes), mip, row)
+  fill_layer(texture, 0, mip, row, bytes)
+}
+
+function fill_layer(texture: I64, layer: I64, mip: I64, row: I64, bytes: Bytes) -> Unit
+effects { ffi }
+{
+  gp_texture_write(texture, bytes, bytes_length(bytes), mip, row, layer)
 }
 
 /// `repeat` or `clamp-to-edge` beyond the edges of a picture. A smooth sampler goes from pixel to pixel and from size to
@@ -101,10 +136,14 @@ effects { ffi }
 type Slot = union {
   Uniform
   Storage
+  /// A buffer that a compute shader reads and writes.
+  Shared
   /// A texture with this sample type and this dimension.
   Seen(Text, Text)
   /// A texture with this format and this dimension that a shader writes.
   Stored(Text, Text)
+  /// What rays can hit, on a Mac.
+  Scene
   Sampler(Text)
 }
 
@@ -116,8 +155,10 @@ effects { ffi }
     const what = match slots[i] {
       Slot.Uniform => "\"buffer\":{\"type\":\"uniform\"}"
       Slot.Storage => "\"buffer\":{\"type\":\"read-only-storage\"}"
+      Slot.Shared => "\"buffer\":{\"type\":\"storage\"}"
       Slot.Seen(kind, view) => f"\"texture\":{{\"sampleType\":\"{kind}\",\"viewDimension\":\"{view}\"}}"
       Slot.Stored(format, view) => f"\"storageTexture\":{{\"access\":\"write-only\",\"format\":\"{format}\",\"viewDimension\":\"{view}\"}}"
+      Slot.Scene => "\"scene\":{}"
       Slot.Sampler(kind) => f"\"sampler\":{{\"type\":\"{kind}\"}}"
     }
     return f"{{\"binding\":{i},{what}}}"
@@ -128,11 +169,12 @@ effects { ffi }
 /// What goes into a slot.
 type Item = union {
   Buffer(I64)
-  /// A texture, and whether it is `2d` or `2d-array`.
+  /// A texture, and whether it is `2d`, `2d-array`, or `3d`.
   Texture(I64, Text)
   /// One layer of a texture, and which of its sizes.
   Layer(I64, I64, I64)
   Sampler(I64)
+  Scene(I64)
 }
 
 function view_of(item: Item) -> Text {
@@ -140,6 +182,7 @@ function view_of(item: Item) -> Text {
     Item.Texture(id, view) => f"{{\"texture\":{id},\"dimension\":\"{view}\"}}"
     Item.Layer(id, layer, mip) => f"{{\"texture\":{id},\"dimension\":\"2d\",\"baseArrayLayer\":{layer},\"arrayLayerCount\":1,\"baseMipLevel\":{mip},\"mipLevelCount\":1}}"
     Item.Buffer(id) => f"{id}"
+    Item.Scene(id) => f"{id}"
     Item.Sampler(id) => f"{id}"
   }
 }
@@ -151,6 +194,7 @@ effects { ffi }
     const name = match items[i] {
       Item.Buffer(_) => "buffer"
       Item.Sampler(_) => "sampler"
+      Item.Scene(_) => "scene"
       _ => "texture"
     }
     return f"{{\"binding\":{i},\"{name}\":{view_of(items[i])}}}"
@@ -168,6 +212,8 @@ type Draws = record {
   layouts: List<I64>
   /// The format of the picture, or an empty text for a pass that has only a depth.
   target: Text
+  /// The formats of the pictures after it.
+  more_targets: List<Text>
   /// `none`, `over` for colours that are multiplied by their alpha, or `add`.
   blend: Text
   /// The depth format, or an empty text.
@@ -185,7 +231,7 @@ type Draws = record {
 }
 
 function draws(shader: Text, vertex: Text, fragment: Text, layouts: List<I64>) -> Draws {
-  return Draws { shader: shader, vertex: vertex, fragment: fragment, layouts: layouts, target: "rgba16float", blend: "none", depth: "depth32float", compare: "greater", writes_depth: true, cull: "back", samples: 4, cutout: false, strip: false, bias: 0, slope: 0.0 }
+  return Draws { shader: shader, vertex: vertex, fragment: fragment, layouts: layouts, target: "rgba16float", more_targets: [], blend: "none", depth: "depth32float", compare: "greater", writes_depth: true, cull: "back", samples: 4, cutout: false, strip: false, bias: 0, slope: 0.0 }
 }
 
 function ids(all: List<I64>) -> Text {
@@ -202,7 +248,7 @@ effects { ffi }
     "add" => mixed(part("one", "one"))
     _ => ""
   }
-  const color = if d.fragment == "" { "" } else { f",\"fragment\":\"{d.fragment}\",\"targets\":[" + (if d.target == "" { "" } else { f"{{\"format\":\"{d.target}\"{blend}}}" }) + "]" }
+  const color = if d.fragment == "" { "" } else { f",\"fragment\":\"{d.fragment}\",\"targets\":[" + (if d.target == "" { "" } else { text_join(list_map(list_concat([d.target], d.more_targets), fn(f: Text) -> Text { return f"{{\"format\":\"{f}\"{blend}}}" }), ",") }) + "]" }
   const depth = if d.depth == "" { "" } else { f",\"depthStencil\":{{\"format\":\"{d.depth}\",\"depthCompare\":\"{d.compare}\",\"depthWriteEnabled\":{d.writes_depth},\"depthBias\":{d.bias},\"depthBiasSlopeScale\":{d.slope}}}" }
   const topology = if d.strip { "triangle-strip" } else { "triangle-list" }
   return gp_pipeline(f"{{\"shader\":\"{d.shader}\",\"layouts\":[{ids(d.layouts)}],\"vertex\":\"{d.vertex}\"{color}{depth},\"primitive\":{{\"topology\":\"{topology}\",\"cullMode\":\"{d.cull}\"}},\"multisample\":{{\"count\":{d.samples},\"alphaToCoverageEnabled\":{d.cutout}}}}}")
@@ -234,6 +280,45 @@ effects { ffi }
   return gp_pass(f"{{\"colors\":[{{{drawn},\"loadOp\":\"clear\",\"clearValue\":[0,0,0,1]}}]{deep}}}")
 }
 
+/// A picture that a pass draws to, and what it does with it.
+type Drawn = record {
+  view: Item
+  /// The colour that it starts with, or `None` to keep what it has.
+  clear: Option<List<F64>>
+}
+
+/// The depth of a pass. `clear` is as for `Drawn`.
+type Deep = record {
+  view: Item
+  clear: Option<F64>
+  keep: Bool
+}
+
+/// A pass that draws to some pictures at once, which are all kept.
+function pass_to(colors: List<Drawn>, depth: Option<Deep>) -> I64
+effects { ffi }
+{
+  const color = fn(c: Drawn) -> Text {
+    const from = match c.clear {
+      Some(v) => f"\"loadOp\":\"clear\",\"clearValue\":[{text_join(list_map(v, text_of_f64), ",")}]"
+      None => "\"loadOp\":\"load\""
+    }
+    return f"{{\"view\":{view_of(c.view)},{from},\"storeOp\":\"store\"}}"
+  }
+  const deep = match depth {
+    Some(d) => {
+      const from = match d.clear {
+        Some(v) => f"\"depthLoadOp\":\"clear\",\"depthClearValue\":{v}"
+        None => "\"depthLoadOp\":\"load\""
+      }
+      const to = if d.keep { "store" } else { "discard" }
+      f",\"depth\":{{\"view\":{view_of(d.view)},{from},\"depthStoreOp\":\"{to}\"}}"
+    }
+    None => ""
+  }
+  return gp_pass(f"{{\"colors\":[{text_join(list_map(colors, color), ",")}]{deep}}}")
+}
+
 /// A pass that has only a depth, for shadows.
 function depth_pass(depth: Item) -> I64
 effects { ffi }
@@ -261,6 +346,17 @@ function dispatch(inout frame: List<F64>, x: I64, y: I64, z: I64) -> Unit { add(
 function use_index(inout frame: List<F64>, buffer: I64) -> Unit { add(inout frame, [8, buffer]) }
 
 function draw_indexed(inout frame: List<F64>, corners: I64, times: I64, first: I64) -> Unit { add(inout frame, [9, corners, times, first]) }
+
+/// Draws with the numbers that a shader wrote to a `shared` buffer: the corners, the times, the first corner, and the first
+/// time, from the byte `at`.
+function draw_from(inout frame: List<F64>, buffer: I64, at: I64) -> Unit { add(inout frame, [10, buffer, at]) }
+
+/// The same with an index, whose five numbers are the corners, the times, the first index, what is added to each index, and
+/// the first time.
+function draw_indexed_from(inout frame: List<F64>, buffer: I64, at: I64) -> Unit { add(inout frame, [11, buffer, at]) }
+
+/// Starts as many workgroups as the three numbers of a buffer say.
+function dispatch_from(inout frame: List<F64>, buffer: I64, at: I64) -> Unit { add(inout frame, [12, buffer, at]) }
 
 function add(inout frame: List<F64>, numbers: List<I64>) -> Unit {
   for n in numbers { frame = list_push(frame, f64_of_int(n)) }

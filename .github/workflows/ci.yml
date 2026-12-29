@@ -80,6 +80,7 @@ jobs:
           t_chat=false
           t_engine=false
           t_react=false
+          t_realm=false
           t_sheet=false
           t_std=false
           t_tui=false
@@ -119,6 +120,9 @@ jobs:
               packages/rift-ui-native/*)
                 t_chat=true
                 t_sheet=true
+                ;;
+              packages/rift-gpu/*|packages/rift-realm/*|tests/rift_realm.rs)
+                t_realm=true
                 ;;
               packages/rift-sheet/*|tests/rift_sheet.rs)
                 t_sheet=true
@@ -179,6 +183,7 @@ jobs:
           if [ "$t_chat" = true ]; then add_test rift_chat; fi
           if [ "$t_engine" = true ]; then add_test rift_engine; fi
           if [ "$t_react" = true ]; then add_test rift_react; fi
+          if [ "$t_realm" = true ]; then add_test rift_realm; fi
           if [ "$t_sheet" = true ]; then add_test rift_sheet; fi
           if [ "$t_std" = true ]; then
             add_test rift_std_core
@@ -200,7 +205,7 @@ jobs:
           tests="${tests# }"
 
           packages=false
-          if [ "$full" = false ] && { [ "$t_3d" = true ] || [ "$t_agent" = true ] || [ "$t_browser" = true ] || [ "$t_chat" = true ] || [ "$t_engine" = true ] || [ "$t_react" = true ] || [ "$t_sheet" = true ] || [ "$t_std" = true ] || [ "$t_tui" = true ] || [ "$t_ui" = true ] || [ "$t_vision" = true ] || [ "$t_web" = true ]; }; then
+          if [ "$full" = false ] && { [ "$t_3d" = true ] || [ "$t_agent" = true ] || [ "$t_browser" = true ] || [ "$t_chat" = true ] || [ "$t_engine" = true ] || [ "$t_react" = true ] || [ "$t_realm" = true ] || [ "$t_sheet" = true ] || [ "$t_std" = true ] || [ "$t_tui" = true ] || [ "$t_ui" = true ] || [ "$t_vision" = true ] || [ "$t_web" = true ]; }; then
             packages=true
           fi
 
