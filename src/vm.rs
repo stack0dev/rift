@@ -1584,6 +1584,13 @@ impl From<String> for CallErr {
     }
 }
 
+/// Whether `entry`, or a task of its run, can call a C function: each needs the effect.
+/// The generated inputs of a law have an entry that is no definition, and no effects.
+fn can_call_c(ws: &Workspace, entry: SymbolId) -> bool {
+    let ffi = crate::check::Effects::from_name("ffi").expect("`ffi` is an effect");
+    matches!(ws.ifaces.get(entry as usize), Some(Some(Iface::Function(sig))) if sig.effects.contains(ffi))
+}
+
 pub(crate) fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
     let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match &ws.ifaces[func as usize] {
@@ -4023,6 +4030,9 @@ fn run_all(
     }
     let tasks = limits.tasks;
     let mut run = Run::new(host, limits.max_steps, tasks).with_stack_runs();
+    if can_call_c(ws, entry) {
+        run = run.without_slices();
+    }
     if ws.audits_proofs() {
         run = run.judged_by(Box::new(|trap| crate::stops::audit::judge(ws, trap)));
     }

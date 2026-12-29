@@ -967,6 +967,12 @@ extern function cancel<T>(task: Task<T>) -> Option<T>
 A task that no `wait` runs is run by a thread that has no other work. Every task runs to
 its end before the program ends, also the tasks that are never waited for.
 
+A task that computes for a long time does not stop the others. With more than one thread,
+`rift run` takes a task off its thread after 10 ms when another task is ready there or a
+spawned task has not started. With `--tasks 1`, and in a program whose `main` has the `ffi`
+effect, a task leaves its thread only when it waits. There, `sleep_ms(0)` in a long loop lets the
+tasks that are ready go on.
+
 With `--tasks 1` the tasks run in one order. A task runs at the first `wait` for it, and
 when `main` returns, the tasks that nobody waited for run in the order of their
 `spawn`s, each followed in the queue by the tasks it spawns. A task that must wait in a
@@ -1386,31 +1392,9 @@ effects { io, clock }
   then the first of the two that happens decides.
 - On a platform without stack switching, a `select` that must wait is a run-time error
   that says so.
-- A socket is no arm. A task that reads the connection and sends what it read on a
-  channel makes it one:
-
-  ```rift
-  function reads(conn: Conn, chunks: Channel<Bytes>) -> Unit
-  effects { net }
-  {
-    var going = true
-    while going {
-      match net_read(conn, 4096) {
-        Ok(bytes) => {
-          if bytes_length(bytes) == 0 {
-            going = false
-          } else {
-            send<Bytes>(chunks, bytes)
-          }
-        }
-        Err(_) => {
-          going = false
-        }
-      }
-    }
-    close<Bytes>(chunks)
-  }
-  ```
+- A socket arm can go on when a connection, bytes, a datagram, or the end of the stream
+  came, and when the socket is closed, which gives an `Err`. While another task reads the
+  same socket, the arm waits for its turn. A write is no arm.
 
 ## Laws
 
@@ -3471,7 +3455,7 @@ effects { ffi }
   at the same time, so call a library that is not safe for threads from one task. `cancel`
   waits for a C function to return.
 - `main` starts on the main thread of the process. Some libraries, such as those for windows,
-  need that thread. A task that waits (`receive`, `wait`, `cancel`, a slow effect) can go on
+  need that thread. It stays there while it computes. A task that waits (`receive`, `wait`, `cancel`, a slow effect) can go on
   with another thread, so a `main` that calls such a library polls with `select` and
   `otherwise` instead.
 - For stateful C libraries that use opaque pointers, out-pointers (`T**`), or raw buffers
