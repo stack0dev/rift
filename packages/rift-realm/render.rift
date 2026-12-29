@@ -179,6 +179,7 @@ type Pipes = record {
   cull_clusters: I64
   ready_again: I64
   cull_again: I64
+  end_draws: I64
   from_depth: I64
   from_level: I64
   solid: I64
@@ -215,6 +216,29 @@ type Found = record {
   counts: I64
 }
 
+/// What the groups of `Sized` need that a new size does not change.
+type Shared = record {
+  /// What the camera sees.
+  seen: I64
+  maps: gpu.Item
+  compare: gpu.Item
+  sky: gpu.Item
+  sun_light: gpu.Item
+  taken: gpu.Item
+  /// The light of the probes in the even and the odd frames.
+  probes: List<gpu.Item>
+  solids: gpu.Item
+  /// The corners of the triangles that rays meet, and where those of each part of a shape start.
+  met_corners: gpu.Item
+  met_parts: gpu.Item
+  hidden: gpu.Item
+  /// The number of each level of far.wgsl.
+  levels: List<gpu.Item>
+  /// The fog in the even and the odd frames, and what is between the eye and each place.
+  fog: List<gpu.Item>
+  gathered: gpu.Item
+}
+
 /// What depends on the size of the picture. A list of two has the things of the even and the odd frames.
 type Sized = record {
   wide: I64
@@ -227,7 +251,7 @@ type Sized = record {
   blur_gaps: I64
   scatter: List<I64>
   gather: List<I64>
-  light: I64
+  light: List<I64>
   steady: List<I64>
   smaller: List<List<I64>>
   larger: List<I64>
@@ -235,6 +259,8 @@ type Sized = record {
   film: List<I64>
   screen: I64
   sizes: List<List<I64>>
+  /// Its textures, groups, and passes, to free with it.
+  made: List<I64>
 }
 
 type Renderer = record {
@@ -249,27 +275,20 @@ type Renderer = record {
   /// What the camera sees, and what each of the four shadow maps sees.
   founds: List<Found>
   shade_passes: List<I64>
-  shade_all: gpu.Item
   sky_groups: List<I64>
-  sky: gpu.Item
-  sun_light: I64
-  taken: I64
   grow: List<I64>
   grow_sides: List<I64>
   /// How many things have grown.
   made: I64
-  /// The light of the probes, the group that fills them, and the most parts of a shape.
-  probes: I64
-  probe: I64
+  /// The groups that fill the probes in the even and the odd frames, and the most parts of a shape.
+  probe: List<I64>
   parts: I64
   placed: I64
   land: Land
   lamps: List<Lamp>
   water: Water
   lamp_room: I64
-  /// What rays meet.
-  met: rays.Rays
-  hidden: I64
+  shared: Shared
   sized: Sized
   number: I64
   /// World to each shadow map, as it was drawn.
@@ -320,7 +339,7 @@ effects { ffi }
     after: gpu.layout([floats, floats, pixels, deep, out, shared]),
     film: gpu.layout([floats, floats, read]),
     grow: gpu.layout([numbers, shared, shared]),
-    probe: gpu.layout([maps, compare, read, floats, gpu.Slot.Scene, shared, read, read]),
+    probe: gpu.layout([maps, compare, read, floats, gpu.Slot.Scene, read, read, read, shared]),
   }
 }
 
@@ -337,6 +356,7 @@ effects { ffi }
     start: gpu.compute("cull", "start", [l.scene, l.cull]), cull_things: gpu.compute("cull", "cull_things", [l.scene, l.cull]),
     ready: gpu.compute("cull", "ready", [l.scene, l.cull]), cull_clusters: gpu.compute("cull", "cull_clusters", [l.scene, l.cull]),
     ready_again: gpu.compute("cull", "ready_again", [l.scene, l.cull]), cull_again: gpu.compute("cull", "cull_again", [l.scene, l.cull]),
+    end_draws: gpu.compute("cull", "end_draws", [l.scene, l.cull]),
     from_depth: gpu.compute("far", "from_depth", [l.scene, l.far]), from_level: gpu.compute("far", "from_level", [l.scene, l.far]),
     solid: gpu.pipeline(seen("solid", "number")), holed: gpu.pipeline(seen("holed", "number_holed")), land: gpu.pipeline(seen("land", "land_number")),
     solid_shade: gpu.pipeline(shade("solid", "", "none")), holed_shade: gpu.pipeline(shade("holed", "shade_holed", "none")), land_shade: gpu.pipeline(shade("land", "", "none")),
@@ -437,7 +457,7 @@ effects { ffi, fs }
   var culls: List<I64> = []
   var draws: List<I64> = []
   for i in list_range(0, 5) {
-    const view = gpu.room("uniform", 96)
+    const view = gpu.room("uniform", 112)
     const f = founds[i]
     views = list_push(views, view)
     culls = list_push(culls, gpu.group(l.cull, [gpu.Item.Buffer(view), gpu.Item.Buffer(f.tried), gpu.Item.Buffer(f.seen), gpu.Item.Buffer(f.index), gpu.Item.Buffer(f.counts), gpu.Item.Buffer(made), gpu.Item.Buffer(hidden)]))
@@ -471,37 +491,44 @@ effects { ffi, fs }
     sides = list_push(sides, (int_of_f64(f64_ceil(k.far / k.cell)) * 2 + 7) / 8)
   }
   const taken = gpu.room("shared", 64)
-  const shade_all = gpu.Item.Texture(maps, "2d-array")
   const land = scene.land
   const met = rays.make(scene.loaded, corners, scene.things, land.x, land.z, land.wide, land.pixels, land.heights)
-  const probes = gpu.room("shared", probes_wide() * probes_wide() * probe_layers() * 80)
-  const probe = gpu.group(l.probe, [
-    shade_all, gpu.Item.Sampler(gpu.shade_sampler()), gpu.Item.Buffer(sun_light), whole(sky), gpu.Item.Scene(met.solids), gpu.Item.Buffer(probes),
-    gpu.Item.Buffer(met.corners), gpu.Item.Buffer(met.parts),
-  ])
+  const box = fn(_: I64) -> gpu.Item effects { ffi } { return gpu.Item.Texture(gpu.box(240, 135, 128, "rgba16float"), "3d") }
+  const shared = Shared {
+    seen: near.seen, maps: gpu.Item.Texture(maps, "2d-array"), compare: gpu.Item.Sampler(gpu.shade_sampler()), sky: whole(sky), sun_light: gpu.Item.Buffer(sun_light), taken: gpu.Item.Buffer(taken),
+    probes: list_map([0, 1], fn(_: I64) -> gpu.Item effects { ffi } { return gpu.Item.Buffer(gpu.room("shared", probes_wide() * probes_wide() * probe_layers() * 80)) }),
+    solids: gpu.Item.Scene(met.solids), met_corners: gpu.Item.Buffer(met.corners), met_parts: gpu.Item.Buffer(met.parts), hidden: gpu.Item.Buffer(hidden),
+    levels: list_map(list_range(0, 9), fn(i: I64) -> gpu.Item effects { ffi } { return gpu.Item.Buffer(gpu.buffer("uniform", bytes_pack_f32_le([f64_of_int(i), 0.0, 0.0, 0.0]))) }),
+    fog: list_map([0, 1], box), gathered: box(0),
+  }
+  const probe = list_map([0, 1], fn(i: I64) -> I64 effects { ffi } {
+    return gpu.group(l.probe, [
+      shared.maps, shared.compare, shared.sun_light, shared.sky, shared.solids, shared.probes[1 - i], shared.met_corners, shared.met_parts, shared.probes[i],
+    ])
+  })
   mac.loaded()?
   return Ok(Renderer {
     layouts: l, pipes: p, frame: frame, scene: seen_group, scene_growing: growing_group, views: views, culls: culls, draws: draws, founds: founds,
-    shade_passes: shade_passes, shade_all: shade_all, sky_groups: sky_groups, sky: whole(sky), sun_light: sun_light, taken: taken, grow: grow, grow_sides: sides, made: made,
-    probes: probes, probe: probe, parts: met.most, placed: placed, land: land, lamps: scene.lamps, water: scene.water, lamp_room: lamps, met: met, hidden: hidden, sized: sized(l, wide, high, near, shade_all, whole(sky), sun_light, taken, probes, met, hidden), number: 0, shades: [], before: [], eye_before: space.p(0.0, 0.0, 0.0), time_before: 0.0, sky_for: [],
+    shade_passes: shade_passes, sky_groups: sky_groups, grow: grow, grow_sides: sides, made: made,
+    probe: probe, parts: met.most, placed: placed, land: land, lamps: scene.lamps, water: scene.water, lamp_room: lamps, shared: shared, sized: sized(l, shared, wide, high), number: 0, shades: [], before: [], eye_before: space.p(0.0, 0.0, 0.0), time_before: 0.0, sky_for: [],
   })
 }
 
-function sized(l: Layouts, wide: I64, high: I64, near: Found, maps: gpu.Item, sky: gpu.Item, sun_light: I64, taken: I64, probes: I64, met: rays.Rays, hidden: I64) -> Sized
+function sized(l: Layouts, s: Shared, wide: I64, high: I64) -> Sized
 effects { ffi }
 {
-  const numbers = whole(gpu.texture(gpu.plain(wide, high, "r32uint", ["sample", "draw"])))
-  const depth = whole(gpu.texture(gpu.plain(wide, high, "depth32float", ["sample", "draw"])))
-  const pixels = whole(painted(wide, high, "rgba32uint"))
-  const gaps = [whole(painted((wide + 1) / 2, (high + 1) / 2, "rgba8unorm")), whole(painted((wide + 1) / 2, (high + 1) / 2, "rgba8unorm"))]
-  const box = fn() -> gpu.Item effects { ffi } { return gpu.Item.Texture(gpu.box(240, 135, 128, "rgba16float"), "3d") }
-  const boxes = [box(), box()]
-  const gathered = box()
-  const lit = whole(painted(wide, high, "rgba16float"))
-  const steady = [whole(painted(wide, high, "rgba16float")), whole(painted(wide, high, "rgba16float"))]
-  const compare = gpu.Item.Sampler(gpu.shade_sampler())
-  const light = gpu.Item.Buffer(sun_light)
-  const eye = gpu.Item.Buffer(taken)
+  const half = fn(_: I64) -> I64 effects { ffi } { return painted((wide + 1) / 2, (high + 1) / 2, "rgba8unorm") }
+  const full = fn(_: I64) -> I64 effects { ffi } { return painted(wide, high, "rgba16float") }
+  var textures = [
+    gpu.texture(gpu.plain(wide, high, "r32uint", ["sample", "draw"])), gpu.texture(gpu.plain(wide, high, "depth32float", ["sample", "draw"])), painted(wide, high, "rgba32uint"),
+    half(0), half(1), full(0), full(1), full(2),
+  ]
+  const numbers = whole(textures[0])
+  const depth = whole(textures[1])
+  const pixels = whole(textures[2])
+  const gaps = [whole(textures[3]), whole(textures[4])]
+  const lit = whole(textures[5])
+  const steady = [whole(textures[6]), whole(textures[7])]
 
   var sizes: List<List<I64>> = []
   var down: List<gpu.Item> = []
@@ -510,34 +537,42 @@ effects { ffi }
     const w = int_max(wide >> (i + 1), 1)
     const h = int_max(high >> (i + 1), 1)
     sizes = list_push(sizes, [w, h])
-    down = list_push(down, whole(painted(w, h, "rgba16float")))
-    up = list_push(up, whole(painted(w, h, "rgba16float")))
+    const two = [painted(w, h, "rgba16float"), painted(w, h, "rgba16float")]
+    textures = list_concat(textures, two)
+    down = list_push(down, whole(two[0]))
+    up = list_push(up, whole(two[1]))
   }
   const smaller = down
   const larger = up
-  const after = fn(now: gpu.Item, last: gpu.Item, out: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.after, [now, last, pixels, depth, out, eye]) }
+  const after = fn(now: gpu.Item, last: gpu.Item, out: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.after, [now, last, pixels, depth, out, s.taken]) }
   var smaller_groups: List<List<I64>> = []
   var larger_groups: List<I64> = []
   for i in list_range(0, 6) {
-    smaller_groups = list_push(smaller_groups, list_map(steady, fn(s: gpu.Item) -> I64 effects { ffi } { return after(if i == 0 { s } else { smaller[i - 1] }, lit, smaller[i]) }))
+    smaller_groups = list_push(smaller_groups, list_map(steady, fn(from: gpu.Item) -> I64 effects { ffi } { return after(if i == 0 { from } else { smaller[i - 1] }, lit, smaller[i]) }))
     if i < 5 { larger_groups = list_push(larger_groups, after(smaller[i], if i == 4 { smaller[5] } else { larger[i + 1] }, larger[i])) }
   }
+  const fogged = fn(from: gpu.Item, out: gpu.Item, probes: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.fog, [s.maps, s.compare, s.sun_light, from, out, from, probes]) }
+  const draw = gpu.pass_to([gpu.Drawn { view: numbers, clear: Some([0.0, 0.0, 0.0, 0.0]) }], Some(gpu.Deep { view: depth, clear: Some(0.0), keep: true }))
+  const draw_again = gpu.pass_to([gpu.Drawn { view: numbers, clear: None }], Some(gpu.Deep { view: depth, clear: None, keep: true }))
+  const far = list_map(s.levels, fn(level: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.far, [depth, s.hidden, level]) })
+  const resolve = gpu.group(l.resolve, [numbers, depth, gpu.Item.Buffer(s.seen), pixels])
+  const find_gaps = gpu.group(l.gaps, [pixels, depth, gaps[0], gaps[1]])
+  const blur_gaps = gpu.group(l.gaps, [pixels, depth, gaps[1], gaps[0]])
+  const scatter = list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[1 - i], s.fog[i], s.probes[i]) })
+  const gather = list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[i], s.gathered, s.probes[i]) })
+  const light = list_map(s.probes, fn(probes: gpu.Item) -> I64 effects { ffi } {
+    return gpu.group(l.light, [pixels, depth, s.maps, s.compare, s.sun_light, s.sky, gaps[1], s.gathered, lit, probes, s.solids, s.met_corners, s.met_parts])
+  })
+  const steady_groups = [after(lit, steady[1], steady[0]), after(lit, steady[0], steady[1])]
+  const measure = after(smaller[5], lit, larger[5])
+  const film = list_map(steady, fn(from: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.film, [from, larger[0], s.taken]) })
+  const screen = gpu.pass_to([gpu.Drawn { view: gpu.screen(), clear: Some([0.0, 0.0, 0.0, 1.0]) }], None)
+  const made = list_flat_map([
+    textures, [draw, draw_again, resolve, find_gaps, blur_gaps, measure, screen], far, scatter, gather, light, steady_groups, list_flat_map(smaller_groups, fn(g: List<I64>) -> List<I64> { return g }), larger_groups, film,
+  ], fn(some: List<I64>) -> List<I64> { return some })
   return Sized {
-    wide: wide, high: high, sizes: sizes,
-    draw: gpu.pass_to([gpu.Drawn { view: numbers, clear: Some([0.0, 0.0, 0.0, 0.0]) }], Some(gpu.Deep { view: depth, clear: Some(0.0), keep: true })),
-    draw_again: gpu.pass_to([gpu.Drawn { view: numbers, clear: None }], Some(gpu.Deep { view: depth, clear: None, keep: true })),
-    far: list_map(list_range(0, 9), fn(i: I64) -> I64 effects { ffi } {
-      return gpu.group(l.far, [depth, gpu.Item.Buffer(hidden), gpu.Item.Buffer(gpu.buffer("uniform", bytes_pack_f32_le([f64_of_int(i), 0.0, 0.0, 0.0])))])
-    }),
-    resolve: gpu.group(l.resolve, [numbers, depth, gpu.Item.Buffer(near.seen), pixels]),
-    find_gaps: gpu.group(l.gaps, [pixels, depth, gaps[0], gaps[1]]), blur_gaps: gpu.group(l.gaps, [pixels, depth, gaps[1], gaps[0]]),
-    scatter: [gpu.group(l.fog, [maps, compare, light, boxes[1], boxes[0], boxes[1], gpu.Item.Buffer(probes)]), gpu.group(l.fog, [maps, compare, light, boxes[0], boxes[1], boxes[0], gpu.Item.Buffer(probes)])],
-    gather: list_map(boxes, fn(b: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.fog, [maps, compare, light, b, gathered, b, gpu.Item.Buffer(probes)]) }),
-    light: gpu.group(l.light, [pixels, depth, maps, compare, light, sky, gaps[1], gathered, lit, gpu.Item.Buffer(probes), gpu.Item.Scene(met.solids), gpu.Item.Buffer(met.corners), gpu.Item.Buffer(met.parts)]),
-    steady: [after(lit, steady[1], steady[0]), after(lit, steady[0], steady[1])],
-    smaller: smaller_groups, larger: larger_groups, measure: after(smaller[5], lit, larger[5]),
-    film: list_map(steady, fn(s: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.film, [s, larger[0], eye]) }),
-    screen: gpu.pass_to([gpu.Drawn { view: gpu.screen(), clear: Some([0.0, 0.0, 0.0, 1.0]) }], None),
+    wide: wide, high: high, draw: draw, draw_again: draw_again, far: far, resolve: resolve, find_gaps: find_gaps, blur_gaps: blur_gaps, scatter: scatter, gather: gather, light: light,
+    steady: steady_groups, smaller: smaller_groups, larger: larger_groups, measure: measure, film: film, screen: screen, sizes: sizes, made: made,
   }
 }
 
@@ -575,7 +610,10 @@ function draw(old: Renderer, camera: space.Camera, mood: Mood, time: F64, wide: 
 effects { ffi }
 {
   var r = old
-  if wide != r.sized.wide || high != r.sized.high { r = Renderer { ..r, sized: sized(r.layouts, wide, high, r.founds[0], r.shade_all, r.sky, r.sun_light, r.taken, r.probes, r.met, r.hidden), number: 0 } }
+  if wide != r.sized.wide || high != r.sized.high {
+    for thing in r.sized.made { gpu.gp_free(thing) }
+    r = Renderer { ..r, sized: sized(r.layouts, r.shared, wide, high), number: 0 }
+  }
   const w = f64_of_int(wide)
   const h = f64_of_int(high)
   const odd = r.number % 2
@@ -609,8 +647,8 @@ effects { ffi }
   gpu.write(r.lamp_room, bytes_pack_f32_le(lamps_near(r.lamps, camera.at, time)))
   const eye = [camera.at.x, camera.at.y, camera.at.z, focal]
   const count = f64_of_int(r.placed)
-  gpu.write(r.views[0], bytes_pack_f32_le(list_concat(clip, list_concat(eye, [1.0, 0.7, 0.0, count]))))
-  for i in list_range(0, 4) { gpu.write(r.views[i + 1], bytes_pack_f32_le(list_concat(shades[i], list_concat(eye, [2.0, 1.0, pixels[i], count])))) }
+  gpu.write(r.views[0], bytes_pack_f32_le(list_concat(clip, list_concat(eye, [1.0, 0.7, 0.0, count, 0.0, 0.0, 0.0, 0.0]))))
+  for i in list_range(0, 4) { gpu.write(r.views[i + 1], bytes_pack_f32_le(list_concat(shades[i], list_concat(eye, [2.0, 1.0, pixels[i], count, f64_of_int(first_ring(i + 1)), 0.0, 0.0, 0.0])))) }
 
   var f: List<F64> = []
   // The air changes only when the sun does.
@@ -648,7 +686,7 @@ effects { ffi }
   gpu.begin_compute(inout f)
   gpu.use_pipeline(inout f, r.pipes.trace)
   gpu.use_group(inout f, 0, r.scene)
-  gpu.use_group(inout f, 1, r.probe)
+  gpu.use_group(inout f, 1, r.probe[odd])
   gpu.dispatch(inout f, probes_wide() * probes_wide() * probe_layers() / 64, 1, 1)
   gpu.end(inout f)
 
@@ -659,7 +697,7 @@ effects { ffi }
   step(inout f, r, r.pipes.blur_gaps, s.blur_gaps, across(wide, 16), across(high, 16), 1)
   step(inout f, r, r.pipes.scatter, s.scatter[odd], 60, 34, 32)
   step(inout f, r, r.pipes.gather, s.gather[odd], 30, 17, 1)
-  step(inout f, r, r.pipes.shine, s.light, across(wide, 8), across(high, 8), 1)
+  step(inout f, r, r.pipes.shine, s.light[odd], across(wide, 8), across(high, 8), 1)
   step(inout f, r, r.pipes.steady, s.steady[odd], across(wide, 8), across(high, 8), 1)
   for i in list_range(0, 6) { step(inout f, r, r.pipes.smaller, s.smaller[i][odd], across(s.sizes[i][0], 8), across(s.sizes[i][1], 8), 1) }
   for i in [4, 3, 2, 1, 0] { step(inout f, r, r.pipes.larger, s.larger[i], across(s.sizes[i][0], 8), across(s.sizes[i][1], 8), 1) }
@@ -673,6 +711,9 @@ effects { ffi }
   gpu.submit(f)?
   return Ok(Renderer { ..r, number: r.number + 1, shades: shades, before: still, eye_before: camera.at, time_before: time, sky_for: sky_for })
 }
+
+/// The first ring of the land that a view draws. The smallest cells are finer than the pixels of the larger shadow maps.
+function first_ring(view: I64) -> I64 => int_max(view - 1, 0) * 2
 
 /// Finds what a view sees and draws it.
 function view(inout f: List<F64>, r: Renderer, i: I64, pass: I64, pipes: List<I64>) -> Unit {
@@ -688,6 +729,8 @@ function view(inout f: List<F64>, r: Renderer, i: I64, pass: I64, pipes: List<I6
   gpu.dispatch(inout f, 1, 1, 1)
   gpu.use_pipeline(inout f, r.pipes.cull_clusters)
   gpu.dispatch_from(inout f, found.counts, 40)
+  gpu.use_pipeline(inout f, r.pipes.end_draws)
+  gpu.dispatch(inout f, 1, 1, 1)
   gpu.end(inout f)
 
   gpu.begin(inout f, pass)
@@ -697,8 +740,7 @@ function view(inout f: List<F64>, r: Renderer, i: I64, pass: I64, pipes: List<I6
   gpu.use_index(inout f, found.index)
   gpu.draw_indexed_from(inout f, found.counts, 0)
   gpu.use_pipeline(inout f, pipes[2])
-  // The smallest cells of the land are finer than the pixels of the larger shadow maps.
-  const first = int_max(i - 1, 0) * 2
+  const first = first_ring(i)
   gpu.draw(inout f, 256 * 256 * 6, 12 - first, first)
   gpu.use_pipeline(inout f, pipes[1])
   gpu.draw_indexed_from(inout f, found.counts, 20)
@@ -717,6 +759,8 @@ function view_again(inout f: List<F64>, r: Renderer) -> Unit {
   gpu.dispatch(inout f, 1, 1, 1)
   gpu.use_pipeline(inout f, r.pipes.cull_again)
   gpu.dispatch_from(inout f, found.counts, 40)
+  gpu.use_pipeline(inout f, r.pipes.end_draws)
+  gpu.dispatch(inout f, 1, 1, 1)
   gpu.end(inout f)
 
   gpu.begin(inout f, r.sized.draw_again)

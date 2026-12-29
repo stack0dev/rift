@@ -61,14 +61,17 @@ effects { ffi }
   // The land.
   const high = option_unwrap_or(bytes_unpack_f32_le(heights), [])
   const step = int_max(pixels / 1024, 1)
-  const n = (pixels - 1) / step + 1
+  // The last row and column are at the edge of the land, also where the step does not end there.
+  const n = (pixels - 2) / step + 2
+  const by = wide / f64_of_int(pixels - 1)
   var points: List<F64> = []
   for j in list_range(0, n) {
     for i in list_range(0, n) {
-      const by = wide / f64_of_int(pixels - 1) * f64_of_int(step)
-      points = list_push(points, x + f64_of_int(i) * by)
-      points = list_push(points, high[(j * pixels + i) * step])
-      points = list_push(points, z + f64_of_int(j) * by)
+      const right = int_min(i * step, pixels - 1)
+      const down = int_min(j * step, pixels - 1)
+      points = list_push(points, x + f64_of_int(right) * by)
+      points = list_push(points, high[down * pixels + right])
+      points = list_push(points, z + f64_of_int(down) * by)
     }
   }
   var cells = bytes_empty()

@@ -19,7 +19,7 @@ fn unpack(v: vec4u) -> Pixel {
   let through = v.z >> 28u;
   // A surface that glows has no other use for the last step of `through`. Its `rough` is how much, in steps of a doubling.
   if (through == 15u) { return Pixel(c.rgb * c.rgb, c.a, octahedral(n), octahedral(g), 0.5, 0.0, exp2(rough * 10.0) - 1.0); }
-  return Pixel(c.rgb * c.rgb, c.a, octahedral(n), octahedral(g), rough, f32(through) / 15.0, 0.0);
+  return Pixel(c.rgb * c.rgb, c.a, octahedral(n), octahedral(g), rough, f32(through) / 14.0, 0.0);
 }
 
 fn motion_of(v: vec4u) -> vec2f { return unpack2x16float(v.w) / 64.0; }

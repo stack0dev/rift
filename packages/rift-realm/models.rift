@@ -31,6 +31,7 @@ function words(value: Json, name: Text) -> List<Text> => list_map(gltf.items(glt
 function add(to: Loaded, name: Text, path: Text) -> Result<Loaded, Text>
 effects { fs }
 {
+  if map_has(to.models, name) { return Err(f"the scene already has a model `{name}`") }
   const file = file_read_bytes(path)?
   const head = fn(i: I64) -> I64 { return int_of_u32(bytes_u32_le(file, i * 4)) }
   if bytes_length(file) < 36 || head(0) != 1145852754 || head(1) != 2 { return Err(f"{path} is not a file of bake.rift") }

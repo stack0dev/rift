@@ -16,7 +16,9 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
   if (!adapter) throw new Error("This computer has no GPU that WebGPU can use.");
   const clock = measure && adapter.features.has("timestamp-query");
-  const device = await adapter.requestDevice({ requiredFeatures: clock ? ["timestamp-query"] : [] });
+  // Without the second one, a draw whose numbers are in a buffer has to start with the first time.
+  const wanted = [...(clock ? ["timestamp-query"] : []), "indirect-first-instance"];
+  const device = await adapter.requestDevice({ requiredFeatures: wanted.filter((name) => adapter.features.has(name)) });
   let failed = "";
   const report = (text) => {
     failed ||= text;
@@ -54,6 +56,7 @@ export async function createHost({ canvas, shaders, onError, measure = false }) 
     draw: GPUTextureUsage.RENDER_ATTACHMENT,
     store: GPUTextureUsage.STORAGE_BINDING,
     write: GPUTextureUsage.COPY_DST,
+    pass: 0,
   };
 
   function moduleOf(name) {

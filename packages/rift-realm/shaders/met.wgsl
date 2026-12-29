@@ -19,7 +19,7 @@ fn land_met(place: vec3f) -> Met {
 fn thing_met(hit: RayIntersection) -> Met {
   let thing = thing_of(hit.instance_custom_data);
   let shape = shape_of(thing.shape);
-  let material = cluster_of(shape, u32(forms[shape.first_form + hit.geometry_index * shape.forms].x)).material;
+  let material = cluster_of(shape, shape.first_cluster + u32(forms[shape.first_form + hit.geometry_index * shape.forms].x)).material;
   let start = met_parts[thing.shape * u32(frame.probes.w) + hit.geometry_index] + hit.primitive_index * 3u;
   let a = moved(thing, corner_of(met_corners[start]).place);
   let b = moved(thing, corner_of(met_corners[start + 1u]).place);

@@ -6,7 +6,9 @@
 @group(1) @binding(2) var<storage, read> light: array<vec4f, 16>;
 @group(1) @binding(3) var sky: texture_2d<f32>;
 @group(1) @binding(4) var solids: acceleration_structure;
-@group(1) @binding(5) var<storage, read_write> probes: array<vec4f>;
+// The probes of the frame before, and those of this one.
+@group(1) @binding(5) var<storage, read> probes: array<vec4f>;
+@group(1) @binding(8) var<storage, read_write> filled: array<vec4f>;
 // The corners of the triangles that rays meet, and where those of each part of a shape start, frame.probes.w for a shape.
 @group(1) @binding(6) var<storage, read> met_corners: array<u32>;
 @group(1) @binding(7) var<storage, read> met_parts: array<u32>;
@@ -75,6 +77,6 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
   var age = 0.0;
   if (about.x == f32(cell.x) && about.y == f32(cell.y)) { age = about.z; }
   let part = max(1.0 / (age + 1.0), 0.02);
-  for (var j = 0u; j < 4u; j++) { probes[k + 1u + j] = vec4f(mix(probes[k + 1u + j].rgb, sums[j] * 4.0 * PI / f32(RAYS), part), 0.0); }
-  probes[k] = vec4f(vec2f(cell), age + 1.0, mix(about.w, select(0.0, 1.0, inside < 0.25), part));
+  for (var j = 0u; j < 4u; j++) { filled[k + 1u + j] = vec4f(mix(probes[k + 1u + j].rgb, sums[j] * 4.0 * PI / f32(RAYS), part), 0.0); }
+  filled[k] = vec4f(vec2f(cell), age + 1.0, mix(about.w, select(0.0, 1.0, inside < 0.25), part));
 }

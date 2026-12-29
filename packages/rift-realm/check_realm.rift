@@ -1,6 +1,7 @@
 module check_realm
 
 import bake
+import gltf
 import render
 import sculpt
 import solid
@@ -91,6 +92,36 @@ function clusters() -> Bool {
   return count == list_length(full.triangles) / 3 && map_size(seen) == count
 }
 
+/// Triangles that share no corner also fit the 256 corners of a cluster.
+function loose_clusters() -> Bool {
+  const count = 1000
+  const points = list_map(list_range(0, count * 9), fn(i: I64) -> F64 { return f64_of_int(i / 9) + f64_of_int(i * 7 % 5) * 0.1 })
+  const all = solid.clusters_of(points, solid.Form { triangles: list_range(0, count * 3), error: 0.0 })
+  var triangles = 0
+  for c in all {
+    if list_length(c.corners) > solid.most_corners() { return false }
+    triangles += list_length(c.triangles) / 3
+  }
+  return triangles == count && list_length(all) < 30
+}
+
+/// A mesh turns and scales with its node and the nodes around it, and a mirror keeps its outside outside.
+function nodes() -> Result<Bool, Text> {
+  const file = json_parse("[{\"scale\":[2,2,2],\"children\":[1]},{\"rotation\":[0,0.70710678,0,0.70710678]},{\"scale\":[-1,1,1]}]")?
+  const turns = gltf.turns_of(gltf.items(file))?
+  const part = gltf.Part { points: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], normals: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], places: [], triangles: [0, 1, 2], material: 0 }
+  const same = fn(a: List<F64>, b: List<F64>) -> Bool { return list_length(a) == list_length(b) && list_all(list_range(0, list_length(a)), fn(i: I64) -> Bool { return near(a[i], b[i], 0.00001) }) }
+  const inner = gltf.turned(part, turns[1])
+  const mirrored = gltf.turned(part, turns[2])
+  const in_itself = gltf.turns_of(gltf.items(json_parse("[{\"children\":[0]}]")?))
+  match in_itself {
+    Ok(_) => { return Ok(false) }
+    Err(_) => {}
+  }
+  const turned = same(inner.points, [0.0, 0.0, 0.0, 0.0, 0.0, -2.0, 0.0, 2.0, 0.0]) && same(list_slice(inner.normals, 0, 3), [1.0, 0.0, 0.0]) && inner.triangles == [0, 1, 2]
+  return Ok(turned && same(list_slice(mirrored.points, 3, 6), [-1.0, 0.0, 0.0]) && same(list_slice(mirrored.normals, 0, 3), [0.0, 0.0, 1.0]) && mirrored.triangles == [0, 2, 1])
+}
+
 /// Two directions that bake.rift packs come back within the step of 12 bits.
 function directions() -> Bool {
   for d in [space.p(0.0, 1.0, 0.0), space.p(0.0, 0.0, -1.0), space.p(-1.0, 0.0, 0.0), space.unit(space.p(0.3, -0.5, -0.8)), space.unit(space.p(-0.7, 0.2, 0.4))] {
@@ -160,6 +191,17 @@ effects { fs }
   return Ok(true)
 }
 
+/// A buffer whose fields have other places in Metal is refused.
+function places() -> Bool {
+  for field in ["a: vec3f", "a: vec3h", "a: mat3x3f", "@size(32) a: f32", "@align(16) a: f32"] {
+    match wgsl.metal("struct S {\n  " + field + ",\n  b: f32,\n}\n@group(0) @binding(0) var<storage, read> all: array<S>;\n") {
+      Ok(_) => { return false }
+      Err(_) => {}
+    }
+  }
+  return true
+}
+
 /// The argument is the folder of the shaders.
 function main() -> Result<Unit, Text>
 effects { env, fs, io }
@@ -169,6 +211,7 @@ effects { env, fs, io }
   var failed = 0
   const all = [
     f"{inverses()} a matrix times its inverse changes nothing", f"{forms()} the forms of a ball stay close to it", f"{clusters()} clusters have each triangle once",
+    f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
     f"{shaders(args[0])?} the shaders turn into Metal",

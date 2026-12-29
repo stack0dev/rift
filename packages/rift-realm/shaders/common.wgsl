@@ -212,6 +212,13 @@ fn sway(thing: Thing, shape: Shape, p: vec3f, place: vec3f, time: f32) -> vec3f 
   return vec3f(along.x * lean, shake * 0.7, along.y * lean) * strength + vec3f(-along.y, 0.0, along.x) * shake * strength;
 }
 
+// The farthest that `sway` moves a point of a thing.
+fn sway_most(thing: Thing, shape: Shape) -> f32 {
+  let tall = shape.height * size_of(thing);
+  let along = length(frame.wind.xy);
+  return frame.wind.z * max(thing.bend, 0.0) * (tall * along * 0.072 + min(tall, 3.0) * max(along, 1.0) * 0.03);
+}
+
 // --- The land ---
 
 // Where a place is on the pictures of the land, from 0 to 1. Behind its edge the land goes on as in a mirror.

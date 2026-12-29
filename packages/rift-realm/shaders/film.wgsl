@@ -28,7 +28,7 @@ fn filmed(c: vec3f) -> vec3f {
   var v = clamp((log2(max(to * c, vec3f(1.0e-10))) + 12.47393) / (4.026069 + 12.47393), vec3f(0.0), vec3f(1.0));
   v = film_curve(v);
   // More contrast and colour than the plain curve.
-  v = pow(v, vec3f(1.45));
+  v = pow(max(v, vec3f(0.0)), vec3f(1.45));
   let grey = dot(v, vec3f(0.2126, 0.7152, 0.0722));
   v = grey + (v - grey) * 1.3;
   return clamp(back * v, vec3f(0.0), vec3f(1.0));

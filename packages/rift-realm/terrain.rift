@@ -1,6 +1,5 @@
 module terrain
 
-
 // Makes the shape of a land: rivers cut into a land that rises, for as long as mountains take.
 
 /// Heights on a square grid, row after row along x.

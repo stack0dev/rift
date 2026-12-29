@@ -169,7 +169,7 @@ function add_leaf(inout out: gltf.Part, kind: I64, at: space.P, tip: space.P, up
   }
   // Where its square starts, and how wide it is there.
   const square = [[0.0, 0.0, 0.5], [0.5, 0.0, 0.5], [0.5, 0.5, 0.35], [0.85, 0.5, 0.15]][kind]
-  const wide = [1.0, 0.72, 0.42, 0.64][kind]
+  const wide = [1.1, 0.72, 0.42, 0.64][kind]
   const line = outline(kind)
   const count = list_length(line)
   const first = list_length(out.points) / 3
