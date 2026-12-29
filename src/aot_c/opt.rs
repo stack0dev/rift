@@ -55,6 +55,9 @@ pub(super) struct Plan {
     hashes: BTreeMap<Val, String>,
     /// The statement that writes such a local, by the map operation it comes before.
     hash_code: BTreeMap<Val, String>,
+    /// The statement that writes the length of a list that `pushes.rs` appends to, by the
+    /// result of the built-in that reads the list after it.
+    stores: BTreeMap<Val, String>,
     /// For each block of a function that ends the program, the index of the instruction
     /// from which nothing is given up. Empty for any other function.
     tails: Vec<Option<usize>>,
@@ -327,6 +330,9 @@ impl Plan {
             );
         }
         if let Some(code) = inst.dst.and_then(|d| self.hash_code.get(&d)) {
+            let _ = writeln!(out, "  {code}");
+        }
+        if let Some(code) = inst.dst.and_then(|d| self.stores.get(&d)) {
             let _ = writeln!(out, "  {code}");
         }
         if let Some(d) = inst.dst
