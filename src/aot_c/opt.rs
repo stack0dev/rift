@@ -12,11 +12,13 @@ mod maps;
 mod pushes;
 mod ranges;
 mod records;
+mod returns;
 mod skip;
 mod split;
 mod stream;
 mod trees;
 pub(super) use bounded::Bounded;
+pub(super) use returns::{Shape, Shapes, find as returned_in_parts, name as parts_name};
 
 /// Code for a jump from one block to another, before and after its moves.
 #[derive(Default)]
@@ -42,8 +44,10 @@ pub(super) struct Plan {
     plain: BTreeSet<Val>,
     packed: BTreeSet<Val>,
     splits: BTreeSet<Val>,
-    /// Each record kept in C locals, with its number of fields.
-    records: BTreeMap<Val, usize>,
+    /// The records and cases kept in C locals.
+    layout: records::Layout,
+    /// How the function returns its result, when it returns it in parts.
+    returns: Option<Shape>,
     pub(super) edges: BTreeMap<(usize, usize), Edge>,
     /// The number of lists that a loop appends to through a pointer.
     appended: usize,
@@ -76,11 +80,17 @@ impl Plan {
         f: &Func,
         owner: SymbolId,
         funcs: &BTreeMap<SymbolId, &Func>,
+        shapes: &Shapes,
+        returns: Option<&Shape>,
         audit: bool,
     ) -> Self {
         let facts = Facts::collect(f);
-        let mut plan = Self::default();
+        let mut plan = Self {
+            returns: returns.cloned(),
+            ..Self::default()
+        };
         plan.splits_and_numbers(f, &facts);
+        plan.parts(f, &facts, shapes);
         plan.private_values(f, &facts);
         plan.ranges(f, &facts);
         plan.read_only_json(f);
@@ -308,6 +318,16 @@ impl Plan {
         !self.fixed_rows && self.trees.is_empty() && !self.tree_builder
     }
 
+    /// How the function returns its result, when it returns it in parts.
+    pub(super) fn returns(&self) -> Option<&Shape> {
+        self.returns.as_ref()
+    }
+
+    /// The code of `return v` in a function that returns its result in parts.
+    pub(super) fn return_parts(&self, v: Val) -> Option<String> {
+        Some(self.layout.returned(v, self.returns()?))
+    }
+
     /// Whether a `Drop` of `v` gives up a reference that `v` holds.
     pub(super) fn drops(&self, v: Val) -> bool {
         ![&self.omit_drop, &self.packed, &self.splits, &self.regions]
@@ -344,7 +364,7 @@ impl Plan {
             return true;
         }
         if let Op::Drop { a } = inst.op
-            && self.drop_record(out, a)
+            && self.drop_parts(out, a)
         {
             return true;
         }

@@ -774,6 +774,56 @@ static __attribute__((noinline)) void rift_drop_slow(RiftVal v) {
   }
 }
 
+/* Takes a case apart: its tag, and `n` values, `()` for those it does not have. */
+static inline int64_t rift_case_open(RiftVal v, RiftVal *values, int64_t n) {
+  RiftVariant *r = (RiftVariant *)v.data.p;
+  int64_t len = r ? r->len : 0;
+  bool last = r && rift_count(r) == 1;
+  for (int64_t i = 0; i < n; i++) {
+    if (i >= len) values[i] = rift_val_unit();
+    else values[i] = last ? r->fields[i] : rift_dup(r->fields[i]);
+  }
+  if (last) free(r);
+  else rift_drop(v);
+  return v.vtag;
+}
+
+/* Makes a case from its parts. `counts` has the number of values of each case. */
+static inline RiftVal rift_case_close(int64_t tag, const RiftVal *values, const uint8_t *counts) {
+  int64_t n = counts[tag];
+  RiftVal v = rift_val_variant_unit((uint16_t)tag);
+  if (n == 0) return v;
+  RiftVariant *r = (RiftVariant *)malloc(sizeof(RiftVariant) + (size_t)n * sizeof(RiftVal));
+  if (!r) rift_trap("out of memory");
+  r->rc = 1;
+  r->len = n;
+  for (int64_t i = 0; i < n; i++) r->fields[i] = values[i];
+  v.data.p = r;
+  return v;
+}
+
+/* Takes a record of `n` fields apart. */
+static inline void rift_record_open(RiftVal v, RiftVal *fields, int64_t n) {
+  RiftRecord *r = (RiftRecord *)v.data.p;
+  bool last = rift_count(r) == 1;
+  for (int64_t i = 0; i < n; i++) fields[i] = last ? r->fields[i] : rift_dup(r->fields[i]);
+  if (last) free(r);
+  else rift_drop(v);
+}
+
+static inline RiftVal rift_record_close(const RiftVal *fields, int64_t n) {
+  RiftRecord *r = (RiftRecord *)malloc(sizeof(RiftRecord) + (size_t)n * sizeof(RiftVal));
+  if (!r) rift_trap("out of memory");
+  r->rc = 1;
+  r->len = n;
+  for (int64_t i = 0; i < n; i++) r->fields[i] = fields[i];
+  RiftVal v;
+  v.tag = RK_RECORD;
+  v.vtag = 0;
+  v.data.p = r;
+  return v;
+}
+
 static inline RiftVal rift_call_value(RiftVal fv, RiftVal *args, int64_t n_args) {
   RiftFunc *fn = (RiftFunc *)fv.data.p;
   if (fv.tag != RK_FUNC || !fn) rift_trap("called a non-function value");
@@ -6595,9 +6645,11 @@ fn emit_jump(
         let mut writes = String::new();
         let mut n = 0;
         for (&p, &a) in params.iter().zip(&target.args) {
-            let ty = c_type_of_kind(func.kind(p));
-            let moves = plan.map_or_else(|| vec![(vname(a), vname(p))], |plan| plan.moved(a, p));
-            for (from, to) in moves {
+            let moves = plan.map_or_else(
+                || vec![(vname(a), vname(p), c_type_of_kind(func.kind(p)))],
+                |plan| plan.moved(func, a, p),
+            );
+            for (from, to, ty) in moves {
                 let _ = writeln!(reads, "{indent}  {ty} _arg_{n} = {from};");
                 let _ = writeln!(writes, "{indent}  {to} = _arg_{n};");
                 n += 1;
@@ -8410,6 +8462,19 @@ fn emit_func_def(
             "static {ret} {cname}_in(RiftRegion **_pool, {}) {{",
             sig_params.join(", ")
         );
+    } else if let Some(shape) = plan.and_then(opt::Plan::returns) {
+        let (parts, code) = (shape.c_type(), opt::parts_name(cname));
+        let mut args = String::from("_proved");
+        for v in &f.params {
+            let _ = write!(args, ", {v}");
+        }
+        let params = sig_params.join(", ");
+        let _ = writeln!(
+            out,
+            "static {ret} {cname}({params}) {{ {parts} _parts = {code}({args}); {} }}",
+            shape.close()
+        );
+        let _ = writeln!(out, "static {parts} {code}({params}) {{");
     } else {
         let _ = writeln!(out, "static {ret} {cname}({}) {{", sig_params.join(", "));
     }
@@ -8552,7 +8617,12 @@ fn emit_func_def(
                 if json_pool {
                     out.push_str("  rift_region_free(_json_pool);\n");
                 }
-                let _ = writeln!(out, "  return {};", vname(*v));
+                match plan.and_then(|p| p.return_parts(*v)) {
+                    Some(code) => out.push_str(&code),
+                    None => {
+                        let _ = writeln!(out, "  return {};", vname(*v));
+                    }
+                }
             }
             End::Stop { message, .. } => {
                 let _ = writeln!(out, "  rift_trap({});", c_escape(message));
@@ -8772,8 +8842,32 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     }
 
     // Forward declarations for all functions, lambdas, and boxed trampolines.
+    let shapes = if can_cancel {
+        opt::Shapes::new()
+    } else {
+        opt::returned_in_parts(ws, &funcs)
+    };
+    let structs: BTreeSet<usize> = shapes.values().map(opt::Shape::values).collect();
+    for n in structs {
+        let _ = writeln!(
+            out,
+            "typedef struct {{ int64_t tag; RiftVal values[{n}]; }} RiftParts{n};"
+        );
+    }
     for (&id, f) in &funcs {
         emit_func_sig(&mut out, &fn_cname(id), f);
+        if let Some(shape) = shapes.get(&id) {
+            let _ = write!(
+                out,
+                "static {} {}(bool",
+                shape.c_type(),
+                opt::parts_name(&fn_cname(id))
+            );
+            for &v in &f.params {
+                let _ = write!(out, ", {}", c_type_of_kind(f.kind(v)));
+            }
+            out.push_str(");\n");
+        }
         if opt::builder(f) {
             let _ = write!(
                 out,
@@ -8830,7 +8924,10 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         };
         let mut f = sums.as_ref().unwrap_or(f);
         let audit = ws.audits_proofs();
-        let mut plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs, audit));
+        // A function value has no type of its own to return in parts.
+        let returns = shapes.get(&id).filter(|_| name == fn_cname(id));
+        let new_plan = |f: &Func| opt::Plan::new(f, id, &funcs, &shapes, returns, audit);
+        let mut plan = (!can_cancel).then(|| new_plan(f));
         // A plan with rows or trees of its own has no records to change in place.
         let (moves, inline, cases, elements);
         if plan.as_ref().is_none_or(opt::Plan::keeps_records) {
@@ -8845,7 +8942,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
             elements = tir::elements::lower(split, audit);
             if let Some(changed) = elements.as_ref().or(cases.as_ref()).or(moves.as_ref()) {
                 f = changed;
-                plan = plan.map(|_| opt::Plan::new(f, id, &funcs, audit));
+                plan = plan.map(|_| new_plan(f));
             }
         }
         // Last, because the plans above find sums by the remainder in the loop.
@@ -8858,7 +8955,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         if let Some((changed, origin)) = &late {
             f = changed;
             plan = plan.map(|before| {
-                let mut plan = opt::Plan::new(f, id, &funcs, audit);
+                let mut plan = new_plan(f);
                 plan.keep_reserved(&before, origin);
                 plan
             });
