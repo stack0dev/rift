@@ -14,15 +14,69 @@ use rift::value::Value;
 use rift::vm::Native;
 use std::fmt::Write as _;
 
-/// A type of element, an expression that makes one from the integer `n`, and one that
-/// makes a text from the element `x`.
-const ELEMENTS: [(&str, &str, &str); 5] = [
-    ("I64", "n * 3", "text_of_int(x)"),
-    ("F64", "f64_of_int(n) / 4.0", "text_of_f64(x)"),
-    ("Bool", "n % 3 == 0", "text_of_int(if x { 1 } else { 0 })"),
-    ("Text", "\"t\" + text_of_int(n)", "x"),
-    ("List<I64>", "[n, n]", "text_of_int(list_length(x))"),
+/// A type of element, an expression that makes one from the integer `n`, one that makes a
+/// text from the element `x`, and one that makes a text from the list `LIST`, with a
+/// built-in where there is one.
+const ELEMENTS: [(&str, &str, &str, &str); 5] = [
+    ("I64", "n * 3", "text_of_int(x)", "text_of_codes(LIST)"),
+    ("F64", "f64_of_int(n) / 4.0", "text_of_f64(x)", "show(LIST)"),
+    (
+        "Bool",
+        "n % 3 == 0",
+        "text_of_int(if x { 1 } else { 0 })",
+        "show(LIST)",
+    ),
+    (
+        "Text",
+        "\"t\" + text_of_int(n)",
+        "x",
+        "text_join(LIST, \",\")",
+    ),
+    (
+        "List<I64>",
+        "[n, n]",
+        "text_of_int(list_length(x))",
+        "show(LIST)",
+    ),
 ];
+
+/// Statements that only append to a list, read it, and empty it.
+fn private(r: &mut Random, read: &str, depth: usize) -> String {
+    let mut text = String::new();
+    for _ in 0..2 + r.below(4) {
+        let list = r.pick(&["word", "word", "other"]);
+        let c = r.below(9);
+        let _ = match r.below(if depth == 0 { 6 } else { 9 }) {
+            0 | 1 => writeln!(text, "{list} = list_push({list}, item(i + {c}))"),
+            2 => writeln!(
+                text,
+                "for _ in list_range(0, {}) {{ {list} = list_push({list}, item(i + {c})) }}",
+                r.pick(&["1", "3", "5", "20", "70"])
+            ),
+            3 => writeln!(
+                text,
+                "out = out + {}\n{list} = []",
+                read.replace("LIST", list)
+            ),
+            4 => writeln!(text, "out = out + {}", read.replace("LIST", list)),
+            5 => writeln!(text, "total += list_length({list})\n{list} = []"),
+            6 | 7 => {
+                let (then, other) = (private(r, read, depth - 1), private(r, read, depth - 1));
+                let n = r.below(5);
+                writeln!(
+                    text,
+                    "if list_length({list}) > {n} {{\n{then}}} else {{\n{other}}}"
+                )
+            }
+            _ => writeln!(
+                text,
+                "if i % 11 == {c} {{ {} }}",
+                r.pick(&["break", "continue"])
+            ),
+        };
+    }
+    text
+}
 
 fn statements(r: &mut Random, depth: usize) -> String {
     let mut text = String::new();
@@ -67,7 +121,7 @@ fn statements(r: &mut Random, depth: usize) -> String {
 
 fn program(seed: u64) -> String {
     let mut r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let (ty, item, shown) = ELEMENTS[r.below(ELEMENTS.len())];
+    let (ty, item, shown, read) = ELEMENTS[r.below(ELEMENTS.len())];
     let mut text = format!(
         "module t
 
@@ -102,8 +156,12 @@ return out
         r.below(4)
     );
     let mut calls = String::from("print(fill(90))\n");
-    for f in 0..12 {
-        let body = statements(&mut r, 2);
+    for f in 0..16 {
+        let body = if f < 12 {
+            statements(&mut r, 2)
+        } else {
+            private(&mut r, read, 2)
+        };
         let _ = write!(
             text,
             "function f{f}(first: List<{ty}>, passes: I64) -> Text {{
@@ -140,16 +198,21 @@ const kept = [item(1), item(2)]
 }
 
 fn fuzz(seeds: std::ops::Range<u64>) {
-    let mut emptied = 0;
+    let (mut emptied, mut by_pointer) = (0, 0);
     for seed in seeds {
         let dir = common::TestDir::new("emptied_lists");
         let source = program(seed);
         let c = compile(&dir, &source);
         emptied += c.matches("= rift_list_emptied(v").count();
+        by_pointer += c.matches("->cap <= 64) { _next_").count();
         agree_with_bytecode(&dir, &source);
     }
-    println!("{emptied} lists keep their memory");
+    println!("{emptied} lists keep their memory, and {by_pointer} their pointer");
     assert!(emptied > 0, "no loop keeps the memory of a list");
+    assert!(
+        by_pointer > 0,
+        "no loop empties a list it appends to by a pointer"
+    );
 }
 
 #[test]

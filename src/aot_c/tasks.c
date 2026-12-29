@@ -45,7 +45,7 @@ typedef struct RiftFiber {
 } RiftFiber;
 
 #define RIFT_SIGNALS 8
-typedef struct {
+typedef struct RiftThread {
   RiftFiber *own, *fiber; /* The stack of the thread, and the one it is on. */
   /* The threads that this one woke and did not signal yet. The signal comes
      after the lock is free, or the thread would wake only to wait for the lock.
@@ -56,6 +56,11 @@ typedef struct {
   int signal_count;
   bool contended; /* It waited for the lock since it last took a task. */
   uint8_t *received; /* What `rift_receive_buffer` gives, or NULL. */
+  /* Of a thread that runs tasks, for `rift_count_blocked`: its number in the system, the
+     processor time it had used at the last look, and the next one. */
+  long number;
+  int64_t used_ns;
+  struct RiftThread *next;
 } RiftThread;
 static RIFT_THREAD_LOCAL RiftThread rift_thread;
 
@@ -82,8 +87,29 @@ static void rift_signal(RiftFiber *f) {
   me->signals[me->signal_count++] = f;
 }
 
+static int rift_processors; /* How many threads run tasks. */
+static bool rift_limited;   /* Whether RIFT_TASKS gave that number. */
+static int rift_blocked;    /* How many threads were blocked at the last look, under a limit. */
+
+/* Waits less than a microsecond. One `pause` can take over 100 cycles. */
+static inline void rift_pause(void) {
+#if defined(__aarch64__)
+  for (int i = 0; i < 256; i++) __asm__ volatile("yield");
+#elif defined(__x86_64__)
+  for (int i = 0; i < 16; i++) __asm__ volatile("pause");
+#endif
+}
+
+/* The lock is held for less time than a thread takes to sleep and wake, so a
+   thread tries RIFT_LOCK_TRIES times more before it sleeps. */
+#define RIFT_LOCK_TRIES 10
+
 static void rift_lock(void) {
   if (!pthread_mutex_trylock(&rift_task_lock)) return;
+  for (int i = 0; rift_processors > 1 && i < RIFT_LOCK_TRIES; i++) {
+    rift_pause();
+    if (!pthread_mutex_trylock(&rift_task_lock)) return;
+  }
   pthread_mutex_lock(&rift_task_lock);
   rift_me()->contended = true;
 }
@@ -97,7 +123,6 @@ static int rift_running = 1; /* Threads that run a task or the entry. */
 static int rift_sleeping[RIFT_FOR_KINDS];
 static int rift_coming;  /* Threads that are started and have no work yet. */
 static int rift_helpers; /* Threads of calls that the runtime makes itself. */
-static int rift_processors;
 static uint64_t rift_changes; /* Counts each sleep and each wake. */
 static RiftFiber *rift_idle;
 static RiftFiber *rift_spare; /* Of threads that ended and stacks that are gone. */
@@ -166,6 +191,26 @@ static void *rift_leave_thread(void) {
   rift_me()->received = NULL;
   rift_unlock();
   return NULL;
+}
+
+/* The threads that run tasks. */
+static RiftThread *rift_workers;
+
+static void rift_enter_worker(void) {
+  RiftThread *me = rift_me();
+#ifdef __APPLE__
+  me->number = (long)pthread_mach_thread_np(pthread_self());
+#elif defined(__linux__)
+  me->number = syscall(SYS_gettid);
+#endif
+  me->next = rift_workers;
+  rift_workers = me;
+}
+
+static void rift_leave_worker(void) {
+  RiftThread **at = &rift_workers, *me = rift_me();
+  while (*at != me) at = &(*at)->next;
+  *at = me->next;
 }
 
 /* Waits for a signal until `end`, and without one when `end` is negative.
@@ -367,6 +412,86 @@ static RiftFiber *rift_monitor;
 static bool rift_monitor_sleeps;
 static uint64_t rift_attended; /* Counts the waits of attendants. */
 
+#ifdef __linux__
+/* Reads the start of the file `name` in `dir` as text. False when there is none. */
+static bool rift_read_start(const char *dir, const char *name, char *to, size_t size) {
+  char path[PATH_MAX];
+  if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) return false;
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  ssize_t n = read(fd, to, size - 1);
+  close(fd);
+  to[n > 0 ? n : 0] = 0;
+  return n > 0;
+}
+#endif
+
+#if defined(__APPLE__) || defined(__linux__)
+/* Whether the thread computes or waits for a processor, and the processor time it used. */
+static bool rift_look_at(const RiftThread *t, int64_t *used_ns) {
+#ifdef __APPLE__
+  thread_basic_info_data_t info;
+  mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+  if (thread_info((thread_act_t)t->number, THREAD_BASIC_INFO, (thread_info_t)&info, &count)) return false;
+  *used_ns = ((int64_t)info.user_time.seconds + info.system_time.seconds) * 1000000000 +
+             ((int64_t)info.user_time.microseconds + info.system_time.microseconds) * 1000;
+  return info.run_state == TH_STATE_RUNNING;
+#else
+  /* "12 (name) R ...": the name can hold any character. */
+  char dir[64], text[256];
+  snprintf(dir, sizeof dir, "/proc/self/task/%ld", t->number);
+  if (rift_read_start(dir, "schedstat", text, sizeof text)) *used_ns = atoll(text);
+  if (!rift_read_start(dir, "stat", text, sizeof text)) return false;
+  const char *state = strrchr(text, ')');
+  return state && state[1] == ' ' && state[2] == 'R';
+#endif
+}
+
+/* How many threads that count as running are blocked: they are not ready for a processor
+   and used one for less than half of the `past_ms` since the last look. One that only
+   waits for the lock, which the caller holds, used more. */
+static int rift_count_blocked(int64_t past_ms) {
+  int active = 0;
+  for (RiftThread *t = rift_workers; t; t = t->next) {
+    int64_t before = t->used_ns;
+    bool ready = rift_look_at(t, &t->used_ns);
+    active += ready || t->used_ns - before > past_ms * 500000;
+  }
+  int blocked = (int)(rift_running - rift_coming) - active;
+  return blocked > 0 ? blocked : 0;
+}
+#else
+/* Not known here, so each thread that takes no task for RIFT_PATIENCE_MS counts. */
+static int rift_count_blocked(int64_t past_ms) {
+  (void)past_ms;
+  return (int)rift_running;
+}
+#endif
+
+/* Under a limit, how many threads can run tasks now. Out of line: written into the loop
+   that runs tasks, it made `channels` 4% slower without a limit. */
+static __attribute__((noinline, cold)) int rift_allowed(void) {
+  static int64_t looked;
+  int64_t now = rift_mono_ms();
+  if (now - looked >= RIFT_PATIENCE_MS) {
+    rift_blocked = rift_count_blocked(now - looked);
+    looked = now;
+  }
+  return rift_processors + rift_blocked;
+}
+
+/* Whether a thread that does not count as running can take a task. */
+static bool rift_can_take(void) {
+  if (!rift_jobs && !rift_resumable) return false;
+  return !rift_limited || rift_running < rift_processors || rift_running < rift_allowed();
+}
+
+/* Whether the thread, which counts as running, is one more than RIFT_TASKS allows. It
+   started for a thread that was blocked, or to attend. */
+static bool rift_is_surplus(void) {
+  return rift_limited && rift_running > rift_processors && rift_running > rift_allowed();
+}
+
 static void *rift_watch(void *unused) {
   (void)unused;
   rift_enter_thread(0);
@@ -377,6 +502,7 @@ static void *rift_watch(void *unused) {
       rift_cond_until(-1);
     }
     rift_monitor_sleeps = false;
+    if (rift_limited) rift_allowed(); /* The start of the time that is measured. */
     int64_t taken = rift_taken, end = rift_mono_ms() + RIFT_PATIENCE_MS;
     while (rift_mono_ms() < end) {
       uint64_t attended = rift_attended;
@@ -384,7 +510,7 @@ static void *rift_watch(void *unused) {
       rift_cond_until(rift_mono_ms() + RIFT_UNATTENDED_MS);
       if (unattended && attended == rift_attended && !rift_coming && rift_unattended()) rift_add_worker();
     }
-    if (rift_has_backlog() && taken == rift_taken) rift_add_worker();
+    if (rift_has_backlog() && taken == rift_taken && rift_can_take()) rift_add_worker();
   }
   return NULL;
 }
@@ -743,7 +869,7 @@ static bool rift_attend(void) {
     }
     rift_coming--;
     if (me->awake) break;
-    if ((rift_jobs || rift_resumable) && rift_running <= rift_processors) break;
+    if ((rift_jobs || rift_resumable) && rift_running <= rift_processors + rift_blocked) break;
     rift_running--;
     if (rift_jobs || rift_resumable) rift_dispatch();
   }
@@ -916,14 +1042,15 @@ static RiftFiber *rift_take_ready(void) {
 
 #define RIFT_JOB_TURN 64 /* One in so many turns is for a job, however many tasks are ready. */
 
-/* Runs one task. False when there is none, and when the threads that run spend
-   their time on the lock: then one less is faster, and this one leaves the tasks
-   that are ready to the others. `rift_spin` takes one that waits too long. */
+/* Runs one task. False when there is none, when the thread is not to take one, and
+   when the threads that run spend their time on the lock: then one less is faster,
+   and this one leaves the tasks that are ready to the others. `rift_spin` takes one that waits too long. */
 static bool rift_run_next(void) {
   RiftThread *me = rift_me();
   bool contended = me->contended;
   me->contended = false;
   if (contended && rift_running > 1 && !rift_jobs) return false;
+  if (rift_is_surplus()) return false;
   RiftFiber *f = rift_first_job && rift_taken % RIFT_JOB_TURN == 0 ? NULL : rift_take_ready();
   if (!f) {
     RiftTask *job = rift_take_job();
@@ -942,22 +1069,14 @@ static int64_t rift_mono_us(void) { return rift_mono_ns() / 1000; }
    thread takes several microseconds to wake. It leaves a task that is ready to
    the threads that run, unless they took none for RIFT_RIPE_US: two tasks that
    wait for each other in turn are faster on one thread. It sleeps after
-   RIFT_SPIN_US in which no task was taken. It pauses RIFT_PAUSES times between
+   RIFT_SPIN_US in which no task was taken. It calls rift_pause between
    two looks, because a look takes the cache line of the queue from the thread
    that runs. True when there is work. The caller holds the lock and counts as
    not running. */
 #define RIFT_SPIN_US 50
 #define RIFT_RIPE_US 3
-#ifdef __aarch64__
-#define RIFT_PAUSES 256
-#define RIFT_PAUSE() __asm__ volatile("yield")
-#else
-/* A `pause` can take over 100 cycles. */
-#define RIFT_PAUSES 16
-#define RIFT_PAUSE() __asm__ volatile("pause")
-#endif
 static bool rift_spin(void) {
-  if (rift_processors == 1) return rift_jobs || rift_resumable;
+  if (rift_processors == 1) return rift_can_take();
   if (rift_spinning) return false;
   rift_spinning = true;
   rift_unlock();
@@ -970,15 +1089,16 @@ static bool rift_spin(void) {
     }
     bool ready = __atomic_load_n(&rift_resumable, __ATOMIC_RELAXED);
     if (now - since >= (ready ? RIFT_RIPE_US : RIFT_SPIN_US)) break;
-    for (int i = 0; i < RIFT_PAUSES; i++) RIFT_PAUSE();
+    rift_pause();
     now = rift_mono_us();
   }
   rift_lock();
   rift_spinning = false;
-  return rift_jobs || rift_resumable;
+  return rift_can_take();
 }
 #else
 static bool rift_run_next(void) {
+  if (rift_is_surplus()) return false;
   RiftTask *job = rift_take_job();
   if (!job) return false;
   if (rift_unattended()) rift_alert();
@@ -1029,8 +1149,10 @@ static void rift_work(int64_t idle_ms) {
 static void *rift_worker(void *unused) {
   (void)unused;
   rift_enter_thread(RIFT_TASK_STACK / 4);
+  rift_enter_worker();
   rift_coming--;
   rift_work(RIFT_IDLE_MS);
+  rift_leave_worker();
   return rift_leave_thread();
 }
 
@@ -1323,14 +1445,100 @@ static __attribute__((noreturn)) void rift_run_entry(void) {
   exit(rift_exit_code(result));
 }
 
+#ifdef __linux__
+/* The processors that the time limit of the control group in the directory `dir`
+   allows, at least one, or LONG_MAX when it has no limit. */
+static long rift_group_limit(const char *dir, bool version_2) {
+  char text[64];
+  long long quota = 0, period = 0;
+  if (version_2) {
+    /* "200000 100000", or "max 100000" */
+    if (!rift_read_start(dir, "cpu.max", text, sizeof text)) return LONG_MAX;
+    if (sscanf(text, "%lld %lld", &quota, &period) != 2) return LONG_MAX;
+  } else {
+    /* The quota is -1 without a limit. */
+    if (rift_read_start(dir, "cpu.cfs_quota_us", text, sizeof text)) quota = atoll(text);
+    if (rift_read_start(dir, "cpu.cfs_period_us", text, sizeof text)) period = atoll(text);
+  }
+  if (quota <= 0 || period <= 0) return LONG_MAX;
+  return quota < period ? 1 : (long)(quota / period);
+}
+
+/* The lowest limit of the control group of this process and of those above it. A
+   container can see its own group at the root, so the walk goes up to there. */
+static long rift_time_limit(void) {
+  char groups[4096];
+  long least = LONG_MAX;
+  if (!rift_read_start("/proc/self", "cgroup", groups, sizeof groups)) return least;
+  char *rest = groups;
+  for (char *line; (line = strsep(&rest, "\n"));) {
+    /* "0::/path" in version 2, "4:cpu,cpuacct:/path" in version 1 */
+    char *group = line;
+    if (!strsep(&group, ":")) continue;
+    char *kinds = strsep(&group, ":");
+    if (!kinds || !group || *group != '/') continue;
+    bool version_2 = !*kinds, has_time = version_2;
+    for (char *kind; (kind = strsep(&kinds, ","));) has_time |= !strcmp(kind, "cpu");
+    if (!has_time) continue;
+    const char *root = version_2 ? "/sys/fs/cgroup" : "/sys/fs/cgroup/cpu";
+    char dir[PATH_MAX];
+    if (snprintf(dir, sizeof dir, "%s%s", root, group) >= (int)sizeof dir) continue;
+    for (;;) {
+      long limit = rift_group_limit(dir, version_2);
+      if (limit < least) least = limit;
+      char *end = strrchr(dir, '/');
+      if ((size_t)(end - dir) < strlen(root)) break;
+      *end = 0;
+    }
+  }
+  return least;
+}
+#endif
+
+/* How many processors this process can use, by the rules of `rift run`
+   (std::thread::available_parallelism): on Linux those it may run on (`taskset`),
+   and no more than the time limit of its control group (a container) allows. */
+static int rift_count_processors(void) {
+  long count = sysconf(_SC_NPROCESSORS_ONLN);
+#ifdef __linux__
+  unsigned long mask[128];
+  long bytes = syscall(SYS_sched_getaffinity, 0, sizeof mask, mask);
+  if (bytes > 0) {
+    count = 0;
+    for (size_t i = 0; i < (size_t)bytes / sizeof *mask; i++) count += __builtin_popcountl(mask[i]);
+  }
+  long limit = rift_time_limit();
+  if (limit < count) count = limit;
+#endif
+  return count > 1 ? (int)count : 1;
+}
+
+/* The highest number that RIFT_TASKS can give. */
+#define RIFT_MOST_TASKS 1024
+
+/* On how many threads tasks run: the number in RIFT_TASKS, else one for each processor.
+   `tasks_from_env` in `src/main.rs` has the same rules. */
+static int rift_count_threads(void) {
+  const char *text = getenv("RIFT_TASKS");
+  if (!text || !*text) return rift_count_processors();
+  bool digits = strspn(text, "0123456789") == strlen(text);
+  unsigned long long count = digits ? strtoull(text, NULL, 10) : 0;
+  if (count < 1 || count > RIFT_MOST_TASKS) {
+    fprintf(stderr, "rift: RIFT_TASKS needs a number from 1 to %d, found `%s`\n", RIFT_MOST_TASKS, text);
+    exit(2);
+  }
+  rift_limited = true;
+  return (int)count;
+}
+
 /* Runs the program on the first thread. */
 static __attribute__((noreturn)) void rift_run_program(void) {
   struct rlimit limit;
   size_t stack = (size_t)8 << 20;
   if (!getrlimit(RLIMIT_STACK, &limit) && limit.rlim_cur != RLIM_INFINITY) stack = (size_t)limit.rlim_cur;
   rift_enter_thread(stack / 4);
-  long processors = sysconf(_SC_NPROCESSORS_ONLN);
-  rift_processors = processors > 1 ? (int)processors : 1;
+  rift_enter_worker();
+  rift_processors = rift_count_threads();
   rift_on_trap = rift_end_task;
 #if RIFT_FIBERS && !defined(RIFT_CALLS_C)
   RiftFiber *entry = rift_map_fiber(NULL, stack > RIFT_TASK_STACK ? stack : RIFT_TASK_STACK);

@@ -608,8 +608,10 @@ fn threads(pid: u32) -> usize {
     String::from_utf8(listing).unwrap().lines().count() - 1
 }
 
-#[test]
-fn thousands_of_small_tasks_start_few_threads() {
+/// Runs a program that makes 8,190 tasks with `before` (a command and its arguments) in
+/// front of it and `RIFT_TASKS` set to `tasks`, and counts the threads it has after them.
+/// A thread without work stays for a second.
+fn threads_of_small_tasks(label: &str, before: &[&str], tasks: &str) -> usize {
     let source = r#"module app
 
 function sum(seed: I64, depth: I64) -> I64 {
@@ -626,12 +628,21 @@ effects { io }
   match read_line() { Some(_) => {} None => {} }
 }
 "#;
-    let dir = common::TestDir::new("few-threads");
+    let dir = common::TestDir::new(label);
     let src = dir.join("app.rift");
     let exe = dir.join("app");
     fs::write(&src, source).unwrap();
     compile(&src, &exe);
-    let mut child = Command::new(&exe)
+    let mut command = match before {
+        [] => Command::new(&exe),
+        [first, rest @ ..] => {
+            let mut command = Command::new(first);
+            command.args(rest).arg(&exe);
+            command
+        }
+    };
+    let mut child = command
+        .env("RIFT_TASKS", tasks)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -639,11 +650,165 @@ effects { io }
     let mut line = String::new();
     let mut out = BufReader::new(child.stdout.take().unwrap());
     common::bounded("the sum", || out.read_line(&mut line).unwrap());
-    // A thread without work stays for a second. The program made 8,190 tasks.
     let count = threads(child.id());
     drop(child.stdin.take());
     assert!(common::bounded("the end", || child.wait().unwrap()).success());
+    count
+}
+
+#[test]
+fn thousands_of_small_tasks_start_few_threads() {
+    let count = threads_of_small_tasks("few-threads", &[], "");
     assert!(count < 400, "{count} threads");
+}
+
+#[test]
+fn rift_tasks_limits_the_threads_of_a_compiled_program() {
+    let one = threads_of_small_tasks("rift-tasks-1", &[], "1");
+    assert!(one <= 3, "{one} threads");
+    let two = threads_of_small_tasks("rift-tasks-2", &[], "2");
+    assert!(two <= 4, "{two} threads");
+}
+
+/// A thread that computes for long is not one that a call blocks, so none is added for it.
+#[test]
+fn rift_tasks_limits_the_threads_of_long_computations() {
+    let source = r#"module app
+
+function burn(seed: I64) -> I64 {
+  var x = seed
+  for i in list_range(0, 60000000) { x = (x * 48271 + i) % 2147483647 }
+  return x
+}
+
+function main() -> Unit
+effects { io }
+{
+  var tasks: List<Task<I64>> = []
+  for i in list_range(1, 9) { tasks = list_push<Task<I64>>(tasks, spawn burn(i)) }
+  var total = 0
+  for t in tasks { total = total + wait<I64>(t) }
+  print(text_of_int(total))
+}
+"#;
+    let dir = common::TestDir::new("long-tasks");
+    let src = dir.join("app.rift");
+    let exe = dir.join("app");
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    let mut child = Command::new(&exe)
+        .env("RIFT_TASKS", "2")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut most = 0;
+    common::bounded("the end", || {
+        while child.try_wait().unwrap().is_none() {
+            most = most.max(threads(child.id()));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    // Two threads for the tasks, the first one, and the one that watches.
+    assert!((1..=4).contains(&most), "{most} threads");
+}
+
+/// Calls that block take no place of the tasks that compute, also under a limit.
+#[test]
+fn a_blocked_call_does_not_stop_the_other_tasks_under_rift_tasks() {
+    let source = r#"module app
+
+extern "C" "libc" function usleep(us: I32) -> I32
+effects { ffi }
+
+function block(c: Channel<I64>) -> Unit
+effects { ffi }
+{
+  const r = usleep(i32_wrap(2000000))
+  send<I64>(c, 1)
+}
+
+function quick(c: Channel<I64>) -> Unit { send<I64>(c, 0) }
+
+function main() -> Unit
+effects { io, ffi }
+{
+  const c = channel<I64>(10)
+  for i in list_range(0, 3) { const t = spawn block(c) }
+  const q = spawn quick(c)
+  for i in list_range(0, 4) {
+    match receive<I64>(c) { Some(n) => print(text_of_int(n)) None => {} }
+  }
+}
+"#;
+    let dir = common::TestDir::new("blocked-limit");
+    let src = dir.join("app.rift");
+    let exe = dir.join("app");
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    let out = output(Command::new(&exe).env("RIFT_TASKS", "1"));
+    assert_eq!(out, b"0\n1\n1\n1\n");
+}
+
+/// A program built with and without `--aot-c` takes the same numbers and has the same error.
+#[test]
+fn a_built_program_refuses_a_bad_rift_tasks() {
+    let source = r#"module app
+
+function two() -> I64 => 2
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(wait<I64>(spawn two()) + wait<I64>(spawn two())))
+}
+"#;
+    let dir = common::TestDir::new("rift-tasks");
+    let src = dir.join("app.rift");
+    fs::write(&src, source).unwrap();
+    for kind in [&["--aot-c"][..], &[]] {
+        let exe = dir.join(format!("app{}", kind.len()));
+        output(
+            Command::new(env!("CARGO_BIN_EXE_rift"))
+                .arg("build")
+                .args(kind)
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe),
+        );
+        for good in ["", "1", "2", "007", "1024"] {
+            let out = output(Command::new(&exe).env("RIFT_TASKS", good));
+            assert_eq!(out, b"4\n", "{kind:?} {good:?}");
+        }
+        for bad in [
+            "0",
+            "-1",
+            "+2",
+            " 2",
+            "2x",
+            "1025",
+            "99999999999999999999999",
+        ] {
+            let out = (Command::new(&exe).env("RIFT_TASKS", bad))
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{kind:?} {bad:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                format!("rift: RIFT_TASKS needs a number from 1 to 1024, found `{bad}`\n"),
+                "{kind:?}"
+            );
+            assert!(out.stdout.is_empty());
+        }
+    }
+}
+
+/// Before, the program counted every processor of the machine, and 16 of them started 17
+/// threads on the one it could use.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_may_use_one_processor_starts_no_more_threads_than_it_needs() {
+    let count = threads_of_small_tasks("one-processor", &["taskset", "-c", "0"], "");
+    assert!(count <= 3, "{count} threads");
 }
 
 #[test]
@@ -1019,7 +1184,8 @@ effects { io, net, clock }
   return Ok(())
 }
 "#;
-    // The interpreter has no thread more for the task that waits, and does not end.
+    // The interpreter has no thread more for the task that waits, and does not end. Nor
+    // does the compiled program with `RIFT_TASKS`.
     let dir = common::TestDir::new("busy-processors");
     let src = dir.join("app.rift");
     let exe = dir.join("app");
