@@ -2013,9 +2013,8 @@ static void rift_map_reserve(RiftRegion **pool, RiftMap *m) {
   }
 }
 
-static RiftMap *rift_map_unique(RiftMap *m) {
+static __attribute__((noinline)) RiftMap *rift_map_unique_slow(RiftMap *m) {
   if (!m) return rift_map_alloc_in(NULL, 0);
-  if (rift_count(m) == 1) return m;
   RiftMap *n = rift_map_alloc_in(NULL, m->entries_cap);
   n->len = m->len;
   n->entries_len = m->entries_len;
@@ -2035,6 +2034,11 @@ static RiftMap *rift_map_unique(RiftMap *m) {
   }
   rift_drop(rift_val_map(m));
   return n;
+}
+
+static inline RiftMap *rift_map_unique(RiftMap *m) {
+  if (__builtin_expect(m != NULL && rift_count(m) == 1, 1)) return m;
+  return rift_map_unique_slow(m);
 }
 
 static inline bool rift_entry_is(const RiftMapEntry *e, RiftVal key, uint64_t h, const RiftSpan *text) {
@@ -2067,13 +2071,19 @@ static int64_t rift_map_find(RiftMap *m, RiftVal key, uint64_t h) {
   return rift_map_probe(m, key, h, NULL);
 }
 
+static __attribute__((noinline)) bool rift_entry_has(const RiftMapEntry *e, RiftVal key) {
+  return e->used && rift_val_eq(e->key, key);
+}
+
 /* `position` when that entry has `key`, or -1. A loop over the keys of a map looks for
-   each key where it got it. */
+   each key where it got it, so the two are most often one text. */
 static inline int64_t rift_map_near(RiftVal mv, RiftVal key, int64_t position) {
   RiftMap *m = mv.data.p;
   if (!m || (uint64_t)position >= (uint64_t)m->entries_len) return -1;
   const RiftMapEntry *e = &m->entries[position];
-  return e->used && rift_val_eq(e->key, key) ? position : -1;
+  bool one_text = e->used && key.tag == RK_TEXT && e->key.tag == RK_TEXT &&
+                  key.vtag && e->key.vtag && e->key.data.p == key.data.p;
+  return one_text || rift_entry_has(e, key) ? position : -1;
 }
 
 static inline uint64_t rift_hash_near(RiftVal mv, RiftVal key, int64_t position) {
