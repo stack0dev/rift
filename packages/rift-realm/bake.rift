@@ -115,7 +115,9 @@ function add_shape(inout out: Out, mesh: gltf.Mesh, cutouts: List<Bool>, most: I
   const first_triangle = bytes_length(out.triangles) / 4
   var points: List<F64> = []
   for p in mesh.parts { points = list_concat(points, p.points) }
-  const whole = solid.ball(points, list_range(0, list_length(points) / 3))
+  var whole = solid.ball(points, list_range(0, list_length(points) / 3))
+  // The forms with fewer leaves have larger ones, which can reach out of the mesh.
+  for part in parts { for piece in part { whole = list_set(whole, 3, f64_max(whole[3], solid.farthest(piece.points, piece.form.triangles, whole))) } }
   var height = 0.0
   for v in list_range(0, list_length(points) / 3) { height = f64_max(height, points[v * 3 + 1]) }
   const full = list_filter(list_range(0, list_length(parts)), fn(i: I64) -> Bool { return list_length(parts[i]) > 0 })
@@ -146,8 +148,11 @@ function add_shape(inout out: Out, mesh: gltf.Mesh, cutouts: List<Bool>, most: I
 function holes(folder: Text, color: Text) -> Text
 effects { fs }
 {
-  const path = text_replace(text_replace(color, "_diff_", "_alpha_"), ".jpg", ".png")
-  return if path != color && file_exists(f"{folder}/{path}") { path } else { "" }
+  const path = text_replace(color, "_diff_", "_alpha_")
+  if path == color { return "" }
+  const png = text_replace(path, ".jpg", ".png")
+  if file_exists(f"{folder}/{png}") { return png }
+  return if file_exists(f"{folder}/{path}") { path } else { "" }
 }
 
 /// Writes a model whose pictures are in a folder. `most` is the most triangles in a shape.

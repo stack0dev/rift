@@ -98,10 +98,12 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
       let far = length(to);
       if (far >= lamp.reach) { continue; }
       let side = dot(p.normal, to / far);
-      if (dot(p.flat_normal, to) <= 0.0 && p.through <= 0.0) { continue; }
+      // Light that goes through a leaf comes from its other side.
+      let front = dot(p.flat_normal, to) > 0.0;
+      if (!front && p.through <= 0.0) { continue; }
       let own = id.x + id.y * 8191u + u32(frame.sun.w) * 131071u + i * 7u;
       let more = vec3f(chance(own), chance(own + 1u), chance(own + 2u)) * 2.0 - 1.0;
-      if (!lamp_seen(solids, lamp, place + p.flat_normal * (0.004 + far * 0.001), more)) { continue; }
+      if (!lamp_seen(solids, lamp, place + select(-p.flat_normal, p.flat_normal, front) * (0.004 + far * 0.001), more)) { continue; }
       let much = lamp.light * lamp_part(lamp, far);
       color += much * max(side, 0.0) * (p.color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, to / far, max(p.rough, 0.12), f0));
       color += much * p.through * max(-side, 0.0) * p.color * (p.color * 1.6 + 0.35) * 0.5 / PI;

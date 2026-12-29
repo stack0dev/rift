@@ -153,7 +153,90 @@ effects { fs }
   return Ok(materials_of(folder, json_parse(file_read(f"{folder}/{names[list_length(names) - 1]}.gltf")?)?))
 }
 
-/// Reads a file. Its folder also has the pictures and the buffer.
+/// How a node turns and scales what is in it: three columns of three numbers.
+function turn_of(node: Json) -> List<F64> {
+  const own = list_map(items(field(node, "matrix")), fn(v: Json) -> F64 { return number(v, 0.0) })
+  if list_length(own) == 16 { return [own[0], own[1], own[2], own[4], own[5], own[6], own[8], own[9], own[10]] }
+  const r = list_map(items(field(node, "rotation")), fn(v: Json) -> F64 { return number(v, 0.0) })
+  const s = list_map(items(field(node, "scale")), fn(v: Json) -> F64 { return number(v, 1.0) })
+  const turn = if list_length(r) == 4 { r } else { [0.0, 0.0, 0.0, 1.0] }
+  const size = if list_length(s) == 3 { s } else { [1.0, 1.0, 1.0] }
+  const x = turn[0]
+  const y = turn[1]
+  const z = turn[2]
+  const w = turn[3]
+  const columns = [
+    1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w),
+    2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w),
+    2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y),
+  ]
+  return list_map(list_range(0, 9), fn(i: I64) -> F64 { return columns[i] * size[i / 3] })
+}
+
+/// What `a` does after `b`.
+function after(a: List<F64>, b: List<F64>) -> List<F64> {
+  return list_map(list_range(0, 9), fn(i: I64) -> F64 {
+    const c = i / 3 * 3
+    return a[i % 3] * b[c] + a[3 + i % 3] * b[c + 1] + a[6 + i % 3] * b[c + 2]
+  })
+}
+
+/// The turn of each node with those of the nodes it is in. A node that is in itself is an error.
+function turns_of(nodes: List<Json>) -> Result<List<List<F64>>, Text> {
+  var parents = list_map(nodes, fn(_: Json) -> I64 { return -1 })
+  for i in list_range(0, list_length(nodes)) {
+    for child in items(field(nodes[i], "children")) { parents = list_set(parents, whole(child, 0), i) }
+  }
+  var all: List<List<F64>> = []
+  for i in list_range(0, list_length(nodes)) {
+    var turn = turn_of(nodes[i])
+    var up = parents[i]
+    var steps = 0
+    while up >= 0 {
+      if steps == list_length(nodes) { return Err("a node of the file is in itself") }
+      turn = after(turn_of(nodes[up]), turn)
+      up = parents[up]
+      steps += 1
+    }
+    all = list_push(all, turn)
+  }
+  return Ok(all)
+}
+
+/// A part whose node turns and scales it.
+function turned(p: Part, m: List<F64>) -> Part {
+  if m == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] { return p }
+  // Normals stay at right angles to the surface with the cofactors of the turn.
+  const n = list_map(list_range(0, 9), fn(i: I64) -> F64 {
+    const c = i / 3
+    const r = i % 3
+    const at = fn(column: I64, row: I64) -> F64 { return m[column % 3 * 3 + row % 3] }
+    return at(c + 1, r + 1) * at(c + 2, r + 2) - at(c + 2, r + 1) * at(c + 1, r + 2)
+  })
+  const mirrored = m[0] * n[0] + m[1] * n[1] + m[2] * n[2] < 0.0
+  const side = if mirrored { -1.0 } else { 1.0 }
+  const moves = fn(all: List<F64>, by: List<F64>, much: F64) -> List<F64> {
+    return list_map(list_range(0, list_length(all)), fn(i: I64) -> F64 {
+      const k = i / 3 * 3
+      return (by[i % 3] * all[k] + by[3 + i % 3] * all[k + 1] + by[6 + i % 3] * all[k + 2]) * much
+    })
+  }
+  // A mirror turns the triangles the other way round.
+  const triangles = if mirrored { list_map(list_range(0, list_length(p.triangles)), fn(i: I64) -> I64 { return p.triangles[if i % 3 == 0 { i } else { i / 3 * 3 + 3 - i % 3 }] }) } else { p.triangles }
+  return Part { ..p, points: moves(p.points, m, 1.0), normals: units(moves(p.normals, n, side)), triangles: triangles }
+}
+
+/// Directions with a length of 1.
+function units(all: List<F64>) -> List<F64> {
+  return list_map(list_range(0, list_length(all)), fn(i: I64) -> F64 {
+    const k = i / 3 * 3
+    const long = f64_sqrt(all[k] * all[k] + all[k + 1] * all[k + 1] + all[k + 2] * all[k + 2])
+    return if long > 0.0 { all[i] / long } else { all[i] }
+  })
+}
+
+/// Reads a file. Its folder also has the pictures and the buffer. Each mesh becomes a shape around the middle of its own
+/// node: the files of the library use the places of the nodes only to show the shapes next to each other.
 function read(folder: Text, name: Text) -> Result<Model, Text>
 effects { fs }
 {
@@ -161,18 +244,22 @@ effects { fs }
   const buffer = file_read_bytes(f"{folder}/{text(field(items(field(file, "buffers"))[0], "uri"))}")?
   const colors = list_map(items(field(file, "materials")), fn(m: Json) -> Json { return field(field(m, "pbrMetallicRoughness"), "baseColorTexture") })
   var meshes: List<Mesh> = []
-  for node in items(field(file, "nodes")) {
+  const nodes = items(field(file, "nodes"))
+  const turns = turns_of(nodes)?
+  for i in list_range(0, list_length(nodes)) {
+    const node = nodes[i]
     if field(node, "mesh") == Json.Null { continue }
     const mesh = items(field(file, "meshes"))[whole(field(node, "mesh"), 0)]
     var parts: List<Part> = []
     for p in items(field(mesh, "primitives")) {
       const own = field(p, "attributes")
-      const material = whole(field(p, "material"), 0)
-      parts = list_push(parts, Part {
+      const material = whole(field(p, "material"), -1)
+      if material < 0 || material >= list_length(colors) { return Err(f"a part of {text(field(mesh, "name"))} has no material, and the renderer needs its pictures") }
+      parts = list_push(parts, turned(Part {
         points: floats(file, buffer, field(own, "POSITION"), 3)?, normals: floats(file, buffer, field(own, "NORMAL"), 3)?,
         places: moved(floats(file, buffer, field(own, "TEXCOORD_0"), 2)?, colors[material]),
         triangles: indexes(file, buffer, field(p, "indices"))?, material: material,
-      })
+      }, turns[i]))
     }
     meshes = list_push(meshes, Mesh { name: text(field(node, "name")), parts: parts })
   }

@@ -45,14 +45,14 @@ def save(folder, name, entry):
 
 
 def main():
-    root, size, names = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+    root, wanted, names = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
     for name in names:
         files = json.loads(read(f"https://api.polyhaven.com/files/{name}"))
         if "gltf" not in files:
             print(f"{name}: has no glTF")
             continue
-        entry = files["gltf"].get(size) or files["gltf"]["1k"]
-        entry = entry["gltf"]
+        size = wanted if wanted in files["gltf"] else "1k"
+        entry = files["gltf"][size]["gltf"]
         folder = inside(root, name)
         jobs = [(f"{name}.gltf", entry), *entry.get("include", {}).items()]
         # A material also has its heights, and one picture for what light and roughness need.

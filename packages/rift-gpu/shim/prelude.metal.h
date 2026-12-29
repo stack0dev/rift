@@ -19,6 +19,8 @@ template <typename T> T radians(T v) { return v * 0.017453292519943295f; }
 template <typename T> T degrees(T v) { return v * 57.29577951308232f; }
 inline uint firstTrailingBit(uint v) { return v == 0 ? 0xffffffffu : ctz(v); }
 inline uint firstLeadingBit(uint v) { return v == 0 ? 0xffffffffu : 31u - clz(v); }
+// For a number below 0 this is the highest bit that is 0.
+inline int firstLeadingBit(int v) { return int(firstLeadingBit(uint(v < 0 ? ~v : v))); }
 
 // --- Textures ---
 

@@ -754,6 +754,8 @@ function read_struct(inout r: Reader) -> Result<Unit, Text> {
   var fields: List<Field> = []
   while peek(r) != "}" {
     const taken = marks(inout r)?
+    // Metal has no other place for a field than the one that its type gives it.
+    for mark in ["size", "align"] { if map_has(taken, mark) { return Err(wrong(r, f"a field with `@{mark}` has another place in Metal")) } }
     fields = list_push(fields, named(inout r, taken)?)
     if !skip(inout r, ",") { break }
   }
@@ -934,7 +936,7 @@ function bad_field(m: Module, own: Text) -> Option<Text> {
     None => { return None }
   }
   for f in s.fields {
-    if f.kind == "bool" || f.kind == "float3" || f.kind == "int3" || f.kind == "uint3" || text_ends_with(f.kind, "x3") { return Some(f"{own}.{f.name}") }
+    if f.kind == "bool" || f.kind == "float3" || f.kind == "int3" || f.kind == "uint3" || f.kind == "half3" || text_ends_with(f.kind, "x3") { return Some(f"{own}.{f.name}") }
     for other in map_keys(m.structs) {
       if other != own && holds(f.kind, safe(other)) {
         const inside = bad_field(m, other)

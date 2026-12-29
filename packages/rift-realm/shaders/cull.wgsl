@@ -41,7 +41,8 @@ fn in_view(ball: vec4f) -> bool {
   return dot(deep.xyz, ball.xyz) + deep.w >= -ball.w * length(deep.xyz);
 }
 
-fn ball_of(thing: Thing, ball: vec4f) -> vec4f { return vec4f(moved(thing, ball.xyz), ball.w * size_of(thing)); }
+// A ball around all places to which the wind can move what is in `ball`.
+fn ball_of(thing: Thing, shape: Shape, ball: vec4f) -> vec4f { return vec4f(moved(thing, ball.xyz), ball.w * size_of(thing) + sway_most(thing, shape)); }
 
 // Whether the picture of far.wgsl hides a ball. `clip` is the camera of that picture.
 fn is_hidden(ball: vec4f, clip: mat4x4f) -> bool {
@@ -94,7 +95,7 @@ fn cull_things(@builtin(global_invocation_id) id: vec3u) {
   if (i >= u32(view.how.w) + atomicLoad(&made[0])) { return; }
   let thing = thing_of(i);
   let shape = shape_of(thing.shape);
-  let ball = ball_of(thing, shape.ball);
+  let ball = ball_of(thing, shape, shape.ball);
   if (!in_view(ball)) { return; }
   let away = max(distance(ball.xyz, view.eye.xyz) - ball.w, 0.05);
   if (thing.far > 0.0 && away > thing.far * (0.75 + 0.5 * chance(thing.own))) { return; }
@@ -109,8 +110,8 @@ fn cull_things(@builtin(global_invocation_id) id: vec3u) {
     while (form < last && forms[form + 1u].z * size <= allowed) { form++; }
     let count = u32(forms[form].y);
     let at = atomicAdd(&counts[13], count);
-    if (at + count > MOST_TRIED) { return; }
-    for (var k = 0u; k < count; k++) { tried[at + k] = vec2u(i, shape.first_cluster + u32(forms[form].x) + k); }
+    // The search looks at each entry below the limit, so those that fit are filled.
+    for (var k = 0u; k < count && at + k < MOST_TRIED; k++) { tried[at + k] = vec2u(i, shape.first_cluster + u32(forms[form].x) + k); }
   }
 }
 
@@ -126,9 +127,9 @@ fn cull_clusters(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= min(atomicLoad(&counts[13]), MOST_TRIED)) { return; }
   let one = tried[id.x];
   let thing = thing_of(one.x);
-  let cluster = cluster_of(shape_of(thing.shape), one.y);
-  var ball = ball_of(thing, cluster.ball);
-  ball.w += max(thing.bend, 0.0) * 0.3;
+  let shape = shape_of(thing.shape);
+  let cluster = cluster_of(shape, one.y);
+  let ball = ball_of(thing, shape, cluster.ball);
   let camera = view.how.z <= 0.0;
   if (cluster.triangles == 0u || !in_view(ball)) {
     if (camera) { tried[id.x].y = DONE; }
@@ -139,6 +140,15 @@ fn cull_clusters(@builtin(global_invocation_id) id: vec3u) {
     tried[id.x].y = DONE;
   }
   add(one, cluster, 0u);
+}
+
+// Ends the draws at the limits of the index buffer, because `add` also counts what had no room.
+@compute @workgroup_size(1)
+fn end_draws() {
+  for (var i = 0u; i < 2u; i++) {
+    atomicMin(&counts[i * 5u], HALF);
+    atomicMin(&counts[16u + i * 5u], HALF - min(atomicLoad(&counts[i * 5u]), HALF));
+  }
 }
 
 // The draws of the second step start where those of the first end.
@@ -156,9 +166,9 @@ fn cull_again(@builtin(global_invocation_id) id: vec3u) {
   let one = tried[id.x];
   if (one.y == DONE) { return; }
   let thing = thing_of(one.x);
-  let cluster = cluster_of(shape_of(thing.shape), one.y);
-  var ball = ball_of(thing, cluster.ball);
-  ball.w += max(thing.bend, 0.0) * 0.3;
+  let shape = shape_of(thing.shape);
+  let cluster = cluster_of(shape, one.y);
+  let ball = ball_of(thing, shape, cluster.ball);
   if (!is_hidden(ball, view.clip)) { add(one, cluster, 16u); }
 }
 
@@ -171,7 +181,8 @@ fn add(one: vec2u, cluster: Cluster, draws: u32) {
   let first = atomicLoad(&counts[draws + holes * 5u + 2u]) - holes * HALF;
   let at = first + atomicAdd(&counts[draws + holes * 5u], count);
   if (at + count > HALF) {
-    atomicSub(&counts[draws + holes * 5u], count);
+    // The draw ends at the limit, so what is left before it gets triangles with no area.
+    for (var i = at; i < HALF; i++) { index[i + holes * HALF] = 0u; }
     return;
   }
   seen[number] = one;

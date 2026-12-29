@@ -68,9 +68,8 @@ function make_ground() -> Ground {
       const stones = noise.ramp(0.42, 0.62, noise.smooth(x * 0.12, z * 0.12, 61))
       const moss = noise.ramp(0.45, 0.65, noise.smooth(x * 0.09, z * 0.09, 71) + noise.rough(x * 0.6, z * 0.6, 2, 73) * 0.4)
       const leaves = noise.ramp(0.45, 0.7, noise.smooth(x * 0.2, z * 0.2, 81))
-      const k = j * n + i
-      const dx = high[int_min(k + 1, n * n - 1)] - high[int_max(k - 1, 0)]
-      const dz = high[int_min(k + n, n * n - 1)] - high[int_max(k - n, 0)]
+      const dx = high[j * n + int_min(i + 1, n - 1)] - high[j * n + int_max(i - 1, 0)]
+      const dz = high[int_min(j + 1, n - 1) * n + i] - high[int_max(j - 1, 0) * n + i]
       const steep = noise.ramp(0.85, 1.4, f64_sqrt(dx * dx + dz * dz) / (2.0 * step))
       const wild = (1.0 - path) * (1.0 - steep)
       // The floor of needles, leaves, the earth of the path, its stones, moss, cobbles, roots, and bare rock.

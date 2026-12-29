@@ -44,7 +44,7 @@ effects { clock, env, ffi, fs, io }
     if input.closed { break }
     session = world.turn(session, input.right * 0.0026, input.down * 0.0022)
     session = world.steer(session, held(input, 2, 124) - held(input, 0, 123), held(input, 13, 126) - held(input, 1, 125), list_contains(input.keys, 56))
-    session = world.nearer(session, input.rolled * 0.1)
+    session = world.nearer(session, f64_exp(input.rolled * -0.06))
     session = world.advance(session, f64_of_int(now_ms()) / 1000.0)
     session = world.draw(session, input.wide, input.high)?
   }

@@ -4,6 +4,8 @@ struct View {
   clip: mat4x4f,
   eye: vec4f,
   how: vec4f,
+  // The first ring of the land that this view draws.
+  land: vec4f,
 }
 
 @group(1) @binding(0) var<uniform> view: View;
@@ -80,9 +82,9 @@ fn land_corner(i: u32, ring: u32) -> vec3f {
   let middle = floor(frame.eye.xz / (cell * 2.0)) * 2.0;
   var at = vec2f(c - RING / 2);
   let quad_at = vec2i(quad % RING, quad / RING);
-  // The ring inside covers the middle.
+  // The ring inside covers the middle, except of the first one.
   let inside = vec2f(quad_at - RING / 2) + 0.5;
-  if (ring > 0u && max(abs(inside.x), abs(inside.y)) < f32(RING / 4 - 1)) { return vec3f(0.0, -1.0e9, 0.0); }
+  if (ring > u32(view.land.x) && max(abs(inside.x), abs(inside.y)) < f32(RING / 4 - 1)) { return vec3f(0.0, -1.0e9, 0.0); }
   var p = (middle + at) * cell;
   let out = max(abs(p.x - frame.eye.x), abs(p.y - frame.eye.z)) / (cell * f32(RING / 2));
   let go = clamp((out - 0.8) / 0.15, 0.0, 1.0);

@@ -56,7 +56,7 @@ static BOOL residency_changed;
 static NSMutableDictionary<NSNumber *, GPThing *> *things;
 static NSMutableDictionary<NSString *, id<MTLLibrary>> *libraries;
 static NSMutableDictionary<NSString *, NSDictionary *> *sizes;
-static NSMutableArray *staged; // copies to do before the next commands
+static NSMutableArray *staged; // copies to do before the next commands, added from several threads: see `stage`
 static int64_t last;
 static char *failed;
 static id<MTLTexture> screen;
@@ -108,6 +108,25 @@ static GPThing *get(int64_t own) {
 static void hold(id<MTLAllocation> thing) {
     [resident addAllocation:thing];
     residency_changed = YES;
+}
+
+typedef void (^Copy)(id<MTLBlitCommandEncoder>);
+
+static void stage(Copy copy) {
+    @synchronized(staged) { [staged addObject:copy]; }
+}
+
+// Encodes the copies that wait, for commands that read what they write.
+static void encode_staged(id<MTLCommandBuffer> commands) {
+    NSArray *all;
+    @synchronized(staged) {
+        all = [staged copy];
+        [staged removeAllObjects];
+    }
+    if (all.count == 0) return;
+    id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+    for (Copy copy in all) copy(blit);
+    [blit endEncoding];
 }
 
 static BOOL start(void) {
@@ -174,9 +193,9 @@ void gp_write_at(int64_t own, int64_t at, const uint8_t *bytes, int64_t length) 
         }
         id<MTLBuffer> from = [device newBufferWithBytes:bytes length:(NSUInteger)length options:MTLResourceStorageModeShared];
         id<MTLBuffer> to = t.buffer;
-        [staged addObject:^(id<MTLBlitCommandEncoder> blit) {
+        stage(^(id<MTLBlitCommandEncoder> blit) {
             [blit copyFromBuffer:from sourceOffset:0 toBuffer:to destinationOffset:(NSUInteger)at size:(NSUInteger)length];
-        }];
+        });
     }
 }
 
@@ -263,15 +282,16 @@ int64_t gp_texture(const char *text) {
         d.usage = 0;
         BOOL written = NO;
         BOOL filled = NO;
+        BOOL passing = NO;
         for (NSString *u in usage) {
             if ([u isEqual:@"sample"]) d.usage |= MTLTextureUsageShaderRead;
             if ([u isEqual:@"draw"]) d.usage |= MTLTextureUsageRenderTarget;
             if ([u isEqual:@"store"]) d.usage |= MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
             if ([u isEqual:@"write"]) filled = YES;
+            if ([u isEqual:@"pass"]) passing = YES;
             written |= [u isEqual:@"draw"] || [u isEqual:@"store"];
         }
-        // What only a pass needs takes no memory.
-        BOOL passing = d.usage == MTLTextureUsageRenderTarget && d.sampleCount > 1;
+        // What only one pass needs takes no memory.
         d.storageMode = filled ? MTLStorageModeShared : passing ? MTLStorageModeMemoryless : MTLStorageModePrivate;
         GPThing *t = [GPThing new];
         t.texture = [device newTextureWithDescriptor:d];
@@ -296,10 +316,10 @@ static void fill(GPThing *t, NSUInteger layer, NSUInteger mip, const void *bytes
         return;
     }
     id<MTLBuffer> from = [device newBufferWithBytes:bytes length:row * rows options:MTLResourceStorageModeShared];
-    [staged addObject:^(id<MTLBlitCommandEncoder> blit) {
+    stage(^(id<MTLBlitCommandEncoder> blit) {
         [blit copyFromBuffer:from sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:row * rows sourceSize:MTLSizeMake(wide, high, 1)
                    toTexture:texture destinationSlice:layer destinationLevel:mip destinationOrigin:MTLOriginMake(0, 0, 0)];
-    }];
+    });
 }
 
 void gp_texture_write(int64_t own, const uint8_t *bytes, int64_t length, int64_t mip, int64_t row, int64_t layer) {
@@ -775,10 +795,12 @@ void gp_free(int64_t own) {
         id<MTLAllocation> memory = t.buffer ? (id<MTLAllocation>)t.buffer : t.texture ? (id<MTLAllocation>)t.texture : t.solid;
         [things removeObjectForKey:@(own)];
         if (!memory) return;
-        // The commands that the GPU still does need it, and the next ones do not.
+        // The commands that the GPU still does need it, and the next ones do not. They also need what a group holds: the
+        // views of its textures, which the commands do not keep.
         id<MTLCommandBuffer> before = latest;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             [before waitUntilCompleted];
+            (void)t;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [resident removeAllocation:memory];
                 residency_changed = YES;
@@ -822,6 +844,7 @@ int64_t gp_solid(const char *text) {
         id<MTLBuffer> room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
         id<MTLBuffer> packed = [device newBufferWithLength:8 options:MTLResourceStorageModeShared];
         id<MTLCommandBuffer> commands = [queue commandBuffer];
+        encode_staged(commands);
         id<MTLAccelerationStructureCommandEncoder> pass = [commands accelerationStructureCommandEncoder];
         [pass buildAccelerationStructure:loose descriptor:d scratchBuffer:room scratchBufferOffset:0];
         [pass writeCompactedAccelerationStructureSize:loose toBuffer:packed offset:0 sizeDataType:MTLDataTypeULong];
@@ -991,6 +1014,7 @@ bool gw_open(const char *title, double wide, double high, bool mouse) {
         keys = [NSMutableSet new];
         pressed = [NSMutableArray new];
         wants_mouse = mouse;
+        closed = NO;
         layer = [CAMetalLayer layer];
         layer.device = device;
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -1118,6 +1142,13 @@ static void set_group(id<MTLCommandEncoder> pass, BOOL draws, NSUInteger slot, G
     }
 }
 
+// A buffer that commands read, so that later writes to it wait for them.
+static id<MTLBuffer> used_buffer(NSUInteger own) {
+    GPThing *t = get((int64_t)own);
+    t.used = YES;
+    return t.buffer;
+}
+
 static BOOL encode(id<MTLCommandBuffer> commands, const float *c, NSUInteger count, id<MTLCounterSampleBuffer> clock, NSMutableArray *names) {
     id<MTLRenderCommandEncoder> draws = nil;
     id<MTLComputeCommandEncoder> works = nil;
@@ -1189,7 +1220,7 @@ static BOOL encode(id<MTLCommandBuffer> commands, const float *c, NSUInteger cou
             i += 4;
             break;
         case INDEX:
-            index = get((int64_t)a).buffer;
+            index = used_buffer(a);
             i += 2;
             break;
         case DRAW_INDEXED:
@@ -1198,11 +1229,11 @@ static BOOL encode(id<MTLCommandBuffer> commands, const float *c, NSUInteger cou
             i += 4;
             break;
         case DRAW_INDIRECT:
-            [draws drawPrimitives:pipeline.shape indirectBuffer:get((int64_t)a).buffer indirectBufferOffset:b];
+            [draws drawPrimitives:pipeline.shape indirectBuffer:used_buffer(a) indirectBufferOffset:b];
             i += 3;
             break;
         case DRAW_INDEXED_INDIRECT:
-            [draws drawIndexedPrimitives:pipeline.shape indexType:MTLIndexTypeUInt32 indexBuffer:index indexBufferOffset:0 indirectBuffer:get((int64_t)a).buffer indirectBufferOffset:b];
+            [draws drawIndexedPrimitives:pipeline.shape indexType:MTLIndexTypeUInt32 indexBuffer:index indexBufferOffset:0 indirectBuffer:used_buffer(a) indirectBufferOffset:b];
             i += 3;
             break;
         case DISPATCH:
@@ -1210,7 +1241,7 @@ static BOOL encode(id<MTLCommandBuffer> commands, const float *c, NSUInteger cou
             i += 4;
             break;
         case DISPATCH_INDIRECT:
-            [works dispatchThreadgroupsWithIndirectBuffer:get((int64_t)a).buffer indirectBufferOffset:b threadsPerThreadgroup:pipeline.size];
+            [works dispatchThreadgroupsWithIndirectBuffer:used_buffer(a) indirectBufferOffset:b threadsPerThreadgroup:pipeline.size];
             i += 3;
             break;
         case END:
@@ -1238,12 +1269,7 @@ bool gp_submit(const uint8_t *bytes, int64_t length) {
             residency_changed = NO;
         }
         id<MTLCommandBuffer> commands = [queue commandBuffer];
-        if (staged.count > 0) {
-            id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
-            for (void (^copy)(id<MTLBlitCommandEncoder>) in staged) copy(blit);
-            [blit endEncoding];
-            [staged removeAllObjects];
-        }
+        encode_staged(commands);
         NSMutableArray *names = [NSMutableArray new];
         id<MTLCounterSampleBuffer> clock = counters[frame_number++ % MOST_FRAMES];
         BOOL on_screen = encode(commands, (const float *)bytes, (NSUInteger)length / 4, clock, names);

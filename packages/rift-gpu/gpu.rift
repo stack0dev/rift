@@ -74,7 +74,8 @@ effects { ffi }
   gp_write_at(buffer, at, bytes, bytes_length(bytes))
 }
 
-/// A texture of `wide` times `high` pixels. `usage` has some of `sample`, `draw`, `store`, and `write`.
+/// A texture of `wide` times `high` pixels. `usage` has some of `sample`, `draw`, `store`, `write`, and `pass`,
+/// which says that only one pass needs what is drawn there, so that a GPU with room for that keeps it out of the memory.
 type Texture = record {
   wide: I64
   high: I64
@@ -348,7 +349,8 @@ function use_index(inout frame: List<F64>, buffer: I64) -> Unit { add(inout fram
 function draw_indexed(inout frame: List<F64>, corners: I64, times: I64, first: I64) -> Unit { add(inout frame, [9, corners, times, first]) }
 
 /// Draws with the numbers that a shader wrote to a `shared` buffer: the corners, the times, the first corner, and the first
-/// time, from the byte `at`.
+/// time, from the byte `at`. The first time has to be 0 in a browser without `indirect-first-instance`, which draws nothing
+/// else.
 function draw_from(inout frame: List<F64>, buffer: I64, at: I64) -> Unit { add(inout frame, [10, buffer, at]) }
 
 /// The same with an index, whose five numbers are the corners, the times, the first index, what is added to each index, and

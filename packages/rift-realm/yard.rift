@@ -23,7 +23,7 @@ effects { fs, io }
     const wide = loaded.shapes[i * 12 + 3]
     x += wide
     print(f"shape {i} is at {text_of_f64_fixed(x, 1)} and {text_of_f64_fixed(wide * 2.0, 2)} metres large")
-    things = list_concat(things, render.thing(i, space.p(x - middle, 0.0, 0.0 - loaded.shapes[i * 12 + 2]), 0.0, 0.0, 0.0, 1.0, i, 0.0, 0.0))
+    things = list_concat(things, render.thing(i, space.p(x - middle, 0.0, 0.0 - loaded.shapes[i * 12 + 2]), 1.5707963267948966, 0.0, 0.0, 1.0, i, 0.0, 0.0))
     x += wide * 1.05
   }
   const n = 16

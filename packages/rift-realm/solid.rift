@@ -15,6 +15,9 @@ type Form = record {
 /// The most triangles in a cluster. The number of a triangle in its cluster has seven bits.
 function most_triangles() -> I64 => 128
 
+/// The most corners of a cluster.
+function most_corners() -> I64 => 256
+
 // --- Corners at one place ---
 
 type Bounds = record {
@@ -402,7 +405,10 @@ function parts_of(places: List<I64>, triangles: List<I64>) -> List<I64> {
   var parts: List<I64> = []
   for v in list_range(0, list_length(places)) {
     var p = places[v]
-    while up[p] != p { p = up[p] }
+    while up[p] != p {
+      up = list_set(up, p, up[up[p]])
+      p = up[p]
+    }
     parts = list_push(parts, p)
   }
   return parts
@@ -420,7 +426,7 @@ function chance(n: I64) -> F64 {
 
 // --- Clusters ---
 
-/// A part of a form: up to 128 triangles that lie together.
+/// A part of a form: up to 128 triangles that lie together, with up to 256 corners, whose numbers have 8 bits.
 type Cluster = record {
   /// The corners of the mesh. The first ones start a triangle each, in the order of the triangles, because a shader knows a
   /// triangle by the number of its first corner.
@@ -430,9 +436,13 @@ type Cluster = record {
 }
 
 /// Splits triangles at the middle of the longest side of their box until each part fits a cluster.
-function split(points: List<F64>, triangles: List<I64>, all: List<I64>) -> List<List<I64>> {
+function split(points: List<F64>, triangles: List<I64>, all: List<I64>) -> List<Cluster> {
   const count = list_length(all)
-  if count <= most_triangles() { return [all] }
+  const full = most_triangles()
+  if count <= full {
+    const one = cluster_of(triangles, all)
+    if list_length(one.corners) <= most_corners() { return [one] }
+  }
   var low = [1000000000000000000000000000000.0, 1000000000000000000000000000000.0, 1000000000000000000000000000000.0]
   var high = [-1000000000000000000000000000000.0, -1000000000000000000000000000000.0, -1000000000000000000000000000000.0]
   const middle = fn(t: I64, k: I64) -> F64 { return points[triangles[t * 3] * 3 + k] + points[triangles[t * 3 + 1] * 3 + k] + points[triangles[t * 3 + 2] * 3 + k] }
@@ -449,8 +459,7 @@ function split(points: List<F64>, triangles: List<I64>, all: List<I64>) -> List<
   const axis = if x >= y && x >= z { 0 } else if y >= z { 1 } else { 2 }
   const keys = list_map(all, fn(t: I64) -> F64 { return middle(t, axis) })
   const order = list_sort_by_keys(all, keys)
-  const full = most_triangles()
-  const half = int_clamp((count / 2 + full / 2) / full * full, 1, count - 1)
+  const half = if count <= full { count / 2 } else { int_clamp((count / 2 + full / 2) / full * full, 1, count - 1) }
   return list_concat(split(points, triangles, list_slice(order, 0, half)), split(points, triangles, list_slice(order, half, count)))
 }
 
@@ -483,8 +492,19 @@ function cluster_of(triangles: List<I64>, all: List<I64>) -> Cluster {
 }
 
 function clusters_of(points: List<F64>, form: Form) -> List<Cluster> {
-  const all = list_range(0, list_length(form.triangles) / 3)
-  return list_map(split(points, form.triangles, all), fn(part: List<I64>) -> Cluster { return cluster_of(form.triangles, part) })
+  return split(points, form.triangles, list_range(0, list_length(form.triangles) / 3))
+}
+
+/// How far the farthest corner of some triangles is from the middle of a ball.
+function farthest(points: List<F64>, triangles: List<I64>, middle: List<F64>) -> F64 {
+  var far = 0.0
+  for v in triangles {
+    const x = points[v * 3] - middle[0]
+    const y = points[v * 3 + 1] - middle[1]
+    const z = points[v * 3 + 2] - middle[2]
+    far = f64_max(far, x * x + y * y + z * z)
+  }
+  return f64_sqrt(far)
 }
 
 /// A ball around some corners: x, y, z, and the radius.
