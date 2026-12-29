@@ -11,6 +11,8 @@
 @group(1) @binding(8) var out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(9) var<storage, read> probes: array<vec4f>;
 @group(1) @binding(10) var solids: acceleration_structure;
+@group(1) @binding(11) var<storage, read> met_corners: array<u32>;
+@group(1) @binding(12) var<storage, read> met_parts: array<u32>;
 
 // The light from all sides on a surface, divided by pi.
 fn around(n: vec3f) -> vec3f {
@@ -43,11 +45,10 @@ fn mirror_part(f0: vec3f, rough: f32, nv: f32) -> vec3f {
 
 fn sky_seen(d: vec3f) -> vec3f { return clear_sky(sky, d, normalize(frame.sun.xz + vec2f(1.0e-6, 0.0))); }
 
-// The fog behind the boxes, which has no shadows.
-fn far_fog(color: vec3f, way: vec3f, away: f32) -> vec3f {
-  let from = frame.fog.w;
+// The fog on a part of a way that starts at a height. It has no shadows, so near the camera fog.wgsl has the fog.
+fn far_fog(color: vec3f, start_high: f32, way: vec3f, from: f32, away: f32) -> vec3f {
   if (away <= from) { return color; }
-  let high = frame.eye.y - frame.fog.z;
+  let high = start_high - frame.fog.z;
   let start = high + way.y * from;
   let k = way.y / frame.fog.y;
   let long = away - from;
@@ -123,7 +124,12 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     color += mirrored * mirror_part(f0, p.rough, nv) * hidden;
     color += p.color * p.glow;
   }
-  color = far_fog(color, way, away);
+  let water = (frame.water.x - frame.eye.y) / min(way.y, -1.0e-6);
+  if (water > 0.0 && water < away && frame.eye.y > frame.water.x) {
+    color = water_seen(frame.eye.xyz + way * water, way, color, away - water, water / frame.how.w, noise);
+    away = water;
+  }
+  color = far_fog(color, frame.eye.y, way, frame.fog.w, away);
   let slice = log(max(min(away, frame.fog.w), 0.3) / 0.3) / log(frame.fog.w / 0.3);
   let near = textureSampleLevel(fog, smooth_edge, vec3f(uv, slice), 0.0);
   color = color * near.a + near.rgb;

@@ -60,7 +60,7 @@ effects { ffi }
 
   // The land.
   const high = option_unwrap_or(bytes_unpack_f32_le(heights), [])
-  const step = int_max(pixels / 512, 1)
+  const step = int_max(pixels / 1024, 1)
   const n = (pixels - 1) / step + 1
   var points: List<F64> = []
   for j in list_range(0, n) {

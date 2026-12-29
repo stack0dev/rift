@@ -14,34 +14,6 @@
 // One after another, so more of them take longer although the GPU has room for more probes.
 const RAYS = 8;
 
-struct Met {
-  color: vec3f,
-  normal: vec3f,
-  leaf: bool,
-}
-
-fn land_met(place: vec3f) -> Met {
-  let much = mix_at(place.xz, 6.0).much;
-  var color = vec3f(0.0);
-  for (var i = 0; i < 8; i++) {
-    if (much[i] > 0.1) { color += textureSampleLevel(colors, repeated, vec2f(0.5), i, 11.0).rgb * materials[i * 2 + 1].rgb * much[i]; }
-  }
-  return Met(color, land_normal(place.xz, 0.7), false);
-}
-
-fn thing_met(hit: RayIntersection) -> Met {
-  let thing = thing_of(hit.instance_custom_data);
-  let shape = shape_of(thing.shape);
-  let material = cluster_of(shape, u32(forms[shape.first_form + hit.geometry_index * shape.forms].x)).material;
-  let start = met_parts[thing.shape * u32(frame.probes.w) + hit.geometry_index] + hit.primitive_index * 3u;
-  let a = moved(thing, corner_of(met_corners[start]).place);
-  let b = moved(thing, corner_of(met_corners[start + 1u]).place);
-  let c = moved(thing, corner_of(met_corners[start + 2u]).place);
-  let m = materials[material * 2u];
-  let color = textureSampleLevel(colors, repeated, vec2f(0.5), u32(m.x), 11.0).rgb * materials[material * 2u + 1u].rgb;
-  return Met(color, normalize(cross(b - a, c - a) + vec3f(0.0, 1.0e-12, 0.0)), (u32(m.y) & 3u) != 0u);
-}
-
 @compute @workgroup_size(64)
 fn trace(@builtin(global_invocation_id) id: vec3u) {
   let wide = i32(frame.probes.x);

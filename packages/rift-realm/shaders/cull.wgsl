@@ -102,7 +102,7 @@ fn cull_things(@builtin(global_invocation_id) id: vec3u) {
   if (ball.w * pixels < view.how.y) { return; }
   if (view.how.z > 0.0 && ball.w < view.how.z * 4.0) { return; }
   let size = size_of(thing);
-  let allowed = max(view.how.x / pixels, view.how.z * 2.5) * bitcast<f32>(atomicLoad(&counts[30]));
+  let allowed = max(view.how.x / pixels, view.how.z * 1.2) * bitcast<f32>(atomicLoad(&counts[30]));
   for (var part = 0u; part < shape.parts; part++) {
     var form = shape.first_form + part * shape.forms;
     let last = form + shape.forms - 1u;

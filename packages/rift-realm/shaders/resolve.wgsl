@@ -137,10 +137,9 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let up = normalize(s - n * dot(n, s) + vec3f(1.0e-9));
   n = bumped(n, along, up, (detail.xy * 2.0 - 1.0) * m.w);
   let away = dot(face, eye_way) < 0.0;
-  if (away) {
-    face = -face;
-    n = -n;
-  }
+  if (away) { face = -face; }
+  // A blade of grass has the normal of the meadow, which looks up on both of its sides.
+  if (select(away, dot(n, eye_way) < -0.1, (flags & 2u) != 0u)) { n = -n; }
   // A normal that looks away from the eye gives black edges.
   let d = dot(n, eye_way);
   if (d < 0.05) { n = normalize(n + eye_way * (0.05 - d)); }
@@ -177,13 +176,29 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
   var bump = vec2f(0.0);
   var rough = 0.0;
   var gaps = 0.0;
+  // Steep land takes its pictures from the side, or they would be long lines.
+  let steep = smoothstep(0.55, 0.8, 1.0 - base.y * base.y);
+  let side = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), abs(base.z) > abs(base.x) * (0.7 + 0.6 * noise2(place.xz * 0.6)));
+  let wall = vec2f(dot(place.xz, side), -place.y);
+  let wall_x = vec2f(clamp(dot(x.xz, side), -most, most), clamp(-x.y, -most, most));
+  let wall_y = vec2f(clamp(dot(y.xz, side), -most, most), clamp(-y.y, -most, most));
   for (var i = 0; i < 8; i++) {
     if (much[i] <= 0.0) { continue; }
     let m = materials[i * 2];
-    let uv = place.xz / m.z;
-    let c = textureSampleGrad(colors, repeated, uv, i, dx / m.z, dy / m.z);
-    let d = textureSampleGrad(details, repeated, uv, i, dx / m.z, dy / m.z);
-    color += c.rgb * materials[i * 2 + 1].rgb * much[i];
+    var c = vec4f(0.0);
+    var d = vec4f(0.0);
+    if (steep < 1.0) {
+      c = textureSampleGrad(colors, repeated, place.xz / m.z, i, dx / m.z, dy / m.z) * (1.0 - steep);
+      d = textureSampleGrad(details, repeated, place.xz / m.z, i, dx / m.z, dy / m.z) * (1.0 - steep);
+    }
+    if (steep > 0.0) {
+      c += textureSampleGrad(colors, repeated, wall / m.z, i, wall_x / m.z, wall_y / m.z) * steep;
+      d += textureSampleGrad(details, repeated, wall / m.z, i, wall_x / m.z, wall_y / m.z) * steep;
+    }
+    // The same picture much larger hides that it repeats far away.
+    let again = textureSampleGrad(colors, repeated, place.xz.yx / m.z * 0.13, i, dx.yx / m.z * 0.13, dy.yx / m.z * 0.13).rgb;
+    let mean = textureSampleLevel(colors, repeated, vec2f(0.5), i, 11.0).rgb;
+    color += mix(c.rgb, c.rgb * again / max(mean, vec3f(0.02)), 0.2 + 0.4 * smoothstep(20.0, 150.0, far)) * materials[i * 2 + 1].rgb * much[i];
     bump += (d.xy * 2.0 - 1.0) * much[i];
     rough += d.z * much[i];
     gaps += d.w * much[i];

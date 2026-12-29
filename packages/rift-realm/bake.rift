@@ -21,7 +21,7 @@ import solid
 // The numbers of a shape count from the start of the file, and those of a form and a cluster from the ones of the shape.
 
 /// The most forms of a shape, and the part of the triangles that each has of the one before.
-function most_forms() -> I64 => 9
+function most_forms() -> I64 => 11
 
 function step() -> F64 => 0.4
 

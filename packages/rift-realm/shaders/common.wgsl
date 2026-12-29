@@ -38,6 +38,10 @@ struct Frame {
   how: vec4f,
   // How much of the light of the sky counts, and the material of the land that settles on things: moss, or snow.
   sky: vec4f,
+  // The height of the water, or far below the land, how high its waves are, how many metres one sees into it, and its foam.
+  water: vec4f,
+  // The colour that deep water throws back.
+  water_color: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -210,8 +214,14 @@ fn sway(thing: Thing, shape: Shape, p: vec3f, place: vec3f, time: f32) -> vec3f 
 
 // --- The land ---
 
+// Where a place is on the pictures of the land, from 0 to 1. Behind its edge the land goes on as in a mirror.
+fn land_uv(p: vec2f) -> vec2f {
+  let at = (p - frame.land.xy) / frame.land.z;
+  return 1.0 - abs(1.0 - (at - 2.0 * floor(at * 0.5)));
+}
+
 fn land_at(p: vec2f) -> f32 {
-  let at = clamp((p - frame.land.xy) / frame.land.z, vec2f(0.0), vec2f(1.0)) * (frame.land.w - 1.0);
+  let at = land_uv(p) * (frame.land.w - 1.0);
   let i = min(vec2i(floor(at)), vec2i(i32(frame.land.w) - 2));
   let f = at - vec2f(i);
   let a = mix(textureLoad(land_height, i, 0).x, textureLoad(land_height, i + vec2i(1, 0), 0).x, f.x);

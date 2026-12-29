@@ -192,7 +192,7 @@ effects { fs, io }
   const made = make_ground()
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {loaded.materials} materials, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return Ok(render.Scene {
-    loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [lamp],
+    loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [lamp], water: render.no_water(),
     grounds: grounds,
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: made.heights, cover_pixels: pixels(), covers: made.covers },
   })
@@ -201,6 +201,6 @@ effects { fs, io }
 function mood() -> render.Mood {
   return render.Mood {
     turn: 0.55, height: 0.52, sun: [22.0, 21.0, 19.5], sky: 1.0, settles: 4, fog: 0.012, fog_high: 9.0, fog_low: 0.0, fog_color: [0.92, 0.96, 1.0], fog_forward: 0.72, fog_far: 160.0,
-    wind: [0.8, 0.6, 0.8], exposure: 1.0,
+    wind: [0.8, 0.6, 0.8], exposure: 1.0, shades: [9.0, 32.0, 110.0, 420.0],
   }
 }

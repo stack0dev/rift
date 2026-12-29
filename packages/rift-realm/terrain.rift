@@ -1,0 +1,224 @@
+module terrain
+
+
+// Makes the shape of a land: rivers cut into a land that rises, for as long as mountains take.
+
+/// Heights on a square grid, row after row along x.
+type Grid = record {
+  side: I64
+  high: List<F64>
+}
+
+function clamped(v: I64, low: I64, high: I64) -> I64 => int_min(int_max(v, low), high)
+
+/// The height at a place in cells, smooth over the cells (Catmull and Rom).
+function smooth_at(g: Grid, x: F64, z: F64) -> F64 {
+  const ix = int_of_f64(f64_floor(x))
+  const iz = int_of_f64(f64_floor(z))
+  const fx = x - f64_of_int(ix)
+  const fz = z - f64_of_int(iz)
+  const last = g.side - 1
+  const curve = fn(a: F64, b: F64, c: F64, d: F64, t: F64) -> F64 { return b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a))) }
+  const row = fn(j: I64) -> F64 {
+    const at = clamped(iz + j, 0, last) * g.side
+    return curve(g.high[at + clamped(ix - 1, 0, last)], g.high[at + clamped(ix, 0, last)], g.high[at + clamped(ix + 1, 0, last)], g.high[at + clamped(ix + 2, 0, last)], fx)
+  }
+  return curve(row(-1), row(0), row(1), row(2), fz)
+}
+
+/// The height at a place in cells, straight from cell to cell.
+function flat_at(g: Grid, x: F64, z: F64) -> F64 {
+  const last = f64_of_int(g.side - 1)
+  const px = f64_min(f64_max(x, 0.0), last)
+  const pz = f64_min(f64_max(z, 0.0), last)
+  const ix = int_min(int_of_f64(px), g.side - 2)
+  const iz = int_min(int_of_f64(pz), g.side - 2)
+  const fx = px - f64_of_int(ix)
+  const fz = pz - f64_of_int(iz)
+  const at = iz * g.side + ix
+  return (g.high[at] * (1.0 - fx) + g.high[at + 1] * fx) * (1.0 - fz) + (g.high[at + g.side] * (1.0 - fx) + g.high[at + g.side + 1] * fx) * fz
+}
+
+type Cut = record {
+  /// The metres of a cell, and the rounds.
+  cell: F64
+  rounds: I64
+  /// How fast water cuts, and how much more it cuts where more of the land drains (stream power).
+  water: F64
+  /// How much of the height of a cell goes to the mean of its neighbours in a round, which makes slopes round.
+  creep: F64
+  /// The steepest slope that stands.
+  steep: F64
+}
+
+/// The heights to which water fills a land that drains to the cells whose rise is below 0. Each cell is a little higher than
+/// the one that its water goes to.
+function filled(side: I64, high: List<F64>, rise: List<F64>) -> List<F64> {
+  const count = side * side
+  var level: List<F64> = []
+  // The cells at the edge of what is filled, as a heap with the lowest one first.
+  var heap: List<I64> = []
+  for i in list_range(0, count) {
+    level = list_push(level, if rise[i] < 0.0 { high[i] } else { 0.0 - 1000000000.0 })
+    if rise[i] < 0.0 { heap = list_push(heap, i) }
+  }
+  // The rivers stay at one height, so their cells are a heap already.
+  while list_length(heap) > 0 {
+    const one = heap[0]
+    const last = heap[list_length(heap) - 1]
+    heap = list_remove(heap, list_length(heap) - 1)
+    const size = list_length(heap)
+    if size > 0 {
+      var hole = 0
+      while true {
+        var child = hole * 2 + 1
+        if child >= size { break }
+        if child + 1 < size && level[heap[child + 1]] < level[heap[child]] { child += 1 }
+        if level[heap[child]] >= level[last] { break }
+        heap = list_set(heap, hole, heap[child])
+        hole = child
+      }
+      heap = list_set(heap, hole, last)
+    }
+    const x = one % side
+    const z = one / side
+    for dz in list_range(-1, 2) {
+      for dx in list_range(-1, 2) {
+        const nx = x + dx
+        const nz = z + dz
+        if nx < 0 || nz < 0 || nx >= side || nz >= side { continue }
+        const i = nz * side + nx
+        if level[i] > 0.0 - 100000000.0 { continue }
+        level = list_set(level, i, f64_max(high[i], level[one] + 0.001))
+        var hole = list_length(heap)
+        heap = list_push(heap, i)
+        while hole > 0 && level[heap[(hole - 1) / 2]] > level[i] {
+          heap = list_set(heap, hole, heap[(hole - 1) / 2])
+          hole = (hole - 1) / 2
+        }
+        heap = list_set(heap, hole, i)
+      }
+    }
+  }
+  return level
+}
+
+/// Raises the land by `rise` in each round and lets water cut into it (Braun and Willett, "A very efficient O(n), implicit and
+/// parallel method to solve the stream power equation"). A cell whose rise is below 0 stays where it is: a river or a lake.
+function cut(start: Grid, rise: List<F64>, how: Cut) -> Grid {
+  const side = start.side
+  const count = side * side
+  const steps = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]
+  const offsets = list_map(steps, fn(s: List<I64>) -> I64 { return s[1] * side + s[0] })
+  var high = start.high
+  for _ in list_range(0, how.rounds) {
+    // Water fills each hollow until it runs over, so that all of it finds a way out (Barnes and others, "Priority-flood").
+    const full = filled(side, high, rise)
+    var down: List<I64> = []
+    var far: List<F64> = []
+    for i in list_range(0, count) {
+      const x = i % side
+      const z = i / side
+      var to = i
+      var best = 0.0
+      var long = 1.0
+      if rise[i] >= 0.0 {
+        for k in list_range(0, 8) {
+          const nx = x + steps[k][0]
+          const nz = z + steps[k][1]
+          if nx < 0 || nz < 0 || nx >= side || nz >= side { continue }
+          const by = if k < 4 { 1.0 } else { 1.41421356 }
+          const slope = (full[i] - full[i + offsets[k]]) / by
+          if slope > best {
+            best = slope
+            to = i + offsets[k]
+            long = by
+          }
+        }
+      }
+      down = list_push(down, to)
+      far = list_push(far, long * how.cell)
+    }
+    // The cells in an order in which each comes after the one its water goes to.
+    var first: List<I64> = []
+    var next: List<I64> = []
+    for _ in list_range(0, count) {
+      first = list_push(first, -1)
+      next = list_push(next, -1)
+    }
+    var order: List<I64> = []
+    for i in list_range(0, count) {
+      if down[i] == i { order = list_push(order, i) } else {
+        next = list_set(next, i, first[down[i]])
+        first = list_set(first, down[i], i)
+      }
+    }
+    var at = 0
+    while at < list_length(order) {
+      var child = first[order[at]]
+      while child >= 0 {
+        order = list_push(order, child)
+        child = next[child]
+      }
+      at += 1
+    }
+    var drained: List<F64> = []
+    for _ in list_range(0, count) { drained = list_push(drained, 1.0) }
+    for i in list_range(0, count) {
+      const one = order[count - 1 - i]
+      if down[one] != one { drained = list_set(drained, down[one], drained[down[one]] + drained[one]) }
+    }
+    for one in order {
+      if rise[one] < 0.0 { continue }
+      if down[one] == one {
+        high = list_set(high, one, high[one] + rise[one])
+        continue
+      }
+      const cuts = how.water * f64_pow(drained[one] * how.cell * how.cell, 0.45) / far[one]
+      const new = (high[one] + rise[one] + cuts * high[down[one]]) / (1.0 + cuts)
+      high = list_set(high, one, f64_min(new, high[down[one]] + how.steep * far[one]))
+    }
+    var soft: List<F64> = []
+    for i in list_range(0, count) {
+      const x = i % side
+      const z = i / side
+      const mean = (high[z * side + int_max(x - 1, 0)] + high[z * side + int_min(x + 1, side - 1)] + high[int_max(z - 1, 0) * side + x] + high[int_min(z + 1, side - 1) * side + x]) * 0.25
+      soft = list_push(soft, if rise[i] < 0.0 { high[i] } else { high[i] + (mean - high[i]) * how.creep })
+    }
+    high = soft
+  }
+  return Grid { side: side, high: high }
+}
+
+function some_rows(count: I64, part: I64, parts: I64, row: fn(I64) -> List<F64>) -> List<F64> {
+  var out: List<F64> = []
+  for j in list_range(count * part / parts, count * (part + 1) / parts) { out = list_concat(out, row(j)) }
+  return out
+}
+
+/// Runs `row` for each row with some tasks and puts the results one after another.
+function rows(count: I64, row: fn(I64) -> List<F64>) -> List<F64> {
+  const parts = 24
+  var tasks: List<Task<List<F64>>> = []
+  for part in list_range(0, parts) { tasks = list_push(tasks, spawn some_rows(count, part, parts, row)) }
+  var all: List<F64> = []
+  for t in tasks { all = list_concat(all, wait(t)) }
+  return all
+}
+
+/// A picture of the land from above with light from one side, as the bytes of a BMP: see `leaves.write_picture`.
+function relief(g: Grid, cell: F64, water: F64) -> Bytes {
+  var out = bytes_empty()
+  for j in list_range(0, g.side) {
+    const z = g.side - 1 - j
+    for x in list_range(0, g.side) {
+      const here = g.high[z * g.side + x]
+      const dx = (g.high[z * g.side + int_min(x + 1, g.side - 1)] - g.high[z * g.side + int_max(x - 1, 0)]) / (2.0 * cell)
+      const dz = (g.high[int_min(z + 1, g.side - 1) * g.side + x] - g.high[int_max(z - 1, 0) * g.side + x]) / (2.0 * cell)
+      const lit = f64_max((dx * 0.6 + dz * 0.4 + 0.7) / f64_sqrt(1.0 + dx * dx + dz * dz), 0.0) / 1.1
+      const v = u8_wrap(int_of_f64(f64_min(lit, 1.0) * 255.0))
+      out = if here < water { bytes_push(bytes_push(bytes_push(out, u8_wrap(150)), u8_wrap(90)), u8_wrap(40)) } else { bytes_push(bytes_push(bytes_push(out, v), v), v) }
+    }
+  }
+  return out
+}

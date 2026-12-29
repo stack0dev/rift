@@ -362,7 +362,7 @@ type Fewer = record {
 
 function fewer(points: List<F64>, triangles: List<I64>, leaves: Leaves, part: F64) -> Fewer {
   if part >= 1.0 { return Fewer { points: points, triangles: triangles, error: 0.0 } }
-  const larger = f64_min(f64_sqrt(1.0 / part), 7.0)
+  const larger = f64_min(f64_sqrt(1.0 / part), 20.0)
   var moved: List<F64> = []
   for i in list_range(0, list_length(points)) {
     const middle = leaves.balls[leaves.own[i / 3] * 4 + i % 3]
@@ -374,7 +374,7 @@ function fewer(points: List<F64>, triangles: List<I64>, leaves: Leaves, part: F6
   }
   var size = 0.0
   for leaf in list_range(0, leaves.count) { size += leaves.balls[leaf * 4 + 3] }
-  return Fewer { points: moved, triangles: kept, error: size / f64_of_int(int_max(leaves.count, 1)) * (f64_sqrt(1.0 / part) - 1.0) * 0.04 }
+  return Fewer { points: moved, triangles: kept, error: size / f64_of_int(int_max(leaves.count, 1)) * (f64_sqrt(1.0 / part) - 1.0) * 0.3 }
 }
 
 /// The first corner of the part of a mesh that each corner is joined to.
