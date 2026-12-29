@@ -151,7 +151,9 @@ Print it with `rift guide`. It always matches the installed compiler.
   with `rift run --tasks`. The default is the number of processors that the program may use,
   and 1 for a replay. A program built with `--aot-c` reads the variable only when it has
   tasks. It can start more threads while a C function, a file, or `read_line` blocks one, and
-  with `RIFT_TASKS=1` it does not promise the task order of `rift run --tasks 1`.
+  with `RIFT_TASKS=1` it does not promise the task order of `rift run --tasks 1`. While
+  every thread computes, the other tasks wait. Without the variable, such a program starts
+  more threads for them.
   Adding `--freestanding` compiles `profile system` modules into zero-libc,
   zero-heap freestanding C11 (`.c` via `--emit-c` and/or `.o` via `cc -std=c11 -O3 -ffreestanding -c`),
   including only `<stdint.h>`, `<stdbool.h>`, and `<stddef.h>`, with exact `repr(C)` struct

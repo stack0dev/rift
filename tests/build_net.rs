@@ -609,8 +609,8 @@ fn threads(pid: u32) -> usize {
 }
 
 /// Runs a program that makes 8,190 tasks with `before` (a command and its arguments) in
-/// front of it and `RIFT_TASKS` set to `tasks`, and counts the threads it has after them. A thread without work stays for
-/// a second.
+/// front of it and `RIFT_TASKS` set to `tasks`, and counts the threads it has after them.
+/// A thread without work stays for a second.
 fn threads_of_small_tasks(label: &str, before: &[&str], tasks: &str) -> usize {
     let source = r#"module app
 
@@ -668,6 +668,85 @@ fn rift_tasks_limits_the_threads_of_a_compiled_program() {
     assert!(one <= 3, "{one} threads");
     let two = threads_of_small_tasks("rift-tasks-2", &[], "2");
     assert!(two <= 4, "{two} threads");
+}
+
+/// A thread that computes for long is not one that a call blocks, so none is added for it.
+#[test]
+fn rift_tasks_limits_the_threads_of_long_computations() {
+    let source = r#"module app
+
+function burn(seed: I64) -> I64 {
+  var x = seed
+  for i in list_range(0, 60000000) { x = (x * 48271 + i) % 2147483647 }
+  return x
+}
+
+function main() -> Unit
+effects { io }
+{
+  var tasks: List<Task<I64>> = []
+  for i in list_range(1, 9) { tasks = list_push<Task<I64>>(tasks, spawn burn(i)) }
+  var total = 0
+  for t in tasks { total = total + wait<I64>(t) }
+  print(text_of_int(total))
+}
+"#;
+    let dir = common::TestDir::new("long-tasks");
+    let src = dir.join("app.rift");
+    let exe = dir.join("app");
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    let mut child = Command::new(&exe)
+        .env("RIFT_TASKS", "2")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut most = 0;
+    common::bounded("the end", || {
+        while child.try_wait().unwrap().is_none() {
+            most = most.max(threads(child.id()));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    // Two threads for the tasks, the first one, and the one that watches.
+    assert!((1..=4).contains(&most), "{most} threads");
+}
+
+/// Calls that block take no place of the tasks that compute, also under a limit.
+#[test]
+fn a_blocked_call_does_not_stop_the_other_tasks_under_rift_tasks() {
+    let source = r#"module app
+
+extern "C" "libc" function usleep(us: I32) -> I32
+effects { ffi }
+
+function block(c: Channel<I64>) -> Unit
+effects { ffi }
+{
+  const r = usleep(i32_wrap(2000000))
+  send<I64>(c, 1)
+}
+
+function quick(c: Channel<I64>) -> Unit { send<I64>(c, 0) }
+
+function main() -> Unit
+effects { io, ffi }
+{
+  const c = channel<I64>(10)
+  for i in list_range(0, 3) { const t = spawn block(c) }
+  const q = spawn quick(c)
+  for i in list_range(0, 4) {
+    match receive<I64>(c) { Some(n) => print(text_of_int(n)) None => {} }
+  }
+}
+"#;
+    let dir = common::TestDir::new("blocked-limit");
+    let src = dir.join("app.rift");
+    let exe = dir.join("app");
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    let out = output(Command::new(&exe).env("RIFT_TASKS", "1"));
+    assert_eq!(out, b"0\n1\n1\n1\n");
 }
 
 /// A program built with and without `--aot-c` takes the same numbers and has the same error.
@@ -1105,7 +1184,8 @@ effects { io, net, clock }
   return Ok(())
 }
 "#;
-    // The interpreter has no thread more for the task that waits, and does not end.
+    // The interpreter has no thread more for the task that waits, and does not end. Nor
+    // does the compiled program with `RIFT_TASKS`.
     let dir = common::TestDir::new("busy-processors");
     let src = dir.join("app.rift");
     let exe = dir.join("app");
