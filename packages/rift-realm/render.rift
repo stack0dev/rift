@@ -708,8 +708,9 @@ effects { ffi }
     shades = list_push(shades, if shade_now(r, i) { space.from_sun(sun, middle, half, shade_deep(mood), shade_pixels()) } else { r.shades[i] })
     pixels = list_push(pixels, 2.0 * half / f64_of_int(shade_pixels()))
   }
-  // The air changes only when the sun does. A new sky needs a whole picture of the clouds at once.
-  const sky_for = list_concat([sun.x, sun.y, sun.z], mood.sun)
+  // The air changes only when the sun does. A new sky needs a whole picture of the clouds at once, and so do the first clouds.
+  const has_clouds = mood.clouds.cover > 0.0
+  const sky_for = list_concat([sun.x, sun.y, sun.z, if has_clouds { 1.0 } else { 0.0 }], mood.sun)
   const new_sky = sky_for != r.sky_for
   const sky_on = if new_sky { CloudsMade { shown: 0, next: 0, at: camera.at, time: time, next_at: camera.at, next_time: time } } else { r.sky_on }
   const moved = space.minus(space.minus(camera.at, sky_on.at), space.times(space.p(mood.wind[0], 0.0, mood.wind[1]), 12.0 * (time - sky_on.time)))
@@ -744,7 +745,7 @@ effects { ffi }
     gpu.end(inout f)
     if list_length(r.sky_for) == 0 { step(inout f, r, r.pipes.make_noise, r.cloud_groups.noise, 32, 32, 32) }
   }
-  const cloudy = clouds_next(inout f, r, sky_on, new_sky, camera.at, time)
+  const cloudy = clouds_next(inout f, r, sky_on, has_clouds, new_sky, camera.at, time)
   if list_length(r.grow) > 0 {
     gpu.begin_compute(inout f)
     gpu.use_pipeline(inout f, r.pipes.clear_land)
@@ -792,8 +793,16 @@ effects { ffi }
   return Ok(Renderer { ..r, number: r.number + 1, shades: shades, before: still, eye_before: camera.at, time_before: time, sky_for: sky_for, sky_on: cloudy })
 }
 
-/// Makes a part of the next picture of the clouds, or all of it for a new sky. When it is whole, the next frame shows it.
-function clouds_next(inout f: List<F64>, r: Renderer, on: CloudsMade, all: Bool, eye: space.P, time: F64) -> CloudsMade {
+/// Makes a part of the next picture of the clouds, or all of it for a new sky. When it is whole, the next frame shows it. A sky
+/// without clouds needs only its small picture, once.
+function clouds_next(inout f: List<F64>, r: Renderer, on: CloudsMade, some: Bool, all: Bool, eye: space.P, time: F64) -> CloudsMade {
+  if !some {
+    if all {
+      step(inout f, r, r.pipes.join, r.cloud_groups.join[on.shown], 32, 18, 1)
+      step(inout f, r, r.pipes.sum_light, r.sky_groups[4], 1, 1, 1)
+    }
+    return on
+  }
   const to = if all { on.shown } else { 1 - on.shown }
   const each = if all { 8 } else { 64 }
   step(inout f, r, r.pipes.see_clouds, r.cloud_groups.see[to], clouds_wide() / each, clouds_high() / each, 1)
