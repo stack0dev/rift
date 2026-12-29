@@ -382,8 +382,8 @@ effects { ffi }
       const mesh = match map_get(s.shapes, m.name) {
         Some(id) => id
         None => {
-          const made = m.make()
-          kept(inout s, m.name, body_id(inout s, film.Body.Mesh(made))?, 0)?
+          const made = body_id(inout s, film.Body.Mesh(m.make()))?
+          kept(inout s, m.name, made, 0)?
         }
       }
       if m.numbers == [] { return kept(inout s, key, mesh, 0) }

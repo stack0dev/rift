@@ -2897,6 +2897,10 @@ impl<'a> Lowerer<'a> {
             }
             _ => {
                 let v = self.path_value(s, path, span);
+                // A scrutinee that is a number is not boxed.
+                if self.kinds[v.0 as usize] == kind {
+                    return v;
+                }
                 self.unboxed(v, kind, span)
             }
         }
