@@ -98,6 +98,33 @@ fn settled(s: Seen, place: vec3f, much: f32, uv_wide: f32) -> Seen {
   return out;
 }
 
+// The leaves of a tree from far away, on a closed skin. `s.gaps` is how open the place lies, and `pixel` the metres of a pixel.
+fn canopy(s: Seen, place: vec3f, pixel: f32, own: u32, differ: f32) -> Seen {
+  var out = s;
+  var bump = vec3f(0.0);
+  var tone = 0.0;
+  var wide = 0.9;
+  for (var k = 0; k < 4; k++) {
+    // What is smaller than two pixels would only flicker.
+    let much = clamp(wide / pixel * 0.5 - 0.5, 0.0, 1.0);
+    if (much <= 0.0) { break; }
+    let p = place / wide + f32(own & 255u) * 3.7;
+    let here = noise3(p);
+    bump += (vec3f(noise3(p + vec3f(0.35, 0.0, 0.0)), noise3(p + vec3f(0.0, 0.35, 0.0)), noise3(p + vec3f(0.0, 0.0, 0.35))) - here) * much;
+    tone += (here - 0.5) * much;
+    wide *= 0.45;
+  }
+  out.normal = normalize(s.normal - bump * 1.5);
+  // Between two bunches of leaves one looks into the dark of the crown.
+  let open = smoothstep(-0.6, 0.6, tone * 1.5 + (s.gaps - 0.5) * 0.6);
+  out.gaps = mix(0.25, 1.0, open);
+  let tree = chance(own + 77u);
+  let kind = chance(own + 78u);
+  let hue = mix(vec3f(0.5, 0.66, 0.72), vec3f(1.6, 1.08, 0.55), tree * tree * 0.8 + clamp(tone + 0.5, 0.0, 1.0) * 0.25);
+  out.color = s.color * mix(vec3f(1.0), hue, differ) * mix(0.25, 1.1, open) * (0.7 + 0.45 * kind);
+  return out;
+}
+
 fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let one = seen[number >> 7u];
   let thing = thing_of(one.x);
@@ -150,6 +177,12 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   var shade = color.rgb * tint.rgb * mix(1.0, own, tint.a);
   // The plants of leaves.rift have a tone for each leaf in the whole part of u.
   if ((flags & 2u) != 0u && uv.x >= 1.0) { shade *= mix(vec3f(0.62, 0.7, 0.75), vec3f(1.65, 1.3, 0.8), clamp(floor(uv.x) / 7.0, 0.0, 1.0)); }
+  if (cluster.canopy) {
+    let own_place = a.place * i.at.x + b.place * i.at.y + c.place * i.at.z;
+    let leaf = textureSampleLevel(colors, repeated, a.uv, layer, 5.0);
+    let pixel = distance(now * i.at, frame.eye.xyz) / frame.how.w;
+    return canopy(Seen(leaf.rgb / clamp(leaf.a, 0.1, 1.0) * tint.rgb, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing.own, tint.a);
+  }
   if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, log2(m.z + 1.0) * 0.1, 2.0, motion); }
   let whole = Seen(shade, detail.w, n, face, max(detail.z * m.z, 0.04), select(0.0, 0.8, (flags & 2u) != 0u), motion);
   if (thing.bend >= 0.0 || (flags & 2u) != 0u) { return whole; }
@@ -208,7 +241,8 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
   let along = normalize(vec3f(1.0, 0.0, 0.0) - base * base.x);
   let up = normalize(cross(along, base));
   let n = bumped(base, along, -up, vec2f(bump.x, -bump.y));
-  return Seen(color, gaps, n, base, rough, 0.0, on_screen(place, frame.still) - on_screen(place, frame.before));
+  // Earth and small stones throw light back less like a mirror than their pictures say when one looks along them.
+  return Seen(color, gaps, n, base, mix(rough, 1.0, 0.6), 0.0, on_screen(place, frame.still) - on_screen(place, frame.before));
 }
 
 @compute @workgroup_size(8, 8)

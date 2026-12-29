@@ -4,6 +4,7 @@ import bake
 import gltf
 import leaves
 import noise
+import solid
 import space
 
 // Grows leafy trees. Points fill the room of a crown, and each branch grows to the points that are nearest to it until it has
@@ -209,7 +210,24 @@ effects { io }
     }
   }
   print(f"{s.name}: {list_length(n.at)} nodes, {list_length(lines)} branches, {n.thick[1] * 200.0} cm thick, {list_length(green.triangles) / 3} triangles of leaves")
-  return gltf.Mesh { name: s.name, parts: [green, twigs, bark] }
+  const far = [
+    gltf.Far { of: 1, part: gltf.no_part(1), canopy: false, error: 0.3 },
+    stem(n, list_take(lines, 6), 5, 0.2),
+    stem(n, list_take(lines, 1), 4, 0.45),
+  ]
+  return gltf.Mesh { name: s.name, parts: [green, twigs, bark], far: far }
+}
+
+/// The first branches with few sides.
+function stem(n: Nodes, lines: List<List<I64>>, sides: I64, error: F64) -> gltf.Far {
+  var bark = gltf.no_part(2)
+  for i in list_range(0, list_length(lines)) {
+    const line = lines[i]
+    const last = list_length(line) - 1
+    const few = [line[0], line[last / 6], line[last / 2], line[last]]
+    add_bark(inout bark, n, few, sides, 0.9, i == 0)
+  }
+  return gltf.Far { of: 2, part: gltf.Part { ..bark, normals: solid.normals_of(bark.points, bark.triangles) }, canopy: false, error: error }
 }
 
 function main() -> Result<Unit, Text>
@@ -224,5 +242,5 @@ effects { env, fs, io }
     tree(Shape { ..wide, name: "round", stem: 2.2, high: 7.0, wide: 4.2, lobes: 9, points: 4200, own: 8 }),
     tree(Shape { ..wide, name: "young", stem: 1.4, high: 4.6, wide: 2.1, lobes: 7, points: 1800, step: 0.2, leaf_size: 0.12, own: 12 }),
   ]
-  return bake.write(args[0], gltf.Model { meshes: meshes, materials: list_push(leaves.materials("../leaves"), gltf.materials_in(args[0])?[0]) }, args[1], 500000)
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: list_push(list_take(leaves.materials("../leaves"), 2), gltf.materials_in(args[0])?[0]) }, args[1], 500000)
 }

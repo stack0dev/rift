@@ -1,0 +1,93 @@
+module canopy
+
+import gltf
+import sculpt
+import solid
+import space
+
+// Closed skins around the leaves of a tree. From far away they take the place of the leaves: a wood of 100,000 trees has
+// too many leaves to draw, and the few large ones that fit would look like paper. resolve.wgsl makes the tones and the gaps
+// of the leaves on a skin.
+
+/// A plant with leaves over less than this height keeps its leaves.
+function least_height() -> F64 => 3.0
+
+/// The triangles of each skin, and its error in parts of the height of the leaves.
+function steps() -> List<List<F64>> => [[900.0, 0.018], [380.0, 0.032], [170.0, 0.055], [80.0, 0.09], [40.0, 0.16], [20.0, 0.28]]
+
+/// The tones of `u`: its whole part says how open a place lies, and the rest is a place on the picture of a leaf.
+function tones() -> F64 => 63.0
+
+/// The middles of the leaves, with one for all that are in a cell of `wide` metres.
+function middles(leaves: solid.Leaves, wide: F64) -> List<space.P> {
+  var cells: Map<Text, Bool> = map_empty()
+  var all: List<space.P> = []
+  for i in list_range(0, leaves.count) {
+    const p = space.p(leaves.balls[i * 4], leaves.balls[i * 4 + 1], leaves.balls[i * 4 + 2])
+    const key = f"{f64_floor(p.x / wide)} {f64_floor(p.y / wide)} {f64_floor(p.z / wide)}"
+    if map_has(cells, key) { continue }
+    cells = map_set(cells, key, true)
+    all = list_push(all, p)
+  }
+  return all
+}
+
+/// The place on the picture that covers most of the plant, of 16 by 16: the skins have its colour. The parts of the picture
+/// for stalks are on thin triangles.
+function leaf_place(part: gltf.Part) -> List<F64> {
+  var areas = solid.filled(256, 0.0)
+  for t in list_range(0, list_length(part.triangles) / 3) {
+    const corner = fn(i: I64) -> space.P { return space.p(part.points[part.triangles[t * 3 + i] * 3], part.points[part.triangles[t * 3 + i] * 3 + 1], part.points[part.triangles[t * 3 + i] * 3 + 2]) }
+    const middle = fn(k: I64) -> I64 {
+      const at = (part.places[part.triangles[t * 3] * 2 + k] + part.places[part.triangles[t * 3 + 1] * 2 + k] + part.places[part.triangles[t * 3 + 2] * 2 + k]) / 3.0
+      return int_min(int_of_f64((at - f64_floor(at)) * 16.0), 15)
+    }
+    const cell = middle(1) * 16 + middle(0)
+    areas = list_set(areas, cell, areas[cell] + space.long(space.cross(space.minus(corner(1), corner(0)), space.minus(corner(2), corner(0)))))
+  }
+  const all = areas
+  const best = list_fold(list_range(0, 256), 0, fn(b: I64, i: I64) -> I64 { return if all[i] > all[b] { i } else { b } })
+  return [(f64_of_int(best % 16) + 0.5) / 16.0, (f64_of_int(best / 16) + 0.5) / 16.0]
+}
+
+/// The skins of the part of a mesh with the number `of`, or none for a plant that is too low.
+function skins(of: I64, part: gltf.Part) -> List<gltf.Far> {
+  const leaves = solid.leaves_of(part.points, part.triangles)
+  if leaves.count == 0 { return [] }
+  const whole = solid.bounds_of(part.points)
+  const high = whole.high[1] - whole.low[1]
+  if high < least_height() { return [] }
+  const around = high * 0.045
+  const green = middles(leaves, around * 0.6)
+  const to_leaves = fn(p: space.P) -> F64 { return list_fold(green, 1000000.0, fn(d: F64, q: space.P) -> F64 { return f64_min(d, space.long(space.minus(p, q))) }) - around }
+  const b = solid.bounds_of(list_flat_map(green, fn(p: space.P) -> List<F64> { return [p.x, p.y, p.z] }))
+  const cell = around
+  const edge = around + cell * 1.5
+  const cells = fn(k: I64) -> I64 { return int_of_f64((b.high[k] - b.low[k] + edge * 2.0) / cell) + 1 }
+  const skin = sculpt.skin(space.p(b.low[0] - edge, b.low[1] - edge, b.low[2] - edge), cell, cells(0), cells(1), cells(2), cell * 0.25, to_leaves)
+
+  // The normals of a crown look away from its middle, more than those of its bumps do.
+  const middle = space.p((b.low[0] + b.high[0]) * 0.5, b.low[1] + (b.high[1] - b.low[1]) * 0.35, (b.low[2] + b.high[2]) * 0.5)
+  const normals = solid.normals_of(skin.points, skin.triangles)
+  const on_picture = leaf_place(part)
+  var soft: List<F64> = []
+  var places: List<F64> = []
+  for i in list_range(0, list_length(skin.points) / 3) {
+    const p = space.p(skin.points[i * 3], skin.points[i * 3 + 1], skin.points[i * 3 + 2])
+    const own = space.unit(space.p(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]))
+    const way = space.unit(space.plus(own, space.times(space.unit(space.minus(p, middle)), 0.7)))
+    const reach = around * 2.6
+    const open = f64_min(f64_max(to_leaves(space.plus(p, space.times(own, reach))) / reach, 0.0), 1.0)
+    soft = list_concat(soft, [way.x, way.y, way.z])
+    places = list_concat(places, [f64_floor(open * tones() + 0.5) + on_picture[0], on_picture[1]])
+  }
+
+  const at = solid.places_of(skin.points)
+  var last = solid.Form { triangles: skin.triangles, error: 0.0 }
+  var all: List<gltf.Far> = []
+  for step in steps() {
+    last = solid.simpler(skin.points, at, last, int_of_f64(step[0]))
+    all = list_push(all, gltf.Far { of: of, part: gltf.Part { points: skin.points, normals: soft, places: places, triangles: last.triangles, material: part.material }, canopy: true, error: step[1] * high })
+  }
+  return all
+}

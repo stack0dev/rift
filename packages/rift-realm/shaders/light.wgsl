@@ -13,6 +13,8 @@
 @group(1) @binding(10) var solids: acceleration_structure;
 @group(1) @binding(11) var<storage, read> met_corners: array<u32>;
 @group(1) @binding(12) var<storage, read> met_parts: array<u32>;
+@group(1) @binding(13) var clouds: texture_2d<f32>;
+@group(1) @binding(14) var cloud_shades: texture_2d<f32>;
 
 // The light from all sides on a surface, divided by pi.
 fn around(n: vec3f) -> vec3f {
@@ -43,12 +45,15 @@ fn mirror_part(f0: vec3f, rough: f32, nv: f32) -> vec3f {
   return f0 * ab.x + ab.y;
 }
 
-fn sky_seen(d: vec3f) -> vec3f { return clear_sky(sky, d, normalize(frame.sun.xz + vec2f(1.0e-6, 0.0))); }
+fn sky_seen(d: vec3f) -> vec3f {
+  let cloud = clouds_in(d);
+  return clear_sky(sky, d, normalize(frame.sun.xz + vec2f(1.0e-6, 0.0))) * cloud.a + cloud.rgb;
+}
 
 // The fog on a part of a way that starts at a height. It has no shadows, so near the camera fog.wgsl has the fog.
-fn far_fog(color: vec3f, start_high: f32, way: vec3f, from: f32, away: f32) -> vec3f {
+fn far_fog(color: vec3f, at: vec3f, way: vec3f, from: f32, away: f32) -> vec3f {
   if (away <= from) { return color; }
-  let high = start_high - frame.fog.z;
+  let high = at.y - frame.fog.z;
   let start = high + way.y * from;
   let k = way.y / frame.fog.y;
   let long = away - from;
@@ -57,7 +62,8 @@ fn far_fog(color: vec3f, start_high: f32, way: vec3f, from: f32, away: f32) -> v
   let g = frame.fog_color.w;
   let c = dot(way, frame.sun.xyz);
   let forward = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * c, 1.5));
-  let shade = (light[9].rgb * mix(1.0 / (4.0 * PI), forward, 0.8) * 0.8 + light[0].rgb * 0.282095 / PI) * frame.fog_color.rgb;
+  let sun = light[9].rgb * cloud_shade(at + way * min(from + long * 0.5, 4000.0));
+  let shade = (sun * (mix(1.0 / (4.0 * PI), forward, 0.8) * 0.8 + AGAIN) + light[0].rgb * 0.282095 / PI) * frame.fog_color.rgb;
   return mix(shade, color, exp(-much));
 }
 
@@ -71,9 +77,9 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
   var away = 1.0e5;
   let way = normalize(world_at(uv, max(depth, 1.0e-6)) - frame.eye.xyz);
   if (depth <= 0.0) {
-    color = sky_seen(normalize(vec3f(way.x, max(way.y, 0.002), way.z)));
+    let up = normalize(vec3f(way.x, max(way.y, 0.002), way.z));
     let c = dot(way, frame.sun.xyz);
-    color += light[9].rgb * smoothstep(0.99996, 0.99998, c) * 400.0;
+    color = sky_seen(up) + light[9].rgb * smoothstep(0.99996, 0.99998, c) * 400.0 * clouds_in(up).a;
   } else {
     let place = world_at(uv, depth);
     away = distance(place, frame.eye.xyz);
@@ -87,9 +93,12 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     let nl = dot(p.normal, l);
     let facing = dot(p.flat_normal, l);
     var lit = 0.0;
-    if (facing > 0.0 || p.through > 0.0) { lit = shade_soft(maps, compare, place, select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
-    let sun = light[9].rgb * lit;
+    // The skin of a far tree stands for many leaves: light goes some metres into it, and comes out on every side.
+    let crown = p.through > 0.1 && p.through < 0.5;
+    if (facing > 0.0 || p.through > 0.0) { lit = shade_soft(maps, compare, place + select(vec3f(0.0), l * 3.0, crown), select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
+    let sun = light[9].rgb * lit * cloud_shade(place);
     color = sun * max(nl, 0.0) * select(0.0, 1.0, facing > 0.0) * (p.color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
+    if (crown) { color = sun * (max(nl * 0.6 + 0.4, 0.0) * 0.8 + 0.1) * p.color / PI; }
     // A leaf is bright from behind, with more of its own colour.
     let behind = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 0.8 + 0.4;
     color += sun * p.through * max(-nl, 0.0) * behind * p.color * (p.color * 1.6 + 0.35) / PI;
@@ -131,7 +140,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     color = water_seen(frame.eye.xyz + way * water, way, color, away - water, water / frame.how.w, noise);
     away = water;
   }
-  color = far_fog(color, frame.eye.y, way, frame.fog.w, away);
+  color = far_fog(color, frame.eye.xyz, way, frame.fog.w, away);
   let slice = log(max(min(away, frame.fog.w), 0.3) / 0.3) / log(frame.fog.w / 0.3);
   let near = textureSampleLevel(fog, smooth_edge, vec3f(uv, slice), 0.0);
   color = color * near.a + near.rgb;

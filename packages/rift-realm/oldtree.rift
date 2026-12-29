@@ -222,7 +222,7 @@ effects { io, fs, env, clock }
   const materials = list_push(list_concat([bark_material], drawn), gltf.Material { ..drawn[1], name: "mushroom" })
   return bake.write(args[0], gltf.Model {
     meshes: [
-      gltf.Mesh { name: "tree", parts: [bark] }, gltf.Mesh { name: "tree_ivy", parts: [ivy.green, ivy.wood, shelves] }, gltf.Mesh { name: "gate_ivy", parts: [climb.green, climb.wood] },
+      gltf.Mesh { name: "tree", parts: [bark], far: [] }, gltf.Mesh { name: "tree_ivy", parts: [ivy.green, ivy.wood, shelves], far: [] }, gltf.Mesh { name: "gate_ivy", parts: [climb.green, climb.wood], far: [] },
     ],
     materials: materials,
   }, args[1], 1200000)

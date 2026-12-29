@@ -139,7 +139,7 @@ fn cull_clusters(@builtin(global_invocation_id) id: vec3u) {
     if (is_hidden(ball, frame.before)) { return; }
     tried[id.x].y = DONE;
   }
-  add(one, cluster, 0u);
+  add(one, cluster, ball, 0u);
 }
 
 // Ends the draws at the limits of the index buffer, because `add` also counts what had no room.
@@ -169,14 +169,16 @@ fn cull_again(@builtin(global_invocation_id) id: vec3u) {
   let shape = shape_of(thing.shape);
   let cluster = cluster_of(shape, one.y);
   let ball = ball_of(thing, shape, cluster.ball);
-  if (!is_hidden(ball, view.clip)) { add(one, cluster, 16u); }
+  if (!is_hidden(ball, view.clip)) { add(one, cluster, ball, 16u); }
 }
 
 // Puts the triangles of a cluster into the draws that start at `draws`.
-fn add(one: vec2u, cluster: Cluster, draws: u32) {
+fn add(one: vec2u, cluster: Cluster, ball: vec4f, draws: u32) {
   let number = atomicAdd(&counts[14], 1u);
   if (number >= MOST_SEEN) { return; }
-  let holes = u32(materials[cluster.material * 2u].y) & 1u;
+  // A skin has holes where a pixel is smaller than they are: see `is_hole` in draw.wgsl.
+  let pixel = select(view.how.z, distance(ball.xyz, view.eye.xyz) / view.eye.w, view.how.z <= 0.0);
+  let holes = select(u32(materials[cluster.material * 2u].y) & 1u, select(0u, 1u, pixel < SKIN_HOLES), cluster.canopy);
   let count = cluster.triangles * 3u;
   let first = atomicLoad(&counts[draws + holes * 5u + 2u]) - holes * HALF;
   let at = first + atomicAdd(&counts[draws + holes * 5u], count);

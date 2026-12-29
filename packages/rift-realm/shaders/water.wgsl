@@ -33,9 +33,9 @@ fn mirrored_by(place: vec3f, r: vec3f, above: vec3f) -> vec3f {
   let nl = dot(met.normal, frame.sun.xyz);
   var sun = max(nl, 0.0);
   if (met.leaf) { sun = sun * 0.7 + 0.25; }
-  if (sun > 0.0) { sun *= shade_once(maps, compare, at + met.normal * 0.5); }
+  if (sun > 0.0) { sun *= shade_once(maps, compare, at + met.normal * 0.5) * cloud_shade(at); }
   let color = met.color * (light[9].rgb * sun / PI + around(met.normal) * frame.sky.x * 0.6);
-  return far_fog(color, place.y, r, 0.0, hit.t);
+  return far_fog(color, place, r, 0.0, hit.t);
 }
 
 // `below` is the light of the ground under the water, `long` metres behind the surface.
@@ -47,7 +47,7 @@ fn water_seen(place: vec3f, way: vec3f, below: vec3f, long: f32, wide: f32, nois
   r = normalize(r);
   let facing = max(dot(-way, n), 0.0);
   let mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-  let sun = light[9].rgb * shade_soft(maps, compare, place, vec3f(0.0, 1.0, 0.0), noise);
+  let sun = light[9].rgb * shade_soft(maps, compare, place, vec3f(0.0, 1.0, 0.0), noise) * cloud_shade(place);
   let lost = exp(-long / frame.water.z * vec3f(2.6, 0.95, 0.75));
   let deep = frame.water_color.rgb * (sun * max(frame.sun.y, 0.0) + around(vec3f(0.0, 1.0, 0.0)) * frame.sky.x * PI) / PI;
   var color = below * lost + deep * (1.0 - lost);

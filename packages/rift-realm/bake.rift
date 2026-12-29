@@ -1,5 +1,6 @@
 module bake
 
+import canopy
 import gltf
 import solid
 
@@ -14,7 +15,8 @@ import solid
 //                  height, parts
 //   forms       4: first cluster, clusters, error, triangles. Each part of a shape has as many forms as the shape says, the
 //                  most detailed one first, and a view picks one for each part
-//   clusters    8: ball, first corner, first triangle, corners * 256 + triangles, material
+//   clusters    8: ball, first corner, first triangle, corners * 256 + triangles, material, with 65536
+//                  more for a skin of canopy.rift
 //   corners     6: x, y, z, normal, u, v
 //   triangles   1: three places in the corners of the cluster, 8 bits each
 //
@@ -27,8 +29,9 @@ function step() -> F64 => 0.4
 
 /// One part of a mesh in one form.
 type Piece = record {
-  points: List<F64>
+  part: gltf.Part
   form: solid.Form
+  canopy: Bool
 }
 
 type Out = record {
@@ -51,11 +54,14 @@ function direction(x: F64, y: F64, z: F64) -> F64 {
   return whole(ox) * 4096.0 + whole(oy)
 }
 
+/// Whether a part is made of leaves.
+function is_plant(leaves: solid.Leaves, triangles: I64, cutout: Bool) -> Bool => cutout || leaves.count > 60 && triangles / leaves.count < 200
+
 /// The forms of a part. A plant loses leaves, and anything else gets simpler.
 function pieces(part: gltf.Part, cutout: Bool, share: F64) -> List<Piece> {
   const count = list_length(part.triangles) / 3
   const leaves = solid.leaves_of(part.points, part.triangles)
-  const plant = cutout || leaves.count > 60 && count / leaves.count < 200
+  const plant = is_plant(leaves, count, cutout)
   var all: List<Piece> = []
   if plant {
     // A leaf first loses the triangles that only bend it, down to about five. After that a form has fewer leaves.
@@ -65,7 +71,7 @@ function pieces(part: gltf.Part, cutout: Bool, share: F64) -> List<Piece> {
     const plain = if count > leaves.count * 8 { solid.simpler(part.points, places, full, leaves.count * 5) } else { full }
     const start = if count <= most { full } else { solid.simpler(part.points, places, full, int_max(most, leaves.count * 5)) }
     if list_length(start.triangles) > list_length(plain.triangles) * 3 / 2 && list_length(start.triangles) / 3 <= most * 5 / 4 {
-      all = list_push(all, Piece { points: part.points, form: start })
+      all = list_push(all, Piece { part: part, form: start, canopy: false })
     }
     const left = list_length(plain.triangles) / 3
     var keep = f64_min(1.0, f64_of_int(most) / f64_of_int(left))
@@ -75,27 +81,56 @@ function pieces(part: gltf.Part, cutout: Bool, share: F64) -> List<Piece> {
       if list_length(form.triangles) == 0 { break }
       if list_length(all) == 0 { first = form.error }
       const error = plain.error + form.error - first
-      all = list_push(all, Piece { points: form.points, form: solid.Form { triangles: form.triangles, error: if list_length(all) == 0 { 0.0 } else { error } } })
+      all = list_push(all, Piece { part: gltf.Part { ..part, points: form.points }, form: solid.Form { triangles: form.triangles, error: if list_length(all) == 0 { 0.0 } else { error } }, canopy: false })
       if list_length(form.triangles) / 3 < 16 { break }
       keep = keep * step()
     }
     return all
   }
   for form in solid.forms_of(part.points, part.triangles, int_of_f64(f64_of_int(count) * share), most_forms()) {
-    all = list_push(all, Piece { points: part.points, form: form })
+    all = list_push(all, Piece { part: part, form: form, canopy: false })
   }
   return all
 }
 
-function add_cluster(inout out: Out, part: gltf.Part, normals: List<F64>, points: List<F64>, c: solid.Cluster, first_corner: I64, first_triangle: I64) -> Unit {
+/// The forms of a mesh for far away: its own, and skins around its leaves. The part with the most leaves gets the skins, and
+/// its other small parts, such as twigs, are gone when the skins start.
+function far_forms(mesh: gltf.Mesh, cutouts: List<Bool>) -> List<gltf.Far> {
+  const count = fn(i: I64) -> I64 { return list_length(mesh.parts[i].triangles) / 3 }
+  const plants = list_filter(list_range(0, list_length(mesh.parts)), fn(i: I64) -> Bool {
+    const p = mesh.parts[i]
+    return list_length(p.places) > 0 && is_plant(solid.leaves_of(p.points, p.triangles), count(i), cutouts[p.material])
+  })
+  if list_length(plants) == 0 { return mesh.far }
+  const leafy = list_fold(plants, plants[0], fn(best: I64, i: I64) -> I64 { return if count(i) > count(best) { i } else { best } })
+  const skins = canopy.skins(leafy, mesh.parts[leafy])
+  if list_length(skins) == 0 { return mesh.far }
+  var all = list_concat(mesh.far, skins)
+  for i in plants {
+    if i == leafy || list_any(mesh.far, fn(f: gltf.Far) -> Bool { return f.of == i }) { continue }
+    all = list_push(all, gltf.Far { of: i, part: gltf.no_part(mesh.parts[i].material), canopy: false, error: skins[0].error * 1.5 })
+  }
+  return all
+}
+
+/// The forms of a part of a mesh, with those for far away in place of the ones with a larger error.
+function all_pieces(part: gltf.Part, far: List<gltf.Far>, cutout: Bool, share: F64) -> List<Piece> {
+  const near = pieces(part, cutout, share)
+  if list_length(far) == 0 { return near }
+  const first = far[0].error
+  const kept = list_filter(near, fn(p: Piece) -> Bool { return p.form.error < first })
+  return list_concat(kept, list_map(far, fn(f: gltf.Far) -> Piece { return Piece { part: f.part, form: solid.Form { triangles: f.part.triangles, error: f.error }, canopy: f.canopy } }))
+}
+
+function add_cluster(inout out: Out, part: gltf.Part, normals: List<F64>, c: solid.Cluster, skin: Bool, first_corner: I64, first_triangle: I64) -> Unit {
   const at = list_length(out.corners) / 6 - first_corner
   const from = bytes_length(out.triangles) / 4 - first_triangle
   const each = list_length(c.triangles) / 3
-  const about = list_concat(solid.ball(points, c.corners), list_map([at, from, list_length(c.corners) * 256 + each, part.material], f64_of_int))
+  const about = list_concat(solid.ball(part.points, c.corners), list_map([at, from, list_length(c.corners) * 256 + each, part.material + if skin { 65536 } else { 0 }], f64_of_int))
   var corners: List<F64> = []
   var words = bytes_empty()
   for v in c.corners {
-    for k in list_range(0, 3) { corners = list_push(corners, points[v * 3 + k]) }
+    for k in list_range(0, 3) { corners = list_push(corners, part.points[v * 3 + k]) }
     corners = list_push(corners, direction(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]))
     for k in list_range(0, 2) { corners = list_push(corners, if list_length(part.places) > 0 { part.places[v * 2 + k] } else { 0.0 }) }
   }
@@ -107,7 +142,10 @@ function add_shape(inout out: Out, mesh: gltf.Mesh, cutouts: List<Bool>, most: I
   var count = 0
   for p in mesh.parts { count += list_length(p.triangles) / 3 }
   const share = f64_min(1.0, f64_of_int(most) / f64_of_int(count))
-  const parts = list_map(mesh.parts, fn(p: gltf.Part) -> List<Piece> { return pieces(p, cutouts[p.material], share) })
+  const far = far_forms(mesh, cutouts)
+  const parts = list_map(list_range(0, list_length(mesh.parts)), fn(i: I64) -> List<Piece> {
+    return all_pieces(mesh.parts[i], list_filter(far, fn(f: gltf.Far) -> Bool { return f.of == i }), cutouts[mesh.parts[i].material], share)
+  })
   const forms = list_fold(parts, 0, fn(n: I64, p: List<Piece>) -> I64 { return int_max(n, list_length(p)) })
 
   const first_cluster = list_length(out.clusters) / 8
@@ -117,7 +155,7 @@ function add_shape(inout out: Out, mesh: gltf.Mesh, cutouts: List<Bool>, most: I
   for p in mesh.parts { points = list_concat(points, p.points) }
   var whole = solid.ball(points, list_range(0, list_length(points) / 3))
   // The forms with fewer leaves have larger ones, which can reach out of the mesh.
-  for part in parts { for piece in part { whole = list_set(whole, 3, f64_max(whole[3], solid.farthest(piece.points, piece.form.triangles, whole))) } }
+  for part in parts { for piece in part { whole = list_set(whole, 3, f64_max(whole[3], solid.farthest(piece.part.points, piece.form.triangles, whole))) } }
   var height = 0.0
   for v in list_range(0, list_length(points) / 3) { height = f64_max(height, points[v * 3 + 1]) }
   const full = list_filter(list_range(0, list_length(parts)), fn(i: I64) -> Bool { return list_length(parts[i]) > 0 })
@@ -126,14 +164,15 @@ function add_shape(inout out: Out, mesh: gltf.Mesh, cutouts: List<Bool>, most: I
 
   var said = f"{mesh.name}: {count} triangles"
   for i in full {
-    const part = mesh.parts[i]
-    const normals = if list_length(part.normals) > 0 { part.normals } else { solid.normals_of(part.points, part.triangles) }
+    const all = mesh.parts[i]
+    const full_normals = if list_length(all.normals) > 0 { all.normals } else { solid.normals_of(all.points, all.triangles) }
     var about: List<F64> = []
     said = said + "\n  "
     for piece in parts[i] {
       const start = list_length(out.clusters) / 8 - first_cluster
       const triangles = list_length(piece.form.triangles) / 3
-      for c in solid.clusters_of(piece.points, piece.form) { add_cluster(inout out, part, normals, piece.points, c, first_corner, first_triangle) }
+      const normals = if list_length(piece.part.normals) > 0 { piece.part.normals } else { full_normals }
+      for c in solid.clusters_of(piece.part.points, piece.form) { add_cluster(inout out, piece.part, normals, c, piece.canopy, first_corner, first_triangle) }
       about = [f64_of_int(start), f64_of_int(list_length(out.clusters) / 8 - first_cluster - start), piece.form.error, f64_of_int(triangles)]
       out = Out { ..out, forms: list_concat(out.forms, about) }
       said = f"{said} {triangles} ({f64_round(piece.form.error * 10000.0) / 10.0} mm)"

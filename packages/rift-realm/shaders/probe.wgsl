@@ -9,6 +9,7 @@
 // The probes of the frame before, and those of this one.
 @group(1) @binding(5) var<storage, read> probes: array<vec4f>;
 @group(1) @binding(8) var<storage, read_write> filled: array<vec4f>;
+@group(1) @binding(9) var cloud_shades: texture_2d<f32>;
 // The corners of the triangles that rays meet, and where those of each part of a shape start, frame.probes.w for a shape.
 @group(1) @binding(6) var<storage, read> met_corners: array<u32>;
 @group(1) @binding(7) var<storage, read> met_parts: array<u32>;
@@ -54,7 +55,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
       var sun = max(nl, 0.0);
       // Light also goes through leaves.
       if (met.leaf) { sun = sun * 0.7 + max(-nl, 0.0) * 0.4; }
-      if (sun > 0.0) { sun *= shade_once(maps, compare, place + met.normal * 0.08); }
+      if (sun > 0.0) { sun *= shade_once(maps, compare, place + met.normal * 0.08) * cloud_shade(place); }
       let b = bounced_at(place, met.normal);
       var lamp_light = vec3f(0.0);
       for (var j = 0u; j < lamp_count(); j++) {

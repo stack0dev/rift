@@ -22,12 +22,18 @@ struct Holed {
   @location(0) @interpolate(flat, first) triangle: u32,
   @location(1) @interpolate(flat, first) layer: u32,
   @location(2) uv: vec2f,
+  // Where it is on its thing in metres, for a skin of canopy.rift, and the metres of a pixel there.
+  @location(3) own: vec4f,
 }
+
+const SKIN = 65535u;
 
 struct Placed {
   place: vec4f,
   corner: Corner,
   cluster: Cluster,
+  size: f32,
+  own: u32,
 }
 
 fn placed(i: u32) -> Placed {
@@ -37,7 +43,17 @@ fn placed(i: u32) -> Placed {
   let cluster = cluster_of(shape, one.y);
   let corner = corner_of(cluster.first_corner + (i & 255u));
   let p = moved(thing, corner.place);
-  return Placed(view.clip * vec4f(p + sway(thing, shape, corner.place, p, frame.eye.w), 1.0), corner, cluster);
+  return Placed(view.clip * vec4f(p + sway(thing, shape, corner.place, p, frame.eye.w), 1.0), corner, cluster, size_of(thing), thing.own);
+}
+
+// Whether a pixel is a hole: in the picture of a leaf, or between the bunches of leaves of a skin.
+fn is_hole(in: Holed, least: f32) -> bool {
+  let cover = textureSample(colors, repeated, in.uv, min(in.layer, 4095u)).a;
+  if (in.layer != SKIN) { return cover < least; }
+  let much = clamp((SKIN_HOLES - in.own.w) * 6.0, 0.0, 1.0);
+  if (much <= 0.0) { return false; }
+  let n = noise3(in.own.xyz * 1.9) * 0.55 + noise3(in.own.xyz * 5.3) * 0.45;
+  return n > mix(1.0, 0.57, much);
 }
 
 @vertex
@@ -46,7 +62,9 @@ fn solid(@builtin(vertex_index) i: u32) -> Solid { return Solid(placed(i).place,
 @vertex
 fn holed(@builtin(vertex_index) i: u32) -> Holed {
   let p = placed(i);
-  return Holed(p.place, ((i >> 8u) << 7u) | (i & 127u), u32(materials[p.cluster.material * 2u].x), p.corner.uv);
+  let layer = select(u32(materials[p.cluster.material * 2u].x), SKIN, p.cluster.canopy);
+  let pixel = select(view.how.z, p.place.w / view.eye.w, view.how.z <= 0.0);
+  return Holed(p.place, ((i >> 8u) << 7u) | (i & 127u), layer, p.corner.uv, vec4f(p.corner.place * p.size + f32(p.own & 63u), pixel));
 }
 
 @fragment
@@ -54,13 +72,13 @@ fn number(in: Solid) -> @location(0) vec4u { return vec4u(in.triangle, 0u, 0u, 0
 
 @fragment
 fn number_holed(in: Holed) -> @location(0) vec4u {
-  if (textureSample(colors, repeated, in.uv, in.layer).a < 0.5) { discard; }
+  if (is_hole(in, 0.5)) { discard; }
   return vec4u(in.triangle, 0u, 0u, 0u);
 }
 
 @fragment
 fn shade_holed(in: Holed) {
-  if (textureSample(colors, repeated, in.uv, in.layer).a < 0.4) { discard; }
+  if (is_hole(in, 0.4)) { discard; }
 }
 
 // --- The land ---

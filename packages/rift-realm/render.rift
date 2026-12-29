@@ -140,7 +140,19 @@ type Mood = record {
   exposure: F64
   /// Half of what each of the four shadow maps sees, in metres.
   shades: List<F64>
+  clouds: Clouds
 }
+
+type Clouds = record {
+  /// How much of the sky they cover, from 0 to 1.
+  cover: F64
+  /// The metres between which they are, and how much light a metre of the thickest cloud takes.
+  low: F64
+  high: F64
+  thick: F64
+}
+
+function no_clouds() -> Clouds => Clouds { cover: 0.0, low: 1500.0, high: 4000.0, thick: 0.05 }
 
 // --- What the renderer keeps ---
 
@@ -164,6 +176,7 @@ type Layouts = record {
   resolve: I64
   gaps: I64
   sky: I64
+  clouds: I64
   fog: I64
   light: I64
   after: I64
@@ -195,6 +208,10 @@ type Pipes = record {
   scatter_many: I64
   see_sky: I64
   sum_light: I64
+  make_noise: I64
+  see_clouds: I64
+  see_shades: I64
+  join: I64
   scatter: I64
   gather: I64
   shine: I64
@@ -223,6 +240,9 @@ type Shared = record {
   maps: gpu.Item
   compare: gpu.Item
   sky: gpu.Item
+  /// Two pictures of the clouds and of their shades. One is shown while the other is made.
+  clouds: List<gpu.Item>
+  cloud_shades: List<gpu.Item>
   sun_light: gpu.Item
   taken: gpu.Item
   /// The light of the probes in the even and the odd frames.
@@ -249,9 +269,10 @@ type Sized = record {
   resolve: I64
   find_gaps: I64
   blur_gaps: I64
-  scatter: List<I64>
+  /// For each picture of the clouds, those of the even and the odd frames.
+  scatter: List<List<I64>>
   gather: List<I64>
-  light: List<I64>
+  light: List<List<I64>>
   steady: List<I64>
   smaller: List<List<I64>>
   larger: List<I64>
@@ -262,6 +283,33 @@ type Sized = record {
   /// Its textures, groups, and passes, to free with it.
   made: List<I64>
 }
+
+/// The groups that fill the noise, each picture of the clouds, and the sky with the clouds of each.
+type CloudGroups = record {
+  noise: I64
+  see: List<I64>
+  join: List<I64>
+}
+
+/// The picture of the clouds that is shown, the part of the other one that comes next, and the place and the time for which
+/// each was made.
+type CloudsMade = record {
+  shown: I64
+  next: I64
+  at: space.P
+  time: F64
+  next_at: space.P
+  next_time: F64
+}
+
+/// The frames that make a picture of the clouds, and its pixels.
+function cloud_parts() -> I64 => 64
+
+function clouds_wide() -> I64 => 4096
+
+function clouds_high() -> I64 => 1024
+
+function cloud_shade_pixels() -> I64 => 512
 
 type Renderer = record {
   layouts: Layouts
@@ -276,12 +324,14 @@ type Renderer = record {
   founds: List<Found>
   shade_passes: List<I64>
   sky_groups: List<I64>
+  sky_on: CloudsMade
+  cloud_groups: CloudGroups
   grow: List<I64>
   grow_sides: List<I64>
   /// How many things have grown.
   made: I64
   /// The groups that fill the probes in the even and the odd frames, and the most parts of a shape.
-  probe: List<I64>
+  probe: List<List<I64>>
   parts: I64
   placed: I64
   land: Land
@@ -334,12 +384,13 @@ effects { ffi }
     resolve: gpu.layout([pixels, deep, read, gpu.Slot.Stored("rgba32uint", "2d")]),
     gaps: gpu.layout([pixels, deep, gpu.Slot.Stored("rgba8unorm", "2d"), floats]),
     sky: gpu.layout([out, out, out, floats, floats, floats, shared]),
-    fog: gpu.layout([maps, compare, read, room, gpu.Slot.Stored("rgba16float", "3d"), room, read]),
-    light: gpu.layout([pixels, deep, maps, compare, read, floats, floats, room, out, read, gpu.Slot.Scene, read, read]),
+    clouds: gpu.layout([out, out, gpu.Slot.Stored("rgba16float", "3d"), room, floats, floats, floats, read]),
+    fog: gpu.layout([maps, compare, read, room, gpu.Slot.Stored("rgba16float", "3d"), room, read, floats]),
+    light: gpu.layout([pixels, deep, maps, compare, read, floats, floats, room, out, read, gpu.Slot.Scene, read, read, floats, floats]),
     after: gpu.layout([floats, floats, pixels, deep, out, shared]),
     film: gpu.layout([floats, floats, read]),
     grow: gpu.layout([numbers, shared, shared]),
-    probe: gpu.layout([maps, compare, read, floats, gpu.Slot.Scene, read, read, read, shared]),
+    probe: gpu.layout([maps, compare, read, floats, gpu.Slot.Scene, read, read, read, shared, floats]),
   }
 }
 
@@ -364,6 +415,8 @@ effects { ffi }
     find_gaps: gpu.compute("gaps", "find_gaps", [l.scene, l.gaps]), blur_gaps: gpu.compute("gaps", "blur_gaps", [l.scene, l.gaps]),
     see_through: gpu.compute("sky", "see_through", [l.scene, l.sky]), scatter_many: gpu.compute("sky", "scatter_many", [l.scene, l.sky]),
     see_sky: gpu.compute("sky", "see_sky", [l.scene, l.sky]), sum_light: gpu.compute("sky", "sum_light", [l.scene, l.sky]),
+    make_noise: gpu.compute("clouds", "make_noise", [l.scene, l.clouds]), see_clouds: gpu.compute("clouds", "see_clouds", [l.scene, l.clouds]),
+    see_shades: gpu.compute("clouds", "see_shades", [l.scene, l.clouds]), join: gpu.compute("clouds", "join", [l.scene, l.clouds]),
     scatter: gpu.compute("fog", "scatter", [l.scene, l.fog]), gather: gpu.compute("fog", "gather", [l.scene, l.fog]),
     shine: gpu.compute("light", "shine_on", [l.scene, l.light]),
     steady: gpu.compute("after", "steady", [l.scene, l.after]), smaller: gpu.compute("after", "smaller", [l.scene, l.after]),
@@ -471,6 +524,8 @@ effects { ffi, fs }
   const through = painted(256, 64, "rgba16float")
   const many = painted(32, 32, "rgba16float")
   const sky = painted(256, 144, "rgba16float")
+  // The sky with its clouds, for the light from all sides.
+  const sky_all = painted(256, 144, "rgba16float")
   const sun_light = gpu.room("shared", 256)
   var spare: List<gpu.Item> = []
   for _ in list_range(0, 4) { spare = list_push(spare, whole(painted(1, 1, "rgba16float"))) }
@@ -481,7 +536,21 @@ effects { ffi, fs }
     step([all_spare[0], whole(many), all_spare[2]], [whole(through), all_spare[3], all_spare[3]]),
     step([all_spare[0], all_spare[1], whole(sky)], [whole(through), whole(many), all_spare[3]]),
     step([all_spare[0], all_spare[1], all_spare[2]], [whole(through), whole(many), whole(sky)]),
+    step([all_spare[0], all_spare[1], all_spare[2]], [whole(through), whole(many), whole(sky_all)]),
   ]
+
+  const noises = gpu.Item.Texture(gpu.box(128, 128, 128, "rgba16float"), "3d")
+  const small_box = gpu.Item.Texture(gpu.box(1, 1, 1, "rgba16float"), "3d")
+  const clouds = [whole(painted(clouds_wide(), clouds_high(), "rgba16float")), whole(painted(clouds_wide(), clouds_high(), "rgba16float"))]
+  const cloud_shades = [whole(painted(cloud_shade_pixels(), cloud_shade_pixels(), "rgba16float")), whole(painted(cloud_shade_pixels(), cloud_shade_pixels(), "rgba16float"))]
+  const cloud_group = fn(out: gpu.Item, shades: gpu.Item, box_out: gpu.Item, box_in: gpu.Item, from: gpu.Item) -> I64 effects { ffi } {
+    return gpu.group(l.clouds, [out, shades, box_out, box_in, whole(through), whole(sky), from, gpu.Item.Buffer(sun_light)])
+  }
+  const cloud_groups = CloudGroups {
+    noise: cloud_group(all_spare[0], all_spare[1], noises, small_box, all_spare[2]),
+    see: list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return cloud_group(clouds[i], cloud_shades[i], small_box, noises, all_spare[2]) }),
+    join: list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return cloud_group(whole(sky_all), all_spare[1], small_box, noises, clouds[i]) }),
+  }
 
   var grow: List<I64> = []
   var sides: List<I64> = []
@@ -495,21 +564,23 @@ effects { ffi, fs }
   const met = rays.make(scene.loaded, corners, scene.things, land.x, land.z, land.wide, land.pixels, land.heights)
   const box = fn(_: I64) -> gpu.Item effects { ffi } { return gpu.Item.Texture(gpu.box(240, 135, 128, "rgba16float"), "3d") }
   const shared = Shared {
-    seen: near.seen, maps: gpu.Item.Texture(maps, "2d-array"), compare: gpu.Item.Sampler(gpu.shade_sampler()), sky: whole(sky), sun_light: gpu.Item.Buffer(sun_light), taken: gpu.Item.Buffer(taken),
+    seen: near.seen, maps: gpu.Item.Texture(maps, "2d-array"), compare: gpu.Item.Sampler(gpu.shade_sampler()), sky: whole(sky), clouds: clouds, cloud_shades: cloud_shades, sun_light: gpu.Item.Buffer(sun_light), taken: gpu.Item.Buffer(taken),
     probes: list_map([0, 1], fn(_: I64) -> gpu.Item effects { ffi } { return gpu.Item.Buffer(gpu.room("shared", probes_wide() * probes_wide() * probe_layers() * 80)) }),
     solids: gpu.Item.Scene(met.solids), met_corners: gpu.Item.Buffer(met.corners), met_parts: gpu.Item.Buffer(met.parts), hidden: gpu.Item.Buffer(hidden),
     levels: list_map(list_range(0, 9), fn(i: I64) -> gpu.Item effects { ffi } { return gpu.Item.Buffer(gpu.buffer("uniform", bytes_pack_f32_le([f64_of_int(i), 0.0, 0.0, 0.0]))) }),
     fog: list_map([0, 1], box), gathered: box(0),
   }
-  const probe = list_map([0, 1], fn(i: I64) -> I64 effects { ffi } {
-    return gpu.group(l.probe, [
-      shared.maps, shared.compare, shared.sun_light, shared.sky, shared.solids, shared.probes[1 - i], shared.met_corners, shared.met_parts, shared.probes[i],
-    ])
+  const probe = list_map(cloud_shades, fn(shades: gpu.Item) -> List<I64> effects { ffi } {
+    return list_map([0, 1], fn(i: I64) -> I64 effects { ffi } {
+      return gpu.group(l.probe, [
+        shared.maps, shared.compare, shared.sun_light, whole(sky_all), shared.solids, shared.probes[1 - i], shared.met_corners, shared.met_parts, shared.probes[i], shades,
+      ])
+    })
   })
   mac.loaded()?
   return Ok(Renderer {
     layouts: l, pipes: p, frame: frame, scene: seen_group, scene_growing: growing_group, views: views, culls: culls, draws: draws, founds: founds,
-    shade_passes: shade_passes, sky_groups: sky_groups, grow: grow, grow_sides: sides, made: made,
+    shade_passes: shade_passes, sky_groups: sky_groups, sky_on: CloudsMade { shown: 0, next: 0, at: space.p(0.0, 0.0, 0.0), time: 0.0, next_at: space.p(0.0, 0.0, 0.0), next_time: 0.0 }, cloud_groups: cloud_groups, grow: grow, grow_sides: sides, made: made,
     probe: probe, parts: met.most, placed: placed, land: land, lamps: scene.lamps, water: scene.water, lamp_room: lamps, shared: shared, sized: sized(l, shared, wide, high), number: 0, shades: [], before: [], eye_before: space.p(0.0, 0.0, 0.0), time_before: 0.0, sky_for: [],
   })
 }
@@ -551,24 +622,26 @@ effects { ffi }
     smaller_groups = list_push(smaller_groups, list_map(steady, fn(from: gpu.Item) -> I64 effects { ffi } { return after(if i == 0 { from } else { smaller[i - 1] }, lit, smaller[i]) }))
     if i < 5 { larger_groups = list_push(larger_groups, after(smaller[i], if i == 4 { smaller[5] } else { larger[i + 1] }, larger[i])) }
   }
-  const fogged = fn(from: gpu.Item, out: gpu.Item, probes: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.fog, [s.maps, s.compare, s.sun_light, from, out, from, probes]) }
+  const fogged = fn(from: gpu.Item, out: gpu.Item, probes: gpu.Item, cover: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.fog, [s.maps, s.compare, s.sun_light, from, out, from, probes, cover]) }
   const draw = gpu.pass_to([gpu.Drawn { view: numbers, clear: Some([0.0, 0.0, 0.0, 0.0]) }], Some(gpu.Deep { view: depth, clear: Some(0.0), keep: true }))
   const draw_again = gpu.pass_to([gpu.Drawn { view: numbers, clear: None }], Some(gpu.Deep { view: depth, clear: None, keep: true }))
   const far = list_map(s.levels, fn(level: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.far, [depth, s.hidden, level]) })
   const resolve = gpu.group(l.resolve, [numbers, depth, gpu.Item.Buffer(s.seen), pixels])
   const find_gaps = gpu.group(l.gaps, [pixels, depth, gaps[0], gaps[1]])
   const blur_gaps = gpu.group(l.gaps, [pixels, depth, gaps[1], gaps[0]])
-  const scatter = list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[1 - i], s.fog[i], s.probes[i]) })
-  const gather = list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[i], s.gathered, s.probes[i]) })
-  const light = list_map(s.probes, fn(probes: gpu.Item) -> I64 effects { ffi } {
-    return gpu.group(l.light, [pixels, depth, s.maps, s.compare, s.sun_light, s.sky, gaps[1], s.gathered, lit, probes, s.solids, s.met_corners, s.met_parts])
+  const scatter = list_map(s.cloud_shades, fn(cover: gpu.Item) -> List<I64> effects { ffi } { return list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[1 - i], s.fog[i], s.probes[i], cover) }) })
+  const gather = list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[i], s.gathered, s.probes[i], s.cloud_shades[0]) })
+  const light = list_map([0, 1], fn(i: I64) -> List<I64> effects { ffi } {
+    return list_map(s.probes, fn(probes: gpu.Item) -> I64 effects { ffi } {
+      return gpu.group(l.light, [pixels, depth, s.maps, s.compare, s.sun_light, s.sky, gaps[1], s.gathered, lit, probes, s.solids, s.met_corners, s.met_parts, s.clouds[i], s.cloud_shades[i]])
+    })
   })
   const steady_groups = [after(lit, steady[1], steady[0]), after(lit, steady[0], steady[1])]
   const measure = after(smaller[5], lit, larger[5])
   const film = list_map(steady, fn(from: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.film, [from, larger[0], s.taken]) })
   const screen = gpu.pass_to([gpu.Drawn { view: gpu.screen(), clear: Some([0.0, 0.0, 0.0, 1.0]) }], None)
   const made = list_flat_map([
-    textures, [draw, draw_again, resolve, find_gaps, blur_gaps, measure, screen], far, scatter, gather, light, steady_groups, list_flat_map(smaller_groups, fn(g: List<I64>) -> List<I64> { return g }), larger_groups, film,
+    textures, [draw, draw_again, resolve, find_gaps, blur_gaps, measure, screen], far, list_concat(scatter[0], scatter[1]), gather, list_concat(light[0], light[1]), steady_groups, list_flat_map(smaller_groups, fn(g: List<I64>) -> List<I64> { return g }), larger_groups, film,
   ], fn(some: List<I64>) -> List<I64> { return some })
   return Sized {
     wide: wide, high: high, draw: draw, draw_again: draw_again, far: far, resolve: resolve, find_gaps: find_gaps, blur_gaps: blur_gaps, scatter: scatter, gather: gather, light: light,
@@ -635,6 +708,11 @@ effects { ffi }
     shades = list_push(shades, if shade_now(r, i) { space.from_sun(sun, middle, half, shade_deep(mood), shade_pixels()) } else { r.shades[i] })
     pixels = list_push(pixels, 2.0 * half / f64_of_int(shade_pixels()))
   }
+  // The air changes only when the sun does. A new sky needs a whole picture of the clouds at once.
+  const sky_for = list_concat([sun.x, sun.y, sun.z], mood.sun)
+  const new_sky = sky_for != r.sky_for
+  const sky_on = if new_sky { CloudsMade { shown: 0, next: 0, at: camera.at, time: time, next_at: camera.at, next_time: time } } else { r.sky_on }
+  const moved = space.minus(space.minus(camera.at, sky_on.at), space.times(space.p(mood.wind[0], 0.0, mood.wind[1]), 12.0 * (time - sky_on.time)))
   var numbers = list_concat(list_concat(clip, still), list_concat(before, space.inverse(clip)))
   for more in [
     [camera.at.x, camera.at.y, camera.at.z, time], [eye_before.x, eye_before.y, eye_before.z, 0.0], [w, h, 1.0 / w, 1.0 / h], [sun.x, sun.y, sun.z, f64_of_int(r.number)],
@@ -642,6 +720,8 @@ effects { ffi }
     [r.land.x, r.land.z, r.land.wide, f64_of_int(r.land.pixels)], shades[0], shades[1], shades[2], shades[3], pixels, [shade_deep(mood) * 2.0, shade_deep(mood) * 2.0, shade_deep(mood) * 2.0, shade_deep(mood) * 2.0],
     [1.25, 0.35, 1.75, 0.0], [f64_of_int(probes_wide()), f64_of_int(probe_layers()), f64_of_int(probes_wide()), f64_of_int(r.parts)], [f64_of_int(r.placed), space.near(), 0.03125, focal], [mood.sky, f64_of_int(mood.settles), 0.0, 0.0],
     [r.water.high, r.water.waves, r.water.clear, r.water.foam], list_push(r.water.color, 0.0),
+    [mood.clouds.cover, mood.clouds.low, mood.clouds.high, mood.clouds.thick], [sky_on.next_at.x, sky_on.next_at.y, sky_on.next_at.z, sky_on.next_time],
+    [moved.x, moved.y, moved.z, if new_sky { -1.0 } else { f64_of_int(sky_on.next) }],
   ] { numbers = list_concat(numbers, more) }
   gpu.write(r.frame, bytes_pack_f32_le(numbers))
   gpu.write(r.lamp_room, bytes_pack_f32_le(lamps_near(r.lamps, camera.at, time)))
@@ -651,9 +731,7 @@ effects { ffi }
   for i in list_range(0, 4) { gpu.write(r.views[i + 1], bytes_pack_f32_le(list_concat(shades[i], list_concat(eye, [2.0, 1.0, pixels[i], count, f64_of_int(first_ring(i + 1)), 0.0, 0.0, 0.0])))) }
 
   var f: List<F64> = []
-  // The air changes only when the sun does.
-  const sky_for = list_concat([sun.x, sun.y, sun.z], mood.sun)
-  if sky_for != r.sky_for {
+  if new_sky {
     gpu.begin_compute(inout f)
     gpu.use_group(inout f, 0, r.scene)
     const steps = [r.pipes.see_through, r.pipes.scatter_many, r.pipes.see_sky, r.pipes.sum_light]
@@ -664,7 +742,9 @@ effects { ffi }
       gpu.dispatch(inout f, groups[i][0], groups[i][1], 1)
     }
     gpu.end(inout f)
+    if list_length(r.sky_for) == 0 { step(inout f, r, r.pipes.make_noise, r.cloud_groups.noise, 32, 32, 32) }
   }
+  const cloudy = clouds_next(inout f, r, sky_on, new_sky, camera.at, time)
   if list_length(r.grow) > 0 {
     gpu.begin_compute(inout f)
     gpu.use_pipeline(inout f, r.pipes.clear_land)
@@ -686,7 +766,7 @@ effects { ffi }
   gpu.begin_compute(inout f)
   gpu.use_pipeline(inout f, r.pipes.trace)
   gpu.use_group(inout f, 0, r.scene)
-  gpu.use_group(inout f, 1, r.probe[odd])
+  gpu.use_group(inout f, 1, r.probe[sky_on.shown][odd])
   gpu.dispatch(inout f, probes_wide() * probes_wide() * probe_layers() / 64, 1, 1)
   gpu.end(inout f)
 
@@ -695,9 +775,9 @@ effects { ffi }
   step(inout f, r, r.pipes.resolve, s.resolve, across(wide, 8), across(high, 8), 1)
   step(inout f, r, r.pipes.find_gaps, s.find_gaps, across(wide, 16), across(high, 16), 1)
   step(inout f, r, r.pipes.blur_gaps, s.blur_gaps, across(wide, 16), across(high, 16), 1)
-  step(inout f, r, r.pipes.scatter, s.scatter[odd], 60, 34, 32)
+  step(inout f, r, r.pipes.scatter, s.scatter[sky_on.shown][odd], 60, 34, 32)
   step(inout f, r, r.pipes.gather, s.gather[odd], 30, 17, 1)
-  step(inout f, r, r.pipes.shine, s.light[odd], across(wide, 8), across(high, 8), 1)
+  step(inout f, r, r.pipes.shine, s.light[sky_on.shown][odd], across(wide, 8), across(high, 8), 1)
   step(inout f, r, r.pipes.steady, s.steady[odd], across(wide, 8), across(high, 8), 1)
   for i in list_range(0, 6) { step(inout f, r, r.pipes.smaller, s.smaller[i][odd], across(s.sizes[i][0], 8), across(s.sizes[i][1], 8), 1) }
   for i in [4, 3, 2, 1, 0] { step(inout f, r, r.pipes.larger, s.larger[i], across(s.sizes[i][0], 8), across(s.sizes[i][1], 8), 1) }
@@ -709,7 +789,19 @@ effects { ffi }
   gpu.draw(inout f, 3, 1, 0)
   gpu.end(inout f)
   gpu.submit(f)?
-  return Ok(Renderer { ..r, number: r.number + 1, shades: shades, before: still, eye_before: camera.at, time_before: time, sky_for: sky_for })
+  return Ok(Renderer { ..r, number: r.number + 1, shades: shades, before: still, eye_before: camera.at, time_before: time, sky_for: sky_for, sky_on: cloudy })
+}
+
+/// Makes a part of the next picture of the clouds, or all of it for a new sky. When it is whole, the next frame shows it.
+function clouds_next(inout f: List<F64>, r: Renderer, on: CloudsMade, all: Bool, eye: space.P, time: F64) -> CloudsMade {
+  const to = if all { on.shown } else { 1 - on.shown }
+  const each = if all { 8 } else { 64 }
+  step(inout f, r, r.pipes.see_clouds, r.cloud_groups.see[to], clouds_wide() / each, clouds_high() / each, 1)
+  step(inout f, r, r.pipes.see_shades, r.cloud_groups.see[to], cloud_shade_pixels() / each, cloud_shade_pixels() / each, 1)
+  if !all && on.next + 1 < cloud_parts() { return CloudsMade { ..on, next: on.next + 1 } }
+  step(inout f, r, r.pipes.join, r.cloud_groups.join[to], 32, 18, 1)
+  step(inout f, r, r.pipes.sum_light, r.sky_groups[4], 1, 1, 1)
+  return CloudsMade { shown: to, next: 0, at: on.next_at, time: on.next_time, next_at: eye, next_time: time }
 }
 
 /// The first ring of the land that a view draws. The smallest cells are finer than the pixels of the larger shadow maps.
