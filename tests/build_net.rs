@@ -609,9 +609,9 @@ fn threads(pid: u32) -> usize {
 }
 
 /// Runs a program that makes 8,190 tasks with `before` (a command and its arguments) in
-/// front of it, and counts the threads it has after them. A thread without work stays for
+/// front of it and `RIFT_TASKS` set to `tasks`, and counts the threads it has after them. A thread without work stays for
 /// a second.
-fn threads_of_small_tasks(label: &str, before: &[&str]) -> usize {
+fn threads_of_small_tasks(label: &str, before: &[&str], tasks: &str) -> usize {
     let source = r#"module app
 
 function sum(seed: I64, depth: I64) -> I64 {
@@ -642,6 +642,7 @@ effects { io }
         }
     };
     let mut child = command
+        .env("RIFT_TASKS", tasks)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -657,8 +658,69 @@ effects { io }
 
 #[test]
 fn thousands_of_small_tasks_start_few_threads() {
-    let count = threads_of_small_tasks("few-threads", &[]);
+    let count = threads_of_small_tasks("few-threads", &[], "");
     assert!(count < 400, "{count} threads");
+}
+
+#[test]
+fn rift_tasks_limits_the_threads_of_a_compiled_program() {
+    let one = threads_of_small_tasks("rift-tasks-1", &[], "1");
+    assert!(one <= 3, "{one} threads");
+    let two = threads_of_small_tasks("rift-tasks-2", &[], "2");
+    assert!(two <= 4, "{two} threads");
+}
+
+/// A program built with and without `--aot-c` takes the same numbers and has the same error.
+#[test]
+fn a_built_program_refuses_a_bad_rift_tasks() {
+    let source = r#"module app
+
+function two() -> I64 => 2
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(wait<I64>(spawn two()) + wait<I64>(spawn two())))
+}
+"#;
+    let dir = common::TestDir::new("rift-tasks");
+    let src = dir.join("app.rift");
+    fs::write(&src, source).unwrap();
+    for kind in [&["--aot-c"][..], &[]] {
+        let exe = dir.join(format!("app{}", kind.len()));
+        output(
+            Command::new(env!("CARGO_BIN_EXE_rift"))
+                .arg("build")
+                .args(kind)
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe),
+        );
+        for good in ["", "1", "2", "007", "1024"] {
+            let out = output(Command::new(&exe).env("RIFT_TASKS", good));
+            assert_eq!(out, b"4\n", "{kind:?} {good:?}");
+        }
+        for bad in [
+            "0",
+            "-1",
+            "+2",
+            " 2",
+            "2x",
+            "1025",
+            "99999999999999999999999",
+        ] {
+            let out = (Command::new(&exe).env("RIFT_TASKS", bad))
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{kind:?} {bad:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                format!("rift: RIFT_TASKS needs a number from 1 to 1024, found `{bad}`\n"),
+                "{kind:?}"
+            );
+            assert!(out.stdout.is_empty());
+        }
+    }
 }
 
 /// Before, the program counted every processor of the machine, and 16 of them started 17
@@ -666,7 +728,7 @@ fn thousands_of_small_tasks_start_few_threads() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_program_that_may_use_one_processor_starts_no_more_threads_than_it_needs() {
-    let count = threads_of_small_tasks("one-processor", &["taskset", "-c", "0"]);
+    let count = threads_of_small_tasks("one-processor", &["taskset", "-c", "0"], "");
     assert!(count <= 3, "{count} threads");
 }
 
