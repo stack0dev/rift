@@ -32,7 +32,14 @@ fn scatter(@builtin(global_invocation_id) id: vec3u) {
   let phase = mix(1.0 / (4.0 * PI), forward, 0.8);
   let near = bounced_at(p, vec3f(0.0));
   let around = mix(light[0].rgb * frame.sky.x, near.parts[0], near.sure) * 0.282095 / PI;
-  var s = vec4f((light[9].rgb * sun * phase + around) * frame.fog_color.rgb * much, much);
+  var from_lamps = vec3f(0.0);
+  for (var i = 0u; i < lamp_count(); i++) {
+    let lamp = lamp_of(i);
+    let far = distance(lamp.place, p);
+    // A box of the fog is larger than a lamp.
+    if (far < lamp.reach) { from_lamps += lamp.light * lamp_part(lamp, max(far, 0.25)) / (4.0 * PI); }
+  }
+  var s = vec4f((light[9].rgb * sun * phase + around + from_lamps) * frame.fog_color.rgb * much, much);
   // The same place one frame before.
   let q = frame.before * vec4f(frame.eye.xyz + way * deep_of(f32(id.z) + 0.5, size.z), 1.0);
   if (q.w > 0.0) {

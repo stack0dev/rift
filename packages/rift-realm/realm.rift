@@ -56,8 +56,8 @@ effects { clock, ffi, fs, io }
   print(f"{text_of_f64_fixed(f64_of_int(now_ms() - start) / 40.0, 1)} ms for each frame, {grown} things grown")
   mac.shot(file)?
   for i in list_range(0, 5) {
-    const n = mac.numbers(r.founds[i].counts, 16)?
-    print(f"view {i}: {n[0] / 3} + {n[5] / 3} triangles, {n[14]} of {n[13]} clusters")
+    const n = mac.numbers(r.founds[i].counts, 32)?
+    print(f"view {i}: {n[0] / 3} + {n[5] / 3} triangles, then {n[16] / 3} + {n[21] / 3}, {n[14]} of {n[13]} clusters")
   }
   for t in mac.times()? { print(f"{t.name} {text_of_f64_fixed(t.ms, 2)} ms") }
   return Ok(())

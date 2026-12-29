@@ -10,6 +10,7 @@
 @group(1) @binding(7) var fog: texture_3d<f32>;
 @group(1) @binding(8) var out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(9) var<storage, read> probes: array<vec4f>;
+@group(1) @binding(10) var solids: acceleration_structure;
 
 // The light from all sides on a surface, divided by pi.
 fn around(n: vec3f) -> vec3f {
@@ -91,6 +92,20 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     // A leaf is bright from behind, with more of its own colour.
     let behind = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 0.8 + 0.4;
     color += sun * p.through * max(-nl, 0.0) * behind * p.color * (p.color * 1.6 + 0.35) / PI;
+    for (var i = 0u; i < lamp_count(); i++) {
+      let lamp = lamp_of(i);
+      let to = lamp.place - place;
+      let far = length(to);
+      if (far >= lamp.reach) { continue; }
+      let side = dot(p.normal, to / far);
+      if (dot(p.flat_normal, to) <= 0.0 && p.through <= 0.0) { continue; }
+      let own = id.x + id.y * 8191u + u32(frame.sun.w) * 131071u + i * 7u;
+      let more = vec3f(chance(own), chance(own + 1u), chance(own + 2u)) * 2.0 - 1.0;
+      if (!lamp_seen(solids, lamp, place + p.flat_normal * (0.004 + far * 0.001), more)) { continue; }
+      let much = lamp.light * lamp_part(lamp, far);
+      color += much * max(side, 0.0) * (p.color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, to / far, max(p.rough, 0.12), f0));
+      color += much * p.through * max(-side, 0.0) * p.color * (p.color * 1.6 + 0.35) * 0.5 / PI;
+    }
     let near = bounced_at(place, p.flat_normal);
     let open_side = normalize(p.normal + open_way * 0.7);
     let from = mix(around(open_side) * frame.sky.x, bounced_on(near, open_side), near.sure);
@@ -106,6 +121,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     let sky_part = min(luminance(near_side) / max(luminance(far_side), 1.0e-4), 1.0);
     let mirrored = mix(sky_seen(vec3f(r.x, abs(r.y), r.z)) * frame.sky.x * sky_part, near_side, smoothstep(0.1, 0.7, p.rough));
     color += mirrored * mirror_part(f0, p.rough, nv) * hidden;
+    color += p.color * p.glow;
   }
   color = far_fog(color, way, away);
   let slice = log(max(min(away, frame.fog.w), 0.3) / 0.3) / log(frame.fog.w / 0.3);

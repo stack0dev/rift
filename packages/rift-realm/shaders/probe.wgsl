@@ -11,7 +11,8 @@
 @group(1) @binding(6) var<storage, read> met_corners: array<u32>;
 @group(1) @binding(7) var<storage, read> met_parts: array<u32>;
 
-const RAYS = 32;
+// One after another, so more of them take longer although the GPU has room for more probes.
+const RAYS = 8;
 
 struct Met {
   color: vec3f,
@@ -81,7 +82,16 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
       if (met.leaf) { sun = sun * 0.7 + max(-nl, 0.0) * 0.4; }
       if (sun > 0.0) { sun *= shade_once(maps, compare, place + met.normal * 0.08); }
       let b = bounced_at(place, met.normal);
-      color = met.color * (light[9].rgb * sun / PI + bounced_on(b, met.normal) * b.sure * 0.95);
+      var lamp_light = vec3f(0.0);
+      for (var j = 0u; j < lamp_count(); j++) {
+        let lamp = lamp_of(j);
+        let to = lamp.place - place;
+        let far = length(to);
+        let side = dot(met.normal, to / far);
+        if (far >= lamp.reach || side <= 0.0) { continue; }
+        if (lamp_seen(solids, lamp, place + met.normal * 0.02, vec3f(0.0))) { lamp_light += lamp.light * lamp_part(lamp, far) * side; }
+      }
+      color = met.color * ((light[9].rgb * sun + lamp_light) / PI + bounced_on(b, met.normal) * b.sure * 0.95);
     }
     sums[0] += color * 0.282095;
     sums[1] += color * 0.488603 * d.y;
@@ -92,7 +102,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
   let about = probes[k];
   var age = 0.0;
   if (about.x == f32(cell.x) && about.y == f32(cell.y)) { age = about.z; }
-  let part = max(1.0 / (age + 1.0), 0.03);
+  let part = max(1.0 / (age + 1.0), 0.02);
   for (var j = 0u; j < 4u; j++) { probes[k + 1u + j] = vec4f(mix(probes[k + 1u + j].rgb, sums[j] * 4.0 * PI / f32(RAYS), part), 0.0); }
   probes[k] = vec4f(vec2f(cell), age + 1.0, mix(about.w, select(0.0, 1.0, inside < 0.25), part));
 }

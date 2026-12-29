@@ -150,23 +150,17 @@ effects { fs }
   return if path != color && file_exists(f"{folder}/{path}") { path } else { "" }
 }
 
-function main() -> Result<Unit, Text>
-effects { io, fs, env }
+/// Writes a model whose pictures are in a folder. `most` is the most triangles in a shape.
+function write(folder: Text, model: gltf.Model, path: Text, most: I64) -> Result<Unit, Text>
+effects { io, fs }
 {
-  const args = program_args()
-  if list_length(args) != 4 { return Err("give a folder, the name of the glTF file, the file to write, and the most triangles") }
-  const most = match int_of_text(args[3]) {
-    Some(n) => n
-    None => { return Err(f"{args[3]} is not a number") }
-  }
-  const model = gltf.read(args[0], args[1])?
   var alphas: List<Text> = []
-  for m in model.materials { alphas = list_push(alphas, holes(args[0], m.color)) }
+  for m in model.materials { alphas = list_push(alphas, holes(folder, m.color)) }
   const cutouts = list_map(alphas, fn(a: Text) -> Bool { return a != "" })
   var out = Out { shapes: [], forms: [], clusters: [], corners: [], triangles: bytes_empty() }
   for mesh in model.meshes { print(add_shape(inout out, mesh, cutouts, most)) }
 
-  var about_file: Map<Text, Json> = map_set(map_empty(), "folder", Json.Text(args[0]))
+  var about_file: Map<Text, Json> = map_set(map_empty(), "folder", Json.Text(folder))
   const put = fn(fields: Map<Text, Json>, name: Text, all: List<Text>) -> Map<Text, Json> { return map_set(fields, name, Json.Array(list_map(all, fn(t: Text) -> Json { return Json.Text(t) }))) }
   about_file = put(about_file, "shapes", list_map(model.meshes, fn(m: gltf.Mesh) -> Text { return m.name }))
   about_file = put(about_file, "names", list_map(model.materials, fn(m: gltf.Material) -> Text { return m.name }))
@@ -181,8 +175,20 @@ effects { io, fs, env }
   for n in [1145852754, 2, bytes_length(text), list_length(out.shapes) / 12, list_length(out.forms) / 4, list_length(out.clusters) / 8, list_length(out.corners) / 6, bytes_length(out.triangles) / 4, list_length(model.materials)] {
     head = bytes_push_u32_le(head, u32_wrap(n))
   }
-  file_write_bytes(args[2], bytes_concat(head, text))?
-  for list in [out.shapes, out.forms, out.clusters, out.corners] { file_append_bytes(args[2], bytes_pack_f32_le(list))? }
-  file_append_bytes(args[2], out.triangles)?
+  file_write_bytes(path, bytes_concat(head, text))?
+  for list in [out.shapes, out.forms, out.clusters, out.corners] { file_append_bytes(path, bytes_pack_f32_le(list))? }
+  file_append_bytes(path, out.triangles)?
   return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 4 { return Err("give a folder, the name of the glTF file, the file to write, and the most triangles") }
+  const most = match int_of_text(args[3]) {
+    Some(n) => n
+    None => { return Err(f"{args[3]} is not a number") }
+  }
+  return write(args[0], gltf.read(args[0], args[1])?, args[2], most)
 }

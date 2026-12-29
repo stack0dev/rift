@@ -14,6 +14,8 @@ type Part = record {
   material: I64
 }
 
+function no_part(material: I64) -> Part => Part { points: [], normals: [], places: [], triangles: [], material: material }
+
 type Mesh = record {
   name: Text
   parts: List<Part>
@@ -141,6 +143,14 @@ effects { fs }
     materials = list_push(materials, Material { name: text(field(m, "name")), color: uri(file, field(pbr, "baseColorTexture")), normal: uri(file, field(m, "normalTexture")), rough: rough })
   }
   return materials
+}
+
+/// The materials of a folder that fetch.py loaded: its glTF file has the same name.
+function materials_in(folder: Text) -> Result<List<Material>, Text>
+effects { fs }
+{
+  const names = text_split(folder, "/")
+  return Ok(materials_of(folder, json_parse(file_read(f"{folder}/{names[list_length(names) - 1]}.gltf")?)?))
 }
 
 /// Reads a file. Its folder also has the pictures and the buffer.

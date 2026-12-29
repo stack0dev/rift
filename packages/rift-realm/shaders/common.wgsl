@@ -36,7 +36,7 @@ struct Frame {
   // How many things the scene has placed, the metres to the near side of the view, the metres of the smallest cell of the
   // land, and the pixels of a metre at one metre from the camera.
   how: vec4f,
-  // How much of the light of the sky counts.
+  // How much of the light of the sky counts, and the material of the land that settles on things: moss, or snow.
   sky: vec4f,
 }
 
@@ -157,7 +157,7 @@ struct Thing {
   rows: mat3x4f,
   shape: u32,
   own: u32,
-  // How much it bends in the wind, and how far it can be seen in metres, or 0.
+  // How much it bends in the wind, or below 0 how much settles on it. How far it can be seen in metres, or 0.
   bend: f32,
   far: f32,
 }

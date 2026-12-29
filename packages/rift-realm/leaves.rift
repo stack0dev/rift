@@ -1,0 +1,404 @@
+module leaves
+
+import bake
+import gltf
+import noise
+import space
+
+// Builds plants in code: bushes, twigs, and ivy that climbs. Each leaf has its real outline, so no picture needs holes. All
+// of them share one set of pictures, which `main` draws with the bushes:
+//
+//   rift run --entry leaves.main packages/rift-realm packages/rift-gpu -- FOLDER OUT
+//
+// FOLDER gets the pictures, and OUT is the file of the bushes for the renderer.
+
+/// The leaf and the wood of a plant.
+type Plant = record {
+  green: gltf.Part
+  wood: gltf.Part
+}
+
+/// A plant whose leaves have the material `first`, and whose wood has the next one.
+function plant(first: I64) -> Plant => Plant { green: gltf.no_part(first), wood: gltf.no_part(first + 1) }
+
+/// The two materials. `folder` is the way from the folder of the model to that of the pictures.
+function materials(folder: Text) -> List<gltf.Material> {
+  return list_map(["leaves", "wood"], fn(name: Text) -> gltf.Material {
+    return gltf.Material { name: name, color: f"{folder}/leaves_diff.bmp", normal: f"{folder}/leaves_nor.bmp", rough: f"{folder}/leaves_arm.bmp" }
+  })
+}
+
+// --- The pictures ---
+//
+// Four squares: a leaf of ivy, an oval leaf, wood beside the skin of a mushroom, and a long light leaf beside a petal. A
+// leaf goes up in its square, from its stalk to its tip.
+
+function pixels() -> I64 => 1024
+
+/// How high a point of a leaf is, from 0 to 1, with its veins at 0. `x` goes from -1 to 1 and `y` from 0 to 1.
+function veins(kind: I64, x: F64, y: F64) -> F64 {
+  const side = f64_abs(x)
+  var near = side / 0.05
+  if kind == 0 {
+    // From the stalk to the five tips.
+    for tip in [[0.5, 0.1], [0.55, 0.52]] {
+      const long = f64_sqrt(tip[0] * tip[0] * 4.0 + (tip[1] - 0.08) * (tip[1] - 0.08))
+      const ax = tip[0] * 2.0 / long
+      const ay = (tip[1] - 0.08) / long
+      const along = side * ax + (y - 0.08) * ay
+      if along > 0.0 { near = f64_min(near, f64_abs(side * ay - (y - 0.08) * ax) / 0.035) }
+    }
+  }
+  const slant = (y - side * 0.42) * 8.0
+  const part = f64_abs(slant - f64_round(slant))
+  near = f64_min(near, part / 0.11 + side * 0.7)
+  const small = noise.smooth(x * 24.0, y * 24.0, 3)
+  return f64_min(near, 1.0) * 0.8 + small * 0.2
+}
+
+/// The colour, the height, and the roughness of a point of the pictures.
+function drawn(px: F64, py: F64) -> List<F64> {
+  const right = px >= 0.5
+  const low = py >= 0.5
+  const u = (if right { px - 0.5 } else { px }) * 2.0
+  const v = (if low { py - 0.5 } else { py }) * 2.0
+  const spots = noise.rough(px * 34.0, py * 34.0, 4, 11)
+  const shade = fn(a: List<F64>, b: List<F64>, t: F64, high: F64, rough: F64) -> List<F64> {
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, high, rough]
+  }
+  if !low || right && u < 0.7 {
+    const kind = if low { 2 } else if right { 1 } else { 0 }
+    const x = if low { u / 0.35 - 1.0 } else { u * 2.0 - 1.0 }
+    const high = veins(kind, x, 1.0 - v)
+    const dark = [[0.038, 0.078, 0.016], [0.065, 0.135, 0.02], [0.17, 0.27, 0.035]][kind]
+    const light = [[0.20, 0.26, 0.09], [0.18, 0.28, 0.055], [0.36, 0.45, 0.11]][kind]
+    const vein = f64_min(f64_max((1.0 - high) * 1.1 - 0.25, 0.0), 1.0)
+    const t = f64_min(f64_max(vein * 0.8 + spots * 0.9, 0.0), 1.0)
+    return shade(dark, light, t, high, 0.62 + 0.15 * t)
+  }
+  if right {
+    // The petal, white with some yellow at its stalk.
+    return shade([0.82, 0.83, 0.78], [0.75, 0.62, 0.12], noise.ramp(0.75, 1.0, v), 0.5 + 0.3 * noise.smooth(u * 60.0, v * 6.0, 5), 0.6)
+  }
+  if u < 0.5 {
+    const lines = noise.smooth(u * 40.0, v * 7.0, 21) * 0.6 + noise.smooth(u * 90.0, v * 24.0, 22) * 0.4
+    return shade([0.075, 0.05, 0.03], [0.24, 0.18, 0.12], lines, lines, 0.85)
+  }
+  // The mushroom: from its middle to its rim along u, its top in the upper half and what is under it in the lower half.
+  const out = (u - 0.5) * 2.0
+  if v < 0.5 {
+    const bands = noise.smooth(out * 11.0 + spots * 1.5, 0.5, 31)
+    const rim = noise.ramp(0.8, 0.97, out)
+    const body = 0.25 + 0.6 * bands
+    return shade([0.20 + 0.33 * body, 0.09 + 0.20 * body, 0.035 + 0.09 * body], [0.80, 0.66, 0.44], rim, bands, 0.6)
+  }
+  const gills = 0.5 + 0.5 * f64_sin(v * 260.0)
+  return shade([0.42, 0.30, 0.18], [0.78, 0.66, 0.48], gills, gills, 0.8)
+}
+
+/// Writes a picture as a BMP file from bytes with blue, green, and red for each pixel, the lowest row first.
+function write_picture(path: Text, side: I64, rows: Bytes) -> Result<Unit, Text>
+effects { fs }
+{
+  var head = bytes_of_text("BM")
+  for n in [54 + bytes_length(rows), 0, 54, 40, side, side] { head = bytes_push_u32_le(head, u32_wrap(n)) }
+  head = bytes_push_u16_le(bytes_push_u16_le(head, 1), 24)
+  for n in [0, bytes_length(rows), 2835, 2835, 0, 0] { head = bytes_push_u32_le(head, u32_wrap(n)) }
+  file_write_bytes(path, bytes_concat(head, rows))?
+  return Ok(())
+}
+
+function draw_pictures(folder: Text) -> Result<Unit, Text>
+effects { fs }
+{
+  const n = pixels()
+  const byte = fn(v: F64) -> U8 { return u8_wrap(int_of_f64(f64_min(f64_max(v, 0.0), 1.0) * 255.0 + 0.5)) }
+  var colors = bytes_empty()
+  var roughs = bytes_empty()
+  var highs: List<F64> = []
+  // Rows go up in the file.
+  for row in list_range(0, n) {
+    for i in list_range(0, n) {
+      const d = drawn((f64_of_int(i) + 0.5) / f64_of_int(n), (f64_of_int(n - 1 - row) + 0.5) / f64_of_int(n))
+      for k in [2, 1, 0] { colors = bytes_push(colors, byte(f64_pow(d[k], 0.4545))) }
+      // Blue is the metal, green the roughness, and red the light in gaps.
+      for v in [0.0, d[4], 0.75 + 0.25 * d[3]] { roughs = bytes_push(roughs, byte(v)) }
+      highs = list_push(highs, d[3])
+    }
+  }
+  const height = highs
+  var normals = bytes_empty()
+  for row in list_range(0, n) {
+    for i in list_range(0, n) {
+      const at = fn(x: I64, y: I64) -> F64 { return height[int_min(int_max(y, 0), n - 1) * n + int_min(int_max(x, 0), n - 1)] }
+      const way = space.unit(space.p((at(i - 1, row) - at(i + 1, row)) * 1.6, (at(i, row - 1) - at(i, row + 1)) * 1.6, 1.0))
+      for v in [way.z, way.y, way.x] { normals = bytes_push(normals, byte(v * 0.5 + 0.5)) }
+    }
+  }
+  write_picture(f"{folder}/leaves_diff.bmp", n, colors)?
+  write_picture(f"{folder}/leaves_arm.bmp", n, roughs)?
+  return write_picture(f"{folder}/leaves_nor.bmp", n, normals)
+}
+
+// --- Leaves and wood ---
+
+/// The right side of the outline of a leaf from its stalk to its tip, as how far out and how far along.
+function outline(kind: I64) -> List<List<F64>> {
+  return match kind {
+    0 => [[0.0, 0.1], [0.2, 0.0], [0.5, 0.08], [0.33, 0.29], [0.55, 0.52], [0.21, 0.6], [0.0, 1.0]]
+    1 => [[0.0, 0.0], [0.2, 0.12], [0.33, 0.36], [0.27, 0.66], [0.0, 1.0]]
+    2 => [[0.0, 0.0], [0.14, 0.18], [0.19, 0.42], [0.11, 0.74], [0.0, 1.0]]
+    _ => [[0.0, 0.0], [0.22, 0.35], [0.3, 0.72], [0.0, 1.0]]
+  }
+}
+
+function corner(inout out: gltf.Part, at: space.P, u: F64, v: F64) -> Unit {
+  out = gltf.Part { ..out, points: list_push(list_push(list_push(out.points, at.x), at.y), at.z), places: list_push(list_push(out.places, u), v) }
+}
+
+/// Adds a leaf: 0 is ivy, 1 is oval, 2 is long, and 3 is a petal. It starts at `at` and goes along `tip`. `up` is where its
+/// upper side looks. `curl` bends it down. `tone` from 0 to 7 is its colour, from dark to yellow: resolve.wgsl reads it from
+/// the whole part of u, which the picture does not show.
+function add_leaf(inout out: gltf.Part, kind: I64, at: space.P, tip: space.P, up: space.P, size: F64, curl: F64, tone: I64) -> Unit {
+  const along = space.unit(tip)
+  const side = space.unit(space.cross(along, up))
+  const over = space.cross(side, along)
+  const place = fn(x: F64, y: F64) -> space.P {
+    const high = f64_abs(x) * 0.35 - curl * y * y
+    return space.plus(at, space.plus(space.times(side, x * size), space.plus(space.times(along, y * size), space.times(over, high * size))))
+  }
+  // Where its square starts, and how wide it is there.
+  const square = [[0.0, 0.0, 0.5], [0.5, 0.0, 0.5], [0.5, 0.5, 0.35], [0.85, 0.5, 0.15]][kind]
+  const wide = [1.0, 0.72, 0.42, 0.64][kind]
+  const line = outline(kind)
+  const count = list_length(line)
+  const first = list_length(out.points) / 3
+  const on_picture = fn(x: F64, y: F64) -> List<F64> { return [f64_of_int(tone) + square[0] + (x / wide * 0.96 + 0.5) * square[2], square[1] + (0.985 - y * 0.97) * 0.5] }
+  // The line in the middle, and then each side.
+  for way in [0.0, 1.0, -1.0] {
+    for p in line {
+      const uv = on_picture(p[0] * way, p[1])
+      corner(inout out, place(p[0] * way, p[1]), uv[0], uv[1])
+    }
+  }
+  var triangles = out.triangles
+  for s in [1, 2] {
+    for i in list_range(0, count - 1) {
+      const a = first + i
+      const b = first + s * count + i
+      const two = if i == 0 { [a, b + 1, a + 1] } else if i == count - 2 { [a, b, a + 1] } else { [a, b, b + 1, a, b + 1, a + 1] }
+      for t in list_range(0, list_length(two) / 3) {
+        triangles = list_concat(triangles, if s == 1 { [two[t * 3], two[t * 3 + 1], two[t * 3 + 2]] } else { [two[t * 3], two[t * 3 + 2], two[t * 3 + 1]] })
+      }
+    }
+  }
+  out = gltf.Part { ..out, triangles: triangles }
+}
+
+/// Adds a round twig through some places, which gets thinner to its end.
+function add_twig(inout out: gltf.Part, line: List<space.P>, wide: F64, end: F64, sides: I64) -> Unit {
+  const first = list_length(out.points) / 3
+  const count = list_length(line)
+  if count < 2 { return }
+  for i in list_range(0, count) {
+    const way = space.unit(space.minus(line[int_min(i + 1, count - 1)], line[int_max(i - 1, 0)]))
+    const x = space.unit(space.cross(way, if f64_abs(way.y) < 0.9 { space.p(0.0, 1.0, 0.0) } else { space.p(1.0, 0.0, 0.0) }))
+    const y = space.cross(way, x)
+    const r = wide + (end - wide) * f64_of_int(i) / f64_of_int(count - 1)
+    for k in list_range(0, sides + 1) {
+      const a = f64_of_int(k % sides) / f64_of_int(sides) * 6.28318530718
+      const at = space.plus(line[i], space.plus(space.times(x, f64_cos(a) * r), space.times(y, f64_sin(a) * r)))
+      corner(inout out, at, 0.01 + 0.22 * f64_of_int(k) / f64_of_int(sides), if i % 2 == 0 { 0.52 } else { 0.98 })
+    }
+  }
+  var triangles = out.triangles
+  for i in list_range(0, count - 1) {
+    for k in list_range(0, sides) {
+      const a = first + i * (sides + 1) + k
+      const b = a + sides + 1
+      triangles = list_concat(triangles, [a, a + 1, b, a + 1, b + 1, b])
+    }
+  }
+  out = gltf.Part { ..out, triangles: triangles }
+}
+
+/// A direction by chance.
+function any(own: I64) -> space.P => space.p(noise.chance(own) * 2.0 - 1.0, noise.chance(own + 1) * 2.0 - 1.0, noise.chance(own + 2) * 2.0 - 1.0)
+
+type Habit = record {
+  leaf: I64
+  /// The size of a leaf and the metres between two.
+  size: F64
+  apart: F64
+  /// How much a branch turns to the light, and how much by chance.
+  rise: F64
+  bent: F64
+  /// How many branches a branch has, and how many times branches have branches.
+  forks: I64
+  levels: I64
+  flowers: F64
+}
+
+/// Adds a branch with its leaves and the branches on it.
+function add_branch(inout out: Plant, h: Habit, from: space.P, way: space.P, long: F64, level: I64, own: I64) -> Unit {
+  const steps = 7
+  var at = from
+  var to = space.unit(way)
+  var line = [at]
+  var ways = [to]
+  for i in list_range(0, steps) {
+    to = space.unit(space.plus(to, space.plus(space.times(any(own * 31 + i * 3), h.bent), space.p(0.0, h.rise, 0.0))))
+    at = space.plus(at, space.times(to, long / f64_of_int(steps)))
+    line = list_push(line, at)
+    ways = list_push(ways, to)
+  }
+  var wood = out.wood
+  const wide = 0.0035 + long * 0.007
+  add_twig(inout wood, line, wide, wide * 0.4, if level == 0 { 6 } else { 4 })
+  var green = out.green
+  const start = if level == 0 { long * 0.45 } else { long * 0.12 }
+  const count = int_of_f64((long - start) / h.apart)
+  for i in list_range(0, count + 1) {
+    const far = (start + (long - start) * f64_of_int(i) / f64_of_int(int_max(count, 1))) / long * f64_of_int(steps)
+    const k = int_min(int_of_f64(far), steps - 1)
+    const p = space.plus(line[k], space.times(space.minus(line[k + 1], line[k]), far - f64_of_int(k)))
+    const turn = f64_of_int(i) * 2.39996 + noise.chance(own + i) * 0.6
+    const side = space.unit(space.cross(ways[k], if f64_abs(ways[k].y) < 0.95 { space.p(0.0, 1.0, 0.0) } else { space.p(1.0, 0.0, 0.0) }))
+    const other = space.cross(side, ways[k])
+    const away = space.plus(space.times(side, f64_cos(turn)), space.times(other, f64_sin(turn) * 0.6))
+    const tip = space.unit(space.plus(space.plus(away, space.times(ways[k], 0.65)), space.p(0.0, 0.1, 0.0)))
+    const up = space.unit(space.plus(space.p(0.0, 1.0, 0.0), space.times(any(own * 7 + i * 5), 0.4)))
+    const size = h.size * (0.6 + 0.6 * noise.chance(own * 3 + i)) * (1.0 - 0.35 * f64_of_int(i) / f64_of_int(count + 1))
+    add_leaf(inout green, h.leaf, p, tip, up, size, 0.15 + 0.35 * noise.chance(own * 5 + i), 1 + int_of_f64(noise.chance(own * 19 + i) * 6.99))
+  }
+  if h.flowers > 0.0 && level > 0 && noise.chance(own + 900) < h.flowers {
+    const up = space.unit(space.plus(to, space.p(0.0, 0.6, 0.0)))
+    const side = space.unit(space.cross(up, space.p(0.3, 0.1, 1.0)))
+    const other = space.cross(side, up)
+    for i in list_range(0, 5) {
+      const a = f64_of_int(i) * 1.2566
+      const out_way = space.plus(space.times(side, f64_cos(a)), space.times(other, f64_sin(a)))
+      add_leaf(inout green, 3, at, space.plus(out_way, space.times(up, 0.35)), up, 0.022, 0.1, 0)
+    }
+  }
+  out = Plant { green: green, wood: wood }
+  if level + 1 >= h.levels { return }
+  for i in list_range(0, h.forks) {
+    const k = 2 + i * (steps - 2) / h.forks
+    const turn = f64_of_int(i) * 2.39996 + noise.chance(own + 50) * 6.0
+    const side = space.unit(space.cross(ways[k], space.p(0.2, 1.0, 0.1)))
+    const other = space.cross(side, ways[k])
+    const next = space.plus(space.times(ways[k], 0.75), space.plus(space.times(side, f64_cos(turn)), space.times(other, f64_sin(turn))))
+    add_branch(inout out, h, line[k], next, long * (0.42 + 0.25 * noise.chance(own + 60 + i)), level + 1, own * 11 + i * 17 + 3)
+  }
+}
+
+function bush(name: Text, h: Habit, stems: I64, high: F64, spread: F64, own: I64) -> gltf.Mesh {
+  var out = plant(0)
+  for i in list_range(0, stems) {
+    const turn = f64_of_int(i) * 2.39996
+    const lean = spread * f64_sqrt((f64_of_int(i) + 0.5) / f64_of_int(stems))
+    const from = space.p(f64_cos(turn) * 0.05 * lean, -0.04, f64_sin(turn) * 0.05 * lean)
+    add_branch(inout out, h, from, space.p(f64_cos(turn) * lean, 1.0, f64_sin(turn) * lean), high * (0.7 + 0.45 * noise.chance(own + i)), 0, own * 101 + i * 1009)
+  }
+  return gltf.Mesh { name: name, parts: [out.green, out.wood] }
+}
+
+// --- Ivy ---
+
+/// The way out of a surface at a place. `far` is the distance to the surface.
+function out_of(far: fn(space.P) -> F64, p: space.P) -> space.P {
+  const e = 0.02
+  return space.unit(space.p(
+    far(space.p(p.x + e, p.y, p.z)) - far(space.p(p.x - e, p.y, p.z)), far(space.p(p.x, p.y + e, p.z)) - far(space.p(p.x, p.y - e, p.z)),
+    far(space.p(p.x, p.y, p.z + e)) - far(space.p(p.x, p.y, p.z - e)),
+  ))
+}
+
+/// Adds a stem of ivy that climbs a surface from a place near it, and some that leave it.
+function add_ivy(inout out: Plant, far: fn(space.P) -> F64, from: space.P, way: space.P, long: F64, size: F64, own: I64) -> Unit {
+  const each = 0.05
+  var at = from
+  var to = way
+  var line: List<space.P> = []
+  var green = out.green
+  const steps = int_of_f64(long / each)
+  var forks: List<List<space.P>> = []
+  for i in list_range(0, steps) {
+    // Back to the surface, with some of the stem outside it.
+    for _ in list_range(0, 3) { at = space.plus(at, space.times(out_of(far, at), 0.012 - far(at))) }
+    const n = out_of(far, at)
+    line = list_push(line, at)
+    const drift = f64_sin(f64_of_int(i) * 0.16 + noise.chance(own) * 6.0) * 0.35 + (noise.chance(own * 13 + i) - 0.5) * 0.9
+    const side = space.unit(space.cross(n, to))
+    to = space.unit(space.plus(space.plus(to, space.times(side, drift * 0.35)), space.p(0.0, 0.07, 0.0)))
+    to = space.unit(space.minus(to, space.times(n, space.dot(to, n))))
+    at = space.plus(at, space.times(to, each))
+    const young = f64_of_int(i) / f64_of_int(int_max(steps, 1))
+    for k in list_range(0, 3) {
+      const mine = own * 17 + i * 5 + k
+      if noise.chance(mine) > 0.55 { continue }
+      const hand = if k % 2 == 0 { 1.0 } else { -1.0 }
+      const off = space.plus(space.times(side, hand * (0.02 + 0.07 * noise.chance(mine + 1))), space.times(n, 0.015 + 0.045 * noise.chance(mine + 2)))
+      const tip = space.plus(space.plus(space.times(side, hand * 0.8), space.p(0.0, -0.75, 0.0)), space.plus(space.times(n, 0.3), space.times(any(mine + 3), 0.35)))
+      const up = space.plus(space.plus(n, space.p(0.0, 0.35, 0.0)), space.times(any(mine + 6), 0.75))
+      add_leaf(inout green, 0, space.plus(at, off), tip, up, size * (0.55 + 0.75 * noise.chance(mine + 9)) * (1.15 - 0.6 * young), 0.1 + 0.2 * noise.chance(mine + 10), 1 + int_of_f64(noise.chance(mine + 11) * noise.chance(mine + 12) * 6.99))
+    }
+    if i > 6 && noise.chance(own * 29 + i) < 0.035 && long > 1.2 { forks = list_push(forks, [at, space.plus(to, space.times(side, if noise.chance(own + i) < 0.5 { 0.9 } else { -0.9 }))]) }
+  }
+  var wood = out.wood
+  add_twig(inout wood, line, 0.007 + long * 0.0025, 0.003, 5)
+  out = Plant { green: green, wood: wood }
+  for i in list_range(0, list_length(forks)) { add_ivy(inout out, far, forks[i][0], forks[i][1], long * 0.45, size, own * 7 + i * 131 + 1) }
+}
+
+/// Adds a mushroom that grows out of a surface like a shelf.
+function add_shelf(inout out: gltf.Part, at: space.P, away: space.P, size: F64, own: I64) -> Unit {
+  const flat = space.unit(space.p(away.x, 0.0, away.z))
+  const side = space.cross(space.p(0.0, 1.0, 0.0), flat)
+  const rings = 6
+  const around = 16
+  for under in [false, true] {
+    const first = list_length(out.points) / 3
+    for i in list_range(0, rings + 1) {
+      const t = f64_of_int(i) / f64_of_int(rings)
+      for k in list_range(0, around + 1) {
+        const s = f64_of_int(k) / f64_of_int(around)
+        const a = (s - 0.5) * 3.5
+        const edge = 1.0 + 0.22 * (noise.smooth(s * 5.0, f64_of_int(own % 91), 3) - 0.5)
+        const r = size * t * edge
+        const wave = 0.05 * f64_sin(s * 19.0 + f64_of_int(own)) * t * t
+        const high = if under { -0.02 - 0.2 * (1.0 - t) } else { 0.17 * (1.0 - t * t) } + wave - 0.06 * t
+        const p = space.plus(at, space.plus(space.times(flat, f64_cos(a) * r - size * 0.12), space.plus(space.times(side, f64_sin(a) * r * 1.15), space.p(0.0, high * size, 0.0))))
+        corner(inout out, p, 0.255 + 0.24 * t, if under { 0.755 + 0.24 * s } else { 0.505 + 0.24 * s })
+      }
+    }
+    var triangles = out.triangles
+    for i in list_range(0, rings) {
+      for k in list_range(0, around) {
+        const a = first + i * (around + 1) + k
+        const b = a + around + 1
+        triangles = list_concat(triangles, if under { [a, b, a + 1, a + 1, b, b + 1] } else { [a, a + 1, b, a + 1, b + 1, b] })
+      }
+    }
+    out = gltf.Part { ..out, triangles: triangles }
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder for the pictures and the file to write") }
+  if !file_exists(args[0]) { dir_create(args[0])? }
+  draw_pictures(args[0])?
+  const oval = Habit { leaf: 1, size: 0.085, apart: 0.036, rise: 0.05, bent: 0.16, forks: 5, levels: 3, flowers: 0.0 }
+  const light = Habit { leaf: 2, size: 0.14, apart: 0.04, rise: 0.08, bent: 0.12, forks: 4, levels: 2, flowers: 0.45 }
+  const low = Habit { leaf: 1, size: 0.05, apart: 0.026, rise: 0.02, bent: 0.24, forks: 5, levels: 3, flowers: 0.0 }
+  const meshes = [
+    bush("oval_1", oval, 8, 0.95, 0.9, 1), bush("oval_2", oval, 10, 0.75, 1.2, 2), bush("oval_3", oval, 6, 1.25, 0.7, 3),
+    bush("low_1", low, 10, 0.42, 2.0, 4), bush("low_2", low, 12, 0.36, 2.6, 5),
+    bush("light_1", light, 9, 0.7, 0.9, 6), bush("light_2", light, 12, 0.6, 1.2, 7),
+  ]
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: materials(".") }, args[1], 300000)
+}

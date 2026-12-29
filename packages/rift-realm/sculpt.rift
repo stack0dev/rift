@@ -1,0 +1,104 @@
+module sculpt
+
+import solid
+import space
+
+// Turns a shape that is given as a distance into triangles. The distance is below 0 inside. It must not be larger than the
+// real one by more than `margin`, or thin parts get lost.
+
+type Skin = record {
+  points: List<F64>
+  triangles: List<I64>
+}
+
+/// The cells on a side of a block. A block far from the surface needs one distance only.
+function block() -> I64 => 8
+
+/// `from` is the corner of a box of `nx` by `ny` by `nz` cells (surface nets, Gibson).
+function skin(from: space.P, cell: F64, nx: I64, ny: I64, nz: I64, margin: F64, far: fn(space.P) -> F64) -> Skin {
+  const wide = nx + 1
+  const deep = wide * (ny + 1)
+  const place = fn(i: F64, j: F64, k: F64) -> space.P { return space.p(from.x + i * cell, from.y + j * cell, from.z + k * cell) }
+  var values = solid.filled(deep * (nz + 1), 1.0)
+  var near: List<List<I64>> = []
+  const b = block()
+  const half = f64_of_int(b) * 0.5
+  for z in list_range(0, nz / b + 1) {
+    for y in list_range(0, ny / b + 1) {
+      for x in list_range(0, nx / b + 1) {
+        const middle = far(place(f64_of_int(x * b) + half, f64_of_int(y * b) + half, f64_of_int(z * b) + half))
+        const close = f64_abs(middle) < half * cell * 1.74 + margin
+        if close { near = list_push(near, [x * b, y * b, z * b]) }
+        if !close && middle > 0.0 { continue }
+        for k in list_range(z * b, int_min(z * b + b, nz + 1)) {
+          for j in list_range(y * b, int_min(y * b + b, ny + 1)) {
+            for i in list_range(x * b, int_min(x * b + b, nx + 1)) {
+              values = list_set(values, k * deep + j * wide + i, if close { far(place(f64_of_int(i), f64_of_int(j), f64_of_int(k))) } else { -1.0 })
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // One corner in each cell that the surface goes through.
+  var corners = solid.filled_with(list_length(values), -1)
+  var points: List<F64> = []
+  const steps = [0, 1, wide, wide + 1, deep, deep + 1, deep + wide, deep + wide + 1]
+  const edges = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7]
+  for one in near {
+    for k in list_range(one[2], int_min(one[2] + b, nz)) {
+      for j in list_range(one[1], int_min(one[1] + b, ny)) {
+        for i in list_range(one[0], int_min(one[0] + b, nx)) {
+          const at = k * deep + j * wide + i
+          var inside = 0
+          for s in steps { if values[at + s] < 0.0 { inside += 1 } }
+          if inside == 0 || inside == 8 { continue }
+          var x = 0.0
+          var y = 0.0
+          var z = 0.0
+          var count = 0.0
+          for e in list_range(0, 12) {
+            const c = edges[e * 2]
+            const d = edges[e * 2 + 1]
+            const v = values[at + steps[c]]
+            const w = values[at + steps[d]]
+            if (v < 0.0) == (w < 0.0) { continue }
+            const t = v / (v - w)
+            x += f64_of_int(c % 2) + if e < 4 { t } else { 0.0 }
+            y += f64_of_int(c / 2 % 2) + if e >= 4 && e < 8 { t } else { 0.0 }
+            z += f64_of_int(c / 4) + if e >= 8 { t } else { 0.0 }
+            count += 1.0
+          }
+          const p = place(f64_of_int(i) + x / count, f64_of_int(j) + y / count, f64_of_int(k) + z / count)
+          corners = list_set(corners, at, list_length(points) / 3)
+          points = list_push(list_push(list_push(points, p.x), p.y), p.z)
+        }
+      }
+    }
+  }
+
+  // Two triangles around each edge of the grid that the surface crosses.
+  var triangles: List<I64> = []
+  for one in near {
+    for k in list_range(int_max(one[2], 1), int_min(one[2] + b, nz)) {
+      for j in list_range(int_max(one[1], 1), int_min(one[1] + b, ny)) {
+        for i in list_range(int_max(one[0], 1), int_min(one[0] + b, nx)) {
+          const at = k * deep + j * wide + i
+          const v = values[at] < 0.0
+          for way in [[1, wide, deep], [wide, deep, 1], [deep, 1, wide]] {
+            const w = values[at + way[0]] < 0.0
+            if v == w { continue }
+            const a = corners[at - way[1] - way[2]]
+            const c = corners[at - way[2]]
+            const d = corners[at]
+            const e = corners[at - way[1]]
+            if a < 0 || c < 0 || d < 0 || e < 0 { continue }
+            triangles = list_concat(triangles, if v { [a, c, d, a, d, e] } else { [a, d, c, a, e, d] })
+          }
+        }
+      }
+    }
+  }
+  return Skin { points: points, triangles: triangles }
+}

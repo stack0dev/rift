@@ -1,5 +1,9 @@
 // Finds what a view can see: first the things, with the form that each needs, and then the clusters of those forms. The
-// triangles of the clusters go into one index buffer, so the view is drawn with two calls.
+// triangles of the clusters go into one index buffer, so a step is drawn with two calls.
+//
+// The camera has two steps, so that it does not draw what stands behind other things. The first draws the clusters that
+// nothing hid one frame before. far.wgsl then makes a picture of how far one can see, and the second step draws the others
+// that this picture does not hide.
 
 struct View {
   clip: mat4x4f,
@@ -14,14 +18,16 @@ struct View {
 @group(1) @binding(1) var<storage, read_write> tried: array<vec2u>;
 @group(1) @binding(2) var<storage, read_write> seen: array<vec2u>;
 @group(1) @binding(3) var<storage, read_write> index: array<u32>;
-// 0 to 4 draw what is solid, 5 to 9 what has holes, 10 to 12 start the second step, then the number of the clusters to try
-// and of those that are seen.
+// 0 to 4 draw what is solid, 5 to 9 what has holes, 10 to 12 start the search for clusters, then the number of the clusters
+// to try and of those that are seen. 16 to 25 draw the second step. 30 is how much coarser the forms are than they should be.
 @group(1) @binding(4) var<storage, read_write> counts: array<atomic<u32>, 32>;
 @group(1) @binding(5) var<storage, read_write> made: array<atomic<u32>, 4>;
+@group(1) @binding(6) var<storage, read_write> hidden: array<f32>;
 
 const MOST_TRIED = 1048576u;
 const MOST_SEEN = 393216u;
 const HALF = 25165824u;
+const DONE = 0xffffffffu;
 
 fn in_view(ball: vec4f) -> bool {
   let m = transpose(view.clip);
@@ -37,9 +43,46 @@ fn in_view(ball: vec4f) -> bool {
 
 fn ball_of(thing: Thing, ball: vec4f) -> vec4f { return vec4f(moved(thing, ball.xyz), ball.w * size_of(thing)); }
 
+// Whether the picture of far.wgsl hides a ball. `clip` is the camera of that picture.
+fn is_hidden(ball: vec4f, clip: mat4x4f) -> bool {
+  var low = vec2f(1.0e9);
+  var high = vec2f(-1.0e9);
+  var near = 0.0;
+  for (var i = 0u; i < 8u; i++) {
+    let corner = ball.xyz + (vec3f(vec3u(i & 1u, (i >> 1u) & 1u, i >> 2u)) * 2.0 - 1.0) * ball.w;
+    let p = clip * vec4f(corner, 1.0);
+    if (p.w <= frame.how.y) { return false; }
+    let at = p.xy / p.w * vec2f(0.5, -0.5) + 0.5;
+    low = min(low, at);
+    high = max(high, at);
+    near = max(near, p.z / p.w);
+  }
+  if (any(high <= vec2f(0.0)) || any(low >= vec2f(1.0))) { return false; }
+  low = clamp(low, vec2f(0.0), vec2f(1.0));
+  high = clamp(high, vec2f(0.0), vec2f(1.0));
+  let wide = (high - low) * vec2f(hidden_size(0u));
+  let level = min(u32(ceil(log2(max(max(wide.x, wide.y) * 0.5, 1.0)))), HIDDEN_LEVELS - 1u);
+  let size = hidden_size(level);
+  let from = min(vec2u(low * vec2f(size)), size - 1u);
+  let to = min(vec2u(high * vec2f(size)), size - 1u);
+  let start = hidden_start(level);
+  var far = 1.0;
+  for (var y = from.y; y <= to.y; y++) {
+    for (var x = from.x; x <= to.x; x++) { far = min(far, hidden[start + y * size.x + x]); }
+  }
+  return near < far;
+}
+
 @compute @workgroup_size(1)
 fn start() {
-  for (var i = 0; i < 32; i++) { atomicStore(&counts[i], 0u); }
+  // When the buffers get full, the forms get coarser step by step, before clusters are lost.
+  let most = f32(max(atomicLoad(&counts[0]) + atomicLoad(&counts[16]), atomicLoad(&counts[5]) + atomicLoad(&counts[21]))) / f32(HALF);
+  let clusters_most = max(f32(atomicLoad(&counts[13])) / f32(MOST_TRIED), f32(atomicLoad(&counts[14])) / f32(MOST_SEEN));
+  let full = max(most, clusters_most);
+  var coarser = max(bitcast<f32>(atomicLoad(&counts[30])), 1.0);
+  if (full > 0.85) { coarser = min(coarser * 1.12, 16.0); } else if (full < 0.65) { coarser = max(coarser * 0.98, 1.0); }
+  atomicStore(&counts[30], bitcast<u32>(coarser));
+  for (var i = 0; i < 30; i++) { atomicStore(&counts[i], 0u); }
   atomicStore(&counts[1], 1u);
   atomicStore(&counts[6], 1u);
   atomicStore(&counts[7], HALF);
@@ -59,7 +102,7 @@ fn cull_things(@builtin(global_invocation_id) id: vec3u) {
   if (ball.w * pixels < view.how.y) { return; }
   if (view.how.z > 0.0 && ball.w < view.how.z * 4.0) { return; }
   let size = size_of(thing);
-  let allowed = max(view.how.x / pixels, view.how.z * 2.5);
+  let allowed = max(view.how.x / pixels, view.how.z * 2.5) * bitcast<f32>(atomicLoad(&counts[30]));
   for (var part = 0u; part < shape.parts; part++) {
     var form = shape.first_form + part * shape.forms;
     let last = form + shape.forms - 1u;
@@ -84,17 +127,51 @@ fn cull_clusters(@builtin(global_invocation_id) id: vec3u) {
   let one = tried[id.x];
   let thing = thing_of(one.x);
   let cluster = cluster_of(shape_of(thing.shape), one.y);
-  if (cluster.triangles == 0u) { return; }
   var ball = ball_of(thing, cluster.ball);
-  ball.w += thing.bend * 0.3;
-  if (!in_view(ball)) { return; }
+  ball.w += max(thing.bend, 0.0) * 0.3;
+  let camera = view.how.z <= 0.0;
+  if (cluster.triangles == 0u || !in_view(ball)) {
+    if (camera) { tried[id.x].y = DONE; }
+    return;
+  }
+  if (camera) {
+    if (is_hidden(ball, frame.before)) { return; }
+    tried[id.x].y = DONE;
+  }
+  add(one, cluster, 0u);
+}
+
+// The draws of the second step start where those of the first end.
+@compute @workgroup_size(1)
+fn ready_again() {
+  atomicStore(&counts[17], 1u);
+  atomicStore(&counts[18], atomicLoad(&counts[0]));
+  atomicStore(&counts[22], 1u);
+  atomicStore(&counts[23], HALF + atomicLoad(&counts[5]));
+}
+
+@compute @workgroup_size(64)
+fn cull_again(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= min(atomicLoad(&counts[13]), MOST_TRIED)) { return; }
+  let one = tried[id.x];
+  if (one.y == DONE) { return; }
+  let thing = thing_of(one.x);
+  let cluster = cluster_of(shape_of(thing.shape), one.y);
+  var ball = ball_of(thing, cluster.ball);
+  ball.w += max(thing.bend, 0.0) * 0.3;
+  if (!is_hidden(ball, view.clip)) { add(one, cluster, 16u); }
+}
+
+// Puts the triangles of a cluster into the draws that start at `draws`.
+fn add(one: vec2u, cluster: Cluster, draws: u32) {
   let number = atomicAdd(&counts[14], 1u);
   if (number >= MOST_SEEN) { return; }
   let holes = u32(materials[cluster.material * 2u].y) & 1u;
   let count = cluster.triangles * 3u;
-  let at = atomicAdd(&counts[holes * 5u], count);
+  let first = atomicLoad(&counts[draws + holes * 5u + 2u]) - holes * HALF;
+  let at = first + atomicAdd(&counts[draws + holes * 5u], count);
   if (at + count > HALF) {
-    atomicSub(&counts[holes * 5u], count);
+    atomicSub(&counts[draws + holes * 5u], count);
     return;
   }
   seen[number] = one;
