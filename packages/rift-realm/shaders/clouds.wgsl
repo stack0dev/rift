@@ -70,11 +70,13 @@ fn make_noise(@builtin(global_invocation_id) id: vec3u) {
 
 fn part_of(v: f32, low: f32, high: f32) -> f32 { return clamp((v - low) / (high - low), 0.0, 1.0); }
 
+// How far the wind took the clouds in a time.
+fn blown(time: f32) -> vec3f { return vec3f(frame.wind.x, 0.0, frame.wind.y) * 12.0 * time; }
+
 // How thick the clouds are at a place in metres, whose height goes from 0 to 1 between their lowest and their highest.
 fn drops(p: vec3f, h: f32, fine: bool) -> f32 {
   if (h <= 0.0 || h >= 1.0) { return 0.0; }
-  let wind = frame.wind.xy * 12.0 * frame.clouds_at.w;
-  let q = p - vec3f(wind.x, 0.0, wind.y);
+  let q = p - blown(frame.clouds_at.w);
   // Where there are clouds, and how high they reach there.
   let weather = textureSampleLevel(noises, repeated, vec3f(q.x / 21000.0, 0.37, q.z / 21000.0), 0.0).x;
   let cover = clamp((weather - 0.5) * 2.6 + frame.clouds.x, 0.0, 1.0);
@@ -113,7 +115,9 @@ fn forward(c: f32, g: f32) -> f32 { return (1.0 - g * g) / (4.0 * PI * pow(1.0 +
 
 fn clouds_along(way: vec3f, noise: f32) -> vec4f {
   let from = vec3f(0.0, EARTH + frame.clouds_at.y * 0.001, 0.0);
-  let start = until(from, way, EARTH + frame.clouds.y * 0.001) * 1000.0;
+  // A camera between the clouds starts at once, and one above them has none in the directions of the picture, which go up.
+  let inside = frame.clouds_at.y >= frame.clouds.y && frame.clouds_at.y < frame.clouds.z;
+  let start = select(until(from, way, EARTH + frame.clouds.y * 0.001) * 1000.0, 0.0, inside);
   let end = min(until(from, way, EARTH + frame.clouds.z * 0.001) * 1000.0, start + 24000.0);
   if (start < 0.0 || start > 70000.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
   let c = dot(way, frame.sun.xyz);
@@ -203,12 +207,14 @@ fn join(@builtin(global_invocation_id) id: vec3u) {
   let high = -sign(v) * v * v * PI * 0.5;
   let clear = textureSampleLevel(sky, smooth_edge, uv, 0.0).rgb;
   let sun = normalize(frame.sun.xz + vec2f(1.0e-6, 0.0));
+  // This reads the picture that was just made, which `frame.clouds_move` is not about yet.
+  let gone = frame.eye.xyz - frame.clouds_at.xyz - blown(frame.eye.w - frame.clouds_at.w);
   var sum = vec4f(0.0);
   for (var i = 0; i < 16; i++) {
     let a = uv.x * 2.0 * PI + ((f32(i & 3) + 0.5) / 4.0 - 0.5) / size.x * 2.0 * PI;
     let up = max(high, 0.0) + ((f32(i >> 2u) + 0.5) / 4.0 - 0.5) * 0.03;
     let flat = sun * cos(a) + vec2f(-sun.y, sun.x) * sin(a);
-    sum += clouds_in(vec3f(cos(up) * flat.x, max(sin(up), 0.0), cos(up) * flat.y)) / 16.0;
+    sum += clouds_in(vec3f(cos(up) * flat.x, max(sin(up), 0.0), cos(up) * flat.y), gone) / 16.0;
   }
   textureStore(out, id.xy, vec4f(select(clear, clear * sum.a + sum.rgb, high > 0.0), 1.0));
 }

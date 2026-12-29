@@ -25,11 +25,13 @@ function smooth_at(g: Grid, x: F64, z: F64) -> F64 {
   return curve(row(-1), row(0), row(1), row(2), fz)
 }
 
-/// The height at a place in cells, straight from cell to cell.
+/// The height at a place in cells, straight from cell to cell. Behind its edge the land goes on as in a mirror, as it does in
+/// `land_uv` of common.wgsl.
 function flat_at(g: Grid, x: F64, z: F64) -> F64 {
   const last = f64_of_int(g.side - 1)
-  const px = f64_min(f64_max(x, 0.0), last)
-  const pz = f64_min(f64_max(z, 0.0), last)
+  const mirrored = fn(v: F64) -> F64 { return last - f64_abs(last - (v - 2.0 * last * f64_floor(v / (2.0 * last)))) }
+  const px = mirrored(x)
+  const pz = mirrored(z)
   const ix = int_min(int_of_f64(px), g.side - 2)
   const iz = int_min(int_of_f64(pz), g.side - 2)
   const fx = px - f64_of_int(ix)

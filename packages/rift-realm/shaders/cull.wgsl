@@ -177,7 +177,8 @@ fn add(one: vec2u, cluster: Cluster, ball: vec4f, draws: u32) {
   let number = atomicAdd(&counts[14], 1u);
   if (number >= MOST_SEEN) { return; }
   // A skin has holes where a pixel is smaller than they are: see `is_hole` in draw.wgsl.
-  let pixel = select(view.how.z, distance(ball.xyz, view.eye.xyz) / view.eye.w, view.how.z <= 0.0);
+  // The nearest depth in the ball decides, because `holed` there takes the depth of each corner.
+  let pixel = select(view.how.z, ((view.clip * vec4f(ball.xyz, 1.0)).w - ball.w) / view.eye.w, view.how.z <= 0.0);
   let holes = select(u32(materials[cluster.material * 2u].y) & 1u, select(0u, 1u, pixel < SKIN_HOLES), cluster.canopy);
   let count = cluster.triangles * 3u;
   let first = atomicLoad(&counts[draws + holes * 5u + 2u]) - holes * HALF;

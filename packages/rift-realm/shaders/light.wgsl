@@ -46,7 +46,7 @@ fn mirror_part(f0: vec3f, rough: f32, nv: f32) -> vec3f {
 }
 
 fn sky_seen(d: vec3f) -> vec3f {
-  let cloud = clouds_in(d);
+  let cloud = clouds_in(d, frame.clouds_move.xyz);
   return clear_sky(sky, d, normalize(frame.sun.xz + vec2f(1.0e-6, 0.0))) * cloud.a + cloud.rgb;
 }
 
@@ -79,7 +79,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
   if (depth <= 0.0) {
     let up = normalize(vec3f(way.x, max(way.y, 0.002), way.z));
     let c = dot(way, frame.sun.xyz);
-    color = sky_seen(up) + light[9].rgb * smoothstep(0.99996, 0.99998, c) * 400.0 * clouds_in(up).a;
+    color = sky_seen(up) + light[9].rgb * smoothstep(0.99996, 0.99998, c) * 400.0 * clouds_in(up, frame.clouds_move.xyz).a;
   } else {
     let place = world_at(uv, depth);
     away = distance(place, frame.eye.xyz);
@@ -136,7 +136,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     color += p.color * p.glow;
   }
   let water = (frame.water.x - frame.eye.y) / min(way.y, -1.0e-6);
-  if (water > 0.0 && water < away && frame.eye.y > frame.water.x) {
+  if (way.y < 0.0 && water < away && frame.eye.y > frame.water.x) {
     color = water_seen(frame.eye.xyz + way * water, way, color, away - water, water / frame.how.w, noise);
     away = water;
   }

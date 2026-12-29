@@ -94,12 +94,13 @@ fn settled(s: Seen, place: vec3f, much: f32, uv_wide: f32) -> Seen {
   out.color = mix(s.color * dark, color.rgb * materials[u32(frame.sky.y) * 2u + 1u].rgb, part);
   out.rough = mix(s.rough, max(detail.z, 0.8), part);
   out.gaps = mix(s.gaps, detail.w, part * 0.7);
-  out.normal = normalize(mix(s.normal, normalize(s.flat_normal + vec3f(detail.x - 0.5, 0.0, detail.y - 0.5) * 1.6), part * 0.7));
+  out.normal = normalize(mix(s.normal, normalize(s.flat_normal + vec3f(detail.x - 0.5, 0.0, 0.5 - detail.y) * 1.6), part * 0.7));
   return out;
 }
 
 // The leaves of a tree from far away, on a closed skin. `s.gaps` is how open the place lies, and `pixel` the metres of a pixel.
-fn canopy(s: Seen, place: vec3f, pixel: f32, own: u32, differ: f32) -> Seen {
+fn canopy(s: Seen, place: vec3f, pixel: f32, thing: Thing, differ: f32) -> Seen {
+  let own = thing.own;
   var out = s;
   var bump = vec3f(0.0);
   var tone = 0.0;
@@ -114,7 +115,7 @@ fn canopy(s: Seen, place: vec3f, pixel: f32, own: u32, differ: f32) -> Seen {
     tone += (here - 0.5) * much;
     wide *= 0.45;
   }
-  out.normal = normalize(s.normal - bump * 2.2);
+  out.normal = normalize(s.normal - turned(thing, bump) / size_of(thing) * 2.2);
   // Between two bunches of leaves one looks into the dark of the crown.
   let open = smoothstep(-0.6, 0.6, tone * 1.5 + (s.gaps - 0.5) * 0.6);
   out.gaps = mix(0.25, 1.0, open);
@@ -204,7 +205,8 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let s = -(e2 * u1.x - e1 * u2.x) * turn;
   let along = normalize(t - n * dot(n, t) + vec3f(1.0e-9));
   let up = normalize(s - n * dot(n, s) + vec3f(1.0e-9));
-  n = bumped(n, along, up, (detail.xy * 2.0 - 1.0) * m.w);
+  // The picture of a skin is that of one leaf, whose bumps say nothing about the crown.
+  if (!cluster.canopy) { n = bumped(n, along, up, (detail.xy * 2.0 - 1.0) * m.w); }
   let away = dot(face, eye_way) < 0.0;
   if (away) { face = -face; }
   // A blade of grass has the normal of the meadow, which looks up on both of its sides.
@@ -236,7 +238,7 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     let own_place = a.place * i.at.x + b.place * i.at.y + c.place * i.at.z;
     let leaf = textureSampleLevel(colors, repeated, a.uv, layer, 5.0);
     let pixel = distance(now * i.at, frame.eye.xyz) / frame.how.w;
-    return canopy(Seen(leaf.rgb / clamp(leaf.a, 0.1, 1.0) * tint.rgb, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing.own, tint.a);
+    return canopy(Seen(leaf.rgb / clamp(leaf.a, 0.1, 1.0) * tint.rgb, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing, tint.a);
   }
   if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, log2(m.z + 1.0) * 0.1, 2.0, motion); }
   let whole = Seen(shade, detail.w, n, face, max(detail.z * m.z, 0.04), select(0.0, 0.8, (flags & 2u) != 0u), motion);
@@ -262,6 +264,7 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
   let much = mix_at(place.xz, level).much;
   var color = vec3f(0.0);
   var bump = vec2f(0.0);
+  var wall_bump = vec2f(0.0);
   var rough = 0.0;
   var gaps = 0.0;
   // Steep land takes its pictures from the side, or they would be long lines.
@@ -278,16 +281,18 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
     if (steep < 1.0) {
       c = textureSampleGrad(colors, repeated, place.xz / m.z, i, dx / m.z, dy / m.z) * (1.0 - steep);
       d = textureSampleGrad(details, repeated, place.xz / m.z, i, dx / m.z, dy / m.z) * (1.0 - steep);
+      bump += (d.xy * 2.0 - (1.0 - steep)) * much[i];
     }
     if (steep > 0.0) {
       c += textureSampleGrad(colors, repeated, wall / m.z, i, wall_x / m.z, wall_y / m.z) * steep;
-      d += textureSampleGrad(details, repeated, wall / m.z, i, wall_x / m.z, wall_y / m.z) * steep;
+      let on_wall = textureSampleGrad(details, repeated, wall / m.z, i, wall_x / m.z, wall_y / m.z) * steep;
+      wall_bump += (on_wall.xy * 2.0 - steep) * much[i];
+      d += on_wall;
     }
     // The same picture much larger hides that it repeats far away.
     let again = textureSampleGrad(colors, repeated, place.xz.yx / m.z * 0.13, i, dx.yx / m.z * 0.13, dy.yx / m.z * 0.13).rgb;
     let mean = textureSampleLevel(colors, repeated, vec2f(0.5), i, 11.0).rgb;
     color += mix(c.rgb, c.rgb * again / max(mean, vec3f(0.02)), 0.2 + 0.4 * smoothstep(20.0, 150.0, far)) * materials[i * 2 + 1].rgb * much[i];
-    bump += (d.xy * 2.0 - 1.0) * much[i];
     rough += d.z * much[i];
     gaps += d.w * much[i];
   }
@@ -302,9 +307,10 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
     let kinds = mix(vec3f(0.62, 0.78, 0.7), vec3f(1.3, 1.08, 0.8), smoothstep(0.35, 0.65, patches));
     color *= mix(vec3f(1.0), kinds * max(0.8 + tufts * 1.1, 0.2), wild);
   }
-  let along = normalize(vec3f(1.0, 0.0, 0.0) - base * base.x);
-  let up = normalize(cross(along, base));
-  let n = bumped(base, along, -up, vec2f(bump.x, -bump.y));
+  // The two ways of a picture on the land and on a wall, each on the slope. v goes along z and down, and the green of a normal
+  // goes the other way.
+  let tilt = vec3f(bump.x, wall_bump.y, -bump.y) + wall_bump.x * vec3f(side.x, 0.0, side.y);
+  let n = normalize(tilt - base * dot(tilt, base) + base * sqrt(max(1.0 - dot(tilt, tilt), 0.04)));
   // Earth and small stones throw light back less like a mirror than their pictures say when one looks along them.
   return Seen(color, gaps, n, base, mix(rough, 1.0, 0.6), 0.0, on_screen(place, frame.still) - on_screen(place, frame.before));
 }

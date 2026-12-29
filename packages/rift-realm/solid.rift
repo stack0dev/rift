@@ -491,7 +491,9 @@ function cluster_of(triangles: List<I64>, all: List<I64>) -> Cluster {
   return Cluster { corners: corners, triangles: out }
 }
 
+/// The clusters of a form. A form without triangles has none.
 function clusters_of(points: List<F64>, form: Form) -> List<Cluster> {
+  if list_length(form.triangles) == 0 { return [] }
   return split(points, form.triangles, list_range(0, list_length(form.triangles) / 3))
 }
 
