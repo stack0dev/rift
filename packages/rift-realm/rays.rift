@@ -1,0 +1,91 @@
+module rays
+
+import gpu
+import mac
+import models
+
+// What the rays of the probes meet: a simple form of each thing that has a place, and the land with a corner at each metre.
+
+type Rays = record {
+  solids: I64
+  /// The corners of the triangles, and where those of each part of a shape start.
+  corners: I64
+  parts: I64
+  /// The most parts of a shape.
+  most: I64
+}
+
+/// The most triangles of a part, unless its simplest form has more.
+function most_triangles() -> I64 => 1500
+
+/// `corners` is the buffer with the corners of the models, and `things` has sixteen numbers for each thing.
+function make(loaded: models.Loaded, corners: I64, things: List<F64>, x: F64, z: F64, wide: F64, pixels: I64, heights: Bytes) -> Rays
+effects { ffi }
+{
+  const forms = option_unwrap_or(bytes_unpack_f32_le(loaded.forms), [])
+  const clusters = option_unwrap_or(bytes_unpack_f32_le(loaded.clusters), [])
+  const shapes = list_map(loaded.shapes, int_of_f64)
+  const count = list_length(shapes) / 12
+  const most = list_fold(list_range(0, count), 1, fn(n: I64, s: I64) -> I64 { return int_max(n, shapes[s * 12 + 11]) })
+  var index = bytes_empty()
+  var starts = bytes_empty()
+  var all: List<List<List<I64>>> = []
+  for s in list_range(0, count) {
+    const at = s * 12
+    var parts: List<List<I64>> = []
+    for part in list_range(0, most) {
+      const from = bytes_length(index) / 4
+      starts = bytes_push_u32_le(starts, u32_wrap(from))
+      if part >= shapes[at + 11] { continue }
+      var form = shapes[at + 4] + part * shapes[at + 5]
+      const last = form + shapes[at + 5] - 1
+      while form < last && forms[form * 4 + 3] > f64_of_int(most_triangles()) { form += 1 }
+      const first = shapes[at + 6] + int_of_f64(forms[form * 4])
+      for c in list_range(first, first + int_of_f64(forms[form * 4 + 1])) {
+        const corner = shapes[at + 7] + int_of_f64(clusters[c * 8 + 4])
+        const triangle = shapes[at + 8] + int_of_f64(clusters[c * 8 + 5])
+        for t in list_range(triangle, triangle + int_of_f64(clusters[c * 8 + 6]) % 256) {
+          const three = int_of_u32(bytes_u32_le(loaded.triangles, t * 4))
+          for k in [three & 255, (three >> 8) & 255, (three >> 16) & 255] { index = bytes_push_u32_le(index, u32_wrap(corner + k)) }
+        }
+      }
+      parts = list_push(parts, [from * 4, (bytes_length(index) / 4 - from) / 3])
+    }
+    all = list_push(all, parts)
+  }
+  const buffer = gpu.buffer("shared", index)
+  const solids = list_map(all, fn(parts: List<List<I64>>) -> I64 effects { ffi } {
+    return mac.solid(list_map(parts, fn(p: List<I64>) -> mac.Part { return mac.Part { points: corners, stride: 24, index: buffer, from: p[0], triangles: p[1] } }))
+  })
+
+  // The land.
+  const high = option_unwrap_or(bytes_unpack_f32_le(heights), [])
+  const step = int_max(pixels / 512, 1)
+  const n = (pixels - 1) / step + 1
+  var points: List<F64> = []
+  for j in list_range(0, n) {
+    for i in list_range(0, n) {
+      const by = wide / f64_of_int(pixels - 1) * f64_of_int(step)
+      points = list_push(points, x + f64_of_int(i) * by)
+      points = list_push(points, high[(j * pixels + i) * step])
+      points = list_push(points, z + f64_of_int(j) * by)
+    }
+  }
+  var cells = bytes_empty()
+  for j in list_range(0, n - 1) {
+    for i in list_range(0, n - 1) {
+      const a = j * n + i
+      for k in [a, a + n, a + 1, a + 1, a + n, a + n + 1] { cells = bytes_push_u32_le(cells, u32_wrap(k)) }
+    }
+  }
+  const land = mac.solid([mac.Part { points: gpu.buffer("shared", bytes_pack_f32_le(points)), stride: 12, index: gpu.buffer("shared", cells), from: 0, triangles: bytes_length(cells) / 12 }])
+
+  var places = bytes_pack_f32_le([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+  for v in [land, 2147483648, 255, 0] { places = bytes_push_u32_le(places, u32_wrap(v)) }
+  const rows = bytes_pack_f32_le(things)
+  for i in list_range(0, list_length(things) / 16) {
+    places = bytes_concat(places, bytes_slice(rows, i * 64, i * 64 + 48))
+    for v in [solids[int_of_f64(things[i * 16 + 12])], i, 255, 0] { places = bytes_push_u32_le(places, u32_wrap(v)) }
+  }
+  return Rays { solids: mac.solids(places), corners: buffer, parts: gpu.buffer("storage", starts), most: most }
+}

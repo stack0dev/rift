@@ -7,6 +7,7 @@
 @group(1) @binding(3) var last: texture_3d<f32>;
 @group(1) @binding(4) var fog_out: texture_storage_3d<rgba16float, write>;
 @group(1) @binding(5) var scattered: texture_3d<f32>;
+@group(1) @binding(6) var<storage, read> probes: array<vec4f>;
 
 fn deep_of(slice: f32, count: f32) -> f32 { return 0.3 * pow(frame.fog.w / 0.3, slice / count); }
 
@@ -29,7 +30,8 @@ fn scatter(@builtin(global_invocation_id) id: vec3u) {
   let c = dot(way, frame.sun.xyz);
   let forward = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * c, 1.5));
   let phase = mix(1.0 / (4.0 * PI), forward, 0.8);
-  let around = light[0].rgb * 0.282095 / PI * frame.sky.x;
+  let near = bounced_at(p, vec3f(0.0));
+  let around = mix(light[0].rgb * frame.sky.x, near.parts[0], near.sure) * 0.282095 / PI;
   var s = vec4f((light[9].rgb * sun * phase + around) * frame.fog_color.rgb * much, much);
   // The same place one frame before.
   let q = frame.before * vec4f(frame.eye.xyz + way * deep_of(f32(id.z) + 0.5, size.z), 1.0);

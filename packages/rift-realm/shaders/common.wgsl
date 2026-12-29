@@ -30,7 +30,7 @@ struct Frame {
   shade: array<mat4x4f, 4>,
   shade_pixel: vec4f,
   shade_far: vec4f,
-  // The probes: the first one, the metres between two, and how many there are along each axis.
+  // The probes that bounce.wgsl describes, and the most parts of a shape.
   probe: vec4f,
   probes: vec4f,
   // How many things the scene has placed, the metres to the near side of the view, the metres of the smallest cell of the

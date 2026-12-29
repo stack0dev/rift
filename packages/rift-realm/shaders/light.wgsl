@@ -9,6 +9,7 @@
 @group(1) @binding(6) var gaps: texture_2d<f32>;
 @group(1) @binding(7) var fog: texture_3d<f32>;
 @group(1) @binding(8) var out: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(9) var<storage, read> probes: array<vec4f>;
 
 // The light from all sides on a surface, divided by pi.
 fn around(n: vec3f) -> vec3f {
@@ -90,14 +91,20 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     // A leaf is bright from behind, with more of its own colour.
     let behind = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 0.8 + 0.4;
     color += sun * p.through * max(-nl, 0.0) * behind * p.color * (p.color * 1.6 + 0.35) / PI;
-    let from = around(normalize(p.normal + open_way * 0.7)) * frame.sky.x;
+    let near = bounced_at(place, p.flat_normal);
+    let open_side = normalize(p.normal + open_way * 0.7);
+    let from = mix(around(open_side) * frame.sky.x, bounced_on(near, open_side), near.sure);
     // Light that bounces in a gap takes the colour of its walls (Jimenez and others).
     let bounced = max(vec3f(open), ((open * (2.0404 * p.color - 0.3324) + (-4.7951 * p.color + 0.6417)) * open + (2.7552 * p.color + 0.6903)) * open);
     color += from * bounced * p.color * 0.9;
     let r = reflect(-v, p.normal);
     let nv = max(dot(p.normal, v), 0.0);
     let hidden = clamp(pow(nv + open, exp2(-16.0 * p.rough - 1.0)) - 1.0 + open, 0.0, 1.0);
-    let mirrored = mix(sky_seen(vec3f(r.x, abs(r.y), r.z)), around(r), smoothstep(0.1, 0.7, p.rough)) * frame.sky.x;
+    let far_side = around(r) * frame.sky.x;
+    let near_side = mix(far_side, bounced_on(near, r), near.sure);
+    // What stands around hides the sky from a mirror as much as from a rough surface.
+    let sky_part = min(luminance(near_side) / max(luminance(far_side), 1.0e-4), 1.0);
+    let mirrored = mix(sky_seen(vec3f(r.x, abs(r.y), r.z)) * frame.sky.x * sky_part, near_side, smoothstep(0.1, 0.7, p.rough));
     color += mirrored * mirror_part(f0, p.rough, nv) * hidden;
   }
   color = far_fog(color, way, away);

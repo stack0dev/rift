@@ -22,6 +22,12 @@ effects { ffi }
 extern "C" "librift_gpu" function gp_finish() -> Bool
 effects { ffi }
 
+extern "C" "librift_gpu" function gp_solid(how: Text) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_scene(places: Bytes, length: I64) -> I64
+effects { ffi }
+
 extern "C" "librift_gpu" function gp_times() -> Text
 effects { ffi }
 
@@ -99,6 +105,31 @@ function loaded() -> Result<Unit, Text>
 effects { ffi }
 {
   return done(gp_loaded())
+}
+
+/// Triangles that rays can meet. `points` is a buffer with three floats at each `stride` bytes, and `index` one with three
+/// numbers of 32 bits for each triangle, from the byte `from`.
+type Part = record {
+  points: I64
+  stride: I64
+  index: I64
+  from: I64
+  triangles: I64
+}
+
+function solid(parts: List<Part>) -> I64
+effects { ffi }
+{
+  const each = fn(p: Part) -> Text { return f"{{\"points\":{p.points},\"stride\":{p.stride},\"index\":{p.index},\"indexAt\":{p.from},\"triangles\":{p.triangles}}}" }
+  return gp_solid(f"{{\"parts\":[{text_join(list_map(parts, each), ",")}]}}")
+}
+
+/// What rays can meet: solids in their places. Each has 64 bytes: three rows of four floats, and then as numbers of 32 bits
+/// the solid, the number that a shader gets with a hit, a mask, and 1 when a shader decides on each hit.
+function solids(places: Bytes) -> I64
+effects { ffi }
+{
+  return gp_scene(places, bytes_length(places))
 }
 
 /// Fills all sizes of a layer of a texture with four bytes for a pixel.

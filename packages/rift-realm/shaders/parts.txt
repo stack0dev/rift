@@ -4,7 +4,8 @@ common ground draw
 common ground resolve
 common air heaven sky
 common pixel gaps
-common shadow fog
-common pixel shadow air heaven light
+common ground shadow heaven bounce probe
+common shadow bounce fog
+common pixel shadow air heaven bounce light
 common pixel after
 common film
