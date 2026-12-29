@@ -9,40 +9,13 @@
 // The probes of the frame before, and those of this one.
 @group(1) @binding(5) var<storage, read> probes: array<vec4f>;
 @group(1) @binding(8) var<storage, read_write> filled: array<vec4f>;
+@group(1) @binding(9) var cloud_shades: texture_2d<f32>;
 // The corners of the triangles that rays meet, and where those of each part of a shape start, frame.probes.w for a shape.
 @group(1) @binding(6) var<storage, read> met_corners: array<u32>;
 @group(1) @binding(7) var<storage, read> met_parts: array<u32>;
 
 // One after another, so more of them take longer although the GPU has room for more probes.
 const RAYS = 8;
-
-struct Met {
-  color: vec3f,
-  normal: vec3f,
-  leaf: bool,
-}
-
-fn land_met(place: vec3f) -> Met {
-  let much = mix_at(place.xz, 6.0).much;
-  var color = vec3f(0.0);
-  for (var i = 0; i < 8; i++) {
-    if (much[i] > 0.1) { color += textureSampleLevel(colors, repeated, vec2f(0.5), i, 11.0).rgb * materials[i * 2 + 1].rgb * much[i]; }
-  }
-  return Met(color, land_normal(place.xz, 0.7), false);
-}
-
-fn thing_met(hit: RayIntersection) -> Met {
-  let thing = thing_of(hit.instance_custom_data);
-  let shape = shape_of(thing.shape);
-  let material = cluster_of(shape, shape.first_cluster + u32(forms[shape.first_form + hit.geometry_index * shape.forms].x)).material;
-  let start = met_parts[thing.shape * u32(frame.probes.w) + hit.geometry_index] + hit.primitive_index * 3u;
-  let a = moved(thing, corner_of(met_corners[start]).place);
-  let b = moved(thing, corner_of(met_corners[start + 1u]).place);
-  let c = moved(thing, corner_of(met_corners[start + 2u]).place);
-  let m = materials[material * 2u];
-  let color = textureSampleLevel(colors, repeated, vec2f(0.5), u32(m.x), 11.0).rgb * materials[material * 2u + 1u].rgb;
-  return Met(color, normalize(cross(b - a, c - a) + vec3f(0.0, 1.0e-12, 0.0)), (u32(m.y) & 3u) != 0u);
-}
 
 @compute @workgroup_size(64)
 fn trace(@builtin(global_invocation_id) id: vec3u) {
@@ -82,7 +55,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
       var sun = max(nl, 0.0);
       // Light also goes through leaves.
       if (met.leaf) { sun = sun * 0.7 + max(-nl, 0.0) * 0.4; }
-      if (sun > 0.0) { sun *= shade_once(maps, compare, place + met.normal * 0.08); }
+      if (sun > 0.0) { sun *= shade_once(maps, compare, place + met.normal * 0.08) * cloud_shade(place); }
       let b = bounced_at(place, met.normal);
       var lamp_light = vec3f(0.0);
       for (var j = 0u; j < lamp_count(); j++) {

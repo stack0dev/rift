@@ -7,7 +7,7 @@ struct Mixed {
 }
 
 fn mix_at(p: vec2f, level: f32) -> Mixed {
-  let uv = (p - frame.land.xy) / frame.land.z;
+  let uv = land_uv(p);
   let edge = (vec2f(noise2(p * 2.3), noise2(p * 2.3 + 31.7)) - 0.5) * 0.7 / frame.land.z;
   let a = textureSampleLevel(land_cover, smooth_edge, uv + edge, 0, 0.0);
   let b = textureSampleLevel(land_cover, smooth_edge, uv + edge, 1, 0.0);

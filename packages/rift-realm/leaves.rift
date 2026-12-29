@@ -21,9 +21,9 @@ type Plant = record {
 /// A plant whose leaves have the material `first`, and whose wood has the next one.
 function plant(first: I64) -> Plant => Plant { green: gltf.no_part(first), wood: gltf.no_part(first + 1) }
 
-/// The two materials. `folder` is the way from the folder of the model to that of the pictures.
+/// The materials of leaves, wood, and grass. `folder` is the way from the folder of the model to that of the pictures.
 function materials(folder: Text) -> List<gltf.Material> {
-  return list_map(["leaves", "wood"], fn(name: Text) -> gltf.Material {
+  return list_map(["leaves", "wood", "grass"], fn(name: Text) -> gltf.Material {
     return gltf.Material { name: name, color: f"{folder}/leaves_diff.bmp", normal: f"{folder}/leaves_nor.bmp", rough: f"{folder}/leaves_arm.bmp" }
   })
 }
@@ -301,7 +301,50 @@ function bush(name: Text, h: Habit, stems: I64, high: F64, spread: F64, own: I64
     const from = space.p(f64_cos(turn) * 0.05 * lean, -0.04, f64_sin(turn) * 0.05 * lean)
     add_branch(inout out, h, from, space.p(f64_cos(turn) * lean, 1.0, f64_sin(turn) * lean), high * (0.7 + 0.45 * noise.chance(own + i)), 0, own * 101 + i * 1009)
   }
-  return gltf.Mesh { name: name, parts: [out.green, out.wood] }
+  return gltf.Mesh { name: name, parts: [out.green, out.wood], far: [] }
+}
+
+// --- Grass ---
+
+/// Adds a blade of grass that bends over to `to`. Its normal is mostly that of the meadow.
+function add_blade(inout out: gltf.Part, at: space.P, to: space.P, high: F64, wide: F64, bent: F64, tone: I64) -> Unit {
+  const side = space.p(0.0 - to.z, 0.0, to.x)
+  const first = list_length(out.points) / 3
+  const steps = 4
+  var normals = out.normals
+  for i in list_range(0, steps + 1) {
+    const t = f64_of_int(i) / f64_of_int(steps)
+    const over = bent * t * t
+    const middle = space.plus(at, space.plus(space.p(0.0, high * (t - 0.42 * bent * t * t), 0.0), space.times(to, high * over * 0.8)))
+    const half = wide * 0.5 * (1.0 - t * t * 0.9)
+    const up = space.unit(space.plus(space.p(0.0, 1.0, 0.0), space.times(to, 0.35 - over * 0.5)))
+    for s in if i == steps { [0.0] } else { [-1.0, 1.0] } {
+      corner(inout out, space.plus(middle, space.times(side, half * s)), f64_of_int(tone) + 0.675 + 0.1 * s, 0.98 - t * 0.45)
+      const n = space.unit(space.plus(up, space.times(side, s * 0.3)))
+      normals = list_concat(normals, [n.x, n.y, n.z])
+    }
+  }
+  var triangles = out.triangles
+  for i in list_range(0, steps) {
+    const a = first + i * 2
+    triangles = list_concat(triangles, if i == steps - 1 { [a, a + 1, a + 2] } else { [a, a + 1, a + 3, a, a + 3, a + 2] })
+  }
+  out = gltf.Part { ..out, normals: normals, triangles: triangles }
+}
+
+/// A tuft of `blades` blades, `high` metres high, on a disc of `spread` metres.
+function tuft(name: Text, blades: I64, high: F64, spread: F64, own: I64) -> gltf.Mesh {
+  var green = gltf.no_part(2)
+  for i in list_range(0, blades) {
+    const k = own * 1000 + i * 9
+    const turn = noise.chance(k) * 6.28318530718
+    const out = spread * f64_sqrt(noise.chance(k + 1))
+    const lean = turn + (noise.chance(k + 2) - 0.5) * 2.4
+    const low = 1.0 - 0.45 * out / spread
+    const at = space.p(f64_cos(turn) * out, -0.03, f64_sin(turn) * out)
+    add_blade(inout green, at, space.p(f64_cos(lean), 0.0, f64_sin(lean)), high * low * (0.5 + 0.65 * noise.chance(k + 3)), 0.004 + 0.0045 * noise.chance(k + 4), 0.25 + 0.85 * noise.chance(k + 5), 1 + int_of_f64(noise.chance(k + 6) * noise.chance(k + 7) * 6.99))
+  }
+  return gltf.Mesh { name: name, parts: [green], far: [] }
 }
 
 // --- Ivy ---
@@ -399,6 +442,8 @@ effects { io, fs, env }
     bush("oval_1", oval, 8, 0.95, 0.9, 1), bush("oval_2", oval, 10, 0.75, 1.2, 2), bush("oval_3", oval, 6, 1.25, 0.7, 3),
     bush("low_1", low, 10, 0.42, 2.0, 4), bush("low_2", low, 12, 0.36, 2.6, 5),
     bush("light_1", light, 9, 0.7, 0.9, 6), bush("light_2", light, 12, 0.6, 1.2, 7),
+    tuft("grass_1", 90, 0.34, 0.16, 8), tuft("grass_2", 80, 0.42, 0.14, 9), tuft("grass_3", 100, 0.27, 0.18, 10),
+    tuft("meadow_1", 260, 0.4, 0.42, 11), tuft("meadow_2", 240, 0.34, 0.42, 12),
   ]
   return bake.write(args[0], gltf.Model { meshes: meshes, materials: materials(".") }, args[1], 300000)
 }

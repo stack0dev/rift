@@ -103,7 +103,7 @@ fn cull_things(@builtin(global_invocation_id) id: vec3u) {
   if (ball.w * pixels < view.how.y) { return; }
   if (view.how.z > 0.0 && ball.w < view.how.z * 4.0) { return; }
   let size = size_of(thing);
-  let allowed = max(view.how.x / pixels, view.how.z * 2.5) * bitcast<f32>(atomicLoad(&counts[30]));
+  let allowed = max(view.how.x / pixels, view.how.z * 1.2) * bitcast<f32>(atomicLoad(&counts[30]));
   for (var part = 0u; part < shape.parts; part++) {
     var form = shape.first_form + part * shape.forms;
     let last = form + shape.forms - 1u;
@@ -139,7 +139,7 @@ fn cull_clusters(@builtin(global_invocation_id) id: vec3u) {
     if (is_hidden(ball, frame.before)) { return; }
     tried[id.x].y = DONE;
   }
-  add(one, cluster, 0u);
+  add(one, cluster, ball, 0u);
 }
 
 // Ends the draws at the limits of the index buffer, because `add` also counts what had no room.
@@ -169,14 +169,17 @@ fn cull_again(@builtin(global_invocation_id) id: vec3u) {
   let shape = shape_of(thing.shape);
   let cluster = cluster_of(shape, one.y);
   let ball = ball_of(thing, shape, cluster.ball);
-  if (!is_hidden(ball, view.clip)) { add(one, cluster, 16u); }
+  if (!is_hidden(ball, view.clip)) { add(one, cluster, ball, 16u); }
 }
 
 // Puts the triangles of a cluster into the draws that start at `draws`.
-fn add(one: vec2u, cluster: Cluster, draws: u32) {
+fn add(one: vec2u, cluster: Cluster, ball: vec4f, draws: u32) {
   let number = atomicAdd(&counts[14], 1u);
   if (number >= MOST_SEEN) { return; }
-  let holes = u32(materials[cluster.material * 2u].y) & 1u;
+  // A skin has holes where a pixel is smaller than they are: see `is_hole` in draw.wgsl.
+  // The nearest depth in the ball decides, because `holed` there takes the depth of each corner.
+  let pixel = select(view.how.z, ((view.clip * vec4f(ball.xyz, 1.0)).w - ball.w) / view.eye.w, view.how.z <= 0.0);
+  let holes = select(u32(materials[cluster.material * 2u].y) & 1u, select(0u, 1u, pixel < SKIN_HOLES), cluster.canopy);
   let count = cluster.triangles * 3u;
   let first = atomicLoad(&counts[draws + holes * 5u + 2u]) - holes * HALF;
   let at = first + atomicAdd(&counts[draws + holes * 5u], count);

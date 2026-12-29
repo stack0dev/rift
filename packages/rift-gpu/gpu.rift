@@ -122,7 +122,7 @@ effects { ffi }
 function smooth_sampler(beyond: Text, slant: I64) -> I64
 effects { ffi }
 {
-  return gp_sampler(f"{{\"addressModeU\":\"{beyond}\",\"addressModeV\":\"{beyond}\",\"magFilter\":\"linear\",\"minFilter\":\"linear\",\"mipmapFilter\":\"linear\",\"maxAnisotropy\":{slant}}}")
+  return gp_sampler(f"{{\"addressModeU\":\"{beyond}\",\"addressModeV\":\"{beyond}\",\"addressModeW\":\"{beyond}\",\"magFilter\":\"linear\",\"minFilter\":\"linear\",\"mipmapFilter\":\"linear\",\"maxAnisotropy\":{slant}}}")
 }
 
 /// Says how much of a point is nearer than what a shadow map has.

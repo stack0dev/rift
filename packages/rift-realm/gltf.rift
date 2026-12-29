@@ -19,6 +19,18 @@ function no_part(material: I64) -> Part => Part { points: [], normals: [], place
 type Mesh = record {
   name: Text
   parts: List<Part>
+  /// Forms for a picture from far away, which no simplification of the parts would find. The most detailed one is first.
+  far: List<Far>
+}
+
+/// A form of the part with the number `of`. It can have no triangles.
+type Far = record {
+  of: I64
+  part: Part
+  /// Whether it is a closed skin in place of many leaves: see canopy.rift.
+  canopy: Bool
+  /// How far its surface is from the part, in metres.
+  error: F64
 }
 
 /// The pictures of a material, or empty texts.
@@ -261,7 +273,7 @@ effects { fs }
         triangles: indexes(file, buffer, field(p, "indices"))?, material: material,
       }, turns[i]))
     }
-    meshes = list_push(meshes, Mesh { name: text(field(node, "name")), parts: parts })
+    meshes = list_push(meshes, Mesh { name: text(field(node, "name")), parts: parts, far: [] })
   }
   return Ok(Model { meshes: meshes, materials: materials_of(folder, file) })
 }

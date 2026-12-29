@@ -1,0 +1,246 @@
+module crown
+
+import bake
+import gltf
+import leaves
+import noise
+import solid
+import space
+
+// Grows leafy trees. Points fill the room of a crown, and each branch grows to the points that are nearest to it until it has
+// them (Runions and others, "Modeling Trees with a Space Colonization Algorithm"). A branch is as thick as what it carries.
+//
+//   rift run --entry crown.main packages/rift-realm packages/rift-gpu -- BARK OUT
+//
+// BARK is the folder of the picture of the bark, beside the folder `leaves` that leaves.rift fills.
+
+type Shape = record {
+  name: Text
+  /// The height at which the crown starts, its height, and half its width.
+  stem: F64
+  high: F64
+  wide: F64
+  /// How many round parts the crown has, and the points in it.
+  lobes: I64
+  points: I64
+  /// The metres between two nodes of a branch.
+  step: F64
+  leaf: I64
+  leaf_size: F64
+  /// The leaves at each end of a branch.
+  leaves: I64
+  own: I64
+}
+
+/// The nodes of a tree. A node comes after the one it grew from.
+type Nodes = record {
+  at: List<space.P>
+  from: List<I64>
+  thick: List<F64>
+}
+
+/// Points in the lobes of a crown, more of them near its outside.
+function points(s: Shape) -> List<space.P> {
+  var lobes: List<List<F64>> = []
+  for i in list_range(0, s.lobes) {
+    const t = (f64_of_int(i) + 0.5) / f64_of_int(s.lobes)
+    const turn = f64_of_int(i) * 2.39996 + noise.chance(s.own + i) * 0.8
+    const size = s.wide * (0.34 + 0.2 * noise.chance(s.own + i + 40)) * (1.12 - 0.45 * t)
+    const out = f64_max(s.wide * f64_sqrt(f64_max(1.0 - (t * 1.5 - 0.42) * (t * 1.5 - 0.42), 0.05)) - size, 0.0)
+    lobes = list_push(lobes, [f64_cos(turn) * out, s.stem + size * 0.7 + (s.high - size * 1.5) * t, f64_sin(turn) * out, size])
+  }
+  var all: List<space.P> = []
+  var i = 0
+  while list_length(all) < s.points {
+    i += 1
+    const l = lobes[i % s.lobes]
+    const way = space.unit(leaves.any(s.own * 1000 + i * 3))
+    const r = l[3] * f64_pow(noise.chance(s.own * 1000 + i * 3 + 700001), 0.28)
+    const p = space.p(l[0] + way.x * r, l[1] + way.y * r * 0.72, l[2] + way.z * r)
+    if p.y > s.stem * 0.85 { all = list_push(all, p) }
+  }
+  return all
+}
+
+function grown(s: Shape) -> Nodes {
+  const wanted = points(s)
+  const reach = s.step * 14.0
+  const taken = s.step * 1.7
+  var at = [space.p(0.0, -0.3, 0.0)]
+  var from = [0]
+  // The stem.
+  var to = space.p(0.0, 1.0, 0.0)
+  while at[list_length(at) - 1].y < s.stem {
+    const last = list_length(at) - 1
+    to = space.unit(space.plus(to, space.plus(space.times(leaves.any(s.own * 77 + last * 3), 0.13), space.p(0.0, 0.06, 0.0))))
+    at = list_push(at, space.plus(at[last], space.times(to, s.step)))
+    from = list_push(from, last)
+  }
+  // The nearest node of each point and how far it is, or -1 for a point that a branch has.
+  var near = list_map(wanted, fn(_: space.P) -> I64 { return 0 })
+  var far = list_map(wanted, fn(_: space.P) -> F64 { return 1000000.0 })
+  var seen = 0
+  for round in list_range(0, 400) {
+    for i in list_range(0, list_length(wanted)) {
+      if near[i] < 0 { continue }
+      for k in list_range(seen, list_length(at)) {
+        const d = space.long(space.minus(wanted[i], at[k]))
+        if d < far[i] {
+          far = list_set(far, i, d)
+          near = list_set(near, i, k)
+        }
+      }
+      if far[i] < taken { near = list_set(near, i, -1) }
+    }
+    seen = list_length(at)
+    var pull = list_map(at, fn(_: space.P) -> space.P { return space.p(0.0, 0.0, 0.0) })
+    var some = false
+    for i in list_range(0, list_length(wanted)) {
+      if near[i] < 0 || round > 25 && far[i] > reach { continue }
+      pull = list_set(pull, near[i], space.plus(pull[near[i]], space.unit(space.minus(wanted[i], at[near[i]]))))
+      some = true
+    }
+    if !some { break }
+    for k in list_range(0, seen) {
+      if space.long(pull[k]) < 0.0001 { continue }
+      const old = if k == 0 { space.p(0.0, 1.0, 0.0) } else { space.unit(space.minus(at[k], at[from[k]])) }
+      const way = space.unit(space.plus(space.plus(space.unit(pull[k]), space.times(old, 0.45)), space.plus(space.times(leaves.any(s.own * 7 + k * 3 + round), 0.22), space.p(0.0, 0.08, 0.0))))
+      at = list_push(at, space.plus(at[k], space.times(way, s.step)))
+      from = list_push(from, k)
+    }
+    if list_length(at) > 9000 { break }
+  }
+  var sums = list_map(at, fn(_: space.P) -> F64 { return 0.0 })
+  var thick = sums
+  for i in list_range(0, list_length(at)) {
+    const k = list_length(at) - 1 - i
+    const own = f64_max(sums[k], f64_pow(0.0075, 2.05))
+    thick = list_set(thick, k, f64_pow(own, 1.0 / 2.05))
+    if k > 0 { sums = list_set(sums, from[k], sums[from[k]] + own) }
+  }
+  return Nodes { at: at, from: from, thick: thick }
+}
+
+/// A branch as the nodes along it.
+function branches(n: Nodes) -> List<List<I64>> {
+  const count = list_length(n.at)
+  // The thickest branch at a node goes on, and the others start there.
+  var next = list_map(n.at, fn(_: space.P) -> I64 { return -1 })
+  for k in list_range(1, count) { if next[n.from[k]] < 0 || n.thick[k] > n.thick[next[n.from[k]]] { next = list_set(next, n.from[k], k) } }
+  var all: List<List<I64>> = []
+  for k in list_range(0, count) {
+    if k > 0 && next[n.from[k]] == k { continue }
+    var line = if k == 0 { [0] } else { [n.from[k], k] }
+    var last = k
+    while next[last] >= 0 {
+      last = next[last]
+      line = list_push(line, last)
+    }
+    if list_length(line) > 1 { all = list_push(all, line) }
+  }
+  return all
+}
+
+/// Adds the bark of a branch. The picture of the bark is `wide` metres large.
+function add_bark(inout out: gltf.Part, n: Nodes, line: List<I64>, sides: I64, wide: F64, roots: Bool) -> Unit {
+  const first = list_length(out.points) / 3
+  const count = list_length(line)
+  const base = if roots { n.thick[line[0]] } else { n.thick[line[1]] }
+  const turns = f64_max(f64_round(base * 6.2832 / wide), 1.0)
+  var x = space.p(1.0, 0.0, 0.0)
+  var along = 0.0
+  var to = out
+  for i in list_range(0, count) {
+    const here = n.at[line[i]]
+    if i > 0 { along += space.long(space.minus(here, n.at[line[i - 1]])) }
+    const way = space.unit(space.minus(n.at[line[int_min(i + 1, count - 1)]], n.at[line[int_max(i - 1, 0)]]))
+    x = space.unit(space.minus(x, space.times(way, space.dot(x, way))))
+    const y = space.cross(way, x)
+    for k in list_range(0, sides + 1) {
+      const a = f64_of_int(k % sides) / f64_of_int(sides) * 6.28318530718
+      // The stem gets wide at the ground, more so where its roots go.
+      const low = if roots { f64_exp(0.0 - f64_max(here.y, 0.0) * 1.9) * (0.55 + 0.5 * f64_max(f64_sin(a * 4.0 + 1.0), 0.0) + 0.3 * f64_sin(a * 7.0)) } else { 0.0 }
+      const r = f64_min(n.thick[line[i]], base) * (1.0 + low) * (1.0 + 0.1 * f64_sin(a * 3.0 + along * 2.0))
+      leaves.corner(inout to, space.plus(here, space.plus(space.times(x, f64_cos(a) * r), space.times(y, f64_sin(a) * r))), turns * f64_of_int(k) / f64_of_int(sides), 0.0 - along / wide)
+    }
+  }
+  var triangles = to.triangles
+  for i in list_range(0, count - 1) {
+    for k in list_range(0, sides) {
+      const a = first + i * (sides + 1) + k
+      const b = a + sides + 1
+      triangles = list_concat(triangles, [a, a + 1, b, a + 1, b + 1, b])
+    }
+  }
+  out = gltf.Part { ..to, triangles: triangles }
+}
+
+/// A tree whose materials are leaves, twigs, and bark, from the number 0.
+function tree(s: Shape) -> gltf.Mesh
+effects { io }
+{
+  const n = grown(s)
+  var green = gltf.no_part(0)
+  var twigs = gltf.no_part(1)
+  var bark = gltf.no_part(2)
+  const lines = list_sort_by(branches(n), fn(a: List<I64>, b: List<I64>) -> Bool { return n.thick[a[1]] > n.thick[b[1]] })
+  for i in list_range(0, list_length(lines)) {
+    // The bark gets simpler from far away, and the twigs get fewer: see `pieces` in bake.rift.
+    if i < 48 { add_bark(inout bark, n, lines[i], if i == 0 { 18 } else if i < 12 { 10 } else { 7 }, 0.9, i == 0) } else { leaves.add_twig(inout twigs, list_map(lines[i], fn(k: I64) -> space.P { return n.at[k] }), n.thick[lines[i][1]], 0.004, 4) }
+  }
+  var ends = list_map(n.at, fn(_: space.P) -> Bool { return true })
+  for k in list_range(1, list_length(n.at)) { ends = list_set(ends, n.from[k], false) }
+  const middle = space.p(0.0, s.stem + s.high * 0.4, 0.0)
+  for k in list_range(1, list_length(n.at)) {
+    if n.thick[k] > 0.026 { continue }
+    const way = space.unit(space.minus(n.at[k], n.at[n.from[k]]))
+    const out = space.unit(space.minus(n.at[k], middle))
+    const count = if ends[k] { s.leaves } else { s.leaves / 2 }
+    for i in list_range(0, count) {
+      const own = s.own * 131 + k * 37 + i * 5
+      const turn = f64_of_int(i) * 2.39996 + noise.chance(k) * 6.0
+      const side = space.unit(space.cross(way, if f64_abs(way.y) < 0.9 { space.p(0.0, 1.0, 0.0) } else { space.p(1.0, 0.0, 0.0) }))
+      const other = space.cross(side, way)
+      const away = space.plus(space.times(side, f64_cos(turn)), space.times(other, f64_sin(turn)))
+      const spread = s.step * (0.25 + 0.75 * noise.chance(own))
+      const at = space.plus(space.minus(n.at[k], space.times(way, s.step * (0.8 * noise.chance(own + 1) - if ends[k] { 0.5 } else { 0.0 }))), space.times(away, spread * 0.55))
+      const tip = space.unit(space.plus(space.plus(away, space.times(way, 0.5)), space.plus(space.times(out, 0.45), space.p(0.0, -0.25, 0.0))))
+      const up = space.unit(space.plus(space.plus(space.p(0.0, 0.8, 0.0), space.times(out, 0.5)), space.times(leaves.any(own + 2), 0.55)))
+      leaves.add_leaf(inout green, s.leaf, at, tip, up, s.leaf_size * (0.65 + 0.6 * noise.chance(own + 3)), 0.12 + 0.3 * noise.chance(own + 4), 1 + int_of_f64(noise.chance(own + 5) * 5.99))
+    }
+  }
+  print(f"{s.name}: {list_length(n.at)} nodes, {list_length(lines)} branches, {n.thick[1] * 200.0} cm thick, {list_length(green.triangles) / 3} triangles of leaves")
+  const far = [
+    gltf.Far { of: 1, part: gltf.no_part(1), canopy: false, error: 0.3 },
+    stem(n, list_take(lines, 6), 5, 0.2),
+    stem(n, list_take(lines, 1), 4, 0.45),
+  ]
+  return gltf.Mesh { name: s.name, parts: [green, twigs, bark], far: far }
+}
+
+/// The first branches with few sides.
+function stem(n: Nodes, lines: List<List<I64>>, sides: I64, error: F64) -> gltf.Far {
+  var bark = gltf.no_part(2)
+  for i in list_range(0, list_length(lines)) {
+    const line = lines[i]
+    const last = list_length(line) - 1
+    const few = [line[0], line[last / 6], line[last / 2], line[last]]
+    add_bark(inout bark, n, few, sides, 0.9, i == 0)
+  }
+  return gltf.Far { of: 2, part: gltf.Part { ..bark, normals: solid.normals_of(bark.points, bark.triangles) }, canopy: false, error: error }
+}
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder of the bark and the file to write") }
+  const wide = Shape { name: "wide", stem: 2.6, high: 8.5, wide: 5.2, lobes: 11, points: 5600, step: 0.26, leaf: 1, leaf_size: 0.145, leaves: 15, own: 3 }
+  const meshes = [
+    tree(wide),
+    tree(Shape { ..wide, name: "tall", stem: 3.2, high: 11.0, wide: 4.0, lobes: 12, own: 5 }),
+    tree(Shape { ..wide, name: "round", stem: 2.2, high: 7.0, wide: 4.2, lobes: 9, points: 4200, own: 8 }),
+    tree(Shape { ..wide, name: "young", stem: 1.4, high: 4.6, wide: 2.1, lobes: 7, points: 1800, step: 0.2, leaf_size: 0.12, own: 12 }),
+  ]
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: list_push(list_take(leaves.materials("../leaves"), 2), gltf.materials_in(args[0])?[0]) }, args[1], 500000)
+}

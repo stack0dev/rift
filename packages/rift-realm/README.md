@@ -23,13 +23,16 @@ the shapes of models in a row.
 | `solid.rift` | simpler forms of a mesh, forms of a plant with fewer leaves, and clusters of 128 triangles |
 | `bake.rift` | writes models for the renderer. Its first comment describes the file |
 | `models.rift` | loads those files |
-| `stone.rift` | builds the ruin of a gate from single stones |
+| `canopy.rift` | the closed skins that stand for the leaves of a tree far away |
+| `stone.rift` | builds the ruin of a gate and a dry wall from single stones |
 | `leaves.rift` | builds bushes and ivy with leaves that have real outlines, and draws their pictures |
 | `sculpt.rift` | turns a shape that is given as a distance into triangles |
 | `oldtree.rift` | builds a hollow tree with ivy and mushrooms |
+| `crown.rift` | builds trees with leaves |
+| `terrain.rift` | land that water cuts, and its height at a place |
 | `rays.rift` | what rays meet: a simple form of each thing, and the land |
 | `render.rift` | the types of a scene and the passes of a frame |
-| `forest.rift`, `yard.rift` | the scenes |
+| `forest.rift`, `valley.rift`, `yard.rift` | the scenes. `valley.rift` also makes the land of the valley |
 | `realm.rift` | the window and the pictures |
 | `shaders/` | the shaders. Each line of `parts.txt` has the files of one shader |
 
@@ -51,12 +54,14 @@ the shapes of models in a row.
 7. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The
    shadows of the 64 nearest lamps are traced with rays (`lamps.wgsl`). The sky comes from the air
-   (`sky.wgsl`).
+   (`sky.wgsl`). The clouds are a picture of the whole sky, made in 64 parts, one in each frame, while the
+   last whole one is shown (`clouds.wgsl`). They also shade the land and the fog.
 8. Many frames go into one picture, bright things glow, the exposure follows the picture, and the
    colours get the curve of a film (`after.wgsl`, `film.wgsl`).
 
 The forest has 10,700 placed things and grows 157,000 more. A frame of 1920 by 1080 took 13.3 ms on an
-M3 Ultra with 60 GPU cores (measured 2026-12-29).
+M3 Ultra with 60 GPU cores (measured 2026-12-29). The valley has 441,000 trees on 4 by 4 km of land and
+grows 171,000 smaller things. A frame took 15 to 16 ms while other programs used the machine.
 
 ## Checks
 

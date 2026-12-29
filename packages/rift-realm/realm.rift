@@ -4,6 +4,7 @@ import forest
 import mac
 import render
 import space
+import valley
 import yard
 
 // Flies through a scene in a window on a Mac, or writes a picture of it:
@@ -11,7 +12,7 @@ import yard
 //   realm.main SOLID ASSETS SCENE
 //   realm.main SOLID ASSETS SCENE FILE X HEIGHT Z TURN TILT
 //
-// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, or `yard:`
+// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, or `yard:`
 // and the names of models with commas between them. HEIGHT is above the land.
 
 type Place = record {
@@ -24,6 +25,10 @@ function place(solid: Text, assets: Text, name: Text) -> Result<Place, Text>
 effects { fs, io }
 {
   if name == "forest" { return Ok(Place { scene: forest.scene(solid, assets)?, mood: forest.mood(), height: forest.height }) }
+  if name == "valley" {
+    const land = valley.read(solid)?
+    return Ok(Place { scene: valley.scene(solid, assets, land)?, mood: valley.mood(), height: fn(x: F64, z: F64) -> F64 { return valley.height(land, x, z) } })
+  }
   if text_starts_with(name, "yard:") { return Ok(Place { scene: yard.scene(solid, assets, text_split(text_slice(name, 5, text_length(name)), ","))?, mood: yard.mood(), height: yard.height }) }
   return Err(f"There is no scene {name}")
 }

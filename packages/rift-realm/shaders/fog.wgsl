@@ -8,6 +8,7 @@
 @group(1) @binding(4) var fog_out: texture_storage_3d<rgba16float, write>;
 @group(1) @binding(5) var scattered: texture_3d<f32>;
 @group(1) @binding(6) var<storage, read> probes: array<vec4f>;
+@group(1) @binding(7) var cloud_shades: texture_2d<f32>;
 
 fn deep_of(slice: f32, count: f32) -> f32 { return 0.3 * pow(frame.fog.w / 0.3, slice / count); }
 
@@ -25,13 +26,16 @@ fn scatter(@builtin(global_invocation_id) id: vec3u) {
   let drift = p.xz * 0.045 - frame.wind.xy * frame.eye.w * 0.03;
   let clump = 0.45 + 1.1 * fbm2(drift + p.y * 0.05, 3);
   let much = frame.fog.x * exp(-high / frame.fog.y) * clump;
-  let sun = shade_once(maps, compare, p);
+  let day = cloud_shade(p);
+  let sun = shade_once(maps, compare, p) * day;
   let g = frame.fog_color.w;
   let c = dot(way, frame.sun.xyz);
   let forward = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * c, 1.5));
   let phase = mix(1.0 / (4.0 * PI), forward, 0.8);
   let near = bounced_at(p, vec3f(0.0));
   let around = mix(light[0].rgb * frame.sky.x, near.parts[0], near.sure) * 0.282095 / PI;
+  // Less of it comes to a place that lies under trees.
+  let open = min(luminance(around) / max(luminance(light[0].rgb * frame.sky.x) * 0.282095 / PI, 1.0e-6), 1.0);
   var from_lamps = vec3f(0.0);
   for (var i = 0u; i < lamp_count(); i++) {
     let lamp = lamp_of(i);
@@ -39,7 +43,7 @@ fn scatter(@builtin(global_invocation_id) id: vec3u) {
     // A box of the fog is larger than a lamp.
     if (far < lamp.reach) { from_lamps += lamp.light * lamp_part(lamp, max(far, 0.25)) / (4.0 * PI); }
   }
-  var s = vec4f((light[9].rgb * sun * phase + around + from_lamps) * frame.fog_color.rgb * much, much);
+  var s = vec4f((light[9].rgb * (sun * phase + day * open * open * AGAIN) + around + from_lamps) * frame.fog_color.rgb * much, much);
   // The same place one frame before.
   let q = frame.before * vec4f(frame.eye.xyz + way * deep_of(f32(id.z) + 0.5, size.z), 1.0);
   if (q.w > 0.0) {

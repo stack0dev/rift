@@ -38,6 +38,17 @@ struct Frame {
   how: vec4f,
   // How much of the light of the sky counts, and the material of the land that settles on things: moss, or snow.
   sky: vec4f,
+  // The height of the water, or far below the land, how high its waves are, how many metres one sees into it, and its foam.
+  water: vec4f,
+  // The colour that deep water throws back.
+  water_color: vec4f,
+  // How much of the sky has clouds, from 0 to 1, the heights between which they are, and how fast light gets lost in them.
+  clouds: vec4f,
+  // The camera and the time for which clouds.wgsl makes its next picture.
+  clouds_at: vec4f,
+  // How far the camera went and the wind did not since the picture that is shown, and the part of the next one that this
+  // frame makes, or -1 for all of it.
+  clouds_move: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -58,6 +69,8 @@ struct Frame {
 @group(0) @binding(14) var bumps: texture_2d_array<f32>;
 
 const PI = 3.14159265359;
+// The part of the sun that drops of mist send on to each other, which lights the mist in a shadow too.
+const AGAIN = 0.035;
 const LAND = 0x80000000u;
 
 // --- Chance and noise ---
@@ -79,6 +92,21 @@ fn noise2(p: vec2f) -> f32 {
   let a = mix(chance(hash2(i)), chance(hash2(i + vec2i(1, 0))), u.x);
   let b = mix(chance(hash2(i + vec2i(0, 1))), chance(hash2(i + vec2i(1, 1))), u.x);
   return mix(a, b, u.y);
+}
+
+// A smooth number from 0 to 1 for a place in space.
+fn noise3(p: vec3f) -> f32 {
+  let i = vec3i(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  var sum = 0.0;
+  for (var k = 0; k < 8; k++) {
+    let c = vec3i(k & 1, (k >> 1u) & 1, k >> 2u);
+    let w = select(1.0 - u, u, c == vec3i(1));
+    let q = i + c;
+    sum += chance(u32(q.x) ^ hash2(q.yz)) * w.x * w.y * w.z;
+  }
+  return sum;
 }
 
 fn fbm2(at: vec2f, steps: i32) -> f32 {
@@ -125,6 +153,9 @@ fn frame_of(n: vec3f) -> mat3x3f {
 
 // --- Models ---
 
+// The skin of a crown has holes where a pixel is smaller than this many metres.
+const SKIN_HOLES = 0.28;
+
 struct Corner {
   place: vec3f,
   normal: vec3f,
@@ -150,6 +181,8 @@ struct Cluster {
   corners: u32,
   triangles: u32,
   material: u32,
+  // Whether it is a part of a closed skin in place of leaves: see canopy.rift.
+  canopy: bool,
 }
 
 // A thing in the world: three rows of its transform, and its shape, a number by chance, and its kind.
@@ -171,7 +204,8 @@ fn shape_of(i: u32) -> Shape {
 fn cluster_of(shape: Shape, i: u32) -> Cluster {
   let b = clusters[i * 2u + 1u];
   let counts = u32(b.z);
-  return Cluster(clusters[i * 2u], shape.first_corner + u32(b.x), shape.first_triangle + u32(b.y), counts >> 8u, counts & 255u, shape.first_material + u32(b.w));
+  let material = u32(b.w);
+  return Cluster(clusters[i * 2u], shape.first_corner + u32(b.x), shape.first_triangle + u32(b.y), counts >> 8u, counts & 255u, shape.first_material + (material & 65535u), material > 65535u);
 }
 
 fn corner_of(i: u32) -> Corner {
@@ -217,8 +251,14 @@ fn sway_most(thing: Thing, shape: Shape) -> f32 {
 
 // --- The land ---
 
+// Where a place is on the pictures of the land, from 0 to 1. Behind its edge the land goes on as in a mirror.
+fn land_uv(p: vec2f) -> vec2f {
+  let at = (p - frame.land.xy) / frame.land.z;
+  return 1.0 - abs(1.0 - (at - 2.0 * floor(at * 0.5)));
+}
+
 fn land_at(p: vec2f) -> f32 {
-  let at = clamp((p - frame.land.xy) / frame.land.z, vec2f(0.0), vec2f(1.0)) * (frame.land.w - 1.0);
+  let at = land_uv(p) * (frame.land.w - 1.0);
   let i = min(vec2i(floor(at)), vec2i(i32(frame.land.w) - 2));
   let f = at - vec2f(i);
   let a = mix(textureLoad(land_height, i, 0).x, textureLoad(land_height, i + vec2i(1, 0), 0).x, f.x);
