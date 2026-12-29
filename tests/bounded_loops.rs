@@ -370,12 +370,16 @@ fn fuzz(seeds: std::ops::Range<u64>) {
         cases += n;
     }
     println!("{copies} copies, {sets} with set elements in locals, {cases} cases, {stops} stops");
+    assert!(stops > 0 && stops < cases);
+    if common::audits_proofs() {
+        assert_eq!(copies, 0, "a loop without checks in an audit");
+        return;
+    }
     assert!(sets > 0, "no loop kept the elements it set in locals");
     assert!(
         copies * 48 > cases,
         "few loops got a copy: {copies} in {cases} cases"
     );
-    assert!(stops > 0 && stops < cases);
 }
 
 #[test]
