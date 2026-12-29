@@ -282,7 +282,7 @@ class ScorecardTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     application_section(self.path)
 
-    def test_http_needs_three_servers_and_valid_listen_times(self):
+    def test_http_needs_every_server_and_valid_listen_times(self):
         source = (ROOT / "bench/net/results.csv").read_text().splitlines()
         self.path.write_text("\n".join(row for row in source if ",rust," not in row))
         with self.assertRaises(ValueError):

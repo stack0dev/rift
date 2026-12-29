@@ -469,24 +469,26 @@ The next launches verify the executable and run it with fresh input.
 
 
 def http_section(path):
-    runs, groups = checked_rounds(path, ("source", "rust", "go"), lambda r: r["build"])
+    runs, groups = checked_rounds(path, ("rift", "source", "rust", "go"), lambda r: r["build"])
     seconds, = {int(row["seconds"]) for rows in groups.values() for row in rows}
     if seconds <= 0:
         raise ValueError("Expected positive HTTP duration")
     lines = [f"""### HTTP JSON responses
 
-Three loopback servers generated an ID and a Boolean on each request. The client
-checked each response. Rift used eight workers. Go used `GOMAXPROCS=8`.
+Four loopback servers generated an ID and a Boolean on each request. The client
+checked each response. Rift AOT and `rift run` ran the same source. `rift run` used
+eight workers. Rift AOT used up to one worker per processor. Go used `GOMAXPROCS=8`.
 Rust used one OS thread per connection. The client
 kept 64 connections open. Each of {runs} rounds had one second of warmup and {seconds} measured seconds.
-The table gives the median of each per-round measurement. A separate server held
+The table gives the median of each per-round measurement. CPU time is the server's
+processor time per request, over all its threads. A separate server held
 256 connections open after one request on each. Memory includes the whole server.
-Listen time ends when the server prints its address. Rift size includes the shared CLI.
+Listen time ends when the server prints its address. The size of `rift run` includes the shared CLI.
 Rust formats the two JSON fields directly. Go and Rift use their JSON encoders.
 See the [method](../bench/net/README.md) and [samples](../bench/net/results.csv).
 
-| Server | Requests/s | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle MB | Listen ms | Executable MB |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|"""]
+| Server | Requests/s | CPU µs/request | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle MB | Listen ms | Executable MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"""]
     latency = ("p50_us", "p95_us", "p99_us", "p999_us")
     for name, rows in groups.items():
         for row in rows:
@@ -495,7 +497,7 @@ See the [method](../bench/net/README.md) and [samples](../bench/net/results.csv)
                 raise ValueError(f"Invalid HTTP sample for {name}")
         values = " | ".join(f"{middle(rows, k):,.1f}" for k in latency)
         size, = {number(row["executable_bytes"]) for row in rows}
-        lines.append(f"| {LABELS[name]} | {middle(rows, 'rps'):,.0f} | {values} | "
+        lines.append(f"| {LABELS[name]} | {middle(rows, 'rps'):,.0f} | {middle(rows, 'cpu_us'):.1f} | {values} | "
                      f"{middle(rows, 'idle_256_bytes') / 1e6:.2f} | {middle(rows, 'listen_ms'):.2f} | {size / 1e6:.3f} |")
     return "\n".join(lines)
 

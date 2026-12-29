@@ -38,6 +38,40 @@ def server(command):
                     child.kill()
 
 
+def cpu_seconds(pid):
+    """The processor time of a process from `ps`, as [[days-]hours:]minutes:seconds."""
+    text = subprocess.check_output(["ps", "-o", "cputime=", "-p", str(pid)], text=True).strip()
+    days, _, clock = text.rpartition("-")
+    total = 0.0
+    for part in clock.split(":"):
+        total = total * 60 + float(part)
+    return total + 86400 * int(days or 0)
+
+
+def load(command, client, seconds):
+    """Runs the client. Returns its statistics, the listen time, and the server's CPU
+    seconds per second, read twice inside the measured time."""
+    start = time.monotonic_ns()
+    with server(command) as (child, address):
+        listen_ms = (time.monotonic_ns() - start) / 1e6
+        with subprocess.Popen([client, "run", address, "64", str(seconds), "/json", "json"],
+                              stdout=subprocess.PIPE, text=True) as process:
+            try:
+                time.sleep(1.2)
+                first, cpu = time.monotonic(), cpu_seconds(child.pid)
+                time.sleep(max(seconds - 0.5, 0.5))
+                busy = (cpu_seconds(child.pid) - cpu) / (time.monotonic() - first)
+                stats = process.communicate(timeout=seconds + 15)[0].split()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        if process.returncode:
+            raise RuntimeError(f"The client ended with status {process.returncode}")
+    if stats[::2] != ["requests", "rps", "p50", "p95", "p99", "p99.9"]:
+        raise ValueError(stats)
+    return [s.removesuffix("us") for s in stats[1::2]], listen_ms, busy
+
+
 def idle(command):
     # A response on each socket proves the server accepted it. Keep all sockets open.
     with server(command) as (child, address), ExitStack() as stack:
@@ -63,8 +97,8 @@ def main():
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--seconds", type=int, default=5)
     args = parser.parse_args()
-    if min(args.seconds, args.runs) < 1:
-        parser.error("Use positive durations and round counts")
+    if args.seconds < 2 or args.runs < 1:
+        parser.error("Use at least 2 seconds and 1 round")
     rng = random.Random(153)
     with tempfile.TemporaryDirectory() as tmp, args.output.open("x", newline="") as file:
         for name in ("load", "server"):
@@ -72,26 +106,23 @@ def main():
                            cwd=HERE / "go", check=True, timeout=120)
         subprocess.run(["rustc", "--edition=2024", "-O", HERE / "rust/server.rs", "-o", Path(tmp) / "rust"],
                        check=True, timeout=120)
-        builds = {"source": [RIFT, "run", "--tasks", "8", HERE / "rift/server.rift", "--"],
+        subprocess.run([RIFT, "build", "--aot-c", HERE / "rift/server.rift", "-o", Path(tmp) / "rift"],
+                       check=True, timeout=120, stdout=subprocess.DEVNULL)
+        builds = {"rift": [Path(tmp) / "rift"],
+                  "source": [RIFT, "run", "--tasks", "8", HERE / "rift/server.rift", "--"],
                   "go": [Path(tmp) / "server"], "rust": [Path(tmp) / "rust"]}
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow(("round", "build", "seconds", "requests", "rps", "p50_us", "p95_us",
-                         "p99_us", "p999_us", "idle_256_bytes", "listen_ms", "executable_bytes"))
+                         "p99_us", "p999_us", "cpu_us", "idle_256_bytes", "listen_ms", "executable_bytes"))
         for trial in range(1, args.runs + 1):
             for key in rng.sample(list(builds), len(builds)):
-                start = time.monotonic_ns()
-                with server(builds[key]) as (_, address):
-                    listen_ms = (time.monotonic_ns() - start) / 1e6
-                    stats = subprocess.check_output(
-                        [Path(tmp) / "load", "run", address, "64", str(args.seconds), "/json", "json"],
-                        text=True, timeout=args.seconds + 15).split()
-                if stats[::2] != ["requests", "rps", "p50", "p95", "p99", "p99.9"]:
-                    raise ValueError(stats)
+                stats, listen_ms, busy = load(builds[key], Path(tmp) / "load", args.seconds)
+                cpu_us = busy / float(stats[1]) * 1e6
                 rss = idle(builds[key])
-                writer.writerow([trial, key, args.seconds, *[s.removesuffix("us") for s in stats[1::2]],
+                writer.writerow([trial, key, args.seconds, *stats, f"{cpu_us:.2f}",
                                  rss, f"{listen_ms:.6f}", builds[key][0].stat().st_size])
                 file.flush()
-                print(trial, key, *stats, "idle bytes", rss, flush=True)
+                print(trial, key, *stats, f"cpu {cpu_us:.1f}us", "idle bytes", rss, flush=True)
 
 
 if __name__ == "__main__":
