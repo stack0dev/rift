@@ -111,7 +111,9 @@ function wood(x: F64, z: F64, high: F64) -> F64 {
   // No tree hides the river from the hill.
   const open = if z < 10.0 && x < 26.0 { 2.6 } else { 1.0 }
   const here = noise.ramp(28.0 * open, 48.0 * open, f64_sqrt(x * x + z * z))
-  return f64_max(many * noise.ramp(12.0, 30.0, away), banks) * here
+  // Some trees stand alone, in rows of bushes between the meadows.
+  const rows = 0.5 * (1.0 - noise.ramp(0.012, 0.03, f64_abs(noise.smooth(x / 110.0, z / 110.0, 44) - 0.5)))
+  return f64_max(f64_max(many, f64_max(rows, 0.02)) * noise.ramp(12.0, 30.0, away), banks) * here
 }
 
 /// Writes the heights, then the two covers.
@@ -296,8 +298,8 @@ effects { fs, io }
     bush(0, 3, 2.2, 0.8, 1.8, [0.2, 0.25, 0.0, 0.0, 0.5, 0.0, 0.05, 0.05], 9.0),
     bush(3, 2, 1.4, 0.8, 1.6, [0.12, 0.2, 0.02, 0.0, 0.4, 0.0, 0.1, 0.05], 6.0),
     bush(5, 2, 1.4, 0.6, 1.1, [0.25, 0.1, 0.0, 0.0, 0.2, 0.0, 0.25, 0.0], 5.0),
-    render.Kind { ..kind("celandine_01", 0.4, 30.0, 0.8, 1.4, [0.7, 0.1, 0.02, 0.0, 0.1, 0.0, 0.4, 0.0]), clump: 2.5 },
-    render.Kind { ..kind("dandelion_01", 0.45, 35.0, 0.8, 1.4, [0.7, 0.2, 0.03, 0.0, 0.0, 0.0, 0.4, 0.0]), clump: 3.5 },
+    render.Kind { ..kind("celandine_01", 0.3, 30.0, 0.8, 1.4, [0.7, 0.1, 0.02, 0.0, 0.1, 0.0, 0.4, 0.0]), clump: 2.5 },
+    render.Kind { ..kind("dandelion_01", 0.33, 35.0, 0.8, 1.4, [0.7, 0.2, 0.03, 0.0, 0.0, 0.0, 0.4, 0.0]), clump: 3.5 },
     render.Kind { ..kind("shrub_sorrel_01", 0.8, 40.0, 0.8, 1.4, [0.25, 0.25, 0.02, 0.0, 0.1, 0.0, 0.3, 0.0]), clump: 4.5 },
     render.Kind { ..kind("rock_moss_set_01", 1.6, 90.0, 0.05, 0.3, [0.12, 0.25, 0.2, 0.4, 0.1, 0.1, 0.02, 0.6]), bend: 0.0, clumped: 0.5, lean: 1.0, sink: 0.08 },
     render.Kind { ..kind("rock_moss_set_02", 7.0, 260.0, 0.4, 1.7, [0.1, 0.25, 0.0, 0.0, 0.15, 0.05, 0.0, 0.7]), bend: 0.0, clumped: 0.7, clump: 16.0, lean: 0.8, sink: 0.15 },
@@ -321,7 +323,7 @@ effects { fs, io }
   ]
   print(f"{trees} trees, {list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {loaded.materials} materials, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return Ok(render.Scene {
-    loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [render.Lamp { at: space.plus(lamp, space.p(0.0, 0.28, 0.0)), reach: 7.0, light: [9.0, 4.0, 1.2], size: 0.3, flicker: 0.4 }], water: render.Water { high: 0.0, waves: 0.09, clear: 2.6, foam: 0.8, color: [0.045, 0.10, 0.095] }, grounds: grounds,
+    loaded: loaded, looks: looks, things: things, kinds: kinds, falls: [], lamps: [render.Lamp { at: space.plus(lamp, space.p(0.0, 0.28, 0.0)), reach: 7.0, light: [9.0, 4.0, 1.2], size: 0.3, flicker: 0.4 }], water: render.Water { high: 0.0, waves: 0.09, clear: 2.6, foam: 0.8, color: [0.045, 0.10, 0.095] }, grounds: grounds,
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers },
   })
 }

@@ -98,7 +98,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     if (facing > 0.0 || p.through > 0.0) { lit = shade_soft(maps, compare, place + select(vec3f(0.0), l * 3.0, crown), select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
     let sun = light[9].rgb * lit * cloud_shade(place);
     color = sun * max(nl, 0.0) * select(0.0, 1.0, facing > 0.0) * (p.color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
-    if (crown) { color = sun * (max(nl * 0.6 + 0.4, 0.0) * 0.8 + 0.1) * p.color / PI; }
+    if (crown) { color = sun * (max(nl * 0.6 + 0.4, 0.0) * 0.65 + 0.1) * p.color / PI; }
     // A leaf is bright from behind, with more of its own colour.
     let behind = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 0.8 + 0.4;
     color += sun * p.through * max(-nl, 0.0) * behind * p.color * (p.color * 1.6 + 0.35) / PI;
@@ -139,6 +139,19 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
   if (water > 0.0 && water < away && frame.eye.y > frame.water.x) {
     color = water_seen(frame.eye.xyz + way * water, way, color, away - water, water / frame.how.w, noise);
     away = water;
+  }
+  for (var i = 0; i < FALLS; i++) {
+    let fall = fall_of(i);
+    if (fall.wide <= 0.0) { continue; }
+    let water = fall_seen(fall, frame.eye.xyz, way, away);
+    if (water.a <= 0.0) { continue; }
+    let g = 0.6;
+    let c = dot(way, frame.sun.xyz);
+    let forward = (1.0 - g * g) / (4.0 * PI * pow(1.0 + g * g - 2.0 * g * c, 1.5));
+    let sun = light[9].rgb * shade_once(maps, compare, water.xyz) * cloud_shade(water.xyz);
+    let shine = sun * (0.55 / PI + forward * 0.5) + (around(vec3f(0.0, 1.0, 0.0)) + around(-way)) * frame.sky.x * 0.4;
+    color = mix(color, shine * vec3f(0.92, 0.97, 1.0), water.a);
+    away = mix(away, distance(water.xyz, frame.eye.xyz), water.a);
   }
   color = far_fog(color, frame.eye.xyz, way, frame.fog.w, away);
   let slice = log(max(min(away, frame.fog.w), 0.3) / 0.3) / log(frame.fog.w / 0.3);

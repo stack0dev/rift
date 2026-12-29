@@ -36,9 +36,11 @@ effects { fs, io }
     for _ in list_range(0, 4) { second = bytes_push(second, u8_wrap(0)) }
   }
   const leaf = render.Look { ..render.plain_look(), leaf: true }
-  const looks = map_set(map_set(map_set(map_empty(), "leaves/0", leaf), "oldtree/1", leaf), "crown/0", leaf)
+  var looks: Map<Text, render.Look> = map_empty()
+  for name in ["leaves/0", "oldtree/1", "crown/0"] { looks = map_set(looks, name, leaf) }
+  looks = map_set(looks, "cliff", render.Look { ..render.plain_look(), by_place: 5.0 })
   return Ok(render.Scene {
-    loaded: loaded, looks: looks, things: things, kinds: [], lamps: [], water: render.no_water(), grounds: [render.scanned(assets, "stone_pathway", 3.0, 0.05)?],
+    loaded: loaded, looks: looks, things: things, kinds: [], lamps: [], water: render.no_water(), falls: [], grounds: [render.scanned(assets, "stone_pathway", 3.0, 0.05)?],
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: n, heights: bytes_pack_f32_le(heights), cover_pixels: n, covers: [first, second] },
   })
 }
