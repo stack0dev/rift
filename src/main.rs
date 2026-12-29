@@ -3493,6 +3493,24 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The most threads for the tasks of a built program, when `RIFT_TASKS` is set. A program
+/// built with `--aot-c` reads it by the same rules (`rift_count_threads` in
+/// `src/aot_c/tasks.c`).
+fn tasks_from_env() -> Result<Option<usize>, String> {
+    const MOST_TASKS: usize = 1024;
+    let Some(text) = std::env::var_os("RIFT_TASKS").filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    let text = text.to_string_lossy();
+    let digits = text.bytes().all(|b| b.is_ascii_digit());
+    match text.parse() {
+        Ok(tasks) if digits && (1..=MOST_TASKS).contains(&tasks) => Ok(Some(tasks)),
+        _ => Err(format!(
+            "RIFT_TASKS needs a number from 1 to {MOST_TASKS}, found `{text}`"
+        )),
+    }
+}
+
 fn run_embedded_bundle(
     bundle: rift::bundle::Bundle,
     cli_args: Vec<String>,
@@ -3516,10 +3534,10 @@ fn run_embedded_bundle(
     let limits = Limits {
         max_steps: None,
         native: Native::from_env(),
-        tasks: if replay_path.is_some() {
-            1
-        } else {
-            default_threads()
+        tasks: match (tasks_from_env()?, &replay_path) {
+            (Some(tasks), _) => tasks,
+            (None, Some(_)) => 1,
+            (None, None) => default_threads(),
         },
     };
     let stdout = std::io::BufWriter::new(std::io::stdout());

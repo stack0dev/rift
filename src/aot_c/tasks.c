@@ -1413,13 +1413,30 @@ static int rift_count_processors(void) {
   return count > 1 ? (int)count : 1;
 }
 
+/* The highest number that RIFT_TASKS can give. */
+#define RIFT_MOST_TASKS 1024
+
+/* On how many threads tasks run: the number in RIFT_TASKS, else one for each processor.
+   `tasks_from_env` in `src/main.rs` has the same rules. */
+static int rift_count_threads(void) {
+  const char *text = getenv("RIFT_TASKS");
+  if (!text || !*text) return rift_count_processors();
+  bool digits = strspn(text, "0123456789") == strlen(text);
+  unsigned long long count = digits ? strtoull(text, NULL, 10) : 0;
+  if (count < 1 || count > RIFT_MOST_TASKS) {
+    fprintf(stderr, "rift: RIFT_TASKS needs a number from 1 to %d, found `%s`\n", RIFT_MOST_TASKS, text);
+    exit(2);
+  }
+  return (int)count;
+}
+
 /* Runs the program on the first thread. */
 static __attribute__((noreturn)) void rift_run_program(void) {
   struct rlimit limit;
   size_t stack = (size_t)8 << 20;
   if (!getrlimit(RLIMIT_STACK, &limit) && limit.rlim_cur != RLIM_INFINITY) stack = (size_t)limit.rlim_cur;
   rift_enter_thread(stack / 4);
-  rift_processors = rift_count_processors();
+  rift_processors = rift_count_threads();
   rift_on_trap = rift_end_task;
 #if RIFT_FIBERS && !defined(RIFT_CALLS_C)
   RiftFiber *entry = rift_map_fiber(NULL, stack > RIFT_TASK_STACK ? stack : RIFT_TASK_STACK);
