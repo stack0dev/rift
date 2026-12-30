@@ -150,6 +150,10 @@ pub const LAW_CASE_STEPS: u64 = 100_000;
 /// ends with the cases run so far.
 pub const LAW_STEPS: u64 = 4_000_000;
 
+/// The steps that the examples of one function, or the cases of one law, may take as
+/// bytecode before machine code runs them (`Workspace::run_quickly`).
+const QUICK_STEPS: u64 = 10_000;
+
 /// A law whose `requires` lets fewer cases than this through gets LAW006.
 const LAW_MIN_CASES: usize = 20;
 
@@ -187,6 +191,26 @@ pub struct TestResults {
     /// The hash of the definitions the run could reach; see `Workspace::example_key`.
     key: u64,
     pub found: Found,
+}
+
+/// The tests of one definition that a check runs: the `n` examples of a function, or a
+/// law with `n` `requires` lines.
+#[derive(Clone, Copy)]
+struct TestRun {
+    id: SymbolId,
+    /// What the results are kept under (`TestResults::key`).
+    key: u64,
+    /// The entry ids of the parts start at `EXAMPLE_IDS + first`.
+    first: usize,
+    n: usize,
+    law: bool,
+}
+
+impl TestRun {
+    /// The entry id of part `part` of example `i`.
+    fn example(&self, i: usize, part: usize) -> SymbolId {
+        EXAMPLE_IDS + (self.first + 3 * i + part) as SymbolId
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -555,9 +579,10 @@ pub struct Workspace {
     pub threads: usize,
     /// How bytecode is compiled. Change it before the first run: compiled code is kept.
     pub compile_options: Options,
-    /// The mode examples and laws run in (`vm::Limits::native`): `Native::from_env` when
-    /// the workspace is built. Tests change it to compare the modes.
-    pub examples_native: vm::Native,
+    /// The one mode examples and laws run in (`vm::Limits::native`), or `None` for the
+    /// quick way (`run_quickly`): `Native::of_tests` when the workspace is built. Tests
+    /// change it to compare the modes.
+    pub examples_native: Option<vm::Native>,
 }
 
 type NameKey = (ModuleId, Box<str>);
@@ -1044,7 +1069,7 @@ impl Workspace {
             laws_executed: 0,
             threads,
             compile_options: Options::default(),
-            examples_native: vm::Native::from_env(),
+            examples_native: vm::Native::of_tests(),
         };
         for f in &mut ws.files {
             if let Some(m) = &f.preamble.module {
@@ -2781,30 +2806,23 @@ impl Workspace {
             if law {
                 self.example_entries.push((id, 0, LAW_BODY));
             }
-            runs.push((id, key, first, n, law));
+            runs.push(TestRun {
+                id,
+                key,
+                first,
+                n,
+                law,
+            });
         }
-        if matches!(self.examples_native, vm::Native::Typed | vm::Native::Tir) {
-            self.prepare_tests_code(&runs);
-        }
-        let results = {
-            let ws = &*self;
-            par_map_slow(&runs, self.threads, |_, &(id, key, first, n, law)| {
-                let found = if law {
-                    ws.run_law(id, first, n)
-                } else {
-                    ws.run_examples_of(id, first, n)
-                };
-                TestResults { key, found }
-            })
-        };
+        let found = self.run_tests(&runs);
         self.example_entries.clear();
-        for (&(id, ..), r) in runs.iter().zip(results) {
-            match &r.found {
+        for (&TestRun { id, key, .. }, found) in runs.iter().zip(found) {
+            match &found {
                 Found::Examples { run, .. } => self.examples_executed += *run as u64,
                 Found::Law(_) => self.laws_executed += 1,
             }
             let e = self.defs[id as usize].as_mut().expect("ran its tests");
-            e.results_before = e.results.replace(r);
+            e.results_before = e.results.replace(TestResults { key, found });
             changed.push(id);
         }
         changed.sort_unstable();
@@ -2815,14 +2833,92 @@ impl Workspace {
         changed
     }
 
+    /// Runs the tests of `runs` and returns what each found, in their order.
+    ///
+    /// With no mode set (`examples_native`), each first runs the quick way, and what
+    /// `run_quickly` leaves runs in the `typed` mode, which gives every failure that a
+    /// check reports. A workspace that audits proofs runs them all in that mode, because
+    /// the audit watches its instructions.
+    fn run_tests(&self, runs: &[TestRun]) -> Vec<Found> {
+        if let Some(native) = self.examples_native {
+            return self.run_tests_in(runs, native);
+        }
+        if self.audits_proofs() {
+            return self.run_tests_in(runs, vm::Native::Typed);
+        }
+        let found = par_map_slow(runs, self.threads, |_, run| self.run_quickly(run));
+        let left: Vec<TestRun> = (runs.iter().zip(&found))
+            .filter(|(_, found)| found.is_none())
+            .map(|(&run, _)| run)
+            .collect();
+        let mut rest = self.run_tests_in(&left, vm::Native::Typed).into_iter();
+        (found.into_iter())
+            .map(|f| f.or_else(|| rest.next()).expect("a run has a result"))
+            .collect()
+    }
+
+    /// Runs the tests of `runs` in mode `native`.
+    fn run_tests_in(&self, runs: &[TestRun], native: vm::Native) -> Vec<Found> {
+        if native != vm::Native::Off {
+            self.prepare_tests_code(runs, native);
+        }
+        par_map_slow(runs, self.threads, |_, run| {
+            if run.law {
+                let (found, steps) = self.run_law(run, native, LAW_STEPS);
+                self.law_steps.fetch_add(steps, Ordering::Relaxed);
+                found
+            } else {
+                self.run_examples_of(run, native)
+            }
+        })
+    }
+
+    /// Runs the tests of `run` as bytecode with `QUICK_STEPS` steps for all of them.
+    /// Returns what they found when every example is true, or the law holds for every
+    /// case, within those steps, and `None` for anything else.
+    ///
+    /// Most examples and laws take a few hundred steps in functions that the check runs
+    /// once. Bytecode is compiled for the functions a run reaches, in a small part of the
+    /// time that the typed form and the machine code of every function in reach take. The
+    /// modes agree on every result, so a test that passes here passes in each of them.
+    fn run_quickly(&self, run: &TestRun) -> Option<Found> {
+        if run.law {
+            let (found, steps) = self.run_law(run, vm::Native::Off, QUICK_STEPS);
+            let passed = found == Found::Law(None) && steps <= QUICK_STEPS;
+            return passed.then(|| {
+                self.law_steps.fetch_add(steps, Ordering::Relaxed);
+                found
+            });
+        }
+        let mut steps_left = QUICK_STEPS;
+        for i in 0..run.n {
+            let limits = Limits {
+                max_steps: Some(steps_left),
+                native: vm::Native::Off,
+                tasks: 1,
+            };
+            let mut host = NoEffects("an example", false);
+            let (result, stats) =
+                vm::run_with_stats(self, run.example(i, 0), Vec::new(), &mut host, limits);
+            if !matches!(result, Ok(Value::Bool(true))) {
+                return None;
+            }
+            steps_left = steps_left.saturating_sub(stats.steps);
+        }
+        Some(Found::Examples {
+            run: run.n,
+            failures: Vec::new(),
+        })
+    }
+
     /// Generates the code of every test of `runs` (`run_examples`) before they run, in
-    /// the mode they run in: in one batch of machine code, or translated for the typed
-    /// interpreter. The tests are the lines of each definition's tests, and each law's
-    /// body. The answers, and with them the typed forms, are decided on the check's
+    /// the mode they run in, `native`: in one batch of machine code, or translated for the
+    /// typed interpreter. The tests are the lines of each definition's tests, and each
+    /// law's body. The answers, and with them the typed forms, are decided on the check's
     /// threads first.
-    fn prepare_tests_code(&self, runs: &[(SymbolId, u64, usize, usize, bool)]) {
+    fn prepare_tests_code(&self, runs: &[TestRun], native: vm::Native) {
         let units: Vec<Vec<native::Unit>> =
-            par_map_slow(runs, self.threads, |_, &(id, _, _, n, law)| {
+            par_map_slow(runs, self.threads, |_, &TestRun { id, n, law, .. }| {
                 let Some(answer) = self.tests_answer(id) else {
                     return Vec::new();
                 };
@@ -2839,7 +2935,7 @@ impl Workspace {
                 units
             });
         let units = units.concat();
-        match self.examples_native {
+        match native {
             vm::Native::Typed => self.machine.prepare(self, &units),
             _ => self.programs.prepare(self, &units),
         }
@@ -2876,20 +2972,19 @@ impl Workspace {
         Some(key)
     }
 
-    /// Runs the `n` examples of `id`, whose parts have the entry ids from
-    /// `EXAMPLE_IDS + first`.
-    fn run_examples_of(&self, id: SymbolId, first: usize, n: usize) -> Found {
+    /// Runs the examples of `run` in mode `native`.
+    fn run_examples_of(&self, run: &TestRun, native: vm::Native) -> Found {
+        let &TestRun { id, n, .. } = run;
         let limits = Limits {
             max_steps: Some(EXAMPLE_STEPS),
-            native: self.examples_native,
+            native,
             tasks: 1,
         };
         let module = self.headers[id as usize].as_ref().map_or(0, |h| h.module);
         let run = |i: usize, part: usize| {
-            let entry = EXAMPLE_IDS + (first + 3 * i + part) as SymbolId;
             vm::run(
                 self,
-                entry,
+                run.example(i, part),
                 Vec::new(),
                 &mut NoEffects("an example", false),
                 limits,
@@ -2901,14 +2996,14 @@ impl Workspace {
                 Ok(Value::Bool(true)) => continue,
                 Ok(_) => {
                     // An example that does not show its sides has no code for them.
-                    let sides = self
-                        .side_type(id, i)
-                        .and_then(|t| match (run(i, 1), run(i, 2)) {
-                            (Ok(l), Ok(r)) => {
-                                Some((self.shown(&l, t, module), self.shown(&r, t, module)))
-                            }
-                            _ => None,
-                        });
+                    let sides =
+                        self.side_type(id, i, native)
+                            .and_then(|t| match (run(i, 1), run(i, 2)) {
+                                (Ok(l), Ok(r)) => {
+                                    Some((self.shown(&l, t, module), self.shown(&r, t, module)))
+                                }
+                                _ => None,
+                            });
                     ExampleOutcome::False(sides)
                 }
                 Err(trap) => {
@@ -2927,8 +3022,8 @@ impl Workspace {
     /// The type of the two sides of example `i` of function `id`, when it shows them: from
     /// the typed forms of its lines in the `tir` and `typed` modes, which run them, and
     /// from its bytecode in the others.
-    fn side_type(&self, id: SymbolId, i: usize) -> Option<&Ty> {
-        if matches!(self.examples_native, vm::Native::Tir | vm::Native::Typed) {
+    fn side_type(&self, id: SymbolId, i: usize, native: vm::Native) -> Option<&Ty> {
+        if native != vm::Native::Off {
             let line = self.tests(id).ok()?.lines.get(i)?;
             return line.sides.as_ref().map(|s| &s.2);
         }
@@ -2936,13 +3031,29 @@ impl Workspace {
         code.sides.as_ref().map(|s| &s.2)
     }
 
-    /// Runs the law `id` on generated inputs until a case fails, every case has run, or
-    /// the cases have taken `LAW_STEPS`. Its `n` `requires` lines have the entry ids from
-    /// `EXAMPLE_IDS + first`, and its body the one after those. The inputs depend only on
-    /// the law's qualified name, so they are the same on every run and every machine.
-    fn run_law(&self, id: SymbolId, first: usize, n: usize) -> Found {
+    /// Runs the law of `run` in mode `native` on generated inputs until a case fails,
+    /// every case has run, or the cases have taken `most` steps. Its `n` `requires` lines
+    /// have the entry ids from `EXAMPLE_IDS + first`, and its body the one after those.
+    /// The inputs depend only on the law's qualified name, so they are the same on every
+    /// run and every machine. Returns the steps of the cases too, which are over `most`
+    /// only when they ran out.
+    fn run_law(&self, run: &TestRun, native: vm::Native, most: u64) -> (Found, u64) {
+        let mut steps = 0;
+        let found = self.law_cases(run, native, most, &mut steps);
+        (Found::Law(found), steps)
+    }
+
+    /// `run_law`: the first failure, and in `steps` the steps the cases took.
+    fn law_cases(
+        &self,
+        run: &TestRun,
+        native: vm::Native,
+        most: u64,
+        steps: &mut u64,
+    ) -> Option<LawFailure> {
+        let &TestRun { id, first, n, .. } = run;
         let Some(Iface::Law(sig)) = &self.ifaces[id as usize] else {
-            return Found::Law(None);
+            return None;
         };
         let module = self.headers[id as usize].as_ref().map_or(0, |h| h.module);
         let mut rng = Rng::new({
@@ -2961,7 +3072,6 @@ impl Workspace {
                 _ => None,
             });
         let cases = if sig.params.is_empty() { 1 } else { LAW_CASES };
-        let mut steps_left = LAW_STEPS;
         let mut kept = 0;
         for i in 0..cases {
             let size = (i / 10) as u32;
@@ -2987,33 +3097,31 @@ impl Workspace {
             let entries = (0..=n).map(|c| EXAMPLE_IDS + (first + c) as SymbolId);
             let mut rejected = false;
             for (k, entry) in entries.enumerate() {
-                let limit = steps_left.min(LAW_CASE_STEPS);
+                let limit = most.saturating_sub(*steps).min(LAW_CASE_STEPS);
                 let limits = Limits {
                     max_steps: Some(limit),
-                    native: self.examples_native,
+                    native,
                     tasks: 1,
                 };
                 let (result, stats) =
                     vm::run_with_stats(self, entry, args.clone(), &mut host, limits);
-                self.law_steps.fetch_add(stats.steps, Ordering::Relaxed);
-                steps_left = steps_left.saturating_sub(stats.steps);
+                *steps += stats.steps;
                 match result {
                     Ok(Value::Bool(true)) => {}
                     Ok(_) if k < n => {
                         rejected = true;
                         break;
                     }
-                    Ok(_) => return Found::Law(Some(LawFailure::False(case()))),
+                    Ok(_) => return Some(LawFailure::False(case())),
                     // The steps of the whole law ran out, not those of this case.
                     Err(_) if stats.steps > limit && limit < LAW_CASE_STEPS => {
-                        return Found::Law(None);
+                        return None;
                     }
                     Err(trap) => {
                         let mut frames = trap.frames;
                         frames.truncate(EXAMPLE_FRAMES);
                         let frames = self.named_frames(&frames);
-                        let failure = LawFailure::Stopped(case(), trap.message, frames);
-                        return Found::Law(Some(failure));
+                        return Some(LawFailure::Stopped(case(), trap.message, frames));
                     }
                 }
             }
@@ -3022,13 +3130,12 @@ impl Workspace {
             }
         }
         if kept < LAW_MIN_CASES.min(cases) {
-            let failure = LawFailure::Rejected {
+            return Some(LawFailure::Rejected {
                 rejected: cases - kept,
                 cases,
-            };
-            return Found::Law(Some(failure));
+            });
         }
-        Found::Law(None)
+        None
     }
 
     /// A value as Rift source in `module`, cut to `EXAMPLE_VALUE_CHARS`: `-5`, `"a\n"`,

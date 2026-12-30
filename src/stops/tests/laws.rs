@@ -1495,7 +1495,7 @@ law overflows(a: I64) {
     for native in [Native::Off, Native::Tir, Native::Typed] {
         let mut ws = Workspace::build(files(), 1).0;
         ws.no_audit_of_proofs();
-        ws.examples_native = native;
+        ws.examples_native = Some(native);
         ws.run_examples();
         ws.prove_stops();
         let diags: Vec<String> = (ws.diagnostics().iter())

@@ -963,7 +963,7 @@ requires a9 > 0
     let checked = |native: Native| {
         let mut ws = Workspace::build(vec![("t.rift".into(), src.clone())], 1).0;
         assert!(ws.errors().is_empty(), "{:#?}", ws.errors());
-        ws.examples_native = native;
+        ws.examples_native = Some(native);
         ws.run_examples();
         let mut out = common::normalized_with_repairs(&ws).join("\n");
         out.push_str(&format!(
