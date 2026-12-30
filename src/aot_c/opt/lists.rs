@@ -11,7 +11,7 @@ pub(super) struct Flow<'a> {
     pub(super) returned: bool,
 }
 
-fn flow(f: &Func) -> Vec<Flow<'_>> {
+pub(super) fn flow(f: &Func) -> Vec<Flow<'_>> {
     let mut graph = (0..f.kinds.len())
         .map(|_| Flow::default())
         .collect::<Vec<_>>();
@@ -92,10 +92,6 @@ impl Plan {
                     inst.dst.unwrap(),
                     args[0],
                 );
-            }
-            if matches!(inst.op, Op::MakeRecord { .. }) {
-                let graph = graph.get_or_insert_with(|| flow(f));
-                self.private_record(f, facts, graph, inst.dst.unwrap());
             }
             // The literal pass emits an unboxed integer array in this case.
             let flat_literal = matches!(&inst.op, Op::MakeList{ items } if !items.is_empty()

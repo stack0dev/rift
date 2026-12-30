@@ -212,7 +212,7 @@ impl Plan {
 
     /// Another pass gave the value a form that its own drop knows.
     fn keeps_apart(&self, v: Val) -> bool {
-        self.records.contains_key(&v)
+        self.layout.has(v)
             || self.packed.contains(&v)
             || self.splits.contains(&v)
             || self.regions.contains(&v)

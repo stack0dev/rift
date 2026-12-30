@@ -4422,7 +4422,7 @@ effects { io }
 }
 
 #[test]
-fn aot_c_records_that_stay_in_one_function_make_no_allocation_and_match_bytecode() {
+fn aot_c_records_whose_fields_are_only_read_make_no_allocation_and_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "private_records",
         r#"module private_records
@@ -4472,7 +4472,7 @@ function early(n: I64, stop: I64) -> Text {
   return text_of_int(list_length(s.seen))
 }
 
-/// The record itself leaves the function, so it is made as before.
+/// The record leaves the function, whose caller reads one field: it returns in parts.
 function escapes(n: I64) -> Point {
   var p = Point { x: n, y: 0 }
   for i in list_range(0, n) { p = Point { ..p, y: p.y + i } }
@@ -4490,11 +4490,10 @@ effects { io }
 }
 "#,
     );
-    // `escapes` alone makes a record in memory.
     let made = code
         .matches("RiftRecord *_r = (RiftRecord *)malloc")
         .count();
-    assert_eq!(made, 1, "{code}");
+    assert_eq!(made, 0, "{code}");
 }
 
 #[test]
