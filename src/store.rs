@@ -532,6 +532,10 @@ pub struct Workspace {
     /// needed, each generated once. `drop_code` drops the code of a typed form it drops
     /// and of everything that names it.
     machine: native::CodeStore,
+    /// The machine code of the tests that the quick way leaves (`run_tests`) and of what
+    /// they reach, kept apart from `machine` because it is plain
+    /// (`native::CodeStore::plain`): a run of the program gets code of its own.
+    tests_machine: native::CodeStore,
     /// How many times a definition's bytecode was compiled (`shared_chunk`).
     chunk_builds: AtomicU64,
     /// The steps the cases of every law run so far took (`run_law`).
@@ -1048,6 +1052,7 @@ impl Workspace {
             tests: OnceLock::new(),
             answers: tir::Answers::default(),
             machine: native::CodeStore::default(),
+            tests_machine: native::CodeStore::plain(),
             programs: tir::run::Programs::default(),
             chunk_builds: AtomicU64::new(0),
             law_steps: AtomicU64::new(0),
@@ -2024,6 +2029,7 @@ impl Workspace {
         }
         self.answers.forget(id);
         self.machine.forget(id);
+        self.tests_machine.forget(id);
         self.programs.forget(id);
     }
 
@@ -2229,7 +2235,23 @@ impl Workspace {
             Some(_) => native::Unit::Tests(symbol),
             None => native::Unit::Func(symbol),
         };
-        self.machine.entry(self, unit, start.line)
+        self.code_store().entry(self, unit, start.line)
+    }
+
+    /// The store of the machine code that runs now: the plain one while a check runs what
+    /// the quick way left. `example_entries` is empty outside `run_examples`.
+    fn code_store(&self) -> &native::CodeStore {
+        if self.checks_quickly() && !self.example_entries.is_empty() {
+            &self.tests_machine
+        } else {
+            &self.machine
+        }
+    }
+
+    /// Whether tests run the quick way first: no mode is set for them, and the audit,
+    /// which watches the instructions of machine code, is off.
+    fn checks_quickly(&self) -> bool {
+        self.examples_native.is_none() && !self.audits_proofs()
     }
 
     /// The code of the typed interpreter where `start` runs, translated now with
@@ -2246,24 +2268,26 @@ impl Workspace {
 
     /// How many batches of machine code this workspace generated.
     pub fn code_batches(&self) -> u64 {
-        self.machine.code_batches()
+        self.machine.code_batches() + self.tests_machine.code_batches()
     }
 
     /// How many times this workspace generated the machine code of a function: each
     /// function counts each time its code is generated.
     pub fn functions_compiled(&self) -> u64 {
-        self.machine.functions_compiled()
+        self.machine.functions_compiled() + self.tests_machine.functions_compiled()
     }
 
     /// How many times the bound on mapped code dropped all machine code
     /// (`native::CodeStore::forget`).
     pub fn code_drops(&self) -> u64 {
-        self.machine.code_drops()
+        self.machine.code_drops() + self.tests_machine.code_drops()
     }
 
     /// The bytes of machine code mapped, and the bytes of the code still valid.
     pub fn code_bytes(&self) -> (usize, usize) {
-        self.machine.code_bytes()
+        let (mapped, live) = self.machine.code_bytes();
+        let (tests_mapped, tests_live) = self.tests_machine.code_bytes();
+        (mapped + tests_mapped, live + tests_live)
     }
 
     /// The exhaustiveness work the last check of `id`'s body did: the pattern cells its
@@ -2836,15 +2860,13 @@ impl Workspace {
     /// Runs the tests of `runs` and returns what each found, in their order.
     ///
     /// With no mode set (`examples_native`), each first runs the quick way, and what
-    /// `run_quickly` leaves runs in the `typed` mode, which gives every failure that a
-    /// check reports. A workspace that audits proofs runs them all in that mode, because
-    /// the audit watches its instructions.
+    /// `run_quickly` leaves runs in the `typed` mode with plain code (`tests_machine`),
+    /// which gives every failure that a check reports. A workspace that audits proofs
+    /// runs them all in the `typed` mode.
     fn run_tests(&self, runs: &[TestRun]) -> Vec<Found> {
-        if let Some(native) = self.examples_native {
+        if !self.checks_quickly() {
+            let native = self.examples_native.unwrap_or(vm::Native::Typed);
             return self.run_tests_in(runs, native);
-        }
-        if self.audits_proofs() {
-            return self.run_tests_in(runs, vm::Native::Typed);
         }
         let found = par_map_slow(runs, self.threads, |_, run| self.run_quickly(run));
         let left: Vec<TestRun> = (runs.iter().zip(&found))
@@ -2936,7 +2958,7 @@ impl Workspace {
             });
         let units = units.concat();
         match native {
-            vm::Native::Typed => self.machine.prepare(self, &units),
+            vm::Native::Typed => self.code_store().prepare(self, &units),
             _ => self.programs.prepare(self, &units),
         }
     }

@@ -10,6 +10,8 @@
 
 use std::rc::Rc;
 
+use super::engine::MAX_TERMS;
+
 /// No bound.
 pub(super) const INF: i128 = i128::MAX / 4;
 
@@ -105,27 +107,29 @@ impl Zone {
         }
         // A path x -> a -> b -> y can be shorter than x -> y only when a -> b -> y is
         // shorter than a -> y, because x -> a -> y is accounted for already. The new
-        // fact often shortens the paths to one or two terms, so find those first.
-        let mut shorter = Vec::with_capacity(n);
+        // fact often shortens the paths to one or two terms, so find those first, one bit
+        // for each.
+        const { assert!(MAX_TERMS <= 64) }
+        let mut shorter = 0_u64;
         let (row_a, row_b) = (&self.d[a * n..][..n], &self.d[b * n..][..n]);
         for (y, (&direct, &by)) in row_a.iter().zip(row_b).enumerate() {
-            if by < INF && c + by < direct {
-                shorter.push((y, by));
-            }
+            shorter |= u64::from(by < INF && c + by < direct) << y;
         }
         // The new path b -> a -> b costs at least zero, so row b cannot improve.
-        for (x, row) in Rc::make_mut(&mut self.d).chunks_exact_mut(n).enumerate() {
-            if x == b || row[a] >= INF {
+        let (before, rest) = Rc::make_mut(&mut self.d).split_at_mut(b * n);
+        let (row_b, after) = rest.split_at_mut(n);
+        for row in before.chunks_exact_mut(n).chain(after.chunks_exact_mut(n)) {
+            // The same holds for the end of the path: when x -> a -> b does not
+            // improve x -> b, no y after b can.
+            if row[a] >= INF || row[a] + c >= row[b] {
                 continue;
             }
             let through = row[a] + c;
-            // The same holds for the end of the path: when x -> a -> b does not
-            // improve x -> b, no y after b can.
-            if row[b] < INF && through >= row[b] {
-                continue;
-            }
-            for &(y, by) in &shorter {
-                row[y] = row[y].min(through + by);
+            let mut left = shorter;
+            while left != 0 {
+                let y = left.trailing_zeros() as usize;
+                left &= left - 1;
+                row[y] = row[y].min(through + row_b[y]);
             }
         }
     }
@@ -203,13 +207,22 @@ impl Zone {
         }
         let n = self.n.max(other.n);
         self.grow(n);
-        let d = Rc::make_mut(&mut self.d);
         if n == other.n {
-            for (d, &o) in d.iter_mut().zip(other.d.iter()) {
+            // Often one of the two says nothing the other does not: then it is the join.
+            let mut pairs = self.d.iter().zip(other.d.iter());
+            if pairs.clone().all(|(d, o)| o <= d) {
+                return;
+            }
+            if pairs.all(|(d, o)| d <= o) {
+                self.d = Rc::clone(&other.d);
+                return;
+            }
+            for (d, &o) in Rc::make_mut(&mut self.d).iter_mut().zip(other.d.iter()) {
                 *d = (*d).max(o);
             }
             return;
         }
+        let d = Rc::make_mut(&mut self.d);
         for a in 0..n {
             for b in 0..n {
                 let o = other.upper(a, b);
@@ -233,24 +246,35 @@ impl Zone {
         }
         let n = self.n.max(next.n);
         self.grow(n);
-        let d = Rc::make_mut(&mut self.d);
         let mut dropped = Vec::new();
-        for a in 0..n {
-            for b in 0..n {
-                let bound = &mut d[a * n + b];
-                if a != b && *bound < INF && next.upper(a, b) > *bound {
-                    *bound = INF;
+        for (a, row) in self.d.chunks_exact(n).enumerate() {
+            for (b, &bound) in row.iter().enumerate() {
+                if bound < INF && next.upper(a, b) > bound {
                     dropped.push((a, b));
                 }
             }
         }
+        if dropped.is_empty() {
+            return;
+        }
+        let d = Rc::make_mut(&mut self.d);
+        for &(a, b) in &dropped {
+            d[a * n + b] = INF;
+        }
         // The matrix was closed, so no path is shorter than a bound that was kept. Only
         // the dropped ones can follow from others (Floyd and Warshall over those alone).
         for k in 0..n {
-            for &(a, b) in &dropped {
-                let (ak, kb) = (d[a * n + k], d[k * n + b]);
-                if ak < INF && kb < INF && ak + kb < d[a * n + b] {
-                    d[a * n + b] = ak + kb;
+            for of_a in dropped.chunk_by(|x, y| x.0 == y.0) {
+                let a = of_a[0].0;
+                let ak = d[a * n + k];
+                if ak >= INF {
+                    continue;
+                }
+                for &(_, b) in of_a {
+                    let kb = d[k * n + b];
+                    if kb < INF && ak + kb < d[a * n + b] {
+                        d[a * n + b] = ak + kb;
+                    }
                 }
             }
         }
