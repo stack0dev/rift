@@ -8,13 +8,15 @@ sh packages/rift-realm/bake.sh ASSETS SOLID 300000 NAME...
 sh packages/rift-realm/build.sh ASSETS SOLID
 sh packages/rift-realm/mac.sh SOLID ASSETS forest
 sh packages/rift-realm/mac.sh SOLID ASSETS forest picture.png 0 1.7 8 0 0
+sh packages/rift-realm/mac.sh SOLID ASSETS street FOLDER 10 "0,19,34,0,-0.15 0,9,21,0,-0.07 0,2,10,0,0.06"
 ```
 
 `fetch.py` loads models and materials of [Poly Haven](https://polyhaven.com), which are CC0. `bake.sh`
 makes the simpler forms of each model and writes a file that goes to the GPU as it is. `build.sh` does
 the same for the models that are made in code. The fourth line
-opens a window: W, A, S, and D fly, the mouse turns, and Shift is faster. The last line writes a picture
-from a place: x, the height above the land, z, the turn, and the tilt. The scene `yard:NAME,NAME` shows
+opens a window: W, A, S, and D fly, the mouse turns, and Shift is faster. The fifth line writes a picture
+from a place: x, the height above the land, z, the turn, and the tilt. The last line writes the pictures of a film
+of 10 seconds, 30 for each second, into a folder that exists. The camera goes smoothly through the places. The scene `yard:NAME,NAME` shows
 the shapes of models in a row.
 
 | File | What it has |
