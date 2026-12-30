@@ -1,3 +1,4 @@
+use std::panic::resume_unwind;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{Builder, Scope, ScopedJoinHandle};
@@ -46,8 +47,14 @@ pub fn par_map<T: Sync, R: Send>(
     out
 }
 
-/// How long `par_map_slow` works alone. Starting a thread takes tens of microseconds.
-const ALONE: Duration = Duration::from_millis(1);
+/// How long `par_map_slow` works alone. Starting a thread takes about 20 microseconds.
+const ALONE: Duration = Duration::from_micros(100);
+
+/// How many threads `par_map_slow` starts after `ALONE`, and how long it works with them
+/// before it starts the others. A check has several short steps of this kind, and the
+/// system time of a thread for each core in each of them is more than the threads save.
+const FIRST_HELPERS: usize = 7;
+const WITH_FIRST: Duration = Duration::from_millis(1);
 
 /// Maps `f` over `items`, keeping input order, for an `f` whose time varies by item from a
 /// microsecond to many milliseconds: running a definition's examples, or proving its
@@ -67,11 +74,38 @@ pub fn par_map_slow<T: Sync, R: Send>(
         out.push(f(i, x));
     }
     let done = out.len();
-    if done < items.len() {
-        let rest = &items[done..];
-        let chunks = par_map_chunks(rest, threads, 0, 1, || (), |_, i, x| f(done + i, x));
-        out.extend(chunks.into_iter().flatten());
+    let left = items.len() - done;
+    if left == 0 {
+        return out;
     }
+    let next = AtomicUsize::new(done);
+    let take = || {
+        let i = next.fetch_add(1, Ordering::Relaxed);
+        items.get(i).map(|x| (i, f(i, x)))
+    };
+    let work = || std::iter::from_fn(take).collect::<Vec<_>>();
+    let mut found: Vec<Option<R>> = Vec::new();
+    found.resize_with(left, || None);
+    std::thread::scope(|s| {
+        let helpers = threads.min(left) - 1;
+        let first = helpers.min(FIRST_HELPERS);
+        let mut started = start_helpers(s, first, &work);
+        let mut others = helpers - first;
+        let start = Instant::now();
+        while let Some((i, r)) = take() {
+            found[i - done] = Some(r);
+            if others > 0 && start.elapsed() >= WITH_FIRST {
+                started.extend(start_helpers(s, std::mem::take(&mut others), &work));
+            }
+        }
+        for helper in started {
+            let results = helper.join().unwrap_or_else(|e| resume_unwind(e));
+            for (i, r) in results {
+                found[i - done] = Some(r);
+            }
+        }
+    });
+    out.extend(found.into_iter().map(|r| r.expect("each item was taken")));
     out
 }
 
@@ -223,6 +257,15 @@ pub fn par_zip2_mut<A: Send, B: Send>(
         start_helpers(s, workers - 1, &run_worker);
         run_worker();
     });
+}
+
+/// The bytes of source that parsing, or checking the bodies in it, gives each thread at
+/// least. Either takes about 10 ns a byte, so this is about 0.6 ms of work.
+const SOURCE_PER_THREAD: usize = 64 << 10;
+
+/// How many of `threads` threads work on `bytes` bytes of source.
+pub fn threads_for_source(bytes: usize, threads: usize) -> usize {
+    threads.min(bytes / SOURCE_PER_THREAD).max(1)
 }
 
 pub fn default_threads() -> usize {

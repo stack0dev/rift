@@ -1241,20 +1241,38 @@ effects { random }
     assert_eq!(run_all(&p, "whole", xs), 3);
 }
 
-#[test]
-fn the_engine_gives_up_past_its_bound_on_work_and_proves_nothing_after_it() {
-    // Loops nested ten deep: each level runs its body up to the bound on passes.
+/// A function `deep(xs)` of `levels` loops over `xs`, one inside another, whose innermost
+/// body has `lines` lines and a read `xs[i]`.
+fn nest(levels: usize, lines: usize) -> String {
     let mut src = String::from("function deep(xs: List<I64>) -> I64 {\n  var total = 0\n");
-    for d in 0..10 {
+    for d in 0..levels {
         src.push_str(&format!(
             "  var i{d} = 0\n  while i{d} < list_length<I64>(xs) {{\n"
         ));
     }
-    src.push_str("  total = xs[i9]\n");
-    for d in (0..10).rev() {
+    src.push_str(&"  total = total % 10\n".repeat(lines));
+    src.push_str(&format!("  total = xs[i{}]\n", levels - 1));
+    for d in (0..levels).rev() {
         src.push_str(&format!("  i{d} = i{d} + 1\n  }}\n"));
     }
-    src.push_str("  return total\n}\nfunction small(xs: List<I64>) -> I64 {\n  var i = 0\n  var total = 0\n  while i < list_length<I64>(xs) {\n    total = xs[i]\n    i = i + 1\n  }\n  return total\n}\n");
+    src.push_str("  return total\n}\n");
+    src
+}
+
+#[test]
+fn loops_nested_ten_deep_are_decided_within_the_bound_on_work() {
+    let p = program(&nest(10, 0));
+    let sites = p.sites_of("deep");
+    assert!(sites.len() > 10);
+    for s in sites {
+        assert_eq!(s.verdict, Verdict::Proved, "{}", s.what);
+    }
+}
+
+#[test]
+fn the_engine_gives_up_past_its_bound_on_work_and_proves_nothing_after_it() {
+    let mut src = nest(2, 8_000);
+    src.push_str("function small(xs: List<I64>) -> I64 {\n  var i = 0\n  var total = 0\n  while i < list_length<I64>(xs) {\n    total = xs[i]\n    i = i + 1\n  }\n  return total\n}\n");
     let p = program(&src);
     let sites = p.sites_of("deep");
     assert!(sites.iter().any(|s| s.gave_up), "the bound was not reached");

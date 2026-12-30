@@ -2,6 +2,7 @@ mod batch;
 #[cfg(unix)]
 mod run_cache;
 
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -536,6 +537,12 @@ impl RunSources {
     }
 }
 
+/// The workspace of a command that ends the process: it is never dropped, because the
+/// system takes the memory back in less time than freeing each part takes.
+fn until_exit(ws: Workspace) -> ManuallyDrop<Workspace> {
+    ManuallyDrop::new(ws)
+}
+
 /// The files as `Workspace::build` takes them.
 fn named_texts(inputs: &[Input]) -> Vec<(String, String)> {
     inputs
@@ -791,7 +798,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     } else {
         String::new()
     };
-    let mut ws = checked_run(sources, threads, &args)?;
+    let mut ws = until_exit(checked_run(sources, threads, &args)?);
     let entry = vm::find_entry(&ws, args.value("entry"))?;
     ws.process_ends_with(entry);
     let limits = run_limits(&args)?;
@@ -1241,7 +1248,8 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let sources = RunSources::read(&args)?;
     let file_count = sources.files.len();
     let start = Instant::now();
-    let (mut ws, t) = sources.build(threads);
+    let (ws, t) = sources.build(threads);
+    let mut ws = until_exit(ws);
     ws.deny_open = args.has("deny-open")
         || active_policy
             .as_ref()
@@ -2032,7 +2040,7 @@ fn cmd_stops(raw: &[String]) -> Result<ExitCode, String> {
         Some("json") => true,
         Some(other) => return Err(format!("--format needs json or text, found `{other}`")),
     };
-    let (mut ws, _) = RunSources::read(&args)?.build(threads);
+    let mut ws = until_exit(RunSources::read(&args)?.build(threads).0);
     let errors: Vec<Located> = user_diagnostics(&ws)
         .into_iter()
         .filter(|d| rift::diag::is_error(d.code))
