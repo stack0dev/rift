@@ -1112,6 +1112,38 @@ ensures result == a + b
 { return a - b }
 function t1() -> I64 { return f(9, 4) }",
     ),
+    (
+        88,
+        "the first pass of a loop reads a bound on a value the loop assigns",
+        "function same(x: I64) -> I64 {
+  return x
+}
+function f(s: I64) -> I64 {
+  var last = int_max(5, same(s)) / 1
+  var out = 1
+  for k in list_range(0, 3) {
+    out = 10 / last
+    var j = same(s) / 1
+    const o = Some(j)
+    while true {
+      match o {
+        Some(v) => {
+          if v >= 5 && j < 1 {
+            break
+          }
+        }
+        None => {}
+      }
+      j = same(0) / 1
+    }
+    last = j
+  }
+  return out
+}
+function t1() -> I64 {
+  return f(7)
+}",
+    ),
 ];
 
 fn program(src: &str) -> Program {

@@ -21,7 +21,9 @@ use crate::r#gen::{Generator, int_bounds, int_in_range};
 use crate::host::Host;
 use crate::lexer::Fnv;
 use crate::native;
-use crate::par::{par_chunks_mut, par_map, par_map_chunks, par_map_slow, par_zip2_mut};
+use crate::par::{
+    par_chunks_mut, par_map, par_map_chunks, par_map_slow, par_zip2_mut, threads_for_source,
+};
 use crate::parser::{
     ParsedDef, ParserScratch, Preamble, parse_def, parse_def_with, parse_preamble,
     parse_preamble_with, split_file,
@@ -915,9 +917,9 @@ impl Workspace {
                 }
                 let parsed_chunks = par_map_chunks(
                     &def_texts,
-                    threads,
-                    256,
-                    1024,
+                    threads_for_source(total_bytes, threads),
+                    0,
+                    1,
                     ParserScratch::default,
                     |scratch, _, text| parse_def_with(text, scratch),
                 );
@@ -1173,10 +1175,11 @@ impl Workspace {
                 prelude: ws.prelude,
             };
             let files = &ws.files;
+            let bytes = ws.defs.iter().flatten().map(|e| e.text.len()).sum();
             par_chunks_mut(
                 &mut ws.defs,
-                threads,
-                4_096,
+                threads_for_source(bytes, threads),
+                1,
                 |base, defs, out: &mut (Vec<SymbolId>, Vec<SymbolId>)| {
                     for (j, slot) in defs.iter_mut().enumerate() {
                         let id = (base + j) as SymbolId;
@@ -2933,12 +2936,39 @@ impl Workspace {
         })
     }
 
+    /// Makes the typed form of each definition that the tests of `runs` can reach through
+    /// names, on the check's threads. Without it the first test to be answered makes the
+    /// forms of its whole graph on one thread, and the tests that share the graph wait. A
+    /// form reads what its callees do with their parameters, so those come first.
+    fn make_typed_forms(&self, runs: &[TestRun]) {
+        if self.threads <= 1 {
+            return;
+        }
+        let mut reached: Vec<SymbolId> = runs.iter().map(|run| run.id).collect();
+        let mut seen: HashSet<SymbolId> = reached.iter().copied().collect();
+        let mut at = 0;
+        while let Some(&id) = reached.get(at) {
+            at += 1;
+            let e = self.defs[id as usize]
+                .as_ref()
+                .expect("a test names live definitions");
+            for &d in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
+                if seen.insert(d) {
+                    reached.push(d);
+                }
+            }
+        }
+        par_map_slow(&reached, self.threads, |_, &id| self.param_uses(id).is_ok());
+        par_map_slow(&reached, self.threads, |_, &id| self.typed(id).is_ok());
+    }
+
     /// Generates the code of every test of `runs` (`run_examples`) before they run, in
     /// the mode they run in, `native`: in one batch of machine code, or translated for the
     /// typed interpreter. The tests are the lines of each definition's tests, and each
     /// law's body. The answers, and with them the typed forms, are decided on the check's
     /// threads first.
     fn prepare_tests_code(&self, runs: &[TestRun], native: vm::Native) {
+        self.make_typed_forms(runs);
         let units: Vec<Vec<native::Unit>> =
             par_map_slow(runs, self.threads, |_, &TestRun { id, n, law, .. }| {
                 let Some(answer) = self.tests_answer(id) else {

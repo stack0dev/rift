@@ -897,14 +897,15 @@ fn the_judge_of_an_audited_run_reports_an_error_at_a_proved_site_in_bytecode_too
     }
 }
 
-/// `count` loops, one inside the other: the engine's passes over a loop multiply, so
-/// its bound on work is reached.
-fn nested_loops(count: usize) -> String {
+/// `count` loops, one inside the other, with `lines` lines in the innermost.
+fn nested_loops(count: usize, lines: usize) -> String {
     let mut src = String::from("module t\nfunction f(n: I64) -> I64 {\nvar total = 0\n");
     for k in 0..count {
         src.push_str(&format!("var i{k} = 0\nwhile i{k} < 2 {{\n"));
     }
-    src.push_str("if n >= 0 && n < 10 {\ntotal = (total + n + 1) % 1000\n}\n");
+    src.push_str("if n >= 0 && n < 10 {\n");
+    src.push_str(&"total = (total + n + 1) % 1000\n".repeat(lines));
+    src.push_str("}\n");
     for k in (0..count).rev() {
         src.push_str(&format!("i{k} = i{k} + 1\n}}\n"));
     }
@@ -914,14 +915,14 @@ fn nested_loops(count: usize) -> String {
 
 #[test]
 fn a_definition_whose_analysis_gave_up_gets_no_flag() {
-    let deep = build(&nested_loops(9));
+    let deep = build(&nested_loops(2, 3_000));
     let id = deep.lookup("t", "f").unwrap();
     let whole = analyse_whole(&deep, id).unwrap();
     assert!(whole.gave_up, "the engine did not reach its bound");
     assert!(deep.proofs(id).is_empty());
     assert!(!form(&deep, "f").contains("proved"));
     // The same shape within the bound has its flags.
-    let shallow = build(&nested_loops(2));
+    let shallow = build(&nested_loops(2, 1));
     assert!(
         !analyse_whole(&shallow, shallow.lookup("t", "f").unwrap())
             .unwrap()

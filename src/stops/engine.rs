@@ -36,6 +36,20 @@
 //! by construction. Only the sites of the pass over the final head are kept, and that is
 //! the pass that found the head to hold, so its body is not read again (`Engine::looping`).
 //!
+//! What a loop's body assigns is known before its first pass: a bound, a `Bool` name, or a
+//! call that names the value such a local has before the loop ends there
+//! (`Engine::expect_assignment`). The first pass would else read `x <= i` as a fact of
+//! every pass, and a loop outside, whose passes record no site until its own head may
+//! hold, would take what followed from it.
+//!
+//! A loop inside another is read once for each pass over the outer one. Its passes then
+//! start from the head that held the last time, joined with the state now
+//! (`State::head_guess`), so a nest of `n` loops takes in the order of `n` passes over
+//! its innermost body and not `3^n`. That head is a guess like the state before the loop
+//! is: it is taken only when a pass over it gives nothing outside it. A guess can say less
+//! than the loop needs, so an innermost loop starts from the state now where its sites are
+//! recorded.
+//!
 //! The bound on work: `BUDGET` expressions and statements per definition, counting
 //! every pass, and `MAX_TERMS` terms at once. Past the first, every site not yet
 //! decided is `open`. Past the second, a local gets no term: it is known by its range
@@ -364,20 +378,100 @@ fn val_within(a: &AVal, b: &AVal) -> bool {
     }
 }
 
-/// The facts at one program point. Branches share immutable shapes and
-/// call origins. An assignment replaces only the entry for its local.
+/// What a state says of locals, by the local's id. Copied states share the map until one of
+/// them changes it, and the values after that.
+#[derive(Debug)]
+struct ByLocal<T>(Rc<BTreeMap<u32, Rc<T>>>);
+
+impl<T> Clone for ByLocal<T> {
+    fn clone(&self) -> Self {
+        ByLocal(Rc::clone(&self.0))
+    }
+}
+
+impl<T> ByLocal<T> {
+    fn new() -> Self {
+        ByLocal(Rc::default())
+    }
+
+    fn get(&self, id: u32) -> Option<&Rc<T>> {
+        self.0.get(&id)
+    }
+
+    fn insert(&mut self, id: u32, value: Rc<T>) {
+        Rc::make_mut(&mut self.0).insert(id, value);
+    }
+
+    fn remove(&mut self, id: u32) {
+        if self.0.contains_key(&id) {
+            Rc::make_mut(&mut self.0).remove(&id);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the two are one map, so that every entry of one is in the other.
+    fn is(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u32, &Rc<T>)> {
+        self.0.iter().map(|(&id, value)| (id, value))
+    }
+
+    /// Keeps, drops, or replaces each entry, and copies a shared map only when one of
+    /// them is dropped or replaced.
+    fn update(&mut self, f: impl Fn(u32, &Rc<T>) -> Kept<T>) {
+        let changes: Vec<(u32, Option<Rc<T>>)> = self
+            .iter()
+            .filter_map(|(id, value)| match f(id, value) {
+                Kept::AsItIs => None,
+                Kept::Not => Some((id, None)),
+                Kept::With(new) => Some((id, Some(Rc::new(new)))),
+            })
+            .collect();
+        for (id, change) in changes {
+            match change {
+                Some(value) => self.insert(id, value),
+                None => self.remove(id),
+            }
+        }
+    }
+
+    /// Keeps the entries that `keep` accepts.
+    fn retain(&mut self, keep: impl Fn(u32, &Rc<T>) -> bool) {
+        self.update(|id, value| {
+            if keep(id, value) {
+                Kept::AsItIs
+            } else {
+                Kept::Not
+            }
+        });
+    }
+}
+
+/// What `ByLocal::update` does with an entry.
+enum Kept<T> {
+    AsItIs,
+    Not,
+    With(T),
+}
+
+/// The facts at one program point.
 #[derive(Clone, Debug)]
 struct State {
     zone: Zone,
     /// What is known about each local that has no term, and the element range of each
     /// list local, by the local's id.
-    shapes: BTreeMap<u32, Rc<AVal>>,
+    shapes: ByLocal<AVal>,
     /// `term != c`, which a zone cannot hold: the slot, its generation, and `c`.
     apart: BTreeSet<(u16, u32, i128)>,
     /// Active proved-lemma postconditions for pure calls in this frame.
     lemma_facts: Vec<LemmaFact>,
     /// Locals known in this state to equal a pure call `target(args)`, by `Local::id`.
-    call_origins: BTreeMap<u32, Rc<CallOrigin>>,
+    call_origins: ByLocal<CallOrigin>,
 }
 
 /// The most `term != c` facts a state keeps.
@@ -442,10 +536,10 @@ impl State {
     fn new() -> State {
         State {
             zone: Zone::new(),
-            shapes: BTreeMap::new(),
+            shapes: ByLocal::new(),
             apart: BTreeSet::new(),
             lemma_facts: Vec::new(),
-            call_origins: BTreeMap::new(),
+            call_origins: ByLocal::new(),
         }
     }
 
@@ -457,6 +551,37 @@ impl State {
 
     fn is_dead(&self) -> bool {
         self.zone.is_dead()
+    }
+
+    /// This state, the one before a loop, joined with the head that held when the loop
+    /// was read before, `last`. `now` is the locals and generations before the loop.
+    ///
+    /// The result is a guess of the head, and a guess is never taken for one: `looping`
+    /// reads the body from it and keeps it only when the pass gives nothing outside it.
+    /// So the facts that the old head has no simple form of are left as they are here.
+    fn head_guess(&self, last: &Settled, now: &Names) -> State {
+        let mut guess = self.clone();
+        guess.zone.join(&last.head.zone);
+        let place = |id: u32| now.ids.iter().position(|&i| i == id);
+        guess.shapes.update(|id, mine| {
+            let old = place(id).and_then(|at| last.head.shapes.get(last.names.ids[at]));
+            let Some(old) = old else {
+                return Kept::Not;
+            };
+            match join_val(mine, &renamed(old, &last.names.gens, &now.gens)) {
+                AVal::Top => Kept::Not,
+                joined if joined == **mine => Kept::AsItIs,
+                joined => Kept::With(joined),
+            }
+        });
+        guess.call_origins.retain(|id, _| {
+            place(id).is_some_and(|at| last.head.call_origins.get(last.names.ids[at]).is_some())
+        });
+        guess.apart.retain(|&(slot, _, c)| {
+            let old = last.names.gens.get(slot as usize);
+            old.is_some_and(|&old| last.head.apart.contains(&(slot, old, c)))
+        });
+        guess
     }
 
     fn kill(&mut self) {
@@ -474,29 +599,36 @@ impl State {
         self.zone.join(&other.zone);
         self.apart.retain(|a| other.apart.contains(a));
         self.lemma_facts.retain(|f| other.lemma_facts.contains(f));
-        self.call_origins
-            .retain(|id, o| other.call_origins.get(id) == Some(o));
-        self.shapes.retain(|id, mine| {
+        self.keep_origins_of(other);
+        self.shapes.update(|id, mine| {
             let Some(other) = other.shapes.get(id) else {
-                return false;
+                return Kept::Not;
             };
             // What the other branch says as well is the join of the two.
             if **mine != AVal::Top && (Rc::ptr_eq(mine, other) || val_within(other, mine)) {
-                return true;
+                return Kept::AsItIs;
             }
             let joined = join_val(mine, other);
             if joined == AVal::Top {
-                return false;
+                Kept::Not
+            } else if joined == **mine {
+                Kept::AsItIs
+            } else {
+                Kept::With(joined)
             }
-            if joined != **mine {
-                *mine = Rc::new(joined);
-            }
-            true
         });
     }
 
+    /// Drops the call origins that `other` does not have.
+    fn keep_origins_of(&mut self, other: &State) {
+        if !self.call_origins.is(&other.call_origins) {
+            self.call_origins
+                .retain(|id, o| other.call_origins.get(id) == Some(o));
+        }
+    }
+
     fn shape(&self, id: u32) -> Option<&AVal> {
-        self.shapes.get(&id).map(Rc::as_ref)
+        self.shapes.get(id).map(Rc::as_ref)
     }
 
     fn set_shape(&mut self, id: u32, shape: AVal) {
@@ -514,10 +646,11 @@ impl State {
         self.zone.widen(&next.zone);
         self.apart.retain(|a| next.apart.contains(a));
         self.lemma_facts.retain(|f| next.lemma_facts.contains(f));
-        self.call_origins
-            .retain(|id, o| next.call_origins.get(id) == Some(o));
-        self.shapes
-            .retain(|id, mine| next.shapes.get(id).is_some_and(|n| val_within(n, mine)));
+        self.keep_origins_of(next);
+        self.shapes.retain(|id, mine| {
+            let next = next.shapes.get(id);
+            next.is_some_and(|n| Rc::ptr_eq(n, mine) || val_within(n, mine))
+        });
     }
 
     fn within(&self, other: &State) -> bool {
@@ -530,14 +663,61 @@ impl State {
                 .lemma_facts
                 .iter()
                 .all(|f| self.lemma_facts.contains(f))
-            && other
-                .call_origins
-                .iter()
-                .all(|(id, o)| self.call_origins.get(id) == Some(o))
-            && other
-                .shapes
-                .iter()
-                .all(|(id, b)| self.shapes.get(id).is_some_and(|a| val_within(a, b)))
+            && (self.call_origins.is(&other.call_origins)
+                || (other.call_origins.iter()).all(|(id, o)| self.call_origins.get(id) == Some(o)))
+            && (self.shapes.is(&other.shapes)
+                || other.shapes.iter().all(|(id, b)| {
+                    let mine = self.shapes.get(id);
+                    mine.is_some_and(|a| Rc::ptr_eq(a, b) || val_within(a, b))
+                }))
+    }
+}
+
+/// How the facts of a state name the locals in scope: the id and the terms of each local,
+/// and the generation of each slot.
+struct Names {
+    ids: Vec<u32>,
+    slots: Vec<u16>,
+    gens: Vec<u32>,
+}
+
+/// The head that held for a loop when it was read last, with the names of its facts.
+struct Settled {
+    head: State,
+    names: Names,
+}
+
+/// `v` with each bound of a generation in `old` in terms of the generation that `new`
+/// has for the slot, and without its other bounds.
+fn renamed(v: &AVal, old: &[u32], new: &[u32]) -> AVal {
+    let bounds = |of: &[Bound]| -> Vec<Bound> {
+        (of.iter())
+            .filter(|b| old.get(b.slot as usize) == Some(&b.generation))
+            .filter_map(|b| {
+                let generation = *new.get(b.slot as usize)?;
+                Some(Bound { generation, ..*b })
+            })
+            .collect()
+    };
+    let int = |a: &AInt| AInt {
+        lo: a.lo,
+        hi: a.hi,
+        lows: bounds(&a.lows),
+        ups: bounds(&a.ups),
+    };
+    match v {
+        AVal::Int(a) => AVal::Int(int(a)),
+        AVal::Seq { len, elem } => AVal::Seq {
+            len: int(len),
+            elem: elem.as_ref().map(|e| Box::new(int(e))),
+        },
+        AVal::Opt(x) => AVal::Opt(Box::new(renamed(x, old, new))),
+        AVal::Res(x, y) => AVal::Res(
+            Box::new(renamed(x, old, new)),
+            Box::new(renamed(y, old, new)),
+        ),
+        AVal::Rec(fields) => AVal::Rec(fields.iter().map(|x| renamed(x, old, new)).collect()),
+        AVal::Top | AVal::Never | AVal::Func(_) | AVal::Lambda => v.clone(),
     }
 }
 
@@ -678,6 +858,8 @@ struct Engine<'a> {
     budget: u64,
     gave_up: bool,
     loops: Vec<Loop>,
+    /// The last head of each loop that is inside another, by the address of its body.
+    settled: HashMap<*const Block, Settled>,
     lambdas: u32,
     ret_ty: Ty,
     /// The module of the definition analysed.
@@ -760,6 +942,7 @@ fn run_inner(ws: &Workspace, id: SymbolId, lemma_stack: &[SymbolId]) -> Option<s
         budget: BUDGET,
         gave_up: false,
         loops: Vec::new(),
+        settled: HashMap::new(),
         lambdas: 0,
         ret_ty: sig.ret.clone(),
         module: ws.headers.get(id as usize)?.as_ref()?.module,
@@ -826,6 +1009,27 @@ fn walk_block<'a>(
     for st in &b.stmts {
         walk_stmt(f, st, exprs, assigned);
     }
+}
+
+/// Whether a statement of `b`, or of a block inside one, is a loop.
+fn holds_loop(b: &Block) -> bool {
+    fn is_or_holds(s: &Stmt) -> bool {
+        match s {
+            Stmt::While { .. } | Stmt::For { .. } => true,
+            Stmt::If { then, els, .. } => {
+                holds_loop(then)
+                    || match els.as_deref() {
+                        Some(Else::Block(b)) => holds_loop(b),
+                        Some(Else::If(s)) => is_or_holds(s),
+                        None => false,
+                    }
+            }
+            Stmt::Match { arms, .. } => arms.iter().any(|a| holds_loop(&a.body)),
+            Stmt::Select { select, .. } => select.arms.iter().any(|a| holds_loop(&a.body)),
+            _ => false,
+        }
+    }
+    b.stmts.iter().any(is_or_holds)
 }
 
 fn walk_stmt<'a>(f: &'a FnDef, st: &'a Stmt, exprs: &mut Vec<ExprId>, assigned: &mut Vec<&'a str>) {
@@ -1737,8 +1941,8 @@ impl<'a> Engine<'a> {
             for (t, _) in l.field_slots.into_iter().flatten() {
                 self.release(t, s);
             }
-            s.shapes.remove(&l.id);
-            s.call_origins.remove(&l.id);
+            s.shapes.remove(l.id);
+            s.call_origins.remove(l.id);
             self.bools.remove(&l.id);
         }
     }
@@ -1802,8 +2006,8 @@ impl<'a> Engine<'a> {
             let l = &self.locals[i];
             (l.slot, l.field_slots.clone(), l.id, l.ty.clone())
         };
-        s.shapes.remove(&id);
-        s.call_origins.remove(&id);
+        s.shapes.remove(id);
+        s.call_origins.remove(id);
         if let Some(t) = slot {
             s.zone.forget(t as usize);
             self.gens[t as usize] = self.fresh();
@@ -1836,7 +2040,7 @@ impl<'a> Engine<'a> {
             let l = &self.locals[i];
             (l.slot, l.field_slots.clone(), l.id, l.ty.clone())
         };
-        s.call_origins.remove(&id);
+        s.call_origins.remove(id);
         if slot.is_none() && !field_slots.is_empty() {
             if mutant(83) {
                 return;
@@ -1938,7 +2142,7 @@ impl<'a> Engine<'a> {
                 }
             }
             if kept_fields.iter().all(|f| *f == AVal::Top) {
-                s.shapes.remove(&id);
+                s.shapes.remove(id);
             } else {
                 s.set_shape(id, AVal::Rec(kept_fields));
             }
@@ -1950,7 +2154,7 @@ impl<'a> Engine<'a> {
                 (_, v) => v,
             };
             if kept == AVal::Top {
-                s.shapes.remove(&id);
+                s.shapes.remove(id);
             } else {
                 s.set_shape(id, kept);
             }
@@ -2010,7 +2214,7 @@ impl<'a> Engine<'a> {
                 );
             }
             None => {
-                s.shapes.remove(&id);
+                s.shapes.remove(id);
             }
         }
     }
@@ -2877,30 +3081,36 @@ impl<'a> Engine<'a> {
         body: &'a Block,
         s: &mut State,
     ) {
-        if self.law && !mutant(85) {
-            // A pass reads the body before the assignments of the pass before it are
-            // in sight: no `Bool` name is read from a local the loop assigns.
-            let fr = self.frame();
-            let (mut exprs, mut assigned) = (Vec::new(), Vec::new());
-            walk_block(fr.f, body, &mut exprs, &mut assigned);
-            if let Some(c) = cond {
-                walk_expr(fr.f, c, &mut exprs, &mut assigned);
-            }
-            for name in assigned {
-                if let Some(i) = self.lookup(name) {
-                    self.touch(i);
-                }
-            }
+        let assigned = self.assigned_in(cond, body);
+        for &i in &assigned {
+            self.expect_assignment(i);
         }
         let entry = std::mem::replace(s, State::dead());
-        let mut head = entry.clone();
+        // A loop inside another is read once for each pass over the outer one, and the
+        // state before it changes little between them. So its passes start from the head
+        // that held the last time, joined with the state now.
+        let names = (!self.loops.is_empty() && !mutant(19)).then(|| self.names());
+        // A guess can lose what only the state now says. An innermost loop is read from
+        // that state where its sites count.
+        let guess = match &names {
+            Some(now) if self.quiet > 0 || holds_loop(body) => {
+                (self.settled.get(&std::ptr::from_ref(body)))
+                    .filter(|last| last.names.slots == now.slots && !entry.is_dead())
+                    .map(|last| entry.head_guess(last, now))
+            }
+            _ => None,
+        };
+        // The first head seldom holds, but one that held before mostly does again.
+        let guessed = guess.is_some();
+        let mut head = guess.unwrap_or_else(|| entry.clone());
         let mut stable = entry.is_dead();
         if !stable && !self.gave_up {
-            // The sites of a pass are kept when its head holds. The first head seldom
-            // does, so that pass records none.
+            // The sites of a pass are kept when its head holds. A pass over a head that
+            // mostly does not records none.
             let records = self.quiet == 0;
             for pass in 0..MAX_PASSES {
-                let before = (records && pass > 0).then(|| std::mem::take(&mut self.sites));
+                let before =
+                    (records && (pass > 0 || guessed)).then(|| std::mem::take(&mut self.sites));
                 self.quiet += u32::from(before.is_none());
                 let (back, exit) = self.pass(&head, cond, &var, body);
                 self.quiet -= u32::from(before.is_none());
@@ -2916,6 +3126,9 @@ impl<'a> Engine<'a> {
                         break;
                     }
                     self.keep_sites(found.unwrap_or_default());
+                    if let Some(names) = names {
+                        (self.settled).insert(std::ptr::from_ref(body), Settled { head, names });
+                    }
                     *s = exit;
                     return;
                 }
@@ -2930,14 +3143,8 @@ impl<'a> Engine<'a> {
             // No head was found that holds on every pass: take the state before the
             // loop without the locals the loop assigns.
             head = entry.clone();
-            let fr = self.frame();
-            let (mut exprs, mut assigned) = (Vec::new(), Vec::new());
-            walk_block(fr.f, body, &mut exprs, &mut assigned);
-            if let Some(c) = cond {
-                walk_expr(fr.f, c, &mut exprs, &mut assigned);
-            }
-            for name in assigned {
-                if let (Some(i), false) = (self.lookup(name), mutant(58)) {
+            if !mutant(58) {
+                for i in assigned {
                     self.havoc(i, &mut head);
                 }
             }
@@ -2946,6 +3153,43 @@ impl<'a> Engine<'a> {
             head = entry;
         }
         *s = self.pass(&head, cond, &var, body).1;
+    }
+
+    fn names(&self) -> Names {
+        Names {
+            ids: self.locals.iter().map(|l| l.id).collect(),
+            slots: self.locals.iter().flat_map(Local::all_slots).collect(),
+            gens: self.gens.clone(),
+        }
+    }
+
+    /// The locals of the frame, by their place in `locals`, that a loop assigns.
+    fn assigned_in(&self, cond: Option<ExprId>, body: &'a Block) -> Vec<usize> {
+        let fr = self.frame();
+        let (mut exprs, mut names) = (Vec::new(), Vec::new());
+        walk_block(fr.f, body, &mut exprs, &mut names);
+        if let Some(c) = cond {
+            walk_expr(fr.f, c, &mut exprs, &mut names);
+        }
+        names.sort_unstable();
+        names.dedup();
+        names.iter().filter_map(|name| self.lookup(name)).collect()
+    }
+
+    /// Ends what is kept in terms of the value that local `i` has now, because the loop
+    /// about to be read assigns it. The first pass reads the body before it sees the
+    /// assignments, so a bound on another value (`x <= i`), a `Bool` name, or a call
+    /// made from `i` would be read there as one that every pass has.
+    fn expect_assignment(&mut self, i: usize) {
+        if !mutant(85) {
+            self.touch(i);
+        }
+        if !mutant(88) {
+            let slots: Vec<u16> = self.locals[i].all_slots().collect();
+            for slot in slots {
+                self.gens[slot as usize] = self.fresh();
+            }
+        }
     }
 
     fn keep_sites(&mut self, found: BTreeMap<Key, Seen>) {
@@ -4339,30 +4583,6 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Whether `f`'s body contains any `while` or `for` loop.
-    fn has_loops(f: &FnDef) -> bool {
-        fn check_block(b: &Block) -> bool {
-            b.stmts.iter().any(check_stmt)
-        }
-        fn check_stmt(s: &Stmt) -> bool {
-            match s {
-                Stmt::While { .. } | Stmt::For { .. } => true,
-                Stmt::If { then, els, .. } => {
-                    check_block(then)
-                        || match els.as_deref() {
-                            Some(Else::Block(b)) => check_block(b),
-                            Some(Else::If(s)) => check_stmt(s),
-                            None => false,
-                        }
-                }
-                Stmt::Match { arms, .. } => arms.iter().any(|a| check_block(&a.body)),
-                Stmt::Select { select, .. } => select.arms.iter().any(|a| check_block(&a.body)),
-                _ => false,
-            }
-        }
-        f.body.as_ref().is_some_and(check_block)
-    }
-
     /// Whether `f`'s body directly calls `sym`.
     fn calls_self(f: &FnDef, ann: &Annotations, sym: SymbolId) -> bool {
         ann.res
@@ -4635,7 +4855,7 @@ impl<'a> Engine<'a> {
             && is_pure
             && callee.f.exprs.len() <= 128
             && callee.f.body.is_some()
-            && !Self::has_loops(callee.f);
+            && !callee.f.body.as_ref().is_some_and(holds_loop);
         let unfold_ind = if can_unfold {
             if Self::calls_self(callee.f, callee.ann, sym) {
                 self.detect_induction(sym, id, args).map(Some)
@@ -5309,7 +5529,7 @@ impl<'a> Engine<'a> {
                 let base = self.frame().base;
                 let matching_locals: Vec<usize> = (base..self.locals.len())
                     .filter(|&i| {
-                        s.call_origins.get(&self.locals[i].id).is_some_and(|o| {
+                        s.call_origins.get(self.locals[i].id).is_some_and(|o| {
                             o.target == fact.target
                                 && self.lemma_args_match(s, &fact.target_args, &o.args)
                         })
@@ -5531,7 +5751,7 @@ impl<'a> Engine<'a> {
                             }
                         }
                     } else if local_slot.is_none()
-                        && let Some(shape) = s.shapes.get(&self.locals[res_idx].id).cloned()
+                        && let Some(shape) = s.shapes.get(self.locals[res_idx].id).cloned()
                     {
                         s.shapes.insert(local_id, shape);
                     }
