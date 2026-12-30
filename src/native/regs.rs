@@ -53,7 +53,9 @@ use super::args;
 use super::arm64::{Asm, D, SP, X};
 use super::consts::Uses;
 use super::facts::{self, Facts, Known, Wish};
+use crate::compile::Rel;
 use crate::tir::{Block, Const, End, Func, Kind, Liveness, Op, Part, Target, Val, liveness};
+use crate::value::Value;
 
 /// Where a value lives: a general register, a floating-point register, a frame slot,
 /// counted in 8-byte words from `sp`, the owned slot of an owned value, counted in owned
@@ -91,6 +93,9 @@ pub struct Assignment {
     /// passed to calls (`Need::Place`). By the borrow rule of `tir` its holder is neither
     /// given up nor written while the value is used, so its 16 bytes stay at the address.
     pub placed: Vec<Option<u8>>,
+    /// By `Val`: the length and the word of a short constant that the code writes nowhere
+    /// (`Need::Immediate`, `short_text`).
+    pub short: Vec<Option<(u32, u64)>>,
     /// By `Val`: whether the value is a constant kept in a register across a loop
     /// (`keep_constants`). The code does not write it where its `Op::Const` is.
     pub kept: Vec<bool>,
@@ -555,22 +560,56 @@ fn weights(func: &Func, uses: &Uses) -> Vec<u64> {
     out
 }
 
+/// Whether a comparison of texts by `rel` is `==` or `!=`, which machine code makes inline
+/// (`FnGen::texts_differ` in `typed.rs`). The others call the runtime.
+pub fn equality(rel: Rel) -> bool {
+    matches!(rel, Rel::Eq | Rel::Ne)
+}
+
+/// The number of bytes of a text of at most 8, and the bytes as the first of a word whose
+/// others are 0. `None` for every other value. Machine code compares a text with such a
+/// constant by two immediates.
+fn short_text(v: &Value) -> Option<(u32, u64)> {
+    let Value::Text(t) = v else {
+        return None;
+    };
+    let bytes = t.as_str().as_bytes();
+    let mut word = [0; 8];
+    word.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    Some((bytes.len() as u32, u64::from_le_bytes(word)))
+}
+
+/// By `Val`, the `short_text` of each constant.
+fn short_texts(func: &Func) -> Vec<Option<(u32, u64)>> {
+    let mut out = vec![None; func.kinds.len()];
+    for i in func.blocks.iter().flat_map(|b| &b.insts) {
+        if let (Op::ConstValue(k), Some(d)) = (&i.op, i.dst) {
+            out[d.0 as usize] = short_text(&func.values[*k as usize]);
+        }
+    }
+    out
+}
+
 /// Whether `op` calls another function, which may change every caller-saved register.
 /// `Dup` and `Drop` call the runtime for a value that holds a pointer, `ListGet`,
 /// `ListSet`, `ListPush`, `Index`, `ListTakeAt`, `ListPutAt`, and a `Borrow` of an element
 /// for a list their inline code does not apply to, and `Field` and `Payload` for a map or
 /// function value. A `Borrow` of a field or a case value is inline.
 /// `TagIs`, a case with no values, `FieldNumber`, `PayloadNumber`, and `ListLen` are
-/// inline; in a debug build `ListLen` calls a check, and the others call checks that
-/// keep every register (`debug_check` in `typed.rs`). Every instruction on function
-/// values and tasks, and the take and put instructions of `map_update`, call the
-/// runtime, and `Spawn` calls the task's function.
+/// inline, and `==` and `!=` of texts change the scratch registers alone; in a debug build
+/// `ListLen` calls a check, and the others call checks that keep every register
+/// (`debug_check` in `typed.rs`). Every instruction on function values and tasks, and the
+/// take and put instructions of `map_update`, call the runtime, and `Spawn` calls the
+/// task's function.
 fn calls(op: &Op) -> bool {
     if let Op::ListLen { .. } | Op::BytesLen { .. } = op {
         return cfg!(debug_assertions);
     }
     if let Op::MakeVariant { values, .. } = op {
         return !values.is_empty();
+    }
+    if let Op::CompareText { rel, .. } = op {
+        return !equality(*rel);
     }
     matches!(
         op,
@@ -595,7 +634,6 @@ fn calls(op: &Op) -> bool {
             | Op::ListPush { .. }
             | Op::BytesPush { .. }
             | Op::Concat { .. }
-            | Op::CompareText { .. }
             | Op::CompareValue { .. }
             | Op::MakeRecord { .. }
             | Op::Field { .. }
@@ -675,6 +713,9 @@ pub fn keeps_registers(func: &Func, op: &Op, known: Option<&Known>) -> bool {
 /// words needs the greatest, but for `Place`, which goes with no other (`both`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Need {
+    /// Nothing: every use compares the text with a constant of at most 8 bytes, this one,
+    /// which the comparison has as an immediate (`short_text`).
+    Immediate,
     /// Only its address: every use passes the value to a function that borrows it.
     Place,
     /// The payload word: the address of the list, the record, or the case that the uses
@@ -702,9 +743,10 @@ impl Need {
 /// `FieldNumber`, `PayloadNumber`, `ListLen`, `ListGet`, `Index`, and a `Borrow` from it
 /// read its payload word; the slow paths of the list instructions, which pass the list's
 /// slot to the runtime, write the slot first, with the tag word of a list. `TagIs` reads
-/// the case tag too. A call takes the address of the value. Every other use (`Field`,
-/// `Payload`, `Concat`, and the comparisons) reads its slot, and so does a call that a
-/// constant is passed to, which has an address nowhere else.
+/// the case tag too, and `==` and `!=` of texts read the payload word. A call takes the
+/// address of the value. Every other use (`Field`, `Payload`, `Concat`, and the other
+/// comparisons) reads its slot, and so does a call that a constant is passed to, which has
+/// an address nowhere else.
 pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
     let mut needs: Vec<Option<Need>> = vec![None; func.kinds.len()];
     let (borrowed, constants) = (func.borrowed(), func.constants_in_place());
@@ -715,6 +757,7 @@ pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
     for v in all {
         needs[v.0 as usize] = Some(Need::Payload);
     }
+    let short = short_texts(func);
     let mut used = vec![false; needs.len()];
     for inst in func.blocks.iter().flat_map(|b| &b.insts) {
         // The `Drop` of a constant read in place is no code.
@@ -735,6 +778,13 @@ pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
                 | Op::BytesRead { .. }
                 | Op::Index { .. }
                 | Op::Borrow { .. } => Need::Payload,
+                Op::CompareText { rel, a, b } if equality(*rel) => {
+                    let other = if v == *a { *b } else { *a };
+                    match short[v.0 as usize].is_some() && !constants.contains(other) {
+                        true => Need::Immediate,
+                        false => Need::Payload,
+                    }
+                }
                 Op::TagIs { .. } => Need::Tag,
                 Op::Call { .. } | Op::CallLambda { .. } if borrowed.contains(v) => Need::Place,
                 _ => Need::Slot,
@@ -831,7 +881,7 @@ pub fn assign(func: &Func) -> Assignment {
     // The registers a value takes: one for a number, `Bool`, or `F64`, and one or two for
     // a borrowed value that its uses read through its words or take the address of.
     let words = |i: usize| match (func.kinds[i], needs[i]) {
-        (Kind::Unit, _) | (Kind::Value, None | Some(Need::Slot)) => 0,
+        (Kind::Unit, _) | (Kind::Value, None | Some(Need::Immediate | Need::Slot)) => 0,
         (Kind::Value, Some(Need::Tag)) => 2,
         _ => 1,
     };
@@ -1019,6 +1069,12 @@ pub fn assign(func: &Func) -> Assignment {
     for k in &lists {
         facts.keep(k.header);
     }
+    let mut short = short_texts(func);
+    for (text, need) in short.iter_mut().zip(&needs) {
+        if *need != Some(Need::Immediate) {
+            *text = None;
+        }
+    }
     Assignment {
         kept,
         builds,
@@ -1032,6 +1088,7 @@ pub fn assign(func: &Func) -> Assignment {
         saved_d: in_pairs(used_d, &CALLEE_D),
         held,
         placed,
+        short,
     }
 }
 

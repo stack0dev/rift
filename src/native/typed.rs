@@ -164,6 +164,15 @@ const _: () = {
     assert!(layout::LIST_DATA + layout::SIZE < 4096);
 };
 
+const TEXT_LEN_WORD: u32 = (layout::THIN_LEN / 8) as u32;
+
+const _: () = {
+    // The length of a text is a word above a flag in its top bit, and its bytes start at
+    // a word (`texts_differ`).
+    assert!(layout::THIN_LEN.is_multiple_of(8) && layout::THIN_DATA.is_multiple_of(8));
+    assert!(layout::THIN_FLAG == 1 << 63);
+};
+
 const _: () = {
     assert!(layout::SIZE == 16);
     assert!(layout::TAG.is_multiple_of(8) && layout::PAYLOAD.is_multiple_of(8));
@@ -500,6 +509,8 @@ struct Calls {
     steps: Label,
     /// The batch's `kept_call`.
     kept: Label,
+    /// The batch's `texts_differ`.
+    texts: Label,
     /// Whether code tests a count for a loan before it changes it (`lent`).
     lends: bool,
     outside: HashMap<SymbolId, u64>,
@@ -687,7 +698,7 @@ pub(super) fn generate(
     threads: usize,
 ) -> Option<Generated> {
     let mut shared = Asm::with_capacity(0);
-    let (steps, kept) = (shared.label(), shared.label());
+    let (steps, kept, texts) = (shared.label(), shared.label(), shared.label());
     let mut labels = HashMap::new();
     let mut proved = HashMap::new();
     for p in units.iter().flat_map(|u| &u.items) {
@@ -706,6 +717,7 @@ pub(super) fn generate(
             proved,
             steps,
             kept,
+            texts,
             lends,
             outside: outside.clone(),
         }),
@@ -775,6 +787,8 @@ fn generate_part(
         steps_trampoline(&mut a, of.calls.kept);
         a.bind(of.calls.kept);
         kept_call(&mut a);
+        a.bind(of.calls.texts);
+        texts_differ(&mut a, of.calls.kept);
     }
     let mut link = Linker {
         calls: of.calls.clone(),
@@ -1354,6 +1368,61 @@ fn kept_call(a: &mut Asm) {
     a.mov(X(17), X(1));
     pop_kept(a);
     a.pop_x(X(12), LR);
+    a.ret();
+}
+
+/// Texts longer than this many bytes are compared by the runtime (`rt_texts_differ`), whose
+/// `memcmp` reads more than a word at a time.
+const LONG_TEXT: u32 = 128;
+
+/// The code that compares the bytes of two texts of one length, once in each batch. `x12`
+/// and `x13` hold the addresses of their allocations. `x14` comes back as 0 when the bytes
+/// are equal and as another number when they are not. It changes the scratch registers
+/// `x12` to `x17` alone, so a comparison is not a call for the registers (`regs::calls`).
+///
+/// It compares a word at a time, from the front. The last word is loaded whole when the
+/// texts end inside it: a word at a multiple of 8 bytes is in one page, so the load reads
+/// nothing that is not mapped, and the bytes past the end are shifted out before the test.
+fn texts_differ(a: &mut Asm, kept: Label) {
+    let (x, y, left, wx, wy) = (X(12), X(13), X(14), X(15), X(17));
+    let (words, tail, long, done) = (a.label(), a.label(), a.label(), a.label());
+    a.ldr_x(left, x, TEXT_LEN_WORD);
+    a.lsl(left, left, 1);
+    a.lsr(left, left, 1);
+    a.cmp_imm(left, LONG_TEXT);
+    a.b_cond(Cond::Hi, long);
+    a.add_imm(x, x, layout::THIN_DATA as u32);
+    a.add_imm(y, y, layout::THIN_DATA as u32);
+    a.bind(words);
+    a.subs_imm(left, left, 8);
+    a.b_cond(Cond::Lo, tail);
+    a.ldr_x(wx, x, 0);
+    a.ldr_x(wy, y, 0);
+    a.add_imm(x, x, 8);
+    a.add_imm(y, y, 8);
+    a.eor(wx, wx, wy);
+    a.cbz(wx, words);
+    a.mov(left, wx);
+    a.ret();
+    // `left` is the number of bytes in the last word, less 8. The word is shifted by the
+    // bits past the end: 64 less 8 for each byte, which is `-8 * left` modulo 64.
+    a.bind(tail);
+    a.add_imm(left, left, 8);
+    a.cbz(left, done);
+    a.ldr_x(wx, x, 0);
+    a.ldr_x(wy, y, 0);
+    a.eor(wx, wx, wy);
+    a.lsl(left, left, 3);
+    a.negs(left, left);
+    a.lslv(left, wx, left);
+    a.bind(done);
+    a.ret();
+    a.bind(long);
+    a.push_x(X(12), LR);
+    a.mov_imm(TARGET, typed_rt::texts_differ_address());
+    a.bl(kept);
+    a.pop_x(X(12), LR);
+    a.mov(left, X(17));
     a.ret();
 }
 
@@ -2312,6 +2381,7 @@ impl<'g> FnGen<'g> {
             let folds = match last.op {
                 Op::Compare { kind, .. } => kind != Kind::Unit,
                 Op::Not { .. } | Op::TagIs { .. } => true,
+                Op::CompareText { rel, .. } => regs::equality(rel),
                 _ => false,
             };
             if folds && last.dst == Some(*cond) && count[cond.0 as usize] == 1 {
@@ -4063,6 +4133,69 @@ impl<'g> FnGen<'g> {
         self.a.cbnz(TARGET, stopped);
     }
 
+    /// Compares the texts `x` and `y`. The register returned is 0 when they are equal and
+    /// another number when they are not. Texts of two lengths differ, and no byte of them
+    /// is read; the bytes of texts of one length are compared by the batch's
+    /// `texts_differ`. Uses the scratch registers `x12` to `x17` alone.
+    fn texts_differ(&mut self, x: Val, y: Val) -> X {
+        if cfg!(debug_assertions) {
+            let args = [Arg::Slot(self.owned(x)), Arg::Slot(self.owned(y))];
+            self.debug_check(typed_rt::check_texts_address(), &args);
+        }
+        for (constant, other) in [(x, y), (y, x)] {
+            if let Some((len, word)) = self.asg.short[constant.0 as usize] {
+                return self.differs_from_short(other, len, word);
+            }
+        }
+        let done = self.a.label();
+        let (px, py) = (self.payload(x, T0), self.payload(y, T1));
+        self.a.ldr_x(T2, px, TEXT_LEN_WORD);
+        self.a.ldr_x(X(15), py, TEXT_LEN_WORD);
+        self.a.eor(T2, T2, X(15));
+        // Without the flag above the length.
+        self.a.lsl(T2, T2, 1);
+        self.a.cbnz(T2, done);
+        for (to, from) in [(T0, px), (T1, py)] {
+            if to != from {
+                self.a.mov(to, from);
+            }
+        }
+        self.a.bl(self.link.calls.texts);
+        self.a.bind(done);
+        T2
+    }
+
+    /// `texts_differ` of `x` and a constant of `len` bytes, at most 8, which are the first
+    /// of `word` (`Assignment::short`): the length and then the one word of the text are
+    /// compared with immediates.
+    fn differs_from_short(&mut self, x: Val, len: u32, word: u64) -> X {
+        let at = self.payload(x, T0);
+        self.a.ldr_x(T2, at, TEXT_LEN_WORD);
+        // Without the flag above the length: twice the length.
+        self.a.lsl(T2, T2, 1);
+        if len == 0 {
+            return T2;
+        }
+        let done = self.a.label();
+        self.a.sub_imm(T2, T2, 2 * len);
+        self.a.cbnz(T2, done);
+        if len == 1 {
+            self.a.ldrb(T2, at, layout::THIN_DATA as u32);
+            self.a.sub_imm(T2, T2, word as u32);
+        } else {
+            // The bytes past the end are shifted out of the word.
+            let past = 64 - 8 * len;
+            self.a.ldr_x(T2, at, (layout::THIN_DATA / 8) as u32);
+            if past > 0 {
+                self.a.lsl(T2, T2, past);
+            }
+            self.a.mov_imm(T1, word << past);
+            self.a.eor(T2, T2, T1);
+        }
+        self.a.bind(done);
+        T2
+    }
+
     /// The owned slot that holds the element `value` of a `ListSet` or `ListPush` for its
     /// runtime function: its own, or the argument area's first, where a number is boxed.
     fn element_slot(&mut self, value: Val) -> u32 {
@@ -4313,6 +4446,9 @@ impl<'g> FnGen<'g> {
             | Op::BytesLen { .. }
             | Op::BytesGet { .. }
             | Op::BytesRead { .. } => true,
+            Op::CompareText { rel, .. } => regs::equality(*rel),
+            // A constant read in place, whose `Drop` is no code.
+            Op::ConstValue(_) => inst.dst.is_some_and(|d| self.in_borrowed_slot(d)),
             Op::CallBuiltin { builtin, .. } => *builtin != Builtin::IntOfF64,
             Op::F64Arith { op, .. } => *op != Arith::Rem,
             Op::ListGet { .. } | Op::ListSet { .. } => {
@@ -4506,7 +4642,7 @@ impl<'g> FnGen<'g> {
             Op::F64Arith { op, a, b } => num::f64_bin(self, *op, slot(out()), src(*a), src(*b)),
             Op::F64Neg { a } => num::f64_neg(self, slot(out()), src(*a)),
             // The block's branch computes the condition (`FnGen::test`).
-            Op::Compare { .. } | Op::Not { .. } | Op::TagIs { .. }
+            Op::Compare { .. } | Op::Not { .. } | Op::TagIs { .. } | Op::CompareText { .. }
                 if self.fused[out().0 as usize] => {}
             Op::Compare { kind, rel, a, b } => self.compare(out(), *kind, *rel, *a, *b),
             Op::Not { a } => {
@@ -4594,6 +4730,10 @@ impl<'g> FnGen<'g> {
                 let at = self.owned(*a);
                 self.drop_slot(at);
             }
+            // The comparisons have the constant as an immediate. The checks of a debug
+            // build read its slot.
+            Op::ConstValue(_)
+                if self.asg.short[out().0 as usize].is_some() && !cfg!(debug_assertions) => {}
             Op::ConstValue(i) if self.in_borrowed_slot(out()) => self.constant_in_place(out(), *i),
             Op::ConstValue(i) => {
                 let to = self.owned(out());
@@ -4660,6 +4800,13 @@ impl<'g> FnGen<'g> {
                 } else {
                     typed_rt::concat_address()
                 });
+            }
+            Op::CompareText { rel, a, b } if regs::equality(*rel) => {
+                let differ = self.texts_differ(*a, *b);
+                let r = self.dst_x(out(), T0);
+                self.a.cmp_imm(differ, 0);
+                self.a.cset(r, int_cond(*rel));
+                self.write_x(out(), r);
             }
             Op::CompareText { rel, a, b } => {
                 let (x, y) = (self.owned(*a), self.owned(*b));
@@ -7712,6 +7859,13 @@ impl<'g> FnGen<'g> {
                 let word = self.case_tag(a);
                 self.compare_tag(word, tag)
             }
+            Op::CompareText { rel, a, b } => {
+                let differ = self.texts_differ(a, b);
+                match rel {
+                    Rel::Eq => Test::Zero(differ),
+                    _ => Test::NotZero(differ),
+                }
+            }
             _ => unreachable!("expected a fused branch condition"),
         }
     }
@@ -8288,6 +8442,8 @@ function fib(n: I64) -> I64 {
             (append_address(), "append"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
+            (texts_differ_address(), "texts_differ"),
+            (check_texts_address(), "check_texts"),
             (compare_value_address(), "compare_value"),
             (make_record_address(), "make_record"),
             (field_address(), "field"),

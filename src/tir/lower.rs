@@ -2986,7 +2986,7 @@ impl<'a> Lowerer<'a> {
                 let v = self.path_value(s, path, span);
                 let text = self.const_value(Value::text(t), span);
                 self.value(
-                    Op::CompareValue {
+                    Op::CompareText {
                         rel: Rel::Eq,
                         a: v,
                         b: text,

@@ -1513,3 +1513,69 @@ fn each_return_restores_the_frame_itself() {
     // Those of the three returns, and the one that a stop reaches.
     assert_eq!(returns, 4);
 }
+
+/// Whether `w` is `bl` or `blr`.
+#[cfg(not(debug_assertions))]
+fn is_call(w: u32) -> bool {
+    w & 0xFC00_0000 == 0x9400_0000 || w & 0xFFFF_FC1F == 0xD63F_0000
+}
+
+/// The checks of a debug build call the runtime and read the slots.
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_loop_that_compares_texts_with_short_constants_calls_and_stores_nothing() {
+    // Each constant is an immediate of its comparison: no address, slot, or call.
+    let src = "function f(t: Text, n: I64) -> I64 {
+  var hits = 0
+  var i = 0
+  while i < n {
+    if t == \"\" { hits = hits + 1 }
+    if t == \"a\" { hits = hits + 2 }
+    if \"function\" != t { hits = hits + 3 }
+    const named = t == \"let\"
+    if named { hits = hits + 4 }
+    hits = hits + (match t {
+      \"while\" => 5
+      \"if\" => 6
+      _ => 7
+    })
+    i = i + 1
+  }
+  return hits
+}
+";
+    let words = code(src, "f");
+    let &(start, end) = loops_by_length(&words).last().expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert!(!pass.iter().any(|&w| is_call(w)), "{pass:08x?}");
+    assert!(!pass.iter().any(|&w| stores_to_frame(w)), "{pass:08x?}");
+}
+
+/// The checks of a debug build call the runtime and read the slots.
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_comparison_of_two_texts_calls_only_the_shared_code_that_keeps_the_registers() {
+    // One `bl` for each comparison, which a comparison of two lengths does not reach, and
+    // no address of a runtime function: the numbers stay in caller-saved registers.
+    let src = "function f(t: Text, u: Text, n: I64) -> I64 {
+  var hits = 0
+  var i = 0
+  while i < n {
+    if t == u { hits = hits + 1 }
+    if t != \"more than eight\" { hits = hits + 2 }
+    i = i + 1
+  }
+  return hits
+}
+";
+    let words = code(src, "f");
+    let &(start, end) = loops_by_length(&words).last().expect("the code has a loop");
+    let pass = &words[start..=end];
+    let calls = |ws: &[u32]| ws.iter().filter(|&&w| is_call(w)).count();
+    assert_eq!(calls(pass), 2, "{pass:08x?}");
+    assert!(
+        !pass.iter().any(|&w| w & 0xFFFF_FC1F == 0xD63F_0000),
+        "{pass:08x?}"
+    );
+    assert!(!pass.iter().any(|&w| stores_to_frame(w)), "{pass:08x?}");
+}
