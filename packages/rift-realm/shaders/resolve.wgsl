@@ -334,6 +334,8 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let u2 = c.uv - a.uv;
   var face = normalize(cross(e1, e2));
   var rounded = normalize(turned(thing, a.normal * i.at.x + b.normal * i.at.y + c.normal * i.at.z));
+  // The normals of a bird do not turn with it.
+  if (is_bird(thing)) { rounded = face; }
   var n = rounded;
   if (dot(face, n) < 0.0) { face = -face; }
   let turn = select(-1.0, 1.0, u1.x * u2.y - u2.x * u1.y > 0.0);
@@ -374,7 +376,7 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     let d2 = dot(out_n, eye_way);
     if (d2 < 0.05) { out_n = normalize(out_n + eye_way * (0.05 - d2)); }
     let rock = Seen(l.color * tint.rgb * mix(1.0, own, tint.a), l.gaps, out_n, face, rounded, max(l.rough * m.z, 0.04), 0.0, motion);
-    if (thing.bend >= 0.0) { return rock; }
+    if (thing.bend >= 0.0 || is_bird(thing)) { return rock; }
     let place = now * i.at;
     return settled(rock, place, -thing.bend, distance(place, frame.eye.xyz) / frame.how.w);
   }
@@ -405,7 +407,7 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   }
   if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, rounded, log2(m.z + 1.0) * 0.1, 2.0, motion); }
   let whole = Seen(shade, detail.w, n, face, rounded, max(detail.z * m.z, 0.04), select(select(0.0, 0.8, (flags & 2u) != 0u), 3.0, (flags & METAL) != 0u), motion);
-  if (thing.bend >= 0.0 || (flags & 2u) != 0u) { return whole; }
+  if (thing.bend >= 0.0 || is_bird(thing) || (flags & 2u) != 0u) { return whole; }
   let place = now * i.at;
   return settled(whole, place, -thing.bend, distance(place, frame.eye.xyz) / frame.how.w);
 }

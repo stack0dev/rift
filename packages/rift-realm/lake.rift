@@ -1,5 +1,6 @@
 module lake
 
+import birds
 import models
 import noise
 import render
@@ -165,15 +166,15 @@ effects { fs, io }
     ground("mud_forest", 2.6, 0.1, [0.6, 0.52, 0.42])?, ground("rocky_trail", 2.8, 0.1, [0.62, 0.52, 0.4])?, ground("leafy_grass", 2.6, 0.06, [0.5, 0.6, 0.36])?, ground("rock_boulder_dry", 5.0, 0.3, [0.36, 0.36, 0.34])?,
   ]
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
-  return Ok(render.Scene {
+  return birds.over(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [], falls: [], grounds: grounds, land: render.land_from(side(), pixels(), height, cover_at),
     water: render.Water { high: 0.0, waves: 0.005, clear: 0.45, foam: 0.0, color: [0.02, 0.036, 0.042] },
-  })
+  }, solid, [birds.Flock { at: space.p(0.0, 24.0, -70.0), count: 16, wide: 44.0, size: 1.0 }])
 }
 
 function mood() -> render.Mood {
   return render.Mood {
     turn: 2.75, height: 0.52, sun: [20.0, 18.8, 15.5], sky: 1.0, settles: 1, snow: 0.0, snowfall: 0.0, wet: 0.0, fog: 0.02, fog_high: 9.0, fog_low: 0.0, fog_color: [0.7, 0.92, 1.2], fog_forward: 0.6, fog_far: 200.0,
-    wind: [0.8, 0.6, 0.35], exposure: 0.5, shades: [9.0, 32.0, 110.0, 420.0], clouds: render.no_clouds(),
+    wind: [0.8, 0.6, 0.35], exposure: 0.5, lens: 0.012, shutter: 0.01, shades: [9.0, 32.0, 110.0, 420.0], clouds: render.no_clouds(),
   }
 }

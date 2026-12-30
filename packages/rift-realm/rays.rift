@@ -88,7 +88,9 @@ effects { ffi }
   const rows = bytes_pack_f32_le(things)
   for i in list_range(0, list_length(things) / 16) {
     places = bytes_concat(places, bytes_slice(rows, i * 64, i * 64 + 48))
-    for v in [solids[int_of_f64(things[i * 16 + 12])], i, 255, 0] { places = bytes_push_u32_le(places, u32_wrap(v)) }
+    // No ray meets a bird, which is not where its thing is.
+    const met = if things[i * 16 + 14] <= -100.0 { 0 } else { 255 }
+    for v in [solids[int_of_f64(things[i * 16 + 12])], i, met, 0] { places = bytes_push_u32_le(places, u32_wrap(v)) }
   }
   return Rays { solids: mac.solids(places), corners: buffer, parts: gpu.buffer("storage", starts), most: most }
 }

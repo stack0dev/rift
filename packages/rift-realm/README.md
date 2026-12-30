@@ -43,6 +43,7 @@ the shapes of models in a row.
 | `winter.rift` | builds birches without leaves, spruces, bushes with berries, and dry grass, and draws a picture of snow |
 | `castle.rift` | builds the parts of a castle with them: a gatehouse, a house, a keep, a round tower, a wall, and what hangs on them |
 | `guild.rift` | builds the house of a guild: a window with shutters and leaded panes, a pointed door with a shield, a copper pipe, and tall windows |
+| `birds.rift` | builds a rook, and puts flocks into a scene |
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `rays.rift` | what rays meet: a simple form of each thing, and the land |
 | `render.rift` | the types of a scene and the passes of a frame |
@@ -74,6 +75,8 @@ the shapes of models in a row.
    `mason.glazed` makes such glass.
    Feet press the land down (`render.tread`, `press.wgsl`): deep in snow, less in earth, and not at all on stone. A track has a
    raised rim and fills again, faster while snow falls. The one who walks through a scene leaves such tracks.
+   Birds fly around a place in a flock (`birds.over`). The shaders find where each one is and how it beats its wings from the time
+   alone (`flight` in `common.wgsl`), so nothing is written for them in a frame. They have no shadow, and no ray meets them.
    After rain all things are darker and smoother, and puddles stand on flat ground (`Mood.wet`, or `wet:` before the name of a scene).
    A surface can be metal (`Look.metal`) or glow (`Look.glow`). The pictures of land far away do not show that they repeat.
 7. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
@@ -84,7 +87,9 @@ the shapes of models in a row.
    (`sky.wgsl`). The clouds are a picture of the whole sky, made in 64 parts, one in each frame, while the
    last whole one is shown (`clouds.wgsl`). They also shade the land and the fog. A waterfall
    is five curved sheets that a ray meets where an equation says, with spray in the fog (`falls.wgsl`).
-8. Many frames go into one picture, bright things glow, the exposure follows the picture, and the
+8. Many frames go into one picture, bright things glow, the exposure follows the picture, and what moves fast
+   blurs along its way (`Mood.shutter`). The camera focuses on what is in the middle. When that is near, what is behind it and
+   before it blurs (`Mood.lens`). A far focus closes the lens, so a landscape stays sharp. The
    colours get the curve of a film (`after.wgsl`, `film.wgsl`). Falling snow (`Mood.snowfall`) is found on the ray of each pixel.
 
 The forest has 10,700 placed things and grows 157,000 more. The valley has 441,000 trees on 4 by 4 km of

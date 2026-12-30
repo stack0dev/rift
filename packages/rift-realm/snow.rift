@@ -1,5 +1,6 @@
 module snow
 
+import birds
 import mac
 import models
 import noise
@@ -211,14 +212,14 @@ effects { fs, io }
   ]
   const land = render.land_from(side(), pixels(), height, cover)
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
-  return Ok(render.Scene {
+  return birds.over(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [], water: render.no_water(), falls: [], grounds: grounds, land: render.Land { ..land, marks: marks() },
-  })
+  }, solid, [birds.Flock { at: space.p(6.0, 22.0, -45.0), count: 22, wide: 36.0, size: 1.0 }])
 }
 
 function mood() -> render.Mood {
   return render.Mood {
     turn: 0.75, height: 0.5, sun: [15.0, 14.6, 14.4], sky: 1.0, settles: 0, snow: 1.0, snowfall: 0.2, wet: 0.0, fog: 0.0035, fog_high: 40.0, fog_low: 0.0, fog_color: [0.95, 1.0, 1.08], fog_forward: 0.6, fog_far: 260.0,
-    wind: [0.8, 0.4, 0.6], exposure: 1.55, shades: [9.0, 32.0, 110.0, 460.0], clouds: render.Clouds { cover: 1.1, low: 1100.0, high: 2600.0, thick: 0.03 },
+    wind: [0.8, 0.4, 0.6], exposure: 1.55, lens: 0.012, shutter: 0.01, shades: [9.0, 32.0, 110.0, 460.0], clouds: render.Clouds { cover: 1.1, low: 1100.0, high: 2600.0, thick: 0.03 },
   }
 }
