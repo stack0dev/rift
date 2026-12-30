@@ -730,11 +730,10 @@ function sun_way(mood: Mood) -> space.P {
   return space.p(f64_sin(mood.turn) * f64_cos(mood.height), f64_sin(mood.height), 0.0 - f64_cos(mood.turn) * f64_cos(mood.height))
 }
 
-/// Whether a shadow map is drawn in this frame: the first in each frame, the second in each other one, and the two that
-/// reach farthest take turns in the frames between.
+/// Whether a shadow map is drawn in this frame. The first frame draws all of them, and each one after it draws one: the nearest
+/// in every second frame, the next one in every fourth, and the two that reach farthest in every eighth.
 function shade_now(r: Renderer, i: I64) -> Bool {
-  if i == 0 || r.number == 0 { return true }
-  return if i == 1 { r.number % 2 == 1 } else { r.number % 4 == (i - 2) * 2 }
+  return r.number == 0 || [0, 1, 0, 2, 0, 1, 0, 3][r.number % 8] == i
 }
 
 /// The lamps for lamps.wgsl: how many, and eight numbers for each, the nearest ones first.

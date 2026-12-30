@@ -78,14 +78,16 @@ fn is_hidden(ball: vec4f, clip: mat4x4f) -> bool {
 
 @compute @workgroup_size(1)
 fn start() {
-  // When the buffers get full, the forms get coarser step by step, before clusters are lost.
+  // When the buffers get full, the forms get coarser, before clusters are lost: in larger steps the more is asked for,
+  // because a shadow map is drawn only in some frames.
   // A triangle with holes takes longer to draw, so it counts for more.
   let holed = atomicLoad(&counts[5]) + atomicLoad(&counts[21]);
   let most = (f32(atomicLoad(&counts[31])) + f32(holed) * 0.8) / f32(MOST_CORNERS);
   let clusters_most = max(f32(atomicLoad(&counts[13])) / f32(MOST_TRIED), f32(atomicLoad(&counts[14])) / f32(MOST_SEEN));
-  let full = max(most, clusters_most);
+  // The shadow maps after the nearest one, whose pixels are 9 mm, show less and get half the room.
+  let full = max(most, clusters_most) * select(1.0, 2.0, view.how.z > 0.02);
   var coarser = max(bitcast<f32>(atomicLoad(&counts[30])), 1.0);
-  if (full > 0.85) { coarser = min(coarser * 1.12, 16.0); } else if (full < 0.65) { coarser = max(coarser * 0.98, 1.0); }
+  if (full > 0.85) { coarser = min(coarser * clamp(sqrt(full / 0.75), 1.07, 2.0), 16.0); } else if (full < 0.65) { coarser = max(coarser * 0.98, 1.0); }
   atomicStore(&counts[30], bitcast<u32>(coarser));
   for (var i = 0; i < 30; i++) { atomicStore(&counts[i], 0u); }
   atomicStore(&counts[1], 1u);

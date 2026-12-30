@@ -42,6 +42,9 @@ struct Seen {
   gaps: f32,
   normal: vec3f,
   flat_normal: vec3f,
+  // The normal between the corners, without what a picture adds. What lies on a thing goes with it, so no edges of triangles
+  // show.
+  round_normal: vec3f,
   rough: f32,
   // How much light goes through, from 0 to 1, or 2 when the surface glows, and `rough` then says how much, or 3 for metal.
   through: f32,
@@ -70,18 +73,27 @@ fn bumped(n: vec3f, along: vec3f, up: vec3f, v: vec2f) -> vec3f {
   return normalize(along * v.x + up * v.y + n * z);
 }
 
+// What a picture does not show when the eye is so near that a texel covers more than a pixel: grain that is dark in its pits.
+// `at` is in texels. Gives the slope of its small bumps and its tone.
+fn grain(at: vec2f, much: f32) -> vec3f {
+  let here = fbm2(at * 0.45, 5);
+  let step = 0.35;
+  let slope = vec2f(fbm2((at + vec2f(step, 0.0)) * 0.45, 5), fbm2((at + vec2f(0.0, step)) * 0.45, 5)) - here;
+  return vec3f(slope / step * 0.8, (here - 0.47) * 1.5) * much;
+}
+
 // What settled on a thing: more of it on faces that look up, in gaps, and near the land, in patches.
 fn settled(s: Seen, place: vec3f, much: f32, uv_wide: f32) -> Seen {
   let near_land = exp(-max(place.y - land_at(place.xz), 0.0) * 0.8);
   let side = place.x * 0.8 + place.z * 0.6;
   let patches = fbm2(place.xz * 1.7 + place.y * 0.9, 4);
   let fine = fbm2(vec2f(side * 7.0, place.y * 7.0), 3);
-  let up = s.normal.y * 0.35 + s.flat_normal.y * 0.65;
+  let up = s.normal.y * 0.35 + s.round_normal.y * 0.65;
   let want = up * 0.75 + near_land * 0.35 + (1.0 - s.gaps) * 0.5 + (patches - 0.47) * 1.7 + (fine - 0.44) * 0.5;
   let part = smoothstep(0.36, 0.62, want * much);
   let m = materials[u32(frame.sky.y) * 2u];
   // From above, or from the side where the face stands.
-  let a = abs(s.flat_normal);
+  let a = abs(s.round_normal);
   var uv = place.xz;
   if (a.x > a.y && a.x > a.z) { uv = place.zy; }
   else if (a.z > a.y) { uv = place.xy; }
@@ -91,11 +103,11 @@ fn settled(s: Seen, place: vec3f, much: f32, uv_wide: f32) -> Seen {
   var out = s;
   // Water that ran down leaves dark lines.
   let lines = fbm2(vec2f(side * 5.0, place.y * 0.6), 3);
-  let dark = 1.0 - smoothstep(0.4, 0.75, lines) * 0.55 * min(much, 1.0) * (1.0 - abs(s.flat_normal.y));
+  let dark = 1.0 - smoothstep(0.4, 0.75, lines) * 0.55 * min(much, 1.0) * (1.0 - abs(s.round_normal.y));
   out.color = mix(s.color * dark, color.rgb * materials[u32(frame.sky.y) * 2u + 1u].rgb, part);
   out.rough = mix(s.rough, max(detail.z, 0.8), part);
   out.gaps = mix(s.gaps, detail.w, part * 0.7);
-  out.normal = normalize(mix(s.normal, normalize(s.flat_normal + vec3f(detail.x - 0.5, 0.0, 0.5 - detail.y) * 1.6), part * 0.7));
+  out.normal = normalize(mix(s.normal, normalize(s.round_normal + vec3f(detail.x - 0.5, 0.0, 0.5 - detail.y) * 1.6), part * 0.7));
   return out;
 }
 
@@ -119,15 +131,15 @@ fn snowed(s: Seen, place: vec3f, uv_wide: f32, leafy: bool) -> Seen {
     out.through = select(s.through, s.through * (1.0 - part * 0.9), s.through <= 1.0);
     return out;
   }
-  let frays = fbm2(place.xz * 5.0 + place.y * 3.1, 4) - 0.47;
+  let frays = fbm2(place.xz * 5.0 + place.y * 3.1, 6) - 0.47;
   let heaps = fbm2(place.xz * 0.9 + place.y * 0.6, 3) - 0.47;
-  let up = s.flat_normal.y * 0.7 + s.normal.y * 0.3;
+  let up = s.round_normal.y * 0.88 + s.normal.y * 0.12;
   let part = smoothstep(0.0, 0.16, up + frays * 0.5 + heaps * 0.7 - 1.0 + frame.sky.z * 0.62);
   if (part <= 0.0) { return s; }
   out.color = mix(s.color, color, part);
   out.rough = mix(s.rough, max(detail.z, 0.75), part);
   out.gaps = mix(s.gaps, 0.6 + 0.4 * detail.w, part * 0.8);
-  let soft = normalize(s.flat_normal + vec3f(detail.x - 0.5, 0.35, 0.5 - detail.y));
+  let soft = normalize(s.round_normal + vec3f(detail.x - 0.5, 0.35, 0.5 - detail.y));
   out.normal = normalize(mix(s.normal, soft, part * 0.85));
   out.through = select(s.through, 0.0, part > 0.5);
   return out;
@@ -273,8 +285,16 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let tint = materials[cluster.material * 2u + 1u];
   let layer = u32(m.x);
   let flags = u32(m.y);
-  let color = textureSampleGrad(colors, repeated, uv, layer, uv_x, uv_y);
-  let detail = textureSampleGrad(details, repeated, uv, layer, uv_x, uv_y);
+  var color = textureSampleGrad(colors, repeated, uv, layer, uv_x, uv_y);
+  var detail = textureSampleGrad(details, repeated, uv, layer, uv_x, uv_y);
+  // Leaves, lamps, metal, and pieces of stone, which have a finer picture, need no grain.
+  let texels = vec2f(textureDimensions(colors));
+  let stretched = 1.0 - smoothstep(0.25, 0.9, max(length(uv_x * texels), length(uv_y * texels)));
+  if (stretched > 0.0 && !cluster.canopy && (flags & (14u | METAL)) == 0u) {
+    let more = grain(uv * texels, stretched);
+    color = vec4f(color.rgb * (1.0 + more.z), color.a);
+    detail = vec4f(detail.xy + more.xy, detail.zw);
+  }
 
   // The directions of the picture on the triangle.
   let e1 = now[1] - now[0];
@@ -282,7 +302,8 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let u1 = b.uv - a.uv;
   let u2 = c.uv - a.uv;
   var face = normalize(cross(e1, e2));
-  var n = normalize(turned(thing, a.normal * i.at.x + b.normal * i.at.y + c.normal * i.at.z));
+  var rounded = normalize(turned(thing, a.normal * i.at.x + b.normal * i.at.y + c.normal * i.at.z));
+  var n = rounded;
   if (dot(face, n) < 0.0) { face = -face; }
   let turn = select(-1.0, 1.0, u1.x * u2.y - u2.x * u1.y > 0.0);
   let t = (e1 * u2.y - e2 * u1.y) * turn;
@@ -293,7 +314,10 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   // The picture of a skin is that of one leaf, whose bumps say nothing about the crown.
   if (!cluster.canopy) { n = bumped(n, along, up, (detail.xy * 2.0 - 1.0) * m.w); }
   let away = dot(face, eye_way) < 0.0;
-  if (away) { face = -face; }
+  if (away) {
+    face = -face;
+    rounded = -rounded;
+  }
   // A blade of grass has the normal of the meadow, which looks up on both of its sides.
   if (select(away, dot(n, eye_way) < -0.1, (flags & 2u) != 0u)) { n = -n; }
   // A normal that looks away from the eye gives black edges.
@@ -318,7 +342,7 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     var out_n = normalize(turned(thing, l.normal));
     let d2 = dot(out_n, eye_way);
     if (d2 < 0.05) { out_n = normalize(out_n + eye_way * (0.05 - d2)); }
-    let rock = Seen(l.color * tint.rgb * mix(1.0, own, tint.a), l.gaps, out_n, face, max(l.rough * m.z, 0.04), 0.0, motion);
+    let rock = Seen(l.color * tint.rgb * mix(1.0, own, tint.a), l.gaps, out_n, face, rounded, max(l.rough * m.z, 0.04), 0.0, motion);
     if (thing.bend >= 0.0) { return rock; }
     let place = now * i.at;
     return settled(rock, place, -thing.bend, distance(place, frame.eye.xyz) / frame.how.w);
@@ -329,10 +353,10 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     let pixel = distance(now * i.at, frame.eye.xyz) / frame.how.w;
     var skin = leaf.rgb / clamp(leaf.a, 0.1, 1.0) * tint.rgb;
     if (share > 0.0) { skin *= autumn(thing.own, now[0].xz, share); }
-    return canopy(Seen(skin, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing, tint.a);
+    return canopy(Seen(skin, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, rounded, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing, tint.a);
   }
-  if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, log2(m.z + 1.0) * 0.1, 2.0, motion); }
-  let whole = Seen(shade, detail.w, n, face, max(detail.z * m.z, 0.04), select(select(0.0, 0.8, (flags & 2u) != 0u), 3.0, (flags & METAL) != 0u), motion);
+  if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, rounded, log2(m.z + 1.0) * 0.1, 2.0, motion); }
+  let whole = Seen(shade, detail.w, n, face, rounded, max(detail.z * m.z, 0.04), select(select(0.0, 0.8, (flags & 2u) != 0u), 3.0, (flags & METAL) != 0u), motion);
   if (thing.bend >= 0.0 || (flags & 2u) != 0u) { return whole; }
   let place = now * i.at;
   return settled(whole, place, -thing.bend, distance(place, frame.eye.xyz) / frame.how.w);
@@ -459,7 +483,7 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
     gaps *= 1.0 - 0.45 * clamp(mark.x / max(frame.marks.w, 0.001), 0.0, 1.0);
   }
   // Earth and small stones throw light back less like a mirror than their pictures say when one looks along them.
-  return Seen(color, gaps, n, base, mix(rough, 1.0, 0.6), 0.0, on_screen(place, frame.still) - on_screen(place, frame.before));
+  return Seen(color, gaps, n, base, base, mix(rough, 1.0, 0.6), 0.0, on_screen(place, frame.still) - on_screen(place, frame.before));
 }
 
 @compute @workgroup_size(8, 8)
