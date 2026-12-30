@@ -20,9 +20,12 @@ fn on_threads(count: u64, f: impl Fn(u64) + Sync) {
     });
 }
 
+/// How many rounds the second run of a program makes that the first does not.
+const MORE_ROUNDS: usize = 40;
+
 /// The number of blocks that the program still holds when it ends, after `rounds` calls of
 /// its `round`. The allocator's names are replaced in the C text by ones that count.
-fn blocks_held(dir: &Path, code: &str, rounds: &str) -> i64 {
+fn blocks_held(dir: &Path, code: &str, rounds: usize) -> i64 {
     let exe = dir.join("counted");
     if !exe.exists() {
         // Tasks run on several threads.
@@ -56,7 +59,7 @@ static void counted_free(void *p) { blocks_held -= p != NULL; rift_free(p); }
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let out = output(Command::new(&exe).env("ROUNDS", rounds));
+    let out = output(Command::new(&exe).env("ROUNDS", "1".repeat(rounds)));
     let errors = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{errors}");
     let held = errors.lines().find_map(|l| l.strip_prefix("held "));
@@ -78,10 +81,14 @@ function main() -> Unit effects {{ io, env }} {{
     );
     let code = compile(&dir, &source);
     agree_with_bytecode(&dir, &source);
-    let held = ["1", "111", "11111"].map(|rounds| blocks_held(&dir, &code, rounds));
+    // Each round makes the same calls, so a block that is not given back adds one or more a
+    // round. The threads that run tasks keep a few blocks, and how many of them have started
+    // when the program ends differs from run to run.
+    let one = blocks_held(&dir, &code, 1);
+    let more = blocks_held(&dir, &code, 1 + MORE_ROUNDS);
     assert!(
-        held.iter().all(|&h| h == held[0]),
-        "blocks held after 1, 3 and 5 rounds: {held:?}\n{source}"
+        more - one < MORE_ROUNDS as i64,
+        "blocks held after 1 round: {one}, after {MORE_ROUNDS} more: {more}\n{source}"
     );
     code
 }
