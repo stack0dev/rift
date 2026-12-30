@@ -36,9 +36,11 @@ fn thing_met(hit: RayIntersection) -> Met {
     color *= 0.4 + 1.1 * noise3(place * 3.0);
   }
   if (frame.sky.z > 0.0) { color = mix(color, vec3f(0.75), frame.sky.z * smoothstep(0.3, 0.8, normal.y)); }
-  // A small bright thing that few rays meet would only make spots.
   // A ray sees the mean of the rooms behind the glass.
   if ((u32(m.y) & GLASS) != 0u) { return Met(vec3f(0.03), normal, false, vec3f(0.9, 0.48, 0.18) * m.z); }
+  // The tint of a flame is brighter than any surface, which throws back at most the light that it gets. A small bright thing
+  // that few rays meet would also make a spot of light around the nearest probe.
+  color /= max(max(color.r, max(color.g, color.b)), 1.0);
   let glow = select(0.0, min(m.z, 12.0), (u32(m.y) & 4u) != 0u);
   return Met(color, normal, leaf, color * glow);
 }

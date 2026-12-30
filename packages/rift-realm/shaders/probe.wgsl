@@ -57,6 +57,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
       if (met.leaf) { sun = sun * 0.7 + max(-nl, 0.0) * 0.4; }
       if (sun > 0.0) { sun *= shade_once(maps, compare, place + met.normal * 0.08) * cloud_shade(place); }
       let b = bounced_at(place, met.normal);
+      // What is very close to a lamp is bright, but so few rays meet it that each one would make a spot of its colour for a while.
       var lamp_light = vec3f(0.0);
       for (var j = 0u; j < lamp_count(); j++) {
         let lamp = lamp_of(j);
@@ -64,7 +65,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         let far = length(to);
         let side = dot(met.normal, to / far);
         if (far >= lamp.reach || side <= 0.0) { continue; }
-        if (lamp_seen(solids, lamp, place + met.normal * 0.02, vec3f(0.0))) { lamp_light += lamp.light * lamp_part(lamp, far) * side; }
+        if (lamp_seen(solids, lamp, place + met.normal * 0.02, vec3f(0.0))) { lamp_light += lamp.light * lamp_part(lamp, max(far, 0.4)) * side; }
       }
       color = met.color * ((light[9].rgb * sun + lamp_light) / PI + bounced_on(b, met.normal) * b.sure * 0.95) + met.glow;
     }
