@@ -66,7 +66,9 @@ fn mirrored_on_screen(place: vec3f, r: vec3f, noise: f32) -> vec4f {
   // The place on the picture and the depth both go evenly along the ray.
   let start = on_picture(a);
   let whole = on_picture(b) - start;
-  let edge = (select(vec2f(0.0), vec2f(1.0), whole.xy > vec2f(0.0)) - start.xy) / select(vec2f(1.0e-9), whole.xy, abs(whole.xy) > vec2f(1.0e-9));
+  // The part of the ray that is on the picture. A ray that goes straight up or across meets only one pair of its sides.
+  let side = select(vec2f(0.0), vec2f(1.0), whole.xy > vec2f(0.0));
+  let edge = select((side - start.xy) / whole.xy, vec2f(1.0), abs(whole.xy) < vec2f(1.0e-9));
   let part = clamp(min(edge.x, edge.y), 0.0, 1.0);
   let step = whole * part / f32(SEEN_STEPS);
   var before = start;
@@ -84,12 +86,16 @@ fn mirrored_on_screen(place: vec3f, r: vec3f, noise: f32) -> vec4f {
       // A ray that is far behind what the picture shows went on behind it, where the camera does not see.
       if (near / max(behind.z, 1.0e-6) - far < 0.02 + far * 0.015) {
         let met = world_at(behind.xy, depth);
-        let uv = on_picture(frame.before * vec4f(met, 1.0)).xy;
+        let old = frame.before * vec4f(met, 1.0);
+        let uv = on_picture(old).xy;
         // The picture ends in steps by chance, which the mean of the frames makes smooth.
         let inside = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-        if (met.y < frame.water.x || inside < 0.06 * noise) { return vec4f(0.0); }
-        let color = textureSampleLevel(last, smooth_edge, uv, 0.0);
-        return vec4f(color.rgb, select(0.0, 1.0, color.a > 0.0));
+        if (met.y < frame.water.x || old.w <= 0.0 || inside < 0.06 * noise) { return vec4f(0.0); }
+        // Something nearer that hid the place one frame before has another colour.
+        let then = textureLoad(last, vec2i(uv * frame.size.xy), 0).a;
+        if (then < distance(met, frame.eye_before.xyz) * 0.9) { return vec4f(0.0); }
+        // The colour has the fog up to the camera, which is a little more than up to the water.
+        return vec4f(textureSampleLevel(last, smooth_edge, uv, 0.0).rgb, 1.0);
       }
     }
     before = at;
