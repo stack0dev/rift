@@ -296,6 +296,63 @@ fn stain(p: vec3f) -> vec3f {
   return mix(vec3f(0.5, 0.5, 0.49), vec3f(1.12, 1.1, 1.07), lines * 0.6 + patches * 0.4);
 }
 
+// The mean colour of the land at a place.
+fn land_mean(p: vec2f) -> vec3f {
+  let much = mix_at(p, 6.0).much;
+  var color = vec3f(0.0);
+  for (var i = 0; i < 8; i++) {
+    if (much[i] > 0.1) { color += textureSampleLevel(colors, repeated, vec2f(0.5), i, 11.0).rgb * materials[i * 2 + 1].rgb * much[i]; }
+  }
+  return color;
+}
+
+// The marks of years on what people built, each where it comes from: hands and carts rub the outer edges, dirt stays in the
+// inner corners, rain throws earth against the foot of a wall, and flames leave soot above them.
+fn aged(s: Seen, place: vec3f, bend: f32) -> Seen {
+  let old = frame.probe.w;
+  if (old <= 0.0) { return s; }
+  var out = s;
+  let side = place.x * 0.8 + place.z * 0.6;
+  let rough_part = fbm2(vec2f(side * 3.1, place.y * 3.1), 4);
+  let fine = fbm2(vec2f(side * 19.0 + 5.0, place.y * 19.0 + place.z * 11.0), 3);
+  let high = place.y - land_at(place.xz);
+  let metal = s.through == 3.0;
+
+  // What lies flat on the ground gets walked on, so it has no edges to hold and no thrown earth stays there.
+  let standing = smoothstep(0.9, 0.5, s.flat_normal.y);
+  // One reaches up to two metres, and rain and wind wear what is above that less.
+  let reached = (1.0 - 0.6 * smoothstep(1.6, 3.0, high)) * mix(standing, 1.0, smoothstep(0.1, 0.3, high));
+  let rubbed = old * reached * smoothstep(6.0, 22.0, bend) * smoothstep(0.38, 0.56, rough_part * 0.5 + fine * 0.6);
+  out.color = mix(s.color, mix(s.color, vec3f(luminance(s.color)), 0.3) * select(2.1, 1.5, metal), rubbed);
+  out.rough = mix(s.rough, s.rough * 0.6, rubbed);
+
+  let kept = old * clamp(smoothstep(-1.0, -14.0, bend) + smoothstep(0.75, 0.35, s.gaps) * 0.6, 0.0, 1.0) * smoothstep(0.2, 0.5, rough_part * 0.6 + fine * 0.4);
+  out.color = mix(out.color, out.color * vec3f(0.3, 0.26, 0.21), kept);
+  out.rough = mix(out.rough, 1.0, kept * 0.8);
+
+  if (high < 0.9 && standing > 0.0) {
+    // Close to the ground it is a coat, and higher up there are drops.
+    let coat = smoothstep(0.5, 0.0, high + (rough_part - 0.47) * 1.3);
+    let drops = smoothstep(0.52, 0.62, fine + (0.5 - high) * 0.25) * smoothstep(0.9, 0.3, high);
+    let thrown = old * standing * clamp(coat * 0.85 + drops * 0.6, 0.0, 0.9);
+    out.color = mix(out.color, land_mean(place.xz) * vec3f(0.36, 0.29, 0.22), thrown);
+    out.rough = mix(out.rough, 1.0, thrown);
+    if (metal && thrown > 0.4) { out.through = 0.0; }
+  }
+
+  for (var i = 0u; i < lamp_count(); i++) {
+    let lamp = lamp_of(i);
+    let to = place - lamp.place;
+    let up = to.y - 0.1;
+    if (up <= 0.0 || up > 1.6) { continue; }
+    // The smoke gets wider and thinner as it rises.
+    let wide = 0.5 + up * 0.25;
+    let soot = old * exp(-dot(to.xz, to.xz) / (wide * wide)) * smoothstep(1.6, 0.2, up) * smoothstep(0.0, 0.15, up) * mix(0.6, 1.0, rough_part * 2.0 - 0.4);
+    out.color *= 1.0 - 0.8 * clamp(soot, 0.0, 1.0);
+  }
+  return out;
+}
+
 fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let one = seen[number >> 7u];
   let thing = thing_of(one.x);
@@ -406,9 +463,17 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     return Seen(room.light / (exp2(step * 10.0) - 1.0) * tint.rgb, 1.0, normalize(n + (along * askew.x + up * askew.y) * 0.035), face, rounded, step, 4.0, inner);
   }
   if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, rounded, log2(m.z + 1.0) * 0.1, 2.0, motion); }
-  let whole = Seen(shade, detail.w, n, face, rounded, max(detail.z * m.z, 0.04), select(select(0.0, 0.8, (flags & 2u) != 0u), 3.0, (flags & METAL) != 0u), motion);
-  if (thing.bend >= 0.0 || is_bird(thing) || (flags & 2u) != 0u) { return whole; }
+  var whole = Seen(shade, detail.w, n, face, rounded, max(detail.z * m.z, 0.04), select(select(0.0, 0.8, (flags & 2u) != 0u), 3.0, (flags & METAL) != 0u), motion);
+  if (is_bird(thing) || (flags & 2u) != 0u) { return whole; }
   let place = now * i.at;
+  // Only what people built has pieces or metal. On a wide triangle, such as that of a plank, only the part where the rounded
+  // normal leaves that of the triangle is at an edge.
+  if ((flags & (16u | METAL)) != 0u) {
+    let across = length(cross(e1, e2)) / max(length(e1), max(length(e2), distance(now[1], now[2])));
+    let rim = mix(1.0, smoothstep(0.02, 0.12, 1.0 - dot(face, rounded)), smoothstep(0.05, 0.12, across));
+    whole = aged(whole, place, dot(vec3f(a.bend, b.bend, c.bend), i.at) / size_of(thing) * rim);
+  }
+  if (thing.bend >= 0.0) { return whole; }
   return settled(whole, place, -thing.bend, distance(place, frame.eye.xyz) / frame.how.w);
 }
 

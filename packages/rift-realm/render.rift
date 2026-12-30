@@ -229,6 +229,8 @@ type Mood = record {
   snowfall: F64
   /// How wet all things are, from 0 to 1. Water stands in the low places of wet ground.
   wet: F64
+  /// How old all that people built looks, from 0 to 1: `aged` in resolve.wgsl.
+  aged: F64
   /// How thick the fog is at the ground, the metres in which it falls to a third, where the ground is, its colour, how much
   /// it scatters forward, and how far the shafts of light go.
   fog: F64
@@ -858,7 +860,7 @@ effects { ffi }
     [camera.at.x, camera.at.y, camera.at.z, time], [eye_before.x, eye_before.y, eye_before.z, f64_min(mood.shutter / f64_max(time - time_before, 0.0001), 1.0)], [w, h, 1.0 / w, 1.0 / h], [sun.x, sun.y, sun.z, f64_of_int(r.number)],
     list_push(mood.sun, mood.exposure), list_push(mood.wind, time_before), [mood.fog, mood.fog_high, mood.fog_low, mood.fog_far], list_push(mood.fog_color, mood.fog_forward),
     [r.land.x, r.land.z, r.land.wide, f64_of_int(r.land.pixels)], shades[0], shades[1], shades[2], shades[3], pixels, [shade_deep(mood) * 2.0, shade_deep(mood) * 2.0, shade_deep(mood) * 2.0, shade_deep(mood) * 2.0],
-    [1.25, 0.35, 1.75, 0.0], [f64_of_int(probes_wide()), f64_of_int(probe_layers()), f64_of_int(probes_wide()), f64_of_int(r.parts)], [f64_of_int(r.placed), space.near(), 0.03125, focal], [mood.sky, f64_of_int(mood.settles), mood.snow, mood.snowfall],
+    [1.25, 0.35, 1.75, mood.aged], [f64_of_int(probes_wide()), f64_of_int(probe_layers()), f64_of_int(probes_wide()), f64_of_int(r.parts)], [f64_of_int(r.placed), space.near(), 0.03125, focal], [mood.sky, f64_of_int(mood.settles), mood.snow, mood.snowfall],
     [r.water.high, r.water.waves, r.water.clear, r.water.foam], list_push(r.water.color, mood.lens),
     [mood.clouds.cover, mood.clouds.low, mood.clouds.high, mood.clouds.thick], [sky_on.next_at.x, sky_on.next_at.y, sky_on.next_at.z, sky_on.next_time],
     [moved.x, moved.y, moved.z, if new_sky { -1.0 } else { f64_of_int(sky_on.next) }], fall_numbers(r.falls),

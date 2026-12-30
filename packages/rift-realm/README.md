@@ -78,6 +78,9 @@ the shapes of models in a row.
    Birds fly around a place in a flock (`birds.over`). The shaders find where each one is and how it beats its wings from the time
    alone (`flight` in `common.wgsl`), so nothing is written for them in a frame. They have no shadow, and no ray meets them.
    After rain all things are darker and smoother, and puddles stand on flat ground (`Mood.wet`, or `wet:` before the name of a scene).
+   What people built shows its age where that comes from (`Mood.aged`): pale, smooth edges where hands and carts rub them, dirt
+   in the inner corners, earth thrown against the foot of a wall, and soot above flames. `bake.rift` stores how much the
+   surface bends at each corner, so files from before that need another build.
    A surface can be metal (`Look.metal`) or glow (`Look.glow`). The pictures of land far away do not show that they repeat.
 7. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The
