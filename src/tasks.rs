@@ -924,6 +924,9 @@ struct Ready {
     parked: Mutex<Parked>,
     /// How many runs are in it, for a thread that looks for work without its lock.
     len: AtomicUsize,
+    /// How many runs any thread took from it, for the poller (`LeftReady`). Written under
+    /// the lock of `runs`.
+    left: AtomicU64,
     /// How many stack runs the thread took from a queue. Only the thread itself writes it.
     taken: AtomicU64,
     /// When the turn that the thread measures started, or 0. As `taken`.
@@ -955,6 +958,7 @@ impl Ready {
             runs: Lock::new(VecDeque::new()),
             parked: Mutex::new(Parked::default()),
             len: AtomicUsize::new(0),
+            left: AtomicU64::new(0),
             taken: AtomicU64::new(0),
             turn_since: AtomicU64::new(0),
             job_first: AtomicBool::new(false),
@@ -973,9 +977,12 @@ impl Ready {
             return None;
         }
         let mut q = self.runs.lock();
-        let run = q.pop_front();
+        let run = q.pop_front()?;
         self.len.store(q.len(), Ordering::Relaxed);
-        run
+        // Under the lock, so no thread's count is lost.
+        let left = self.left.load(Ordering::Relaxed);
+        self.left.store(left + 1, Ordering::Relaxed);
+        Some(run)
     }
 }
 
@@ -1023,13 +1030,17 @@ impl Sleepers {
 /// took 81 µs of processor time a request on macOS and 54 on Linux, and this 22 and 11.
 ///
 /// The poller looks again after `STALLED`, and wakes a thread when the awake ones took
-/// none, or have more than `MOST_EACH` to take each. It holds the queues and not the run,
-/// which can end meanwhile.
+/// none, or have more than `MOST_EACH` to take each, or passed over one queue for
+/// `PASSED_OVER`: a thread takes from its own queue first, so one that always has runs
+/// there never comes to the queue of a thread in a long computation. It holds the queues
+/// and not the run, which can end meanwhile.
 pub(crate) struct LeftReady {
     queues: Arc<[Ready]>,
     sleepers: Arc<Sleepers>,
-    /// `Ready::taken` of all threads at the last look, and the time of it.
-    taken: u64,
+    /// Of each queue, `Ready::left` at the last look, and the time of the look that first
+    /// found runs on it with that count.
+    seen: Vec<(u64, u64)>,
+    /// The time of the last look.
     at: u64,
     /// When a thread was woken because all of them slept.
     woke: Option<u64>,
@@ -1040,11 +1051,22 @@ pub(crate) const STALLED: u64 = 50_000;
 
 const MOST_EACH: usize = 16;
 
+/// How long the runs on one queue wait while threads take from others, in nanoseconds,
+/// before a thread wakes for them. With `STALLED` here, the server above took 28 µs of
+/// processor time a request on macOS.
+const PASSED_OVER: u64 = 500_000;
+
 impl LeftReady {
-    fn taken(queues: &[Ready]) -> u64 {
-        queues
-            .iter()
-            .fold(0, |n, q| n.wrapping_add(q.taken.load(Ordering::Relaxed)))
+    fn new(queues: &Arc<[Ready]>, sleepers: &Arc<Sleepers>, now: u64) -> LeftReady {
+        LeftReady {
+            queues: Arc::clone(queues),
+            sleepers: Arc::clone(sleepers),
+            seen: (queues.iter())
+                .map(|q| (q.left.load(Ordering::Relaxed), now))
+                .collect(),
+            at: now,
+            woke: None,
+        }
     }
 
     /// Whether to wake a thread at `now`, when all of them sleep: not when the one woken
@@ -1079,13 +1101,24 @@ impl LeftReady {
         if ready == 0 || idle == 0 {
             return false;
         }
-        let taken = LeftReady::taken(&self.queues);
+        let mut moved = false;
+        let mut passed_over = false;
+        for (queue, (seen, since)) in self.queues.iter().zip(&mut self.seen) {
+            let left = queue.left.load(Ordering::Relaxed);
+            moved |= left != *seen;
+            if left != *seen || queue.len.load(Ordering::Relaxed) == 0 {
+                (*seen, *since) = (left, now);
+            } else if now >= *since + PASSED_OVER {
+                passed_over = true;
+                // The thread that wakes for it can take as long before another does.
+                *since = now;
+            }
+        }
         let awake = self.queues.len().saturating_sub(idle);
-        if taken == self.taken || ready > MOST_EACH * awake {
+        if !moved || passed_over || ready > MOST_EACH * awake {
             self.woke = Some(now);
             self.sleepers.work.notify_one();
         }
-        self.taken = taken;
         self.at = now;
         true
     }
@@ -4440,13 +4473,7 @@ impl<'h> Run<'h> {
             let now = poller::now();
             let known = left.iter().position(|l| l.is_of(&self.queues));
             let at = known.unwrap_or_else(|| {
-                left.push(LeftReady {
-                    queues: Arc::clone(&self.queues),
-                    sleepers: Arc::clone(&self.sleepers),
-                    taken: LeftReady::taken(&self.queues),
-                    at: now,
-                    woke: None,
-                });
+                left.push(LeftReady::new(&self.queues, &self.sleepers, now));
                 left.len() - 1
             });
             idle < self.tasks || !left[at].wakes(now)
@@ -9691,20 +9718,17 @@ mod tests {
         }
     }
 
+    /// Makes `queue` one with `ready` runs, from which threads took `left`.
+    fn set(queue: &Ready, ready: usize, left: u64) {
+        queue.len.store(ready, Ordering::Relaxed);
+        queue.left.store(left, Ordering::Relaxed);
+    }
+
     #[test]
     fn the_poller_wakes_a_thread_when_the_awake_ones_do_not_keep_up() {
-        let set = |queue: &Ready, ready: usize, taken: u64| {
-            queue.len.store(ready, Ordering::Relaxed);
-            queue.taken.store(taken, Ordering::Relaxed);
-        };
-        let mut left = LeftReady {
-            queues: (0..4).map(|_| Ready::new()).collect(),
-            sleepers: Arc::default(),
-            taken: 0,
-            at: 0,
-            woke: None,
-        };
-        let queues = Arc::clone(&left.queues);
+        let queues: Arc<[Ready]> = (0..4).map(|_| Ready::new()).collect();
+        set(&queues[1], 2, 0);
+        let mut left = LeftReady::new(&queues, &Arc::default(), 0);
         left.sleepers.idle.store(3, Ordering::Relaxed);
         // The awake thread took one since the last look, and few are left.
         set(&queues[1], 2, 1);
@@ -9728,6 +9752,30 @@ mod tests {
         left.sleepers.idle.store(3, Ordering::Relaxed);
         set(&queues[1], 0, 9);
         assert!(!left.look(5 * STALLED));
+    }
+
+    #[test]
+    fn the_poller_wakes_a_thread_for_one_queue_that_waits_while_another_goes_on() {
+        let queues: Arc<[Ready]> = (0..4).map(|_| Ready::new()).collect();
+        set(&queues[0], 1, 1);
+        let mut left = LeftReady::new(&queues, &Arc::default(), 0);
+        left.sleepers.idle.store(2, Ordering::Relaxed);
+        // Queue 2 has a run at each look, and its thread computes. The other awake thread
+        // takes runs of its own.
+        let looks = PASSED_OVER / STALLED;
+        for i in 1..=looks {
+            set(&queues[0], 1, 1 + i);
+            set(&queues[2], usize::from(i > 1), 7);
+            assert!(left.look(i * STALLED));
+            assert_eq!(left.woke, None, "look {i}");
+        }
+        set(&queues[0], 1, 0);
+        assert!(left.look((looks + 1) * STALLED));
+        assert_eq!(left.woke, Some((looks + 1) * STALLED));
+        // The next thread wakes for it only when it waited as long again.
+        set(&queues[0], 1, 1);
+        assert!(left.look((looks + 2) * STALLED));
+        assert_eq!(left.woke, Some((looks + 1) * STALLED));
     }
 
     #[test]
