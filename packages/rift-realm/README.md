@@ -69,6 +69,7 @@ the shapes of models in a row.
    that pieces of a cliff meet without seams. Each stone of a wall can have a tone of its own, and the wall marks
    of rain (`Look.pieces`). A part of the trees can have the colours of autumn (`Look.autumn`).
    Snow can lie on all things and as frost on leaves (`Mood.snow`), but not on a thing whose look is `clean`.
+   After rain all things are darker and smoother, and puddles stand on flat ground (`Mood.wet`, or `wet:` before the name of a scene).
    A surface can be metal (`Look.metal`) or glow (`Look.glow`). The pictures of land far away do not show that they repeat.
 7. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The

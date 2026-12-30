@@ -54,7 +54,7 @@ struct Frame {
   falls: array<vec4f, 4>,
   // The corner of the marks in the land with the smallest x and z, their size in metres, or 0, and the deepest one in metres.
   marks: vec4f,
-  // The material of the land that shows in them.
+  // The material of the land that shows in them, and how wet all things are.
   marks_below: vec4f,
 }
 
