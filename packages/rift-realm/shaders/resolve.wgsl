@@ -500,7 +500,11 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
     gaps += d.w * much[i];
   }
   let mark = mark_at(place.xz);
-  if (mark.y > 0.0) {
+  if (mark.y > 0.0 && frame.marks.z <= 0.0) {
+    // Pressed earth is darker and smoother.
+    color *= 1.0 - 0.5 * mark.y;
+    rough *= 1.0 - 0.2 * mark.y;
+  } else if (mark.y > 0.0) {
     let i = u32(frame.marks_below.x);
     let m = materials[i * 2u];
     let c = textureSampleGrad(colors, repeated, place.xz / m.z, i, dx / m.z, dy / m.z).rgb * materials[i * 2u + 1u].rgb;
@@ -524,11 +528,11 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
   // goes the other way.
   let tilt = vec3f(bump.x, wall_bump.y, -bump.y) + wall_bump.x * vec3f(side.x, 0.0, side.y);
   var n = normalize(tilt - base * dot(tilt, base) + base * sqrt(max(1.0 - dot(tilt, tilt), 0.04)));
-  if (frame.marks.z > 0.0) {
-    let by = max(0.03, far / frame.how.w);
+  if (frame.marks.z > 0.0 || frame.marks_below.w > 0.0) {
+    let by = max(0.016, far / frame.how.w);
     let slope = vec2f(mark_at(place.xz + vec2f(by, 0.0)).x - mark_at(place.xz - vec2f(by, 0.0)).x, mark_at(place.xz + vec2f(0.0, by)).x - mark_at(place.xz - vec2f(0.0, by)).x) / (2.0 * by);
     n = normalize(n + vec3f(slope.x, 0.0, slope.y));
-    gaps *= 1.0 - 0.45 * clamp(mark.x / max(frame.marks.w, 0.001), 0.0, 1.0);
+    gaps *= 1.0 - 0.6 * clamp(mark.x / 0.08, 0.0, 1.0);
   }
   // Earth and small stones throw light back less like a mirror than their pictures say when one looks along them.
   return Seen(color, gaps, n, base, base, mix(rough, 1.0, 0.6), 0.0, on_screen(place, frame.still) - on_screen(place, frame.before));

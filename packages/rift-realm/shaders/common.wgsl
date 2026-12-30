@@ -54,7 +54,8 @@ struct Frame {
   falls: array<vec4f, 4>,
   // The corner of the marks in the land with the smallest x and z, their size in metres, or 0, and the deepest one in metres.
   marks: vec4f,
-  // The material of the land that shows in them, and how wet all things are.
+  // The material of the land that shows in them, how wet all things are, the seconds in which the tracks of feet fill, and
+  // whether there are any.
   marks_below: vec4f,
 }
 
@@ -76,6 +77,8 @@ struct Frame {
 @group(0) @binding(14) var bumps: texture_2d_array<f32>;
 // What pressed the land down: how deep, and how much of what is below shows.
 @group(0) @binding(16) var land_marks: texture_2d<f32>;
+// The tracks of feet around the camera: see ground.wgsl.
+@group(0) @binding(17) var<storage, read> tracks: array<vec2u>;
 
 const PI = 3.14159265359;
 // The part of the sun that drops of mist send on to each other, which lights the mist in a shadow too.
