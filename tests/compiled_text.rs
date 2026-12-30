@@ -258,3 +258,68 @@ fn a_literal_of_a_compiled_program_is_written_with_its_length() {
     assert!(c.contains("rift_val_text_const(\"plain\", 5, true)"));
     assert!(c.contains(", 3, false)"));
 }
+
+#[test]
+fn trim_removes_every_unicode_whitespace_and_nothing_else() {
+    // Every character with the property White_Space, and the ones next to them.
+    let mut codes: Vec<u32> = (0..=0x3001)
+        .filter(|&c| char::from_u32(c).is_some_and(char::is_whitespace))
+        .flat_map(|c| [c.saturating_sub(1), c, c + 1])
+        .chain([0xFEFF, 0x1_F30D])
+        .collect();
+    codes.dedup();
+    let codes: Vec<String> = codes.iter().map(u32::to_string).collect();
+    let source = format!(
+        "module main
+
+function main() -> Unit effects {{ io }} {{
+  for c in [{}] {{
+    const around = text_of_codes([c, 32, c, 97, c, 98, 9, c, c])
+    const alone = text_of_codes([c, c])
+    const ends = text_trim(around + \"x\")
+    for t in [text_trim(around), text_trim(alone), ends] {{
+      print(text_of_int(c) + \":\" + text_of_int(text_length(t)))
+    }}
+  }}
+}}
+",
+        codes.join(", ")
+    );
+    agree("trim_whitespace", &source);
+}
+
+#[test]
+fn a_part_that_is_the_whole_text_is_a_value_of_its_own() {
+    // Each function gives back all of its text, which shares the allocation; a text that
+    // grows after that leaves the other as it was.
+    let source = r#"module main
+
+function whole(t: Text) -> List<Text> effects { io } {
+  return [
+    text_split(t, ",")[0],
+    text_split(t, "no such part")[0],
+    text_join([t], ", "),
+    text_replace(t, "no such part", "-"),
+    text_replace(t, "~", ""),
+    text_trim(t),
+    text_trim_set(t, "~"),
+    text_slice(t, 0, text_length(t)),
+  ]
+}
+
+function main() -> Unit effects { io } {
+  for start in ["", "a", "é and more", "a text of more than sixteen bytes", "日本"] {
+    const t = start + text_slice("x", 1, 1)
+    var parts = whole(t)
+    for i in list_range(0, list_length(parts)) {
+      var grown = parts[i]
+      grown = grown + "!"
+      parts = list_set(parts, i, parts[i] + text_of_int(i))
+      print(t + "|" + grown + "|" + parts[i])
+    }
+  }
+  print(text_join([], "-") + "|" + text_join(["é"], "-") + "|" + text_join(["a", "é"], "-"))
+}
+"#;
+    agree("whole_parts", source);
+}

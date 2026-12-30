@@ -82,7 +82,7 @@ fn trace_text_flags_match_the_decoded_contents() {
             assert_eq!(rift::text::length(s, ascii), s.chars().count());
             for (i, c) in s.chars().enumerate() {
                 assert_eq!(
-                    rift::text::slice(s, ascii, i as i64, i as i64 + 1).unwrap(),
+                    rift::text::slice(value, i as i64, i as i64 + 1).unwrap(),
                     Value::text(&c.to_string())
                 );
             }

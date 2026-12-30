@@ -106,9 +106,19 @@ impl TextBuffers {
         self.write(s, "", ascii || s.is_ascii())
     }
 
+    /// Part `p` of the text `whole`, as `text::part_of` makes it.
+    #[inline]
+    pub(crate) fn part_of(&mut self, whole: &Value, p: &str) -> Value {
+        let (s, ascii) = whole.as_text_ascii();
+        if p.len() == s.len() {
+            return whole.clone();
+        }
+        self.part(p, ascii)
+    }
+
     pub(crate) fn split(&mut self, s: &Value, sep: &Value) -> Result<Value, String> {
-        let (s, ascii) = s.as_text_ascii();
-        text::split_with(s, ascii, sep.as_text(), |a, b| {
+        let ascii = s.as_text_ascii().1;
+        text::split_with(s, sep.as_text(), |a, b| {
             let left = self.part(a, ascii);
             let right = self.part(b, ascii);
             if let Some(mut pair) = self.pair.take() {
@@ -128,12 +138,12 @@ impl TextBuffers {
         let (src, ascii) = s.as_text_ascii();
         if to.as_text().is_empty()
             && let &[byte] = from.as_text().as_bytes()
-            && let Some((left, right)) = text::split_pair(src, char::from(byte))
+            && let Some((left, right)) = text::split_pair(src, byte)
         {
             // Removing an ASCII byte preserves the ASCII flag.
             return Ok(self.write(left, right, ascii));
         }
-        text::replace(src, ascii, from.as_text(), to.as_text())
+        text::replace(s, from.as_text(), to.as_text())
     }
 }
 

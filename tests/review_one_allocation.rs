@@ -40,16 +40,18 @@ fn a_concatenation_makes_one_allocation() {
 }
 
 #[test]
-fn text_split_makes_one_allocation_per_part_and_one_for_the_list() {
+fn text_split_makes_one_allocation_for_the_list_and_one_per_part_that_is_not_the_whole_text() {
     for s in ["a", "a,b", ",", "é,日本,,x", "a,é b,c,d,e,f,g,h,i,j"] {
-        let (v, made) = made_by(|| rift::text::split(s, s.is_ascii(), ",").unwrap());
+        let whole = Value::text(s);
+        let (v, made) = made_by(|| rift::text::split(&whole, ",").unwrap());
         let want: Vec<&str> = s.split(',').collect();
         let parts: Vec<Value> = v.as_list().iter().collect();
         assert_eq!(parts.len(), want.len());
         for (p, w) in parts.iter().zip(&want) {
             assert_text(p, w);
         }
-        assert_eq!(made, want.len() as u64 + 1, "{s:?}");
+        let copied = want.iter().filter(|w| w.len() < s.len()).count();
+        assert_eq!(made, copied as u64 + 1, "{s:?}");
     }
 }
 
@@ -61,7 +63,7 @@ fn large_splits_preserve_empty_fields_unicode_and_collisions() {
         input.push_str(&format!("{i},"));
     }
     for _ in 0..2 {
-        let result = rift::text::split(&input, false, ",").unwrap();
+        let result = rift::text::split(&Value::text(&input), ",").unwrap();
         let fields = result.as_list().values();
         assert_eq!(fields.len(), input.split(',').count());
         for (field, expected) in fields.iter().zip(input.split(',')) {
@@ -71,7 +73,8 @@ fn large_splits_preserve_empty_fields_unicode_and_collisions() {
     }
 
     let input = "a,".repeat(40_000);
-    let (result, made) = made_by(|| rift::text::split(&input, true, ",").unwrap());
+    let input = Value::text(&input);
+    let (result, made) = made_by(|| rift::text::split(&input, ",").unwrap());
     assert_eq!(result.as_list().len(), 40_001);
     assert!(made <= 4, "{made} allocations for two distinct fields");
 }
@@ -87,20 +90,20 @@ fn replacement_tracks_the_ascii_flag_of_the_output() {
         ("", "x", "y"),
         ("ab\0c", "\0", "🦀"),
     ] {
-        let result = rift::text::replace(source, source.is_ascii(), from, to).unwrap();
+        let result = rift::text::replace(&Value::text(source), from, to).unwrap();
         assert_text(&result, &source.replace(from, to));
     }
 }
 
 #[test]
-fn text_join_makes_one_allocation() {
+fn text_join_makes_one_allocation_and_none_for_one_part() {
     for sep in ["", ",", " é "] {
         for n in 0..4 {
             let parts: Vec<&str> = TEXTS.iter().copied().cycle().skip(n).take(n).collect();
             let list = Items::from(parts.iter().map(|p| Value::text(p)).collect::<Vec<_>>());
             let (v, made) = made_by(|| rift::text::join(list.values(), sep));
             assert_text(&v, &parts.join(sep));
-            assert_eq!(made, 1, "{parts:?} joined with {sep:?}");
+            assert_eq!(made, u64::from(n != 1), "{parts:?} joined with {sep:?}");
         }
     }
 }

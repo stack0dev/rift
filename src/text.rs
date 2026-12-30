@@ -79,11 +79,10 @@ fn byte_range(
     Some((from, to))
 }
 
-pub fn slice(s: &str, ascii: bool, start: i64, end: i64) -> Result<Value, String> {
-    Ok(part(
-        slice_with(s, ascii, start, end, |n| byte_of(s, ascii, n))?,
-        ascii,
-    ))
+pub fn slice(whole: &Value, start: i64, end: i64) -> Result<Value, String> {
+    let (s, ascii) = whole.as_text_ascii();
+    let p = slice_with(s, ascii, start, end, |n| byte_of(s, ascii, n))?;
+    Ok(part_of(whole, p))
 }
 
 #[inline]
@@ -144,8 +143,9 @@ pub(crate) fn find_from_with(
     })
 }
 
-pub fn trim_set(s: &str, ascii: bool, set: &str) -> Value {
-    part(trim_set_str(s, ascii, set), ascii)
+pub fn trim_set(whole: &Value, set: &str) -> Value {
+    let (s, ascii) = whole.as_text_ascii();
+    part_of(whole, trim_set_str(s, ascii, set))
 }
 
 pub(crate) fn trim_set_str<'a>(s: &'a str, ascii: bool, set: &str) -> &'a str {
@@ -239,17 +239,20 @@ fn split_large(s: &str, ascii: bool, sep: char) -> Items {
         .collect()
 }
 
-pub(crate) fn split_pair(s: &str, sep: char) -> Option<(&str, &str)> {
+/// The two parts of a text of at most 64 bytes with one byte `sep`, an ASCII character.
+pub(crate) fn split_pair(s: &str, sep: u8) -> Option<(&str, &str)> {
     if s.len() > 64 {
         return None;
     }
-    let (left, right) = s.split_once(sep)?;
-    (!right.contains(sep)).then_some((left, right))
+    let at = crate::search::find_byte(s.as_bytes(), sep)?;
+    let (left, right) = (&s[..at], &s[at + 1..]);
+    (crate::search::find_byte(right.as_bytes(), sep).is_none()).then_some((left, right))
 }
 
 #[inline]
-pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
-    split_with(s, ascii, separator, |left, right| {
+pub fn split(s: &Value, separator: &str) -> Result<Value, String> {
+    let ascii = s.as_text_ascii().1;
+    split_with(s, separator, |left, right| {
         Value::List(
             [part(left, ascii), part(right, ascii)]
                 .into_iter()
@@ -258,35 +261,37 @@ pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
     })
 }
 
+/// The parts of the text `whole` between the separators. A part that is all of the text
+/// shares its allocation. `pair` makes the list of two parts of a short text.
 #[inline]
 pub(crate) fn split_with(
-    s: &str,
-    ascii: bool,
+    whole: &Value,
     separator: &str,
     pair: impl FnOnce(&str, &str) -> Value,
 ) -> Result<Value, String> {
+    let (s, ascii) = whole.as_text_ascii();
     if separator.is_empty() {
         return Err("text_split needs a separator that is not empty".into());
     }
     if let &[byte] = separator.as_bytes() {
-        let sep = char::from(byte);
         if s.len() >= 65_536 && repeats_short_fields(s, byte) {
-            return Ok(Value::List(split_large(s, ascii, sep)));
+            return Ok(Value::List(split_large(s, ascii, char::from(byte))));
         }
-        if let Some((left, right)) = split_pair(s, sep) {
+        if let Some((left, right)) = split_pair(s, byte) {
             return Ok(pair(left, right));
         }
-        return Ok(Value::List(s.split(sep).map(|p| part(p, ascii)).collect()));
+        let parts = crate::search::split_at_byte(s, byte);
+        return Ok(Value::List(parts.map(|p| part_of(whole, p)).collect()));
     }
-    Ok(Value::List(
-        crate::search::split(s, separator)
-            .map(|p| part(p, ascii))
-            .collect(),
-    ))
+    let parts = crate::search::split(s, separator);
+    Ok(Value::List(parts.map(|p| part_of(whole, p)).collect()))
 }
 
 pub fn join(parts: &[Value], separator: &str) -> Value {
-    let mut ascii = separator.is_ascii() || parts.len() < 2;
+    if let [only] = parts {
+        return only.clone();
+    }
+    let mut ascii = separator.is_ascii() || parts.is_empty();
     let mut len = separator.len() * parts.len().saturating_sub(1);
     for p in parts {
         let (t, a) = p.as_text_ascii();
@@ -303,13 +308,14 @@ pub fn join(parts: &[Value], separator: &str) -> Value {
     }))
 }
 
-pub fn replace(s: &str, ascii: bool, from: &str, to: &str) -> Result<Value, String> {
+pub fn replace(whole: &Value, from: &str, to: &str) -> Result<Value, String> {
+    let (s, ascii) = whole.as_text_ascii();
     if from.is_empty() {
         return Err("text_replace needs a text to replace that is not empty".into());
     }
     let mut matches = crate::search::matches(s, from);
     let Some(first) = matches.next() else {
-        return Ok(Value::Text(Text::new(s, ascii)));
+        return Ok(whole.clone());
     };
     let mut out = crate::value::TextGrow::new(s.len() - from.len() + to.len());
     let mut last = 0;
@@ -591,6 +597,17 @@ pub fn int_of_f64(f: f64) -> Result<Value, String> {
         return Err(format!("int_of_f64: {f:?} does not fit in I64"));
     }
     Ok(Value::Int(f as i64))
+}
+
+/// Part `p` of the text `whole`: `whole` itself, with one more reference, when the part is
+/// all of it.
+#[inline]
+pub fn part_of(whole: &Value, p: &str) -> Value {
+    let (s, ascii) = whole.as_text_ascii();
+    if p.len() == s.len() {
+        return whole.clone();
+    }
+    part(p, ascii)
 }
 
 /// Part of a text whose ASCII flag is `ascii`.
