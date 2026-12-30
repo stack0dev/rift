@@ -296,6 +296,91 @@ effects { io }
     check_parser_build(dir, "MATCH_OK");
 }
 
+#[test]
+fn regex_groups_are_those_of_the_first_match_in_priority_order() {
+    // The expected spans are those of Python's `re`.
+    let main_src = r#"module test_groups
+import std_regex
+
+function span(m: std_regex.Match) -> Text {
+  return text_of_int(m.start) + "-" + text_of_int(m.end)
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  const cases = [
+    ["(a+)(b+)?", "xaab", "1-4 1-3 3-4"],
+    ["(a|ab)(c|bcd)(d*)", "abcd", "0-4 0-1 1-4 4-4"],
+    ["(?:(a)|b)*", "ab", "0-2 0-1"],
+    ["(a*?)(a*)", "aaa", "0-3 0-0 0-3"],
+    ["((a)|(b))+", "ab", "0-2 1-2 0-1 1-2"],
+    ["(a|b)*?c", "abc", "0-3 1-2"],
+    ["(?:(x)y|(x)z)", "xz", "0-2 none 0-1"],
+    ["(\\w+)\\s(\\w+)$", "one two three", "4-13 4-7 8-13"],
+    ["(a{1,2}?)(a*)", "aaaa", "0-4 0-1 1-4"],
+    ["(é+)(.)", "bééc", "1-4 1-3 3-4"],
+    ["(a)(b)(c)|(a)(b)(d)", "abd", "0-3 none none none 0-1 1-2 2-3"]
+  ]
+  for test in cases {
+    const re = std_regex.compile(test[0])?
+    const cap = match std_regex.captures(re, test[1]) { Some(c) => c None => { return Err("no match for " + test[0]) } }
+    var spans = span(cap.full)
+    for group in cap.groups { spans = spans + " " + match group { Some(m) => span(m) None => "none" } }
+    if spans != test[2] { return Err(test[0] + " on " + test[1] + " gave " + spans) }
+  }
+  print("GROUPS_OK")
+  return Ok(())
+}
+"#;
+    let dir = TestDir::with_files(
+        "std-regex-groups",
+        &[("main.rift", main_src), ("std_regex.rift", STD_REGEX)],
+    );
+    check_parser_build(dir, "GROUPS_OK");
+}
+
+#[test]
+fn a_regex_search_reuses_its_lists_from_one_character_to_the_next() {
+    use common::modes::{run_entry, workspace};
+    use rift::vm::Native;
+
+    // Every letter starts a thread, and no thread ends in a match.
+    let source = |repeats: usize| {
+        let text = "some words ".repeat(repeats);
+        format!(
+            r#"module search
+import std_regex
+
+function main() -> Result<Unit, Text> effects {{ io }} {{
+  const re = std_regex.compile("([a-z]+)@([a-z]+)")?
+  print(text_of_int(list_length(std_regex.find_all(re, "{text}"))))
+  return Ok(())
+}}
+"#
+        )
+    };
+    let bytes = |mode: Native, repeats: usize| {
+        let ws = workspace(&[
+            ("search.rift", &source(repeats)),
+            ("std_regex.rift", STD_REGEX),
+        ]);
+        let entry = ws.lookup("search", "main").unwrap();
+        let run = || run_entry(&ws, entry, Vec::new(), mode, None);
+        run();
+        let ((outcome, _), bytes) = counting::allocated_by(run);
+        assert_eq!(outcome.output, "0\n");
+        bytes
+    };
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let (small, large) = (bytes(mode, 1_000), bytes(mode, 3_000));
+        // The code points take 8 bytes a character, more while their list grows.
+        let characters = 2_000 * "some words ".len() as u64;
+        let each = (large - small) / characters;
+        assert!(each < 64, "{each} bytes a character in {mode:?}");
+    }
+}
+
 fn check_parser_build(dir: TestDir, expected: &str) {
     let _bound = common::Bound::new("parser runs and C build", common::WAIT_BOUND);
     let run = rift().arg("run").arg(&*dir).output().unwrap();

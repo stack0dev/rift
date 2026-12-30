@@ -39,13 +39,6 @@ type Captures = record {
   groups: List<Option<Match>>
 }
 
-// All threads in a search share the program, input length and capture count.
-type Search = record {
-  insts: List<Inst>
-  text_len: I64
-  num_slots: I64
-}
-
 type Ast = union {
   Empty
   Char(I64)
@@ -70,11 +63,6 @@ type ParseState = record {
 type ClassItem = union {
   Single(I64)
   Ranges(List<CharRange>)
-}
-
-type Thread = record {
-  pc: I64
-  saved: List<I64>
 }
 
 function shorthand_ranges(kind: I64) -> List<CharRange> {
@@ -641,77 +629,14 @@ function push_pc(pcs: List<I64>, count: I64, pc: I64) -> List<I64> {
   return list_push<I64>(pcs, pc)
 }
 
-// Keep the original helper available to callers that manage their own threads.
-function add_thread(insts: List<Inst>, text_len: I64, pos: I64, start_pc: I64, start_saved: List<I64>, num_slots: I64, inout out: List<Thread>, inout gen: List<I64>, cur_gen: I64) -> Unit {
-  const search = Search { insts: insts, text_len: text_len, num_slots: num_slots }
-  expand_thread(search, pos, start_pc, start_saved, inout out, inout gen, cur_gen)
-}
-
-function expand_thread(search: Search, pos: I64, start_pc: I64, start_saved: List<I64>, inout out: List<Thread>, inout gen: List<I64>, cur_gen: I64) -> Unit {
-  // Follow the first branch in place. Only a split needs a saved thread.
-  var pc = start_pc
-  var saved = start_saved
-  var pending: List<Thread> = []
-  while true {
-    while gen[pc] != cur_gen {
-      gen = list_set<I64>(gen, pc, cur_gen)
-      match search.insts[pc] {
-        Inst.Jump(target) => { pc = target }
-        Inst.Split(a, b) => {
-          pending = list_push<Thread>(pending, Thread { pc: b, saved: saved })
-          pc = a
-        }
-        Inst.Save(slot) => {
-          if slot < search.num_slots {
-            saved = list_set<I64>(saved, slot, pos)
-          }
-          pc = pc + 1
-        }
-        Inst.Start => {
-          if pos != 0 { break }
-          pc = pc + 1
-        }
-        Inst.End => {
-          if pos != search.text_len { break }
-          pc = pc + 1
-        }
-        _ => {
-          out = list_push<Thread>(out, Thread { pc: pc, saved: saved })
-          break
-        }
-      }
-    }
-    const n = list_length<Thread>(pending)
-    if n == 0 { break }
-    const t = pending[n - 1]
-    pending = list_remove<Thread>(pending, n - 1)
-    pc = t.pc
-    saved = t.saved
-  }
-}
-
-function make_zeros(count: I64) -> List<I64> {
+function filled(count: I64, value: I64) -> List<I64> {
   var out: List<I64> = []
-  var i = 0
-  while i < count {
-    out = list_push<I64>(out, 0)
-    i = i + 1
-  }
+  for _ in list_range(0, count) { out = list_push<I64>(out, value) }
   return out
 }
 
-function make_empty_slots(count: I64) -> List<I64> {
-  var out: List<I64> = []
-  var i = 0
-  while i < count {
-    out = list_push<I64>(out, -1)
-    i = i + 1
-  }
-  return out
-}
-
-// Saves only record a position. A split or jump may bypass the next
-// test, so stop at the first instruction other than a save.
+/// The index of the first instruction other than a save, which only records a position. A
+/// split or a jump may bypass the test after it, so the search for one stops there.
 function first_test(insts: List<Inst>) -> I64
 ensures result >= 0 && result <= list_length<Inst>(insts)
 {
@@ -725,13 +650,30 @@ ensures result >= 0 && result <= list_length<Inst>(insts)
   return entry
 }
 
-function run_pikevm(re: Regex, codes: List<I64>, start_pos: I64, num_slots: I64) -> Option<List<I64>> {
+/// The index at or after `from` of the first character that inst matches, or the length of codes.
+function next_match(inst: Inst, codes: List<I64>, from: I64) -> I64 {
+  var i = from
+  while i < list_length<I64>(codes) && !inst_matches_char(inst, codes[i]) { i = i + 1 }
+  return i
+}
+
+/// Copy count numbers of source, from the index start on, over those of target at the index at.
+function copy_over(target: List<I64>, at: I64, source: List<I64>, start: I64, count: I64) -> List<I64> {
+  var out = target
+  for k in list_range(0, count) { out = list_set<I64>(out, at + k, source[start + k]) }
+  return out
+}
+
+/// Search from the start of the text for the first match, or for every match that does not
+/// overlap the one before. The result has num_slots positions for each match in turn: its
+/// start, its end, and the start and the end of each group, or -1 for a group not in use.
+function search_slots(re: Regex, codes: List<I64>, num_slots: I64, all: Bool) -> List<I64> {
   const insts = re.insts
   const n = list_length<I64>(codes)
   const m = list_length<Inst>(insts)
-  if start_pos < 0 || start_pos > n { return None }
+  var found: List<I64> = []
   const entry = first_test(insts)
-  if entry >= m { return None }
+  if entry >= m { return found }
   const first = insts[entry]
   const anchored = match first { Inst.Start => true _ => false }
   const consumes = match first {
@@ -741,58 +683,129 @@ function run_pikevm(re: Regex, codes: List<I64>, start_pos: I64, num_slots: I64)
     Inst.Shorthand(_) => true
     _ => false
   }
-  const search = Search { insts: insts, text_len: n, num_slots: num_slots }
-  var gen = make_zeros(m)
-  const empty_saved = make_empty_slots(num_slots)
-  var clist: List<Thread> = []
-  var matched: Option<List<I64>> = None
-  var i = start_pos
+  // A thread is the next instruction and num_slots saved positions. The first thread in
+  // the list has the highest priority. An instruction runs once for each character, so
+  // there are at most m threads and a new one.
+  var pcs = filled(m + 1, 0)
+  var slots = filled((m + 1) * num_slots, -1)
+  var count = 0
+  var next_pcs = pcs
+  var next_slots = slots
+  // The last character for which each instruction ran, by its mark.
+  var seen = filled(m, 0)
+  var mark = 0
+  const unset = filled(num_slots, -1)
+  var saved = unset
+  var best = unset
+  var matched = false
+  // The branches to take later. A saved position to put back is two numbers: its old value,
+  // then its slot as a negative number.
+  var pending: List<I64> = []
+  var i = 0
   while i <= n {
-    match matched {
-      None => {
-        const idle = list_length<Thread>(clist) == 0
-        if idle && anchored && i != 0 { break }
-        // A live thread must see every character. Only an idle search
-        // can skip ahead to a character that passes the first test.
-        if idle && consumes {
-          while i < n && !inst_matches_char(first, codes[i]) { i = i + 1 }
-          if i == n { break }
-        }
-        var can_start = !anchored || i == 0
-        if !idle && consumes {
-          can_start = i < n && inst_matches_char(first, codes[i])
-        }
-        if can_start {
-          // Marks start at zero. The position plus one gives each
-          // character a separate mark, even after a skip.
-          expand_thread(search, i, 0, empty_saved, inout clist, inout gen, i + 1)
-        }
-      }
-      Some(_) => {
-        if list_length<Thread>(clist) == 0 {
-          break
-        }
+    if count == 0 {
+      if anchored && i != 0 { break }
+      // Only a search with no thread can skip to a character that passes the first test.
+      if consumes {
+        i = next_match(first, codes, i)
+        if i >= n { break }
       }
     }
-    var nlist: List<Thread> = []
-    for t in clist {
-      const inst = insts[t.pc]
-      match inst {
-        Inst.Match => {
-          matched = Some(t.saved)
-          break
-        }
-        _ => {
-          if i < n && inst_matches_char(inst, codes[i]) {
-            expand_thread(search, i + 1, t.pc + 1, t.saved, inout nlist, inout gen, i + 2)
+    if !matched && (!anchored || i == 0) && (!consumes || (i < n && inst_matches_char(first, codes[i]))) {
+      pcs = list_set<I64>(pcs, count, 0)
+      slots = copy_over(slots, count * num_slots, unset, 0, num_slots)
+      count = count + 1
+    }
+    mark = mark + 1
+    var next_count = 0
+    var at = 0
+    while at < count {
+      var pc = pcs[at]
+      saved = copy_over(saved, 0, slots, at * num_slots, num_slots)
+      at = at + 1
+      var top = 0
+      while true {
+        if seen[pc] != mark {
+          seen = list_set<I64>(seen, pc, mark)
+          const inst = insts[pc]
+          match inst {
+            Inst.Jump(target) => {
+              pc = target
+              continue
+            }
+            Inst.Split(a, b) => {
+              pending = push_pc(pending, top, b)
+              top = top + 1
+              pc = a
+              continue
+            }
+            Inst.Save(slot) => {
+              if slot < num_slots {
+                if top > 0 {
+                  pending = push_pc(pending, top, saved[slot])
+                  pending = push_pc(pending, top + 1, -1 - slot)
+                  top = top + 2
+                }
+                saved = list_set<I64>(saved, slot, i)
+              }
+              pc = pc + 1
+              continue
+            }
+            Inst.Start => {
+              if i == 0 {
+                pc = pc + 1
+                continue
+              }
+            }
+            Inst.End => {
+              if i == n {
+                pc = pc + 1
+                continue
+              }
+            }
+            Inst.Match => {
+              best = copy_over(best, 0, saved, 0, num_slots)
+              matched = true
+              // Every other branch and thread has a lower priority than this match.
+              at = count
+              break
+            }
+            _ => {
+              if i < n && inst_matches_char(inst, codes[i]) {
+                next_pcs = list_set<I64>(next_pcs, next_count, pc + 1)
+                next_slots = copy_over(next_slots, next_count * num_slots, saved, 0, num_slots)
+                next_count = next_count + 1
+              }
+            }
           }
         }
+        // This branch is over. Take the newest one in pending.
+        while top > 0 && pending[top - 1] < 0 {
+          saved = list_set<I64>(saved, -1 - pending[top - 1], pending[top - 2])
+          top = top - 2
+        }
+        if top == 0 { break }
+        top = top - 1
+        pc = pending[top]
       }
     }
-    clist = nlist
+    const spare_pcs = pcs
+    pcs = next_pcs
+    next_pcs = spare_pcs
+    const spare_slots = slots
+    slots = next_slots
+    next_slots = spare_slots
+    count = next_count
     i = i + 1
+    if matched && count == 0 {
+      found = list_concat<I64>(found, best)
+      if !all { break }
+      matched = false
+      // A match with no characters must not be found again.
+      i = if best[1] == best[0] { best[1] + 1 } else { best[1] }
+    }
   }
-  return matched
+  return found
 }
 
 function match_from_codes(codes: List<I64>, start: I64, end: I64) -> Match {
@@ -803,23 +816,16 @@ function match_from_codes(codes: List<I64>, start: I64, end: I64) -> Match {
   }
 }
 
-function captures_from_pos(re: Regex, codes: List<I64>, start_pos: I64) -> Option<Captures> {
-  const num_slots = (re.num_groups + 1) * 2
-  const saved = run_pikevm(re, codes, start_pos, num_slots)?
-  const full = match_from_codes(codes, saved[0], saved[1])
+/// The match in search_slots's result that starts at the index `at`.
+function captures_at(re: Regex, codes: List<I64>, slots: List<I64>, at: I64) -> Captures {
   var groups: List<Option<Match>> = []
-  var g = 1
-  while g <= re.num_groups {
-    const gs = saved[g * 2]
-    const ge = saved[g * 2 + 1]
-    if gs >= 0 && ge >= gs {
-      groups = list_push<Option<Match>>(groups, Some(match_from_codes(codes, gs, ge)))
-    } else {
-      groups = list_push<Option<Match>>(groups, None)
-    }
-    g = g + 1
+  for g in list_range(1, re.num_groups + 1) {
+    const start = slots[at + g * 2]
+    const end = slots[at + g * 2 + 1]
+    const group = if start >= 0 && end >= start { Some(match_from_codes(codes, start, end)) } else { None }
+    groups = list_push<Option<Match>>(groups, group)
   }
-  return Some(Captures { full: full, groups: groups })
+  return Captures { full: match_from_codes(codes, slots[at], slots[at + 1]), groups: groups }
 }
 
 /// Return whether `re` matches anywhere in `text` in guaranteed O(n * m) worst-case time.
@@ -927,8 +933,9 @@ example match compile("[a-z]+") { Ok(re) => find(re, "123abc456") == Some(Match 
 example match compile("a+?") { Ok(re) => find(re, "baaa") == Some(Match { text: "a", start: 1, end: 2 }) Err(_) => false }
 {
   const codes = text_codes(text)
-  const saved = run_pikevm(re, codes, 0, 2)?
-  return Some(match_from_codes(codes, saved[0], saved[1]))
+  const slots = search_slots(re, codes, 2, false)
+  if list_length<I64>(slots) == 0 { return None }
+  return Some(match_from_codes(codes, slots[0], slots[1]))
 }
 
 /// Find all non-overlapping matches of `re` in `text`, advancing safely past zero-width matches.
@@ -937,28 +944,10 @@ example match compile("\\d+") { Ok(re) => list_length<Match>(find_all(re, "a1b22
 example match compile("a*") { Ok(re) => list_length<Match>(find_all(re, "bab")) == 4 Err(_) => false }
 {
   const codes = text_codes(text)
-  const n = list_length<I64>(codes)
+  const slots = search_slots(re, codes, 2, true)
   var out: List<Match> = []
-  var pos = 0
-  while pos <= n {
-    match run_pikevm(re, codes, pos, 2) {
-      None => {
-        break
-      }
-      Some(saved) => {
-        const s = saved[0]
-        const e = saved[1]
-        out = list_push<Match>(out, match_from_codes(codes, s, e))
-        if s == e {
-          if e >= n {
-            break
-          }
-          pos = e + 1
-        } else {
-          pos = e
-        }
-      }
-    }
+  for k in list_range(0, list_length<I64>(slots) / 2) {
+    out = list_push<Match>(out, match_from_codes(codes, slots[k * 2], slots[k * 2 + 1]))
   }
   return out
 }
@@ -974,7 +963,9 @@ example match compile("(\\w+)=(\\d+)") {
 }
 {
   const codes = text_codes(text)
-  return captures_from_pos(re, codes, 0)
+  const slots = search_slots(re, codes, (re.num_groups + 1) * 2, false)
+  if list_length<I64>(slots) == 0 { return None }
+  return Some(captures_at(re, codes, slots, 0))
 }
 
 function expand_replacement(replacement: Text, cap: Captures) -> Text {
@@ -1033,15 +1024,12 @@ example match compile("(\\w+) (\\w+)") { Ok(re) => replace(re, "hello world!", "
 {
   const codes = text_codes(text)
   const n = list_length<I64>(codes)
-  return match captures_from_pos(re, codes, 0) {
-    None => text
-    Some(cap) => {
-      const before = text_of_codes(list_slice<I64>(codes, 0, cap.full.start))
-      const middle = expand_replacement(replacement, cap)
-      const after = text_of_codes(list_slice<I64>(codes, cap.full.end, n))
-      before + middle + after
-    }
-  }
+  const slots = search_slots(re, codes, (re.num_groups + 1) * 2, false)
+  if list_length<I64>(slots) == 0 { return text }
+  const cap = captures_at(re, codes, slots, 0)
+  const before = text_of_codes(list_slice<I64>(codes, 0, cap.full.start))
+  const after = text_of_codes(list_slice<I64>(codes, cap.full.end, n))
+  return before + expand_replacement(replacement, cap) + after
 }
 
 /// Replace all non-overlapping matches of `re` in `text` using `replacement` (supports `$0`, `$1`..`$9`, `$$`).
@@ -1051,28 +1039,15 @@ example match compile("a*") { Ok(re) => replace_all(re, "bab", "X") == "XbXXbX" 
 {
   const codes = text_codes(text)
   const n = list_length<I64>(codes)
+  const num_slots = (re.num_groups + 1) * 2
+  const slots = search_slots(re, codes, num_slots, true)
   var parts: List<Text> = []
-  var pos = 0
   var last_end = 0
-  while pos <= n {
-    match captures_from_pos(re, codes, pos) {
-      None => {
-        break
-      }
-      Some(cap) => {
-        parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, cap.full.start)))
-        parts = list_push<Text>(parts, expand_replacement(replacement, cap))
-        last_end = cap.full.end
-        if cap.full.start == cap.full.end {
-          if cap.full.end >= n {
-            break
-          }
-          pos = cap.full.end + 1
-        } else {
-          pos = cap.full.end
-        }
-      }
-    }
+  for k in list_range(0, list_length<I64>(slots) / num_slots) {
+    const cap = captures_at(re, codes, slots, k * num_slots)
+    parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, cap.full.start)))
+    parts = list_push<Text>(parts, expand_replacement(replacement, cap))
+    last_end = cap.full.end
   }
   parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, n)))
   return text_join(parts, "")
@@ -1085,29 +1060,12 @@ example match compile("") { Ok(re) => split(re, "ab") == ["", "a", "b", ""] Err(
 {
   const codes = text_codes(text)
   const n = list_length<I64>(codes)
+  const slots = search_slots(re, codes, 2, true)
   var parts: List<Text> = []
-  var pos = 0
   var last_end = 0
-  while pos <= n {
-    match run_pikevm(re, codes, pos, 2) {
-      None => {
-        break
-      }
-      Some(saved) => {
-        const s = saved[0]
-        const e = saved[1]
-        parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, s)))
-        last_end = e
-        if s == e {
-          if e >= n {
-            break
-          }
-          pos = e + 1
-        } else {
-          pos = e
-        }
-      }
-    }
+  for k in list_range(0, list_length<I64>(slots) / 2) {
+    parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, slots[k * 2])))
+    last_end = slots[k * 2 + 1]
   }
   parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, n)))
   return parts
