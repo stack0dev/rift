@@ -1878,7 +1878,7 @@ entries! {
         let (text, ascii) = s.as_text_ascii();
         let sc = cx.rust.scratch();
         crate::text::slice_with(text, ascii, start, end, |n| sc.positions.byte_of(s, n))
-            .map(|p| sc.texts.part(p, ascii))
+            .map(|p| sc.texts.part_of(s, p))
     };
     TextFind => rt_text_find(|cx, _| s: read, part: read) -> value ok = {
         let (text, ascii) = s.as_text_ascii();
@@ -1901,13 +1901,11 @@ entries! {
         cx.rust.scratch().texts.split(s, separator);
     TextJoin => rt_text_join(|_, _| parts: read, separator: read) -> value ok =
         vm::text_join(parts, separator);
-    TextTrim => rt_text_trim(|cx, _| s: read) -> value ok = {
-        let (s, ascii) = s.as_text_ascii();
-        cx.rust.scratch().texts.part(s.trim(), ascii)
-    };
+    TextTrim => rt_text_trim(|cx, _| s: read) -> value ok =
+        cx.rust.scratch().texts.part_of(s, s.as_text().trim());
     TextTrimSet => rt_text_trim_set(|cx, _| s: read, set: read) -> value ok = {
-        let (s, ascii) = s.as_text_ascii();
-        cx.rust.scratch().texts.part(crate::text::trim_set_str(s, ascii, set.as_text()), ascii)
+        let (text, ascii) = s.as_text_ascii();
+        cx.rust.scratch().texts.part_of(s, crate::text::trim_set_str(text, ascii, set.as_text()))
     };
     TextReplace => rt_text_replace(|cx, _| s: read, from: read, to: read) -> value fails =
         cx.rust.scratch().texts.replace(s, from, to);

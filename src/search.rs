@@ -296,6 +296,23 @@ pub fn split<'h>(haystack: &'h str, separator: &'h str) -> impl Iterator<Item = 
     })
 }
 
+/// The parts of `haystack` between the bytes `separator`, an ASCII character, as
+/// `str::split`.
+pub(crate) fn split_at_byte(haystack: &str, separator: u8) -> impl Iterator<Item = &str> {
+    debug_assert!(separator.is_ascii());
+    // What comes after the last separator found; `None` after the last part.
+    let mut rest = Some(haystack);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let Some(at) = find_byte(text.as_bytes(), separator) else {
+            rest = None;
+            return Some(text);
+        };
+        rest = Some(&text[at + 1..]);
+        Some(&text[..at])
+    })
+}
+
 /// `haystack` with each match of `from` replaced by `to`, as `str::replace`.
 pub fn replace(haystack: &str, from: &str, to: &str) -> String {
     let mut out = String::new();

@@ -54,7 +54,8 @@ fn builtins_agree(s: &str, part: &str) {
     if part.is_empty() {
         return;
     }
-    let parts = rift::text::split(s, ascii, part).unwrap();
+    let whole = Value::text(s);
+    let parts = rift::text::split(&whole, part).unwrap();
     let parts: Vec<_> = parts.as_list().iter().map(|p| text_and_flag(&p)).collect();
     assert_eq!(
         parts,
@@ -62,7 +63,7 @@ fn builtins_agree(s: &str, part: &str) {
         "text_split {s:?} at {part:?}"
     );
     for to in ["", "-", "é"] {
-        let out = rift::text::replace(s, ascii, part, to).unwrap();
+        let out = rift::text::replace(&whole, part, to).unwrap();
         assert_eq!(text_and_flag(&out), old_replace(s, ascii, part, to));
     }
 }

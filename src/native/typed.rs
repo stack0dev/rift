@@ -2562,6 +2562,44 @@ impl<'g> FnGen<'g> {
         }
     }
 
+    /// Where the tables of a run hold constant `i` of the function, for `rt_const`.
+    fn constant_index(&self, i: u32) -> u64 {
+        let index = self.value_base + i as usize;
+        table_index(self.tables.batch, self.tables.part, index)
+    }
+
+    /// Defines `v` as constant `i`, a text, with a reference of its own. The code holds the
+    /// address of the constant's allocation, as in `constant_in_place`, and adds one to its
+    /// count, as `count_up` does. Uses the scratch registers alone: a constant that a
+    /// thread has a loan of goes to `rt_const` through `kept_call`.
+    fn text_constant(&mut self, v: Val, i: u32) {
+        let to = self.owned(v);
+        let (tag, payload) = (self.f.values[i as usize].constant_words())
+            .expect("a text constant has an allocation");
+        let done = self.a.label();
+        self.a.mov_address(T2, payload);
+        if self.link.calls.lends {
+            let (slow, add) = (self.a.label(), self.a.label());
+            lent(self.a, slow);
+            self.a.b(add);
+            self.a.bind(slow);
+            self.a.mov_imm(X(12), self.constant_index(i));
+            self.address(X(13), to);
+            self.kept_status(typed_rt::const_address());
+            self.a.b(done);
+            self.a.bind(add);
+        }
+        self.a.movz(T0, 1, 0);
+        self.a.ldadd(T0, T3, T2);
+        self.a.cmp_imm(T3, 0);
+        let overflow = self.overflow();
+        self.a.b_cond(Cond::Lt, overflow);
+        self.a.mov_imm(T1, tag);
+        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+        self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+        self.a.bind(done);
+    }
+
     /// Loads the registers of borrowed value `v`, which the code keeps in registers, from
     /// its slot, which a runtime function wrote, or puts the address of the slot in the
     /// register of a value whose address the code keeps.
@@ -4735,12 +4773,13 @@ impl<'g> FnGen<'g> {
             Op::ConstValue(_)
                 if self.asg.short[out().0 as usize].is_some() && !cfg!(debug_assertions) => {}
             Op::ConstValue(i) if self.in_borrowed_slot(out()) => self.constant_in_place(out(), *i),
+            Op::ConstValue(i) if matches!(self.f.values[*i as usize], Value::Text(_)) => {
+                self.text_constant(out(), *i);
+            }
             Op::ConstValue(i) => {
                 let to = self.owned(out());
                 self.a.mov(X(0), CONTEXT);
-                let index = self.value_base + *i as usize;
-                let index = table_index(self.tables.batch, self.tables.part, index);
-                self.a.mov_imm(X(1), index);
+                self.a.mov_imm(X(1), self.constant_index(*i));
                 self.address(X(2), to);
                 self.call_status(typed_rt::const_address());
             }
@@ -8226,9 +8265,19 @@ function fib(n: I64) -> I64 {
         assert!(reads.contains(&"text_contains"), "{reads:?}");
         assert!(!reads.contains(&"const"), "{reads:?}");
         assert!(!reads.contains(&"drop"), "{reads:?}");
-        // One that the function returns has a reference of its own.
-        let returned = calls_of_f("function f() -> Text {\n  return \"kept\"\n}\n");
-        assert!(returned.contains(&"const"), "{returned:?}");
+    }
+
+    #[test]
+    fn a_text_constant_that_is_kept_takes_its_reference_inline() {
+        let src = "module t\n\nfunction f() -> Text {\n  return \"kept\"\n}\n";
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
+        let id = ws.lookup("t", "f").unwrap();
+        let f = ws.typed(id).unwrap();
+        let g = generate(&[f], &[], false).expect("the function has machine code");
+        let calls = runtime_calls(&g.words);
+        assert!(!calls.contains(&"const"), "{calls:?}");
+        let words = &g.words[g.funcs[&(id, None)].word..];
+        assert_eq!(words.iter().filter(|&&w| is_ldadd(w)).count(), 1);
     }
 
     /// Prints the typed form of every function of the benchmarks, the examples, and the

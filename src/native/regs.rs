@@ -684,9 +684,11 @@ fn of_constant_in_place(inst: &crate::tir::Inst, needs: &[Option<Need>]) -> bool
 ///   are numbers;
 /// - a `ListPutAt` where the element is known to be `Unit`: any other drops the element
 ///   that was there, which can free it;
-/// - an `UpdateRecord` of number fields only, for the same reason.
+/// - an `UpdateRecord` of number fields only, for the same reason;
+/// - a `ConstValue` of a text, whose inline code adds the reference unless a thread has a
+///   loan of the constant.
 ///
-/// The inline code of each does its work but for an index outside the list, a shared
+/// The inline code of each other does its work but for an index outside the list, a shared
 /// list or record, a list that is full or empty, and a list of another kind, so the call,
 /// which costs about 30 instructions more this way, is rare, and the values live across
 /// the instruction need no callee-saved register. `Index` is not one of them: a generic
@@ -705,6 +707,7 @@ pub fn keeps_registers(func: &Func, op: &Op, known: Option<&Known>) -> bool {
         Op::ListSet { value, .. } | Op::ListPush { value, .. } => number(value),
         Op::ListPutAt { .. } => known.is_some_and(|k| k.taken),
         Op::UpdateRecord { values, .. } => values.iter().all(number),
+        Op::ConstValue(k) => matches!(func.values[*k as usize], Value::Text(_)),
         _ => false,
     }
 }

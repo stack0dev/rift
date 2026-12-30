@@ -2975,8 +2975,7 @@ pub(crate) fn text_length(s: &Value) -> i64 {
 }
 
 pub(crate) fn text_slice(s: &Value, start: i64, end: i64) -> Result<Value, String> {
-    let (s, ascii) = s.as_text_ascii();
-    text::slice(s, ascii, start, end)
+    text::slice(s, start, end)
 }
 
 pub(crate) fn text_find(s: &Value, part: &Value) -> Value {
@@ -3007,8 +3006,7 @@ pub(crate) fn text_ends_with(s: &Value, suffix: &Value) -> bool {
 }
 
 pub(crate) fn text_split(s: &Value, separator: &Value) -> Result<Value, String> {
-    let (s, ascii) = s.as_text_ascii();
-    text::split(s, ascii, separator.as_text())
+    text::split(s, separator.as_text())
 }
 
 pub(crate) fn text_join(parts: &Value, separator: &Value) -> Value {
@@ -3016,18 +3014,15 @@ pub(crate) fn text_join(parts: &Value, separator: &Value) -> Value {
 }
 
 pub(crate) fn text_trim(s: &Value) -> Value {
-    let (s, ascii) = s.as_text_ascii();
-    text::part(s.trim(), ascii)
+    text::part_of(s, s.as_text().trim())
 }
 
 pub(crate) fn text_trim_set(s: &Value, set: &Value) -> Value {
-    let (s, ascii) = s.as_text_ascii();
-    text::trim_set(s, ascii, set.as_text())
+    text::trim_set(s, set.as_text())
 }
 
 pub(crate) fn text_replace(s: &Value, from: &Value, to: &Value) -> Result<Value, String> {
-    let (s, ascii) = s.as_text_ascii();
-    text::replace(s, ascii, from.as_text(), to.as_text())
+    text::replace(s, from.as_text(), to.as_text())
 }
 
 pub(crate) fn text_upper(s: &Value) -> Value {
@@ -6874,6 +6869,42 @@ mod tests {
             changed.set(0, b'S');
             assert_eq!(changed.as_slice(), b"Source");
             assert_eq!(input.as_bytes().as_slice(), b"source");
+        }
+    }
+
+    #[test]
+    fn a_part_that_is_the_whole_text_shares_its_allocation() {
+        for s in [
+            "",
+            "source",
+            "é is not ASCII",
+            "a longer text, with no such part",
+        ] {
+            let whole = Value::text(s);
+            let none = Value::text("no part");
+            let list = Value::List([whole.clone()].into_iter().collect());
+            let length = text_length(&whole);
+            let parts = [
+                text_split(&whole, &Value::text("|"))
+                    .unwrap()
+                    .as_list()
+                    .values()[0]
+                    .clone(),
+                text_split(&whole, &none).unwrap().as_list().values()[0].clone(),
+                text_join(&list, &none),
+                text_replace(&whole, &none, &whole).unwrap(),
+                text_trim(&whole),
+                text_trim_set(&whole, &Value::text("|")),
+                text_slice(&whole, 0, length).unwrap(),
+            ];
+            for (i, part) in parts.iter().enumerate() {
+                assert_eq!(part.as_text(), s, "{i}");
+                assert_eq!(
+                    part.as_text().as_ptr(),
+                    whole.as_text().as_ptr(),
+                    "{i}: {s}"
+                );
+            }
         }
     }
 

@@ -1577,3 +1577,60 @@ function fan(r: Row) -> I64 {
         }
     }
 }
+
+/// Each task takes and gives up references to one text constant, which the threads have
+/// loans of, while others do. Machine code adds such a reference inline, or in the runtime
+/// for a constant with a loan.
+#[test]
+fn a_text_constant_that_eight_tasks_keep_has_the_count_it_started_with_after_the_run() {
+    let _s = serial();
+    let src = "function named(kept: List<Text>, i: I64) -> Text {
+  return if i % 3 == 0 { \"the constant of every task\" } else { kept[0] }
+}
+
+function keeps(n: I64) -> I64 {
+  var kept = [\"the constant of every task\"]
+  var total = 0
+  var i = 0
+  while i < n {
+    const one = named(kept, i)
+    kept = list_push(kept, one)
+    if list_length(kept) > 16 { kept = [\"the constant of every task\", one + \"!\"] }
+    if kept[list_length(kept) - 1] == \"the constant of every task\" { total = total + 1 }
+    i = i + 1
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io }
+{
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 8) {
+    tasks = list_push(tasks, spawn keeps(20000))
+  }
+  for t in tasks { print(text_of_int(wait(t))) }
+}
+";
+    let ws = workspace(&[("t.rift", &program(src))]);
+    let one = agree(&ws, None, "a shared constant");
+    assert_eq!(one.result, Ok("Unit".into()));
+    let counts = || {
+        ["named", "keeps"].map(|f| {
+            let form = ws.typed(ws.lookup("t", f).unwrap()).unwrap();
+            form.values.iter().map(Value::count).collect::<Vec<_>>()
+        })
+    };
+    let before = counts();
+    for mode in MODES {
+        no_leak(&ws, mode, None, 8, "a shared constant");
+        no_leak(
+            &ws,
+            mode,
+            Some(100_000),
+            8,
+            "a shared constant at a step limit",
+        );
+        assert_eq!(counts(), before, "{mode:?}");
+    }
+}

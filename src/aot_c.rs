@@ -2822,6 +2822,7 @@ static bool rift_text_ends_with(RiftVal s, RiftVal suf) {
 static RiftVal rift_text_join(RiftVal parts_v, RiftVal sep_v) {
   RiftList *l = (parts_v.tag == RK_LIST) ? (RiftList *)parts_v.data.p : NULL;
   if (!l || l->len == 0) return rift_val_text_lit("");
+  if (l->len == 1) return rift_dup(((RiftVal *)l->data)[0]);
   const char *sep = rift_text_str(sep_v);
   size_t lsep = rift_text_byte_len(sep_v);
   RiftVal *arr = (RiftVal *)l->data;
@@ -3058,6 +3059,7 @@ static RiftVal rift_text_slice(RiftVal s_v, int64_t start, int64_t end) {
   size_t blen = rift_text_byte_len(s_v);
   if (rift_text_ascii(s_v)) {
     if ((uint64_t)end > blen) rift_trap("text_slice out of range");
+    if (start == 0 && (size_t)end == blen) return rift_dup(s_v);
     size_t len = (size_t)(end - start);
     RiftVal part = rift_text_new((const char *)s + start, len);
     ((RiftText *)part.data.p)->data[len + 1] = RIFT_TEXT_ASCII;
@@ -3096,15 +3098,6 @@ static RiftVal rift_text_case(RiftVal s_v, bool upper) {
   v.vtag = 1;
   v.data.p = t;
   return v;
-}
-
-static RiftVal rift_text_trim(RiftVal s_v) {
-  const unsigned char *s = (const unsigned char *)rift_text_str(s_v);
-  size_t len = rift_text_byte_len(s_v);
-  size_t a = 0, b = len;
-  while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\n' || s[a] == '\r')) a++;
-  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\n' || s[b - 1] == '\r')) b--;
-  return rift_text_new((const char *)(s + a), b - a);
 }
 
 static RiftVal rift_program_args(void) {
@@ -5136,6 +5129,34 @@ static bool rift_cp_in_text(uint32_t cp, const uint8_t *set, size_t slen) {
   return false;
 }
 
+/* The characters with the property White_Space, as `char::is_whitespace`. */
+static inline bool rift_is_space(uint32_t c) {
+  if (c < 128) return c == ' ' || (c >= 9 && c <= 13);
+  return c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 ||
+         c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+
+static RiftVal rift_text_trim(RiftVal s_v) {
+  const unsigned char *s = (const unsigned char *)rift_text_str(s_v);
+  size_t len = rift_text_byte_len(s_v);
+  size_t a = 0, b = len;
+  while (a < b) {
+    uint32_t c = 0;
+    size_t step = rift_utf8_decode_one(s + a, b - a, &c);
+    if (!step || !rift_is_space(c)) break;
+    a += step;
+  }
+  while (b > a) {
+    size_t prev = b - 1;
+    while (prev > a && (s[prev] & 0xC0) == 0x80) prev--;
+    uint32_t c = 0;
+    if (!rift_utf8_decode_one(s + prev, b - prev, &c) || !rift_is_space(c)) break;
+    b = prev;
+  }
+  if (b - a == len) return rift_dup(s_v);
+  return rift_text_new((const char *)(s + a), b - a);
+}
+
 static RiftVal rift_text_trim_set(RiftVal s_v, RiftVal set_v) {
   const uint8_t *s = (const uint8_t *)rift_text_str(s_v);
   size_t slen = rift_text_byte_len(s_v);
@@ -5158,6 +5179,7 @@ static RiftVal rift_text_trim_set(RiftVal s_v, RiftVal set_v) {
     if (!step || !rift_cp_in_text(cp, set, set_len)) break;
     end = prev;
   }
+  if (end - start == slen) return rift_dup(s_v);
   return rift_text_new((const char *)(s + start), end - start);
 }
 
