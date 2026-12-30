@@ -347,37 +347,38 @@ fn a_regex_search_reuses_its_lists_from_one_character_to_the_next() {
 
     // Every letter starts a thread, and no thread ends in a match.
     let source = |repeats: usize| {
+        let text = "some words ".repeat(repeats);
         format!(
             r#"module search
 import std_regex
 
 function main() -> Result<Unit, Text> effects {{ io }} {{
   const re = std_regex.compile("([a-z]+)@([a-z]+)")?
-  var text = ""
-  for _ in list_range(0, {repeats}) {{ text = text + "some words " }}
-  print(text_of_int(list_length(std_regex.find_all(re, text))))
+  print(text_of_int(list_length(std_regex.find_all(re, "{text}"))))
   return Ok(())
 }}
 "#
         )
     };
-    let bytes = |repeats: usize| {
+    let bytes = |mode: Native, repeats: usize| {
         let ws = workspace(&[
             ("search.rift", &source(repeats)),
             ("std_regex.rift", STD_REGEX),
         ]);
         let entry = ws.lookup("search", "main").unwrap();
-        let run = || run_entry(&ws, entry, Vec::new(), Native::Typed, None);
+        let run = || run_entry(&ws, entry, Vec::new(), mode, None);
         run();
         let ((outcome, _), bytes) = counting::allocated_by(run);
         assert_eq!(outcome.output, "0\n");
         bytes
     };
-    let (small, large) = (bytes(1_000), bytes(3_000));
-    // The text and its code points take 9 bytes a character, more while they grow.
-    let characters = 2_000 * "some words ".len() as u64;
-    let each = (large - small) / characters;
-    assert!(each < 64, "{each} bytes a character");
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let (small, large) = (bytes(mode, 1_000), bytes(mode, 3_000));
+        // The code points take 8 bytes a character, more while their list grows.
+        let characters = 2_000 * "some words ".len() as u64;
+        let each = (large - small) / characters;
+        assert!(each < 64, "{each} bytes a character in {mode:?}");
+    }
 }
 
 fn check_parser_build(dir: TestDir, expected: &str) {
