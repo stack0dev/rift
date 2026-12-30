@@ -57,6 +57,19 @@ function box(at: fn(F64, F64, F64) -> space.P, u0: F64, u1: F64, y0: F64, y1: F6
   return [at(u0, y0, d0), at(u1, y0, d0), at(u0, y1, d0), at(u1, y1, d0), at(u0, y0, d1), at(u1, y0, d1), at(u0, y1, d1), at(u1, y1, d1)]
 }
 
+/// The parts of a wall from `from` to `to` that are free of openings between the heights `y` and `next`.
+function free(from: F64, to: F64, y: F64, next: F64, opens: List<Open>, more: F64) -> List<List<F64>> {
+  var spans = [[from, to]]
+  for o in opens {
+    const half = f64_max(f64_max(half_at(o, y, more), half_at(o, next, more)), half_at(o, (y + next) * 0.5, more))
+    if half <= 0.0 { continue }
+    spans = list_flat_map(spans, fn(s: List<F64>) -> List<List<F64>> {
+      return list_filter([[s[0], f64_min(s[1], o.x - half)], [f64_max(s[0], o.x + half), s[1]]], fn(p: List<F64>) -> Bool { return p[1] - p[0] > 0.04 })
+    })
+  }
+  return spans
+}
+
 /// Courses of stones from `from` to `to` along a wall, around the openings and `more` metres of frame around each.
 function courses(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, low: F64, high: F64, opens: List<Open>, more: F64, deep: F64, seed: I64) -> Unit {
   var own = seed * 100000
@@ -66,15 +79,7 @@ function courses(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F
     course += 1
     var next = y + 0.26 + 0.2 * noise.chance(seed * 131 + course)
     if high - next < 0.2 { next = high }
-    var spans = [[from, to]]
-    for o in opens {
-      const half = f64_max(f64_max(half_at(o, y, more), half_at(o, next, more)), half_at(o, (y + next) * 0.5, more))
-      if half <= 0.0 { continue }
-      spans = list_flat_map(spans, fn(s: List<F64>) -> List<List<F64>> {
-        return list_filter([[s[0], f64_min(s[1], o.x - half)], [f64_max(s[0], o.x + half), s[1]]], fn(p: List<F64>) -> Bool { return p[1] - p[0] > 0.04 })
-      })
-    }
-    for s in spans {
+    for s in free(from, to, y, next, opens, more) {
       own += 1
       // What is between the stones, so that no light comes through.
       var x = s[0]
@@ -227,6 +232,15 @@ function panel(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, corners: 
     out = gltf.Part { ..out, points: list_concat(out.points, [p.x, p.y, p.z]), places: list_concat(out.places, [c[0] / 2.5, 0.0 - c[1] / 2.5]) }
   }
   for i in list_range(1, list_length(corners) - 1) { out = gltf.Part { ..out, triangles: list_concat(out.triangles, [first, first + i, first + i + 1]) } }
+}
+
+/// A smooth wall of bricks or plaster around the openings.
+function sheer(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, low: F64, high: F64, opens: List<Open>, more: F64, d: F64) -> Unit {
+  const rows = int_max(int_of_f64((high - low) / 0.25), 1)
+  const height = fn(i: I64) -> F64 { return low + (high - low) * f64_of_int(i) / f64_of_int(rows) }
+  for i in list_range(0, rows) {
+    for s in free(from, to, height(i), height(i + 1), opens, more) { panel(inout out, at, [[s[0], height(i)], [s[1], height(i)], [s[1], height(i + 1)], [s[0], height(i + 1)]], d) }
+  }
 }
 
 /// Panes with bars of lead, inside an opening.

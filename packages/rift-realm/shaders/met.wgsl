@@ -5,6 +5,8 @@ struct Met {
   color: vec3f,
   normal: vec3f,
   leaf: bool,
+  // The light that it sends out itself.
+  glow: vec3f,
 }
 
 fn land_met(place: vec3f) -> Met {
@@ -13,7 +15,7 @@ fn land_met(place: vec3f) -> Met {
   for (var i = 0; i < 8; i++) {
     if (much[i] > 0.1) { color += textureSampleLevel(colors, repeated, vec2f(0.5), i, 11.0).rgb * materials[i * 2 + 1].rgb * much[i]; }
   }
-  return Met(color, land_normal(place.xz, 0.7), false);
+  return Met(color, land_normal(place.xz, 0.7), false, vec3f(0.0));
 }
 
 fn thing_met(hit: RayIntersection) -> Met {
@@ -26,5 +28,7 @@ fn thing_met(hit: RayIntersection) -> Met {
   let c = moved(thing, corner_of(met_corners[start + 2u]).place);
   let m = materials[material * 2u];
   let color = textureSampleLevel(colors, repeated, vec2f(0.5), u32(m.x), 11.0).rgb * materials[material * 2u + 1u].rgb;
-  return Met(color, normalize(cross(b - a, c - a) + vec3f(0.0, 1.0e-12, 0.0)), (u32(m.y) & 3u) != 0u);
+  // A small bright thing that few rays meet would only make spots.
+  let glow = select(0.0, min(m.z, 12.0), (u32(m.y) & 4u) != 0u);
+  return Met(color, normalize(cross(b - a, c - a) + vec3f(0.0, 1.0e-12, 0.0)), (u32(m.y) & 3u) != 0u, color * glow);
 }

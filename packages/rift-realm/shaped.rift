@@ -1,0 +1,188 @@
+module shaped
+
+import gltf
+import noise
+import space
+
+// Makes the smooth things of a town: what a lathe turns, bent bars and rings, stars, and cloth. All of them are nets: rows of
+// points with triangles between them.
+
+/// Where each material of a mesh starts, as its number and the number of its first triangle corner. A mesh is made as one part.
+type Cuts = record {
+  from: List<List<I64>>
+}
+
+function no_cuts() -> Cuts => Cuts { from: [] }
+
+/// What is added to `out` after this has the material.
+function paint(inout cuts: Cuts, out: gltf.Part, material: I64) -> Unit {
+  cuts = Cuts { from: list_push(cuts.from, [material, list_length(out.triangles)]) }
+}
+
+/// The mesh as a part for each material.
+function parts(out: gltf.Part, cuts: Cuts) -> List<gltf.Part> {
+  var numbers: Map<I64, Bool> = map_empty()
+  for c in cuts.from { numbers = map_set(numbers, c[0], true) }
+  return list_map(map_keys(numbers), fn(material: I64) -> gltf.Part {
+    var part = gltf.no_part(material)
+    var known: Map<I64, I64> = map_empty()
+    for i in list_range(0, list_length(cuts.from)) {
+      if cuts.from[i][0] != material { continue }
+      const end = if i + 1 < list_length(cuts.from) { cuts.from[i + 1][1] } else { list_length(out.triangles) }
+      for t in list_range(cuts.from[i][1], end) {
+        const old = out.triangles[t]
+        var own = map_get_or(known, old, -1)
+        if own < 0 {
+          own = list_length(part.points) / 3
+          known = map_set(known, old, own)
+          part = gltf.Part {
+            ..part, points: list_push(list_push(list_push(part.points, out.points[old * 3]), out.points[old * 3 + 1]), out.points[old * 3 + 2]),
+            places: list_push(list_push(part.places, out.places[old * 2]), out.places[old * 2 + 1]),
+          }
+        }
+        part = gltf.Part { ..part, triangles: list_push(part.triangles, own) }
+      }
+    }
+    return part
+  })
+}
+
+/// Adds all of a part.
+function join(inout out: gltf.Part, more: gltf.Part) -> Unit {
+  const first = list_length(out.points) / 3
+  out = gltf.Part { ..out, points: list_concat(out.points, more.points), places: list_concat(out.places, more.places), triangles: list_concat(out.triangles, list_map(more.triangles, fn(i: I64) -> I64 { return first + i })) }
+}
+
+/// Rows of points with the same count in each. Seen from outside, a row goes to the right, and the next row is above it.
+function net(inout out: gltf.Part, rows: List<List<space.P>>, own: I64) -> Unit {
+  const first = list_length(out.points) / 3
+  const wide = list_length(rows[0])
+  var long = 0.0
+  for k in list_range(1, wide) { long += space.long(space.minus(rows[0][k], rows[0][k - 1])) }
+  var most = long
+  for r in rows {
+    var sum = 0.0
+    for k in list_range(1, wide) { sum += space.long(space.minus(r[k], r[k - 1])) }
+    most = f64_max(most, sum)
+  }
+  // Each 16 of u are a tone of their own (`render.Look.pieces`).
+  const by = f64_min(0.7, 14.0 / f64_max(most, 0.001))
+  const tone = 1.0 + noise.chance(own + 1) * 0.5 + 16.0 * f64_floor(noise.chance(own + 11) * 8.0)
+  var down = noise.chance(own + 2)
+  for j in list_range(0, list_length(rows)) {
+    if j > 0 {
+      var step = 0.0
+      for k in list_range(0, wide) { step = f64_max(step, space.long(space.minus(rows[j][k], rows[j - 1][k]))) }
+      down = down - step * by
+    }
+    var sum = 0.0
+    for k in list_range(0, wide) {
+      const p = rows[j][k]
+      if k > 0 { sum += space.long(space.minus(p, rows[j][k - 1])) }
+      out = gltf.Part { ..out, points: list_push(list_push(list_push(out.points, p.x), p.y), p.z), places: list_push(list_push(out.places, tone + f64_of_int(k) / f64_of_int(wide - 1) * f64_max(sum, most * 0.2) * by), down) }
+    }
+  }
+  for j in list_range(0, list_length(rows) - 1) {
+    for k in list_range(0, wide - 1) {
+      const a = first + j * wide + k
+      const b = a + wide
+      out = gltf.Part { ..out, triangles: list_concat(out.triangles, [a, a + 1, b, a + 1, b + 1, b]) }
+    }
+  }
+}
+
+/// What a lathe makes: `line` has a radius and a height for each step, from below. The shape stands at `at`. It has `flutes`
+/// long hollows, or none.
+function turned(inout out: gltf.Part, at: space.P, line: List<List<F64>>, sides: I64, flutes: I64, own: I64) -> Unit {
+  const rows = list_map(line, fn(l: List<F64>) -> List<space.P> {
+    return list_map(list_range(0, sides + 1), fn(k: I64) -> space.P {
+      const a = f64_of_int(k % sides) / f64_of_int(sides) * 6.28318530718
+      const r = l[0] * if flutes > 0 { 1.0 - 0.07 * f64_abs(f64_sin(a * f64_of_int(flutes) * 0.5)) } else { 1.0 }
+      return space.p(at.x + f64_sin(a) * r, at.y + l[1], at.z + f64_cos(a) * r)
+    })
+  })
+  net(inout out, rows, own)
+}
+
+function ball(inout out: gltf.Part, at: space.P, radius: F64, own: I64) -> Unit {
+  const rows = if radius > 0.5 { 24 } else { 8 }
+  const line = list_map(list_range(0, rows + 1), fn(i: I64) -> List<F64> {
+    const a = f64_of_int(i) / f64_of_int(rows) * 3.14159265359
+    return [f64_sin(a) * radius, 0.0 - f64_cos(a) * radius]
+  })
+  turned(inout out, at, line, if radius > 0.5 { 48 } else { 14 }, 0, own)
+}
+
+/// A round bar along a line of points. Its ends are open, or meet when the last point is the first one.
+function tube(inout out: gltf.Part, line: List<space.P>, radius: F64, sides: I64, own: I64) -> Unit {
+  const last = list_length(line) - 1
+  const closed = space.long(space.minus(line[last], line[0])) < 0.000001
+  var x = space.p(0.0, 0.0, 0.0)
+  var rows: List<List<space.P>> = []
+  for i in list_range(0, last + 1) {
+    const next = if i < last { i + 1 } else if closed { 1 } else { last }
+    const before = if i > 0 { i - 1 } else if closed { last - 1 } else { 0 }
+    const way = space.unit(space.minus(line[next], line[before]))
+    if i == 0 { x = space.unit(space.cross(way, if f64_abs(way.y) < 0.9 { space.p(0.0, 1.0, 0.0) } else { space.p(1.0, 0.0, 0.0) })) }
+    x = space.unit(space.minus(x, space.times(way, space.dot(x, way))))
+    const side = x
+    const z = space.cross(side, way)
+    const at = line[i]
+    rows = list_push(rows, list_map(list_range(0, sides + 1), fn(k: I64) -> space.P {
+      const a = f64_of_int(k % sides) / f64_of_int(sides) * 6.28318530718
+      return space.plus(at, space.plus(space.times(side, f64_sin(a) * radius), space.times(z, f64_cos(a) * radius)))
+    }))
+  }
+  net(inout out, rows, own)
+}
+
+/// A ring of a round bar whose middle is at `at`. `x` and `y` are the directions that it lies in.
+function hoop(inout out: gltf.Part, at: space.P, x: space.P, y: space.P, radius: F64, bar: F64, count: I64, own: I64) -> Unit {
+  tube(inout out, list_map(list_range(0, count + 1), fn(i: I64) -> space.P {
+    const a = f64_of_int(i % count) / f64_of_int(count) * 6.28318530718
+    return space.plus(at, space.plus(space.times(x, f64_cos(a) * radius), space.times(y, f64_sin(a) * radius)))
+  }), bar, 8, own)
+}
+
+/// A flat bar bent around the place (`x`, `y`) of a wall, from the angle `from` to `to`, between two radii and two distances
+/// from the wall. The function `at` is as in mason.rift.
+function band(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, x: F64, y: F64, inner: F64, outer: F64, back: F64, front: F64, from: F64, to: F64, own: I64) -> Unit {
+  const edge = f64_min(f64_min(outer - inner, front - back) * 0.2, 0.04)
+  const section = [
+    [inner + edge, front], [outer - edge, front], [outer, front - edge], [outer, back + edge], [outer - edge, back], [inner + edge, back], [inner, back + edge],
+    [inner, front - edge], [inner + edge, front],
+  ]
+  const count = int_max(int_of_f64((to - from) * 11.0), 4)
+  net(inout out, list_map(list_range(0, count + 1), fn(i: I64) -> List<space.P> {
+    const a = from + (to - from) * f64_of_int(i) / f64_of_int(count)
+    return list_map(section, fn(s: List<F64>) -> space.P { return at(x + f64_cos(a) * s[0], y + f64_sin(a) * s[0], s[1]) })
+  }), own)
+}
+
+/// A star with `points` points on a wall, whose middle stands out by `high`.
+function star(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, x: F64, y: F64, d: F64, points: I64, long: F64, short: F64, high: F64, turn: F64, own: I64) -> Unit {
+  const count = points * 2
+  // A row goes against the clock, so that the middle is above it.
+  const row = fn(size: F64, up: F64) -> List<space.P> {
+    return list_map(list_range(0, count + 1), fn(k: I64) -> space.P {
+      const a = turn - f64_of_int(k % count) / f64_of_int(count) * 6.28318530718
+      const r = size * if k % 2 == 0 { long } else { short }
+      return at(x + f64_sin(a) * r, y + f64_cos(a) * r, d + up)
+    })
+  }
+  net(inout out, [row(1.0, 0.0), row(0.5, high * 0.6), row(0.02, high)], own)
+}
+
+/// A flower of metal: eight petals around a ball.
+function rosette(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, x: F64, y: F64, d: F64, size: F64, own: I64) -> Unit {
+  star(inout out, at, x, y, d, 8, size, size * 0.42, size * 0.16, 0.0, own)
+  star(inout out, at, x, y, d, 8, size * 0.62, size * 0.36, size * 0.26, 0.3927, own + 1)
+  ball(inout out, at(x, y, d + size * 0.2), size * 0.2, own + 2)
+}
+
+/// Cloth: `place` gives the points for two numbers from 0 to 1, the first one to the right and the second one down.
+function cloth(inout out: gltf.Part, across: I64, down: I64, place: fn(F64, F64) -> space.P, own: I64) -> Unit {
+  net(inout out, list_map(list_range(0, down + 1), fn(j: I64) -> List<space.P> {
+    return list_map(list_range(0, across + 1), fn(i: I64) -> space.P { return place(f64_of_int(i) / f64_of_int(across), 1.0 - f64_of_int(j) / f64_of_int(down)) })
+  }), own)
+}

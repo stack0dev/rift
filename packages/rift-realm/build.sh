@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the models that rift-realm makes in code: bushes, the gate and the wall, the old tree,
-# the leafy trees, the cliffs, the rocks, the castle, the cottages, and the land of the valley and of the village. ASSETS and SOLID as for bake.sh.
+# the leafy trees, the cliffs, the rocks, the castle, the cottages, the town,
+# and the land of the valley, of the village, and of the street. ASSETS and SOLID as for bake.sh.
 #   sh packages/rift-realm/build.sh ASSETS SOLID
 set -eu
 cd "$(dirname "$0")/../.."
@@ -21,5 +22,8 @@ make crag rock_boulder_dry crag
 "$rift" run --entry castle.main packages/rift-realm packages/rift-gpu -- "$assets" "$out/castle.solid"
 # The cottages take theirs from rock_boulder_dry, weathered_brown_planks, beige_wall_001, rock_surface, and thatch_roof_angled.
 "$rift" run --entry cottage.main packages/rift-realm packages/rift-gpu -- "$assets" "$out/cottage.solid"
+# The materials of the town are those of `folders` in town.rift.
+"$rift" run --entry city.main packages/rift-realm packages/rift-gpu -- "$assets" "$out/city.solid"
 "$rift" run --entry valley.main packages/rift-realm packages/rift-gpu -- "$out/valley.land"
 "$rift" run --entry village.main packages/rift-realm packages/rift-gpu -- "$out/village.land"
+"$rift" run --entry street.main packages/rift-realm packages/rift-gpu -- "$out/street.land"

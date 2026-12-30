@@ -9,6 +9,8 @@ struct Pixel {
   through: f32,
   // How much light the surface sends out itself.
   glow: f32,
+  // A metal has no colour of its own: it colours what it mirrors.
+  metal: bool,
 }
 
 fn unpack(v: vec4u) -> Pixel {
@@ -17,9 +19,10 @@ fn unpack(v: vec4u) -> Pixel {
   let g = vec2f(f32(v.z & 1023u), f32((v.z >> 10u) & 1023u)) / 1023.0 * 2.0 - 1.0;
   let rough = f32((v.z >> 20u) & 255u) / 255.0;
   let through = v.z >> 28u;
+  // The step before the last one says that the surface is metal.
   // A surface that glows has no other use for the last step of `through`. Its `rough` is how much, in steps of a doubling.
-  if (through == 15u) { return Pixel(c.rgb * c.rgb, c.a, octahedral(n), octahedral(g), 0.5, 0.0, exp2(rough * 10.0) - 1.0); }
-  return Pixel(c.rgb * c.rgb, c.a, octahedral(n), octahedral(g), rough, f32(through) / 14.0, 0.0);
+  if (through == 15u) { return Pixel(c.rgb * c.rgb, c.a, octahedral(n), octahedral(g), 0.5, 0.0, exp2(rough * 10.0) - 1.0, false); }
+  return Pixel(c.rgb * c.rgb, c.a, octahedral(n), octahedral(g), rough, select(f32(through) / 13.0, 0.0, through == 14u), 0.0, through == 14u);
 }
 
 fn motion_of(v: vec4u) -> vec2f { return unpack2x16float(v.w) / 64.0; }
