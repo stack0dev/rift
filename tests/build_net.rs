@@ -1727,3 +1727,308 @@ fn a_select_on_a_socket_has_the_errors_of_the_interpreter() {
         "run-time error: send to a closed channel",
     );
 }
+
+/// Forty pairs talk, some with a time limit, some with an answer that comes late or after
+/// a computation. Meanwhile one task selects on a connection and a channel, and others
+/// are closed or cancelled as they start to wait.
+const TALK: &str = r#"module app
+
+function burn(n: I64) -> I64 {
+  var x = 1
+  for i in list_range(0, n) { x = (x * 48271 + i) % 2147483647 }
+  return x
+}
+
+/// Sends each byte back. Every so often it computes for a while, or its answer is late.
+function echo(c: Conn, kind: I64) -> Result<I64, Text>
+effects { net, clock }
+{
+  var sum = 0
+  var turn = 0
+  while true {
+    const part = if kind % 3 == 1 { net_read_within(c, 256, 60000)? } else { net_read(c, 256)? }
+    if bytes_length(part) == 0 { return Ok(sum) }
+    turn = turn + 1
+    if kind % 8 == 5 && turn % 20 == 0 { sum = sum + burn(400000) % 1 }
+    if kind % 4 == 2 && turn % 25 == 0 { sleep_ms(3) }
+    sum = sum + bytes_length(part)
+    const _ = net_write(c, part)?
+  }
+  return Ok(sum)
+}
+
+/// Asks and waits for each answer. With a short limit, it asks for the bytes again.
+function ask(c: Conn, kind: I64, rounds: I64) -> Result<I64, Text>
+effects { net, clock }
+{
+  var got = 0
+  for _ in list_range(0, rounds) {
+    const _ = net_write(c, bytes_of_text("0123456789"))?
+    var left = 10
+    while left > 0 {
+      if kind % 2 == 0 {
+        match net_read_within(c, 256, 1) {
+          Ok(b) => { left = left - bytes_length(b) }
+          Err("timed out") => {}
+          Err(e) => { return Err(e) }
+        }
+      } else {
+        left = left - bytes_length(net_read(c, 256)?)
+      }
+    }
+    got = got + 10
+  }
+  net_close_write(c)
+  if bytes_length(net_read(c, 1)?) > 0 { return Err("more than was sent") }
+  return Ok(got)
+}
+
+function wait_for_bytes(c: Conn, started: Channel<I64>) -> Text
+effects { net }
+{
+  send<I64>(started, 1)
+  match net_read(c, 64) { Ok(_) => { return "read" } Err(e) => { return e } }
+}
+
+/// Closes and cancels tasks as they start to wait, while the others talk.
+function disturb(l: Listener, rounds: I64) -> Result<I64, Text>
+effects { net, clock }
+{
+  var ended = 0
+  for i in list_range(0, rounds) {
+    const a = net_connect(net_listener_address(l))?
+    const b = net_accept(l)?
+    const started = channel<I64>(1)
+    const t = spawn wait_for_bytes(a, started)
+    const _ = receive<I64>(started)
+    if i % 3 == 0 { sleep_ms(1) }
+    if i % 2 == 0 {
+      net_close(a)
+      if wait<Text>(t) == "the connection is closed" { ended = ended + 1 }
+    } else {
+      match cancel<Text>(t) { None => { ended = ended + 1 } Some(_) => {} }
+      net_close(a)
+    }
+    net_close(b)
+  }
+  return Ok(ended)
+}
+
+/// Takes messages and bytes with one select, until it has all of both.
+function both(c: Conn, m: Channel<I64>, count: I64) -> Result<I64, Text>
+effects { net, clock }
+{
+  var bytes = 0
+  var messages = 0
+  while bytes < count || messages < count {
+    select {
+      receive<I64>(m) => { messages = messages + 1 }
+      net_read(c, 16) as r => { bytes = bytes + bytes_length(r?) }
+      after 1 => {}
+    }
+  }
+  return Ok(bytes + messages)
+}
+
+function feed(c: Conn, m: Channel<I64>, count: I64) -> Result<Unit, Text>
+effects { net }
+{
+  for i in list_range(0, count) {
+    const _ = net_write(c, bytes_of_text("x"))?
+    send<I64>(m, i)
+  }
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { io, net, clock }
+{
+  const pairs = 40
+  const rounds = 400
+  const l = net_listen("127.0.0.1:0")?
+  const other = net_listen("127.0.0.1:0")?
+  var asks: List<Task<Result<I64, Text>>> = []
+  var echoes: List<Task<Result<I64, Text>>> = []
+  for i in list_range(0, pairs) {
+    const a = net_connect(net_listener_address(l))?
+    const b = net_accept(l)?
+    echoes = list_push<Task<Result<I64, Text>>>(echoes, spawn echo(b, i))
+    asks = list_push<Task<Result<I64, Text>>>(asks, spawn ask(a, i, rounds))
+  }
+  const a = net_connect(net_listener_address(l))?
+  const b = net_accept(l)?
+  const m = channel<I64>(2)
+  const fed = spawn feed(a, m, 3000)
+  const taken = spawn both(b, m, 3000)
+  const ended = disturb(other, 100)?
+  var sum = 0
+  for t in asks { sum = sum + wait<Result<I64, Text>>(t)? }
+  for t in echoes { sum = sum + wait<Result<I64, Text>>(t)? }
+  wait<Result<Unit, Text>>(fed)?
+  print("answers " + text_of_int(sum))
+  print("select " + text_of_int(wait<Result<I64, Text>>(taken)?))
+  print("ended " + text_of_int(ended))
+  return Ok(())
+}
+"#;
+
+const TALKED: &str = "answers 320000\nselect 6000\nended 100\n";
+
+/// Writes the C of `source`, with `changes` made in it, and compiles it. False when the
+/// machine cannot run a program compiled with `flag`.
+fn compile_changed(dir: &Path, source: &str, changes: &[(&str, &str)], flag: &str) -> bool {
+    let run = |command: &mut Command| {
+        let out = common::bounded("the C compiler", || command.output().unwrap());
+        out.status.success()
+    };
+    let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    fs::write(dir.join("probe.c"), "int main(void) { return 0; }\n").unwrap();
+    let mut probe = Command::new(&cc);
+    probe
+        .current_dir(dir)
+        .args([flag, "probe.c", "-o", "probe"]);
+    if !run(&mut probe) || !run(&mut Command::new(dir.join("probe"))) {
+        return false;
+    }
+    fs::write(dir.join("app.rift"), source).unwrap();
+    output(
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .current_dir(dir)
+            .args(["build", "--aot-c", "--emit-c", "app.c", "app.rift"]),
+    );
+    let mut text = fs::read_to_string(dir.join("app.c")).unwrap();
+    for (from, to) in changes {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replace(from, to);
+    }
+    fs::write(dir.join("app.c"), text).unwrap();
+    let mut command = Command::new(&cc);
+    command
+        .current_dir(dir)
+        .args(["-O1", "-g", "-w", flag, "app.c", "-o", "app"])
+        .args(["-lm", "-lpthread", "-ldl"]);
+    assert!(run(&mut command), "the C does not compile");
+    true
+}
+
+/// The number of loops changes all the time, so descriptors move from one to another.
+const QUICK_PACE: [(&str, &str); 3] = [
+    (
+        "#define RIFT_PACE_NS 20000000\n",
+        "#define RIFT_PACE_NS 300000\n",
+    ),
+    (
+        "#define RIFT_PACE_TURNS 200\n",
+        "#define RIFT_PACE_TURNS 5\n",
+    ),
+    (
+        "#define RIFT_PACE_LATEST_NS 3200000000\n",
+        "#define RIFT_PACE_LATEST_NS 1000000\n",
+    ),
+];
+
+fn talk(dir: &Path, label: &str, tasks: &str) {
+    let mut command = Command::new(dir.join("app"));
+    command.env("RIFT_TASKS", tasks);
+    let out = common::bounded(label, || command.output().unwrap());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        TALKED,
+        "{tasks} {error}"
+    );
+    assert!(out.status.success(), "{tasks} {error}");
+}
+
+/// An owner that the system stops between its look at the poller and the wake of a task can
+/// lose its loop meanwhile. The new owner must not sleep past that task.
+#[test]
+fn a_loop_that_changes_its_owner_forgets_no_task() {
+    let dir = common::TestDir::new("loop-owners");
+    let pause = (
+        "rift_take_events(l, events, rift_poll(&l->poller, events, 0), false);",
+        "int found = rift_poll(&l->poller, events, 0);
+    static int looks;
+    if (found && __atomic_add_fetch(&looks, 1, __ATOMIC_RELAXED) % 50 == 0) usleep(5000);
+    rift_take_events(l, events, found, false);",
+    );
+    let changes: Vec<_> = QUICK_PACE.into_iter().chain([pause]).collect();
+    assert!(compile_changed(&dir, TALK, &changes, "-O2"));
+    for tasks in ["1", "2", "8", "28"] {
+        for _ in 0..3 {
+            talk(&dir, "tasks whose loops change owners", tasks);
+        }
+    }
+}
+
+#[test]
+fn the_loops_of_a_server_have_no_data_race() {
+    let dir = common::TestDir::new("loop-races");
+    if !compile_changed(&dir, TALK, &QUICK_PACE, "-fsanitize=thread") {
+        eprintln!("skipped: no ThreadSanitizer");
+        return;
+    }
+    for tasks in ["1", "8"] {
+        talk(&dir, "tasks under ThreadSanitizer", tasks);
+    }
+}
+
+/// The thread that runs the long task owns the loop of the other connections.
+#[test]
+fn a_long_task_does_not_stop_the_other_connections_of_its_loop() {
+    let source = r#"module app
+
+function burn(n: I64) -> I64 {
+  var x = 1
+  for i in list_range(0, n) { x = (x * 48271 + i) % 2147483647 }
+  return x
+}
+
+function answer(c: Conn, order: Channel<Text>) -> Result<Unit, Text>
+effects { net }
+{
+  while true {
+    const part = net_read(c, 16)?
+    if bytes_length(part) == 0 { return Ok(()) }
+    if part[0] == b'l' && burn(600000000) > 0 { send<Text>(order, "long") }
+    const _ = net_write(c, part)?
+  }
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { io, net }
+{
+  const l = net_listen("127.0.0.1:0")?
+  const order = channel<Text>(2)
+  var conns: List<Conn> = []
+  for _ in list_range(0, 8) {
+    const c = net_connect(net_listener_address(l))?
+    const _ = spawn answer(net_accept(l)?, order)
+    const _ = net_write(c, b"a")?
+    const _ = net_read(c, 16)?
+    conns = list_push<Conn>(conns, c)
+  }
+  const _ = net_write(conns[0], b"l")?
+  for i in list_range(0, 700) {
+    const c = conns[1 + i % 7]
+    const _ = net_write(c, b"s")?
+    const _ = net_read(c, 16)?
+  }
+  send<Text>(order, "short")
+  for _ in list_range(0, 2) {
+    match receive<Text>(order) { Some(name) => { print(name) } None => {} }
+  }
+  for c in conns { net_close(c) }
+  return Ok(())
+}
+"#;
+    let dir = common::TestDir::new("long-answer");
+    let (src, exe) = (dir.join("app.rift"), dir.join("app"));
+    fs::write(&src, source).unwrap();
+    compile(&src, &exe);
+    for tasks in ["2", "8"] {
+        let out = output(Command::new(&exe).env("RIFT_TASKS", tasks));
+        assert_eq!(String::from_utf8(out).unwrap(), "short\nlong\n", "{tasks}");
+    }
+}
