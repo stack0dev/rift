@@ -12,6 +12,10 @@ import space
 /// A plant with leaves over less than this height keeps its leaves.
 function least_height() -> F64 => 3.0
 
+/// The skins of a lower tree start as far away as those of a tree with leaves over this height: with few leaves in a crown,
+/// one sees longer that they are leaves.
+function small_height() -> F64 => 14.0
+
 /// The triangles of each skin, and its error in parts of the height of the leaves.
 function steps() -> List<List<F64>> => [[900.0, 0.018], [380.0, 0.032], [170.0, 0.055], [80.0, 0.09], [40.0, 0.16], [20.0, 0.28]]
 
@@ -87,7 +91,7 @@ function skins(of: I64, part: gltf.Part) -> List<gltf.Far> {
   var all: List<gltf.Far> = []
   for step in steps() {
     last = solid.simpler(skin.points, at, last, int_of_f64(step[0]))
-    all = list_push(all, gltf.Far { of: of, part: gltf.Part { points: skin.points, normals: soft, places: places, triangles: last.triangles, material: part.material }, canopy: true, error: step[1] * high })
+    all = list_push(all, gltf.Far { of: of, part: gltf.Part { points: skin.points, normals: soft, places: places, triangles: last.triangles, material: part.material }, canopy: true, error: step[1] * f64_max(high, small_height()) })
   }
   return all
 }

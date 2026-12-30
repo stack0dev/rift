@@ -1,5 +1,7 @@
 module yard
 
+import cottage
+import crag
 import models
 import render
 import space
@@ -38,6 +40,8 @@ effects { fs, io }
   const leaf = render.Look { ..render.plain_look(), leaf: true }
   var looks: Map<Text, render.Look> = map_empty()
   for name in ["leaves/0", "oldtree/1", "crown/0"] { looks = map_set(looks, name, leaf) }
+  for i in list_range(0, 6) { looks = map_set(looks, f"cottage/{i}", cottage.look(i)) }
+  looks = map_set(looks, "crag", crag.look())
   looks = map_set(looks, "cliff", render.Look { ..render.plain_look(), by_place: 5.0 })
   return Ok(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: [], lamps: [], water: render.no_water(), falls: [], grounds: [render.scanned(assets, "stone_pathway", 3.0, 0.05)?],

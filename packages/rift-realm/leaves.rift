@@ -347,6 +347,37 @@ function tuft(name: Text, blades: I64, high: F64, spread: F64, own: I64) -> gltf
   return gltf.Mesh { name: name, parts: [green], far: [] }
 }
 
+/// Flowers on long stems: many small petals in a round head. Their petals have a material of their own, for its colour.
+function heads(name: Text, stems: I64, high: F64, own: I64) -> gltf.Mesh {
+  var out = plant(0)
+  var petals = gltf.no_part(3)
+  for i in list_range(0, stems) {
+    const k = own * 1000 + i * 90
+    const turn = f64_of_int(i) * 2.39996
+    const lean = 0.12 + 0.3 * noise.chance(k)
+    const tall = high * (0.6 + 0.4 * noise.chance(k + 1))
+    const way = space.p(f64_cos(turn) * lean, 1.0, f64_sin(turn) * lean)
+    const top = space.times(way, tall)
+    var wood = out.wood
+    add_twig(inout wood, [space.p(0.0, -0.02, 0.0), space.times(way, tall * 0.5), top], 0.0035, 0.002, 4)
+    var green = out.green
+    for j in list_range(0, 5) {
+      const t = 0.08 + 0.15 * f64_of_int(j)
+      const a = turn + f64_of_int(j) * 2.39996
+      add_leaf(inout green, 1, space.times(way, tall * t), space.p(f64_cos(a), 0.5, f64_sin(a)), space.p(0.0, 1.0, 0.0), 0.11 * (1.0 - t * 0.7), 0.3, 2 + j % 4)
+    }
+    for j in list_range(0, 40) {
+      const y = 1.0 - 1.1 * (f64_of_int(j) + 0.5) / 40.0
+      const a = f64_of_int(j) * 2.39996
+      const flat = f64_sqrt(1.0 - y * y)
+      const away = space.p(f64_cos(a) * flat, y, f64_sin(a) * flat)
+      add_leaf(inout petals, 3, space.plus(top, space.p(away.x * 0.022, away.y * 0.01, away.z * 0.022)), space.plus(away, space.times(any(k + 20 + j), 0.4)), space.p(0.0, 1.0, 0.1), 0.011, 0.15, 0)
+    }
+    out = Plant { green: green, wood: wood }
+  }
+  return gltf.Mesh { name: name, parts: [out.green, out.wood, petals], far: [] }
+}
+
 // --- Ivy ---
 
 /// The way out of a surface at a place. `far` is the distance to the surface.
@@ -457,6 +488,8 @@ effects { io, fs, env }
     tuft("grass_1", 90, 0.34, 0.16, 8), tuft("grass_2", 80, 0.42, 0.14, 9), tuft("grass_3", 100, 0.27, 0.18, 10),
     tuft("meadow_1", 260, 0.4, 0.42, 11), tuft("meadow_2", 240, 0.34, 0.42, 12),
     ivy("ivy_1", 9, 1.4, 5.5, 13), ivy("ivy_2", 6, 0.8, 4.0, 14), ivy("ivy_3", 10, 2.0, 3.0, 15),
+    heads("heads_1", 7, 0.5, 16), heads("heads_2", 5, 0.42, 17),
   ]
-  return bake.write(args[0], gltf.Model { meshes: meshes, materials: materials("."), pieced: false }, args[1], 300000)
+  const drawn = materials(".")
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: list_push(drawn, gltf.Material { ..drawn[0], name: "petals" }), pieced: false }, args[1], 300000)
 }

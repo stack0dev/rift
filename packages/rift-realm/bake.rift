@@ -118,7 +118,9 @@ function all_pieces(part: gltf.Part, far: List<gltf.Far>, cutout: Bool, pieced: 
   const near = pieces(part, cutout, pieced, share)
   if list_length(far) == 0 { return near }
   const first = far[0].error
-  const kept = list_filter(near, fn(p: Piece) -> Bool { return p.form.error < first })
+  // A few large leaves look worse than a skin with more triangles, so the form before them stays longer.
+  const least = list_length(far[0].part.triangles)
+  const kept = list_filter(near, fn(p: Piece) -> Bool { return p.form.error < first && list_length(p.form.triangles) >= least })
   return list_concat(kept, list_map(far, fn(f: gltf.Far) -> Piece { return Piece { part: f.part, form: solid.Form { triangles: f.part.triangles, error: f.error }, canopy: f.canopy } }))
 }
 

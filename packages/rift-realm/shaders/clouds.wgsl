@@ -84,7 +84,8 @@ fn drops(p: vec3f, h: f32, fine: bool) -> f32 {
   let top = 0.35 + 0.65 * cover;
   let shape = smoothstep(0.0, 0.09, h) * (1.0 - smoothstep(top * 0.35, top, h));
   let n = textureSampleLevel(noises, repeated, q / 5200.0, 0.0);
-  let whole = part_of(n.x, 0.28, 0.78);
+  // A cover above 1 closes the gaps that are left.
+  let whole = part_of(n.x, 0.28 - max(frame.clouds.x - 1.0, 0.0), 0.78);
   var d = part_of(whole * shape, 1.0 - cover, 1.0) * cover;
   if (d <= 0.0) { return 0.0; }
   if (fine) {

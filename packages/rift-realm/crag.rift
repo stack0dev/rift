@@ -1,0 +1,143 @@
+module crag
+
+import bake
+import gltf
+import noise
+import render
+import sculpt
+import space
+
+// Builds rocks that stand out of a hill: thick layers that broke into blocks, which lie on each other as they were made. It
+// writes a file for the renderer with two crags, two long slabs, and three boulders.
+//
+//   rift run --entry crag.main packages/rift-realm packages/rift-gpu -- FOLDER OUT
+//
+// FOLDER has the material of the rock, which lies on the rocks by the place of each point (`render.Look.by_place`).
+
+function names() -> List<Text> => ["crag_1", "crag_2", "slab_1", "slab_2", "boulder_1", "boulder_2", "boulder_3"]
+
+/// How the rock looks in a scene.
+function look() -> render.Look => render.Look { ..render.plain_look(), by_place: 1.5, tint: [0.6, 0.6, 0.58], bumpy: 2.2 }
+
+/// A block of a layer: its middle, half of how thick it is, and its sides, as the direction and the distance of each.
+type Block = record {
+  at: space.P
+  half: F64
+  sides: List<List<F64>>
+  own: I64
+}
+
+/// The layers of a rock are not level: a place as metres along them (x and z) and across them (y).
+type Lie = record {
+  x: space.P
+  y: space.P
+  z: space.P
+}
+
+function lie(lean_x: F64, lean_z: F64) -> Lie {
+  const y = space.unit(space.p(lean_x, 1.0, lean_z))
+  const x = space.unit(space.cross(y, space.p(0.0, 0.0, 1.0)))
+  return Lie { x: x, y: y, z: space.cross(x, y) }
+}
+
+function block(at: space.P, wide: F64, half: F64, deep: F64, own: I64) -> Block {
+  const count = 7
+  const sides = list_map(list_range(0, count), fn(i: I64) -> List<F64> {
+    const turn = (f64_of_int(i) + 0.7 * noise.chance(own * 40 + i)) / f64_of_int(count) * 6.28318530718
+    const c = f64_cos(turn)
+    const s = f64_sin(turn)
+    // The faces of a block lean a little.
+    return [c, s, f64_sqrt(wide * wide * c * c + deep * deep * s * s) * (0.8 + 0.2 * noise.chance(own * 40 + i + 20)), (noise.chance(own * 40 + i + 30) - 0.5) * 0.7]
+  })
+  return Block { at: at, half: half, sides: sides, own: own }
+}
+
+/// The larger of two distances with a round edge.
+function edge(a: F64, b: F64, round: F64) -> F64 {
+  const h = f64_max(round - f64_abs(a - b), 0.0) / round
+  return f64_max(a, b) + h * h * round * 0.25
+}
+
+/// How far a place is from a block. `p` is a place in the layers.
+function from_block(b: Block, p: space.P) -> F64 {
+  const x = p.x - b.at.x
+  const y = p.y - b.at.y
+  const z = p.z - b.at.z
+  const flat = list_fold(b.sides, -100.0, fn(d: F64, s: List<F64>) -> F64 { return edge(d, x * s[0] + z * s[1] + y * s[3] - s[2], 0.12) })
+  // Thin layers stand out or fell off, so the sides have steps.
+  const count = (y + b.half) / 0.17 + noise.smooth_in(p.x * 0.7, p.y * 1.4, p.z * 0.7, 5) * 1.8
+  const layer = int_of_f64(f64_floor(count))
+  const part = count - f64_floor(count)
+  const steps = (noise.at(layer, b.own, 6) - 0.5) * 0.13 * noise.ramp(0.3, 0.62, noise.smooth_in(p.x * 1.1, p.y * 0.8, p.z * 1.1, 7)) - 0.03 * (1.0 - noise.ramp(0.0, 0.16, f64_min(part, 1.0 - part)))
+  return edge(flat - steps, f64_abs(y) - b.half, 0.1)
+}
+
+/// A crack that goes across the layers, `wide` metres at the surface.
+function crack(p: space.P, turn: F64, at: F64, own: I64) -> F64 {
+  const way = p.x * f64_cos(turn) + p.z * f64_sin(turn) - at + noise.rough_in(p.x * 1.2, p.y * 1.2, p.z * 1.2, 3, own) * 0.5
+  return f64_exp(0.0 - way * way / 0.0012) * noise.ramp(0.35, 0.6, noise.smooth_in(p.x * 0.9, p.y * 0.7, p.z * 0.9, own + 9)) * 0.1
+}
+
+/// A rock from blocks. `size` is half of the box around it, and it goes below the ground.
+function rock(name: Text, blocks: List<Block>, l: Lie, size: space.P, cell: F64, own: I64) -> gltf.Mesh {
+  const shift = f64_of_int(own) * 17.3
+  const far = fn(q: space.P) -> F64 {
+    const p = space.p(space.dot(q, l.x), space.dot(q, l.y), space.dot(q, l.z))
+    const d = list_fold(blocks, 100.0, fn(least: F64, b: Block) -> F64 {
+      // Most blocks are farther than the nearest one by more than their size.
+      const reach = space.long(space.minus(p, b.at)) - 4.0
+      return if reach > least { least } else { f64_min(least, from_block(b, p)) }
+    })
+    if d > 0.5 || d < -0.6 { return d }
+    const s = space.p(p.x + shift, p.y, p.z - shift)
+    // Large hollows, chips with sharp rims, and grains that lie along the layers.
+    const chips = f64_abs(noise.rough_in(s.x * 1.7, s.y * 2.6, s.z * 1.7, 3, 21))
+    const bumps = noise.rough_in(s.x * 0.8, s.y * 1.1, s.z * 0.8, 3, 31) * 0.3 + noise.rough_in(s.x * 5.0, s.y * 11.0, s.z * 5.0, 4, 41) * 0.05
+    return d + bumps + (0.1 - f64_min(chips, 0.1)) * 0.35 + crack(s, 0.4, shift + 0.3, 51) + crack(s, 1.9, 0.4 - shift, 61)
+  }
+  const cells = fn(half: F64) -> I64 { return int_of_f64(half * 2.0 / cell) }
+  const skin = sculpt.skin(space.p(0.0 - size.x, 0.0 - size.y, 0.0 - size.z), cell, cells(size.x), cells(size.y), cells(size.z), 0.3, far)
+  const places = list_flat_map(list_range(0, list_length(skin.points) / 3), fn(i: I64) -> List<F64> { return [skin.points[i * 3] / 3.0, 0.0 - skin.points[i * 3 + 1] / 3.0] })
+  return gltf.Mesh { name: name, parts: [gltf.Part { points: skin.points, normals: [], places: places, triangles: skin.triangles, material: 0 }], far: [] }
+}
+
+/// Layers of blocks: each layer has fewer blocks than the one below, and they lie farther back.
+function crag(name: Text, wide: F64, layers: List<F64>, l: Lie, own: I64) -> gltf.Mesh {
+  var blocks: List<Block> = []
+  var low = -0.7
+  for j in list_range(0, list_length(layers)) {
+    const half = layers[j] * 0.5
+    const reach = wide * (1.0 - 0.2 * f64_of_int(j))
+    var x = 0.0 - reach
+    var i = 0
+    while x < reach - 0.3 {
+      const k = own * 100 + j * 10 + i
+      const size = 0.55 + 0.5 * noise.chance(k)
+      const at = space.p(x + size, low + half + (noise.chance(k + 1000) - 0.5) * 0.1, (noise.chance(k + 2000) - 0.5) * 0.5 - 0.25 * f64_of_int(j))
+      blocks = list_push(blocks, block(at, size * 1.12, half + 0.02, 0.75 + 0.45 * noise.chance(k + 3000), k))
+      x += size * 1.85
+      i += 1
+    }
+    low += layers[j]
+  }
+  return rock(name, blocks, l, space.p(wide + 0.9, 1.9, 2.0), 0.02, own)
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder of the material and the file to write") }
+  const zero = space.p(0.0, 0.0, 0.0)
+  const long = fn(name: Text, wide: F64, half: F64, deep: F64, l: Lie, own: I64) -> gltf.Mesh {
+    const under = block(space.p(0.15, 0.0 - half * 1.6, 0.1), wide * 0.85, half * 0.9, deep * 0.9, own * 100 + 1)
+    return rock(name, [block(zero, wide, half, deep, own * 100), under], l, space.p(wide + 0.5, 1.4, deep + 0.6), 0.02, own)
+  }
+  const n = names()
+  const meshes = [
+    crag(n[0], 1.9, [0.75, 0.6, 0.5, 0.35], lie(0.16, 0.1), 1), crag(n[1], 1.4, [0.7, 0.45, 0.5], lie(-0.12, 0.2), 2),
+    long(n[2], 1.7, 0.34, 1.0, lie(0.24, 0.18), 3), long(n[3], 1.5, 0.17, 0.85, lie(-0.14, 0.1), 4),
+    long(n[4], 0.8, 0.5, 0.7, lie(0.3, 0.1), 5), long(n[5], 1.05, 0.6, 0.85, lie(-0.2, 0.2), 6), long(n[6], 0.6, 0.35, 0.6, lie(0.1, -0.3), 7),
+  ]
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: gltf.materials_in(args[0])?, pieced: false }, args[1], 600000)
+}

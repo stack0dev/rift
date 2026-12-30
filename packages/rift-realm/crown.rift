@@ -18,6 +18,8 @@ type Shape = record {
   name: Text
   /// The height at which the crown starts, its height, and half its width.
   stem: F64
+  /// How many stems come out of the ground.
+  stems: I64
   high: F64
   wide: F64
   /// How many round parts the crown has, and the points in it.
@@ -68,13 +70,18 @@ function grown(s: Shape) -> Nodes {
   const taken = s.step * 1.7
   var at = [space.p(0.0, -0.3, 0.0)]
   var from = [0]
-  // The stem.
-  var to = space.p(0.0, 1.0, 0.0)
-  while at[list_length(at) - 1].y < s.stem {
-    const last = list_length(at) - 1
-    to = space.unit(space.plus(to, space.plus(space.times(leaves.any(s.own * 77 + last * 3), 0.13), space.p(0.0, 0.06, 0.0))))
-    at = list_push(at, space.plus(at[last], space.times(to, s.step)))
-    from = list_push(from, last)
+  for i in list_range(0, s.stems) {
+    // One stem goes up, and more of them lean away from each other.
+    const turn = f64_of_int(i) * 2.39996 + f64_of_int(s.own)
+    const lean = if s.stems == 1 { 0.0 } else { 0.35 + 0.4 * noise.chance(s.own * 51 + i) }
+    var to = space.unit(space.p(f64_cos(turn) * lean, 1.0, f64_sin(turn) * lean))
+    var last = 0
+    while at[last].y < s.stem {
+      to = space.unit(space.plus(to, space.plus(space.times(leaves.any(s.own * 77 + (list_length(at) - 1) * 3), 0.13), space.p(0.0, 0.06, 0.0))))
+      at = list_push(at, space.plus(at[last], space.times(to, s.step)))
+      from = list_push(from, last)
+      last = list_length(at) - 1
+    }
   }
   // The nearest node of each point and how far it is, or -1 for a point that a branch has.
   var near = list_map(wanted, fn(_: space.P) -> I64 { return 0 })
@@ -175,12 +182,12 @@ function add_bark(inout out: gltf.Part, n: Nodes, line: List<I64>, sides: I64, w
   out = gltf.Part { ..to, triangles: triangles }
 }
 
-/// A tree whose materials are leaves, twigs, and bark, from the number 0.
+/// A tree whose materials are leaves, twigs, and bark, from the number 0. Long leaves have the material 3.
 function tree(s: Shape) -> gltf.Mesh
 effects { io }
 {
   const n = grown(s)
-  var green = gltf.no_part(0)
+  var green = gltf.no_part(if s.leaf == 2 { 3 } else { 0 })
   var twigs = gltf.no_part(1)
   var bark = gltf.no_part(2)
   const lines = list_sort_by(branches(n), fn(a: List<I64>, b: List<I64>) -> Bool { return n.thick[a[1]] > n.thick[b[1]] })
@@ -235,12 +242,18 @@ effects { env, fs, io }
 {
   const args = program_args()
   if list_length(args) != 2 { return Err("give the folder of the bark and the file to write") }
-  const wide = Shape { name: "wide", stem: 2.6, high: 8.5, wide: 5.2, lobes: 11, points: 5600, step: 0.26, leaf: 1, leaf_size: 0.145, leaves: 15, own: 3 }
+  const wide = Shape { name: "wide", stem: 2.6, stems: 1, high: 8.5, wide: 5.2, lobes: 11, points: 5600, step: 0.26, leaf: 1, leaf_size: 0.145, leaves: 15, own: 3 }
+  // Bushes with many stems and long light leaves, which grow near water.
+  const osier = Shape { ..wide, name: "osier", stem: 0.7, stems: 5, high: 5.2, wide: 2.3, lobes: 11, points: 9000, step: 0.14, leaf: 2, leaf_size: 0.075, leaves: 26, own: 21 }
   const meshes = [
     tree(wide),
     tree(Shape { ..wide, name: "tall", stem: 3.2, high: 11.0, wide: 4.0, lobes: 12, own: 5 }),
     tree(Shape { ..wide, name: "round", stem: 2.2, high: 7.0, wide: 4.2, lobes: 9, points: 4200, own: 8 }),
     tree(Shape { ..wide, name: "young", stem: 1.4, high: 4.6, wide: 2.1, lobes: 7, points: 1800, step: 0.2, leaf_size: 0.12, own: 12 }),
+    tree(osier),
+    tree(Shape { ..osier, name: "osier_tall", stem: 1.1, stems: 3, high: 8.0, wide: 2.3, lobes: 13, points: 11000, own: 23 }),
+    tree(Shape { ..osier, name: "osier_low", stem: 0.35, stems: 7, high: 2.9, wide: 1.7, lobes: 9, points: 5000, step: 0.115, own: 24 }),
   ]
-  return bake.write(args[0], gltf.Model { meshes: meshes, materials: list_push(list_take(leaves.materials("../leaves"), 2), gltf.materials_in(args[0])?[0]), pieced: false }, args[1], 500000)
+  const drawn = leaves.materials("../leaves")
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: list_concat(list_take(drawn, 2), [gltf.materials_in(args[0])?[0], gltf.Material { ..drawn[0], name: "long leaves" }]), pieced: false }, args[1], 500000)
 }
