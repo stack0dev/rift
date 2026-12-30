@@ -11,7 +11,9 @@ sh packages/rift-realm/mac.sh SOLID ASSETS forest picture.png 0 1.7 8 0 0
 sh packages/rift-realm/mac.sh SOLID ASSETS street FOLDER 10 "0,19,34,0,-0.15 0,9,21,0,-0.07 0,2,10,0,0.06"
 ```
 
-`fetch.py` loads models and materials of [Poly Haven](https://polyhaven.com), which are CC0. `bake.sh`
+`fetch.py` loads models and materials of [Poly Haven](https://polyhaven.com), which are CC0. `unpack.py ASSETS NAME ZIP...`
+does the same for packs of Quixel Megascans that you loaded from [Fab](https://www.fab.com) as glTF. The Fab Standard License
+does not allow anyone to give those files away on their own, so they stay out of this repository. `bake.sh`
 makes the simpler forms of each model and writes a file that goes to the GPU as it is. `build.sh` does
 the same for the models that are made in code. The fourth line
 opens a window: W, A, S, and D fly, the mouse turns, and Shift is faster. The fifth line writes a picture
