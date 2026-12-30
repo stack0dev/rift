@@ -1160,6 +1160,7 @@ impl TypedCode {
             &named_funcs,
             false,
             spawns(&unit),
+            1,
         )?;
         let out = &generated.units[0];
         let starts = out.starts.clone();
@@ -6246,7 +6247,7 @@ mod tests {
                     .collect();
                 let (numbers, units) = (number_graphs(&graph), std::slice::from_ref(&unit));
                 let g =
-                    generate(0, units, &numbers, &HashMap::new(), &named, false, false).unwrap();
+                    generate(0, units, &numbers, &HashMap::new(), &named, false, false, 1).unwrap();
                 let first = *g.units[0].starts.values().min().unwrap();
                 let mut code = g.words[first..].to_vec();
                 for at in 0..code.len().saturating_sub(7) {
