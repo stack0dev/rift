@@ -145,6 +145,35 @@ fn snowed(s: Seen, place: vec3f, uv_wide: f32, leafy: bool) -> Seen {
   return out;
 }
 
+// A thing after rain. What takes up water gets darker, all of it gets smoother, and where the ground is flat the water stands:
+// first in the joints and pits, then over all.
+fn wetted(s: Seen, place: vec3f) -> Seen {
+  let wet = frame.marks_below.y;
+  if (wet <= 0.0 || s.through > 1.0) { return s; }
+  var out = s;
+  if (s.through > 0.0) {
+    out.color = s.color * (1.0 - 0.2 * wet);
+    out.rough = mix(s.rough, s.rough * 0.6, wet);
+    return out;
+  }
+  let up = s.round_normal.y;
+  let rains = wet * smoothstep(-0.2, 0.5, up);
+  out.color = s.color * mix(1.0, 0.45, rains * smoothstep(0.2, 0.7, s.rough));
+  out.rough = mix(s.rough, s.rough * 0.38, rains);
+  let flat_part = smoothstep(0.95, 0.99, up);
+  if (flat_part <= 0.0) { return out; }
+  let hollow = fbm2(place.xz * 0.4 + 11.0, 4) - 0.47 + (wet - 1.0) * 0.3;
+  let water = flat_part * smoothstep(0.0, 0.12, hollow * 1.5 + (1.0 - s.gaps) * 0.5 - 0.03);
+  // The wind moves it a little.
+  let wind = frame.wind.xy * frame.eye.w * 0.5;
+  let ripple = vec2f(noise2(place.xz * 9.0 + wind * 6.0), noise2(place.zx * 9.0 - wind * 6.0 + 40.0)) - 0.5;
+  out.color *= 1.0 - 0.35 * water;
+  out.rough = mix(out.rough, 0.03, water);
+  out.gaps = mix(s.gaps, 1.0, water);
+  out.normal = normalize(mix(s.normal, vec3f(ripple.x * 0.02, 1.0, ripple.y * 0.02), water));
+  return out;
+}
+
 // The colour that autumn gives to the leaves of a thing: `share` of the things turn yellow, orange, or red, more of them in
 // some parts of the land than in others.
 fn autumn(own: u32, place: vec2f, share: f32) -> vec3f {
@@ -506,6 +535,6 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let place = world_at(uv, depth);
   let eye_way = normalize(frame.eye.xyz - place);
   let number = textureLoad(numbers, id.xy, 0).x;
-  if ((number & LAND) != 0u) { textureStore(pixels, id.xy, pack(land_seen(place, p, eye_way))); }
-  else { textureStore(pixels, id.xy, pack(thing_at(number, p, eye_way, place))); }
+  if ((number & LAND) != 0u) { textureStore(pixels, id.xy, pack(wetted(land_seen(place, p, eye_way), place))); }
+  else { textureStore(pixels, id.xy, pack(wetted(thing_at(number, p, eye_way, place), place))); }
 }

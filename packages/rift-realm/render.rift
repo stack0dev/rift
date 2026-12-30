@@ -196,6 +196,8 @@ type Mood = record {
   /// How much snow lies on all things, from 0 to 1, and how much of it falls. The material `settles` is then snow.
   snow: F64
   snowfall: F64
+  /// How wet all things are, from 0 to 1. Water stands in the low places of wet ground.
+  wet: F64
   /// How thick the fog is at the ground, the metres in which it falls to a third, where the ground is, its colour, how much
   /// it scatters forward, and how far the shafts of light go.
   fog: F64
@@ -794,7 +796,7 @@ effects { ffi }
     [r.water.high, r.water.waves, r.water.clear, r.water.foam], list_push(r.water.color, 0.0),
     [mood.clouds.cover, mood.clouds.low, mood.clouds.high, mood.clouds.thick], [sky_on.next_at.x, sky_on.next_at.y, sky_on.next_at.z, sky_on.next_time],
     [moved.x, moved.y, moved.z, if new_sky { -1.0 } else { f64_of_int(sky_on.next) }], fall_numbers(r.falls),
-    [r.land.marks.x, r.land.marks.z, r.land.marks.wide, r.land.marks.deep], [f64_of_int(r.land.marks.below), 0.0, 0.0, 0.0],
+    [r.land.marks.x, r.land.marks.z, r.land.marks.wide, r.land.marks.deep], [f64_of_int(r.land.marks.below), mood.wet, 0.0, 0.0],
   ] { numbers = list_concat(numbers, more) }
   gpu.write(r.frame, bytes_pack_f32_le(numbers))
   gpu.write(r.lamp_room, bytes_pack_f32_le(lamps_near(r.lamps, camera.at, time)))

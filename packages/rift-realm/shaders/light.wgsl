@@ -19,7 +19,7 @@
 @group(1) @binding(15) var last: texture_2d<f32>;
 
 // Surfaces that are less rough than this send a ray for what they mirror. Leaves are too small to show it.
-const MIRROR = 0.42;
+const MIRROR = 0.3;
 
 // The light from all sides on a surface, divided by pi.
 fn around(n: vec3f) -> vec3f {
@@ -51,13 +51,16 @@ fn mirror_part(f0: vec3f, rough: f32, nv: f32) -> vec3f {
 }
 
 // How much a lamp gives to a place when nothing stands between them, or 0.
-fn lamp_weight(lamp: Lamp, place: vec3f, p: Pixel) -> f32 {
+fn lamp_weight(lamp: Lamp, place: vec3f, v: vec3f, p: Pixel) -> f32 {
   let to = lamp.place - place;
   let far = length(to);
   if (far >= lamp.reach) { return 0.0; }
   // Light that goes through a leaf comes from its other side.
   if (dot(p.flat_normal, to) <= 0.0 && p.through <= 0.0) { return 0.0; }
-  return luminance(lamp.light) * lamp_part(lamp, far) * (abs(dot(p.normal, to / far)) + 0.1);
+  var much = abs(dot(p.normal, to / far)) + 0.1;
+  // A smooth surface mirrors a lamp that gives it little other light. A usual surface throws a tenth of that back.
+  if (p.rough < 0.5) { much += 10.0 * shine(p.normal, v, to / far, max(p.rough, 0.12), vec3f(0.04)).g; }
+  return luminance(lamp.light) * lamp_part(lamp, far) * much;
 }
 
 fn sky_seen(d: vec3f) -> vec3f {
@@ -124,7 +127,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     var all_lamps = 0.0;
     var reached = 0u;
     for (var i = 0u; i < lamp_count(); i++) {
-      let part = lamp_weight(lamp_of(i), place, p);
+      let part = lamp_weight(lamp_of(i), place, v, p);
       all_lamps += part;
       reached += select(0u, 1u, part > 0.0);
     }
@@ -134,7 +137,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     var passed = 0.0;
     for (var i = 0u; i < lamp_count() && all_lamps > 0.0; i++) {
       let lamp = lamp_of(i);
-      let part = lamp_weight(lamp, place, p);
+      let part = lamp_weight(lamp, place, v, p);
       if (part <= 0.0) { continue; }
       let from = passed / all_lamps * 2.0;
       passed += part;
@@ -173,10 +176,18 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
       let spread = (vec3f(chance(own), chance(own + 1u), chance(own + 2u)) * 2.0 - 1.0) * p.rough * p.rough * 1.4;
       var way_out = normalize(r + spread);
       way_out += p.flat_normal * max(0.02 - dot(way_out, p.flat_normal), 0.0);
-      let met = mirrored_by(place + p.flat_normal * (0.004 + away * 0.001), way_out, sky_seen(vec3f(way_out.x, abs(way_out.y), way_out.z)) * frame.sky.x);
+      let start = place + p.flat_normal * (0.004 + away * 0.001);
+      var met = mirrored_on_screen(start, way_out, noise);
+      if (met.a <= 0.0 && p.rough > 0.1 && !p.metal) {
+        // Damp stone shows so little that the mean light there is enough.
+        met = vec4f(near_side, 1.0);
+      } else if (met.a <= 0.0) {
+        let sky = sky_seen(vec3f(way_out.x, abs(way_out.y), way_out.z)) * frame.sky.x;
+        met = vec4f(mirrored_by(start, way_out, sky), 1.0);
+      }
       // A single bright place that a rough surface meets would leave a spot.
-      let most = luminance(near_side) * 6.0 + 0.02;
-      mirrored = mix(met * min(1.0, most / max(luminance(met), 1.0e-6)), near_side, smoothstep(MIRROR - 0.12, MIRROR, p.rough));
+      let most = select(1.0e6, luminance(near_side) * 6.0 + 0.02, p.rough > 0.1);
+      mirrored = mix(met.rgb * min(1.0, most / max(luminance(met.rgb), 1.0e-6)), near_side, smoothstep(MIRROR - 0.12, MIRROR, p.rough));
     } else {
       mirrored = mix(sky_seen(vec3f(r.x, abs(r.y), r.z)) * frame.sky.x * sky_part, near_side, smoothstep(0.1, 0.7, p.rough));
     }

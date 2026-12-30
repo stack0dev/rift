@@ -22,7 +22,8 @@ import yard
 //   realm.main SOLID ASSETS SCENE FOLDER SECONDS PLACES
 //
 // SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, `falls`,
-// `castle`, `village`, `street`, `snow`, `lake`, `square`, or `yard:` and the names of models with commas between them. HEIGHT is above the land.
+// `castle`, `village`, `street`, `snow`, `lake`, `square`, or `yard:` and the names of models with commas between them. `wet:` before
+// a scene shows it after rain. HEIGHT is above the land.
 // The camera of a film goes through PLACES, each as X,HEIGHT,Z,TURN,TILT with a space between two of them, and takes the same
 // time from each to the next. FOLDER gets 30 pictures for each second, named 00000.png and so on.
 
@@ -35,6 +36,10 @@ type Place = record {
 function place(solid: Text, assets: Text, name: Text) -> Result<Place, Text>
 effects { fs, io }
 {
+  if text_starts_with(name, "wet:") {
+    const dry = place(solid, assets, text_slice(name, 4, text_length(name)))?
+    return Ok(Place { ..dry, mood: render.Mood { ..dry.mood, wet: 1.0 } })
+  }
   if name == "forest" { return Ok(Place { scene: forest.scene(solid, assets)?, mood: forest.mood(), height: forest.height }) }
   if name == "castle" { return Ok(Place { scene: bailey.scene(solid, assets)?, mood: bailey.mood(), height: bailey.height }) }
   if name == "snow" { return Ok(Place { scene: snow.scene(solid, assets)?, mood: snow.mood(), height: snow.height }) }
