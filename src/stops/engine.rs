@@ -480,6 +480,10 @@ impl State {
             let Some(other) = other.shapes.get(id) else {
                 return false;
             };
+            // What the other branch says as well is the join of the two.
+            if **mine != AVal::Top && (Rc::ptr_eq(mine, other) || val_within(other, mine)) {
+                return true;
+            }
             let joined = join_val(mine, other);
             if joined == AVal::Top {
                 return false;

@@ -258,6 +258,10 @@ mod none {
     pub struct CodeStore(());
 
     impl CodeStore {
+        pub fn plain() -> CodeStore {
+            CodeStore(())
+        }
+
         pub fn functions_compiled(&self) -> u64 {
             0
         }

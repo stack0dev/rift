@@ -10,12 +10,65 @@
 //! variables live at the loop head stops growing. Names can be reused in scopes that
 //! do not overlap; each declaration is a write, so the analysis can work by name.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::check::{Annotations, Res};
 
-type Live<'a> = BTreeSet<&'a str>;
+/// A set of variables, by the numbers `Analysis::number` gives their names: a bit each,
+/// the first 64 in a word of their own, so the sets of most functions allocate nothing.
+#[derive(Clone, Default)]
+struct Live {
+    first: u64,
+    rest: Vec<u64>,
+}
+
+impl Live {
+    /// Adds a variable. Returns whether the set did not have it.
+    fn insert(&mut self, n: usize) -> bool {
+        let bit = 1 << (n % 64);
+        let word = match (n / 64).checked_sub(1) {
+            None => &mut self.first,
+            Some(i) => {
+                if self.rest.len() <= i {
+                    self.rest.resize(i + 1, 0);
+                }
+                &mut self.rest[i]
+            }
+        };
+        let new = *word & bit == 0;
+        *word |= bit;
+        new
+    }
+
+    fn remove(&mut self, n: usize) {
+        let word = match (n / 64).checked_sub(1) {
+            None => Some(&mut self.first),
+            Some(i) => self.rest.get_mut(i),
+        };
+        if let Some(word) = word {
+            *word &= !(1 << (n % 64));
+        }
+    }
+
+    /// Adds every variable of `other`.
+    fn add(&mut self, other: &Live) {
+        self.first |= other.first;
+        if self.rest.len() < other.rest.len() {
+            self.rest.resize(other.rest.len(), 0);
+        }
+        for (word, more) in self.rest.iter_mut().zip(&other.rest) {
+            *word |= more;
+        }
+    }
+
+    /// Whether the set has every variable of `other`.
+    fn holds(&self, other: &Live) -> bool {
+        let word = |i: usize| self.rest.get(i).copied().unwrap_or(0);
+        other.first & !self.first == 0
+            && (other.rest.iter().enumerate()).all(|(i, more)| more & !word(i) == 0)
+    }
+}
 
 /// The variable reads in `f` after which no path reads the variable again before it is
 /// written. Reads in `ensures` clauses are not included.
@@ -23,13 +76,12 @@ pub fn last_reads(f: &FnDef, ann: &Annotations) -> HashSet<ExprId> {
     last_uses(f, ann).0
 }
 
-/// The captures in `f` after which no path reads the variable again before it is
-/// written, as the function value's id and the captured name.
-pub fn last_captures(f: &FnDef, ann: &Annotations) -> HashSet<(ExprId, Box<str>)> {
-    last_uses(f, ann).1
-}
+/// What `last_uses` finds: the reads and the captures.
+pub type LastUses = (HashSet<ExprId>, HashSet<(ExprId, Box<str>)>);
 
-fn last_uses(f: &FnDef, ann: &Annotations) -> (HashSet<ExprId>, HashSet<(ExprId, Box<str>)>) {
+/// `last_reads`, and the captures in `f` after which no path reads the variable again
+/// before it is written, as the function value's id and the captured name.
+pub fn last_uses(f: &FnDef, ann: &Annotations) -> LastUses {
     let a = analyze(f, ann);
     (a.last, a.last_captures)
 }
@@ -49,15 +101,17 @@ fn analyze<'a>(f: &'a FnDef, ann: &'a Annotations) -> Analysis<'a> {
     };
     // `ensures` reads the parameters after `return`, and `inout` parameters are packed
     // into the return value, so all of them stay live at `return` and `?`.
-    let mut ensured = Live::new();
+    let mut ensured = Live::default();
     for &e in &f.ensures {
         a.record = false;
         ensured = a.expr(e, ensured);
     }
-    ensured.remove("result");
+    let result = a.number("result");
+    ensured.remove(result);
     for &i in &f.inout_params {
         if let Some((p, _)) = f.params.get(i as usize) {
-            ensured.insert(&*p.text);
+            let n = a.number(&p.text);
+            ensured.insert(n);
         }
     }
     a.record = true;
@@ -206,34 +260,26 @@ pub fn last_reads_in(f: &FnDef, ann: &Annotations, body: &Block) -> HashSet<Expr
     last_uses_in(f, ann, body).0
 }
 
-/// The last captures in the body of a function value written in `f`.
-pub fn last_captures_in(f: &FnDef, ann: &Annotations, body: &Block) -> HashSet<(ExprId, Box<str>)> {
-    last_uses_in(f, ann, body).1
-}
-
-fn last_uses_in(
-    f: &FnDef,
-    ann: &Annotations,
-    body: &Block,
-) -> (HashSet<ExprId>, HashSet<(ExprId, Box<str>)>) {
+/// `last_uses` for the body of a function value written in `f`.
+pub fn last_uses_in(f: &FnDef, ann: &Annotations, body: &Block) -> LastUses {
     let mut a = Analysis::new(f, ann);
-    a.block(body, Live::new());
+    a.block(body, Live::default());
     (a.last, a.last_captures)
 }
 
-struct LoopEdges<'a> {
+struct LoopEdges {
     /// Live where `continue` goes.
-    head: Live<'a>,
+    head: Live,
     /// Live where `break` goes.
-    after: Live<'a>,
+    after: Live,
 }
 
 struct Analysis<'a> {
     f: &'a FnDef,
     ann: &'a Annotations,
-    loops: Vec<LoopEdges<'a>>,
+    loops: Vec<LoopEdges>,
     /// Live when the function returns: what `ensures` reads.
-    at_return: Live<'a>,
+    at_return: Live,
     /// Whether to record last reads. Off while a loop is still settling.
     record: bool,
     last: HashSet<ExprId>,
@@ -243,7 +289,9 @@ struct Analysis<'a> {
     /// loop's live sets only grow while it settles, so an inner loop can start from its
     /// previous result instead of from scratch; nested loops then cost no more than
     /// a few passes each.
-    heads: HashMap<u32, Live<'a>>,
+    heads: HashMap<u32, Live>,
+    /// The number of each name seen so far (`Live`).
+    numbers: HashMap<&'a str, usize>,
     /// How many statements the analysis visited (`statements_visited`).
     visits: u64,
 }
@@ -254,37 +302,44 @@ impl<'a> Analysis<'a> {
             f,
             ann,
             loops: Vec::new(),
-            at_return: Live::new(),
+            at_return: Live::default(),
             record: true,
             last: HashSet::new(),
             last_captures: HashSet::new(),
             heads: HashMap::new(),
+            numbers: HashMap::new(),
             visits: 0,
         }
+    }
+
+    /// The number of the variables called `name`.
+    fn number(&mut self, name: &'a str) -> usize {
+        let next = self.numbers.len();
+        *self.numbers.entry(name).or_insert(next)
     }
 
     fn ex(&self, id: ExprId) -> &'a Expr {
         &self.f.exprs[id.0 as usize]
     }
 
-    fn block(&mut self, b: &'a Block, mut live: Live<'a>) -> Live<'a> {
+    fn block(&mut self, b: &'a Block, mut live: Live) -> Live {
         for s in b.stmts.iter().rev() {
             live = self.stmt(s, live);
         }
         live
     }
 
-    fn stmt(&mut self, s: &'a Stmt, out: Live<'a>) -> Live<'a> {
+    fn stmt(&mut self, s: &'a Stmt, out: Live) -> Live {
         self.visits += 1;
         match s {
             Stmt::Let { name, value, .. } => {
                 let mut live = out;
-                live.remove(&*name.text);
+                live.remove(self.number(&name.text));
                 self.expr(*value, live)
             }
             Stmt::Assign { target, value, .. } => {
                 let mut live = out;
-                live.remove(&*target.text);
+                live.remove(self.number(&target.text));
                 self.expr(*value, live)
             }
             Stmt::If {
@@ -296,7 +351,7 @@ impl<'a> Analysis<'a> {
                     Some(Else::Block(b)) => self.block(b, out),
                     Some(Else::If(s)) => self.stmt(s, out),
                 };
-                live.extend(other);
+                live.add(&other);
                 self.expr(*cond, live)
             }
             Stmt::While {
@@ -305,7 +360,7 @@ impl<'a> Analysis<'a> {
                 // head = live before the condition. The condition leads to the body or out.
                 self.settle(span.start, out.clone(), |a, head| {
                     let mut after_cond = a.loop_body(body, head.clone(), out.clone());
-                    after_cond.extend(out.iter().copied());
+                    after_cond.add(&out);
                     a.expr(*cond, after_cond)
                 })
             }
@@ -318,8 +373,8 @@ impl<'a> Analysis<'a> {
                 // head = live where each iteration starts, before the element is bound.
                 let head = self.settle(span.start, out.clone(), |a, head| {
                     let mut live = a.loop_body(body, head.clone(), out.clone());
-                    live.remove(&*name.text);
-                    live.extend(out.iter().copied());
+                    live.remove(a.number(&name.text));
+                    live.add(&out);
                     live
                 });
                 self.expr(*iter, head)
@@ -327,13 +382,13 @@ impl<'a> Analysis<'a> {
             Stmt::Break { .. } => self.loops.last().map_or(out, |l| l.after.clone()),
             Stmt::Continue { .. } => self.loops.last().map_or(out, |l| l.head.clone()),
             Stmt::Match { scrut, arms, .. } => {
-                let mut live = Live::new();
+                let mut live = Live::default();
                 for arm in arms {
                     let mut arm_live = self.block(&arm.body, out.clone());
                     for b in arm.pat.binds() {
-                        arm_live.remove(&*b.text);
+                        arm_live.remove(self.number(&b.text));
                     }
-                    live.extend(arm_live);
+                    live.add(&arm_live);
                 }
                 self.expr(*scrut, live)
             }
@@ -346,13 +401,13 @@ impl<'a> Analysis<'a> {
             }
             Stmt::Expr { expr, .. } => self.expr(*expr, out),
             Stmt::Select { select, .. } => {
-                let mut live = Live::new();
+                let mut live = Live::default();
                 for arm in &select.arms {
                     let mut arm_live = self.block(&arm.body, out.clone());
                     if let Some(b) = &arm.bind {
-                        arm_live.remove(&*b.text);
+                        arm_live.remove(self.number(&b.text));
                     }
-                    live.extend(arm_live);
+                    live.add(&arm_live);
                 }
                 self.select_heads(select, live)
             }
@@ -363,7 +418,7 @@ impl<'a> Analysis<'a> {
     /// Live before the heads of the arms of a `select`, which run in written order before
     /// any arm's body, given `live` after them: the channel of a `receive`, the channel
     /// and the value of a `send`, the task of a `wait`, the time of an `after`.
-    fn select_heads<B>(&mut self, s: &'a Select<B>, mut live: Live<'a>) -> Live<'a> {
+    fn select_heads<B>(&mut self, s: &'a Select<B>, mut live: Live) -> Live {
         for arm in s.arms.iter().rev() {
             match arm.on {
                 SelectOn::Call(e) | SelectOn::After(e) => live = self.expr(e, live),
@@ -375,7 +430,7 @@ impl<'a> Analysis<'a> {
 
     /// Live at the start of a loop body whose next iteration starts with `head` live and
     /// whose `break` leaves with `after` live.
-    fn loop_body(&mut self, body: &'a Block, head: Live<'a>, after: Live<'a>) -> Live<'a> {
+    fn loop_body(&mut self, body: &'a Block, head: Live, after: Live) -> Live {
         self.loops.push(LoopEdges {
             head: head.clone(),
             after,
@@ -388,21 +443,16 @@ impl<'a> Analysis<'a> {
     /// Repeats `step` from `start` until the live set at the loop head stops growing,
     /// then runs it once more with recording on, if it was on. `step` only adds to its
     /// input, so this ends.
-    fn settle(
-        &mut self,
-        at: u32,
-        start: Live<'a>,
-        step: impl Fn(&mut Self, &Live<'a>) -> Live<'a>,
-    ) -> Live<'a> {
+    fn settle(&mut self, at: u32, start: Live, step: impl Fn(&mut Self, &Live) -> Live) -> Live {
         let record = self.record;
         self.record = false;
         let mut head = start;
         if let Some(previous) = self.heads.get(&at) {
-            head.extend(previous.iter().copied());
+            head.add(previous);
         }
         loop {
             let next = step(self, &head);
-            if next == head {
+            if head.holds(&next) {
                 break;
             }
             head = next;
@@ -411,14 +461,14 @@ impl<'a> Analysis<'a> {
         self.record = record;
         if record {
             let again = step(self, &head);
-            debug_assert_eq!(again, head);
+            debug_assert!(head.holds(&again));
         }
         head
     }
 
     /// Live before evaluating `id`, given `out` live after it. Visits the parts in
     /// reverse of the order the compiler evaluates them.
-    fn expr(&mut self, id: ExprId, out: Live<'a>) -> Live<'a> {
+    fn expr(&mut self, id: ExprId, out: Live) -> Live {
         match &self.ex(id).kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -435,7 +485,7 @@ impl<'a> Analysis<'a> {
                     return out;
                 }
                 let mut live = out;
-                if live.insert(&*n.text) && self.record {
+                if live.insert(self.number(&n.text)) && self.record {
                     self.last.insert(id);
                 }
                 live
@@ -457,7 +507,7 @@ impl<'a> Analysis<'a> {
                     if let Some(&arg_id) = args.get(i as usize)
                         && let ExprKind::Name(n) = &self.ex(arg_id).kind
                     {
-                        after.remove(&*n.text);
+                        after.remove(self.number(&n.text));
                     }
                 }
                 let live = self.exprs(args, after);
@@ -471,7 +521,7 @@ impl<'a> Analysis<'a> {
             // `x?` may return, where what `ensures` reads is live.
             ExprKind::Try(inner) => {
                 let mut live = out;
-                live.extend(self.at_return.iter().copied());
+                live.add(&self.at_return);
                 self.expr(*inner, live)
             }
             // Creating a function value reads its captures. Its body runs later, with
@@ -481,12 +531,11 @@ impl<'a> Analysis<'a> {
                 if let Some(names) = self.ann.captures.get(&id.0) {
                     for n in names {
                         // A capture of a name that is not live after the function value
-                        // is the last read of it. The set holds a name once.
-                        if !live.contains(&**n) && self.record {
+                        // is the last read of it. `names` holds a name once.
+                        if live.insert(self.number(n)) && self.record {
                             self.last_captures.insert((id, n.clone()));
                         }
                     }
-                    live.extend(names.iter().map(|n| &**n));
                 }
                 live
             }
@@ -519,30 +568,30 @@ impl<'a> Analysis<'a> {
                 }
             }
             ExprKind::Match(scrut, arms) => {
-                let mut live = Live::new();
+                let mut live = Live::default();
                 for (pat, value) in arms {
                     let mut arm_live = self.expr(*value, out.clone());
                     for b in pat.binds() {
-                        arm_live.remove(&*b.text);
+                        arm_live.remove(self.number(&b.text));
                     }
-                    live.extend(arm_live);
+                    live.add(&arm_live);
                 }
                 self.expr(*scrut, live)
             }
             ExprKind::Select(s) => {
-                let mut live = Live::new();
+                let mut live = Live::default();
                 for arm in &s.arms {
                     let mut arm_live = self.expr(arm.body, out.clone());
                     if let Some(b) = &arm.bind {
-                        arm_live.remove(&*b.text);
+                        arm_live.remove(self.number(&b.text));
                     }
-                    live.extend(arm_live);
+                    live.add(&arm_live);
                 }
                 self.select_heads(s, live)
             }
             ExprKind::If(c, a, b) => {
                 let mut live = self.expr(*a, out.clone());
-                live.extend(self.expr(*b, out));
+                live.add(&self.expr(*b, out));
                 self.expr(*c, live)
             }
             ExprKind::Block(b, value) => {
@@ -558,7 +607,7 @@ impl<'a> Analysis<'a> {
                     // The right side may not run, so what is live after the left side
                     // includes what is live after the whole expression.
                     let mut live = self.expr(*r, out.clone());
-                    live.extend(out);
+                    live.add(&out);
                     live
                 } else {
                     self.expr(*r, out)
@@ -568,7 +617,7 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    fn exprs(&mut self, items: &[ExprId], mut live: Live<'a>) -> Live<'a> {
+    fn exprs(&mut self, items: &[ExprId], mut live: Live) -> Live {
         for &i in items.iter().rev() {
             live = self.expr(i, live);
         }
@@ -970,5 +1019,33 @@ impl<'a> TakeScan<'a> {
             ExprKind::Name(n) if matches!(self.ann.res[id.0 as usize], Res::None) => Some(&n.text),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Live;
+
+    #[test]
+    fn a_set_of_variables_past_the_first_word_is_a_set() {
+        let numbers = [0, 1, 63, 64, 65, 127, 128, 200];
+        let mut a = Live::default();
+        for n in numbers {
+            assert!(a.insert(n));
+            assert!(!a.insert(n));
+        }
+        let mut b = Live::default();
+        b.insert(2);
+        assert!(!a.holds(&b) && !b.holds(&a));
+        b.remove(300);
+        b.add(&a);
+        assert!(b.holds(&a) && !a.holds(&b));
+        for n in numbers {
+            a.remove(n);
+            assert!(!a.holds(&b) && b.holds(&a), "{n}");
+        }
+        // A set that had a large number and one that never did are the same set.
+        let empty = Live::default();
+        assert!(empty.holds(&a) && a.holds(&empty));
     }
 }
