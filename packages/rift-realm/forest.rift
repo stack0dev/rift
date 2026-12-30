@@ -193,13 +193,13 @@ effects { fs, io }
   return Ok(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [lamp], water: render.no_water(), falls: [],
     grounds: grounds,
-    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: made.heights, cover_pixels: pixels(), covers: made.covers },
+    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: made.heights, cover_pixels: pixels(), covers: made.covers, marks: render.no_marks() },
   })
 }
 
 function mood() -> render.Mood {
   return render.Mood {
-    turn: 0.55, height: 0.52, sun: [22.0, 21.0, 19.5], sky: 1.0, settles: 4, fog: 0.012, fog_high: 9.0, fog_low: 0.0, fog_color: [0.92, 0.96, 1.0], fog_forward: 0.72, fog_far: 160.0,
+    turn: 0.55, height: 0.52, sun: [22.0, 21.0, 19.5], sky: 1.0, settles: 4, snow: 0.0, snowfall: 0.0, fog: 0.012, fog_high: 9.0, fog_low: 0.0, fog_color: [0.92, 0.96, 1.0], fog_forward: 0.72, fog_far: 160.0,
     wind: [0.8, 0.6, 0.8], exposure: 1.0, shades: [9.0, 32.0, 110.0, 420.0], clouds: render.no_clouds(),
   }
 }

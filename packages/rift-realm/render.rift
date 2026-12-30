@@ -43,7 +43,22 @@ type Land = record {
   /// How much there is of the first four materials and of the next four, in bytes, for a square of `cover_pixels`.
   cover_pixels: I64
   covers: List<Bytes>
+  marks: Marks
 }
+
+/// What pressed the land down, such as wheels and feet: a square with its corner at (`x`, `z`) and `pixels` on a side. Each
+/// pixel has four bytes: how deep it is, up to `deep` metres, how much of the material `below` shows, and two that are 0.
+type Marks = record {
+  x: F64
+  z: F64
+  wide: F64
+  pixels: I64
+  deep: F64
+  below: I64
+  bytes: Bytes
+}
+
+function no_marks() -> Marks => Marks { x: 0.0, z: 0.0, wide: 0.0, pixels: 1, deep: 0.0, below: 0, bytes: bytes_push_u32_le(bytes_empty(), 0) }
 
 /// A square of land, `wide` metres large, around the place 0, with `pixels` heights and covers on a side. `cover` gives how much
 /// there is of each of the eight materials, from 0 to 1.
@@ -59,7 +74,7 @@ function land_from(wide: F64, pixels: I64, height: fn(F64, F64) -> F64, cover: f
     }
     return out
   }
-  return Land { x: wide * -0.5, z: wide * -0.5, wide: wide, pixels: pixels, heights: bytes_pack_f32_le(heights), cover_pixels: pixels, covers: [four(0), four(4)] }
+  return Land { x: wide * -0.5, z: wide * -0.5, wide: wide, pixels: pixels, heights: bytes_pack_f32_le(heights), cover_pixels: pixels, covers: [four(0), four(4)], marks: no_marks() }
 }
 
 /// Sixteen numbers for a thing, as in common.wgsl. `bend` is how much the wind moves it, or below 0 how much settles on it.
@@ -163,9 +178,11 @@ type Look = record {
   autumn: F64
   /// Whether it is metal, whose tint is the colour of what it mirrors.
   metal: Bool
+  /// Whether no snow lies on it, such as on a leaf that fell on the snow.
+  clean: Bool
 }
 
-function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0, by_place: 0.0, pieces: false, autumn: 0.0, metal: false }
+function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0, by_place: 0.0, pieces: false, autumn: 0.0, metal: false, clean: false }
 
 /// The light and the air.
 type Mood = record {
@@ -176,6 +193,9 @@ type Mood = record {
   sky: F64
   /// The material of the land that settles on things: moss, or snow. `thing` says how much.
   settles: I64
+  /// How much snow lies on all things, from 0 to 1, and how much of it falls. The material `settles` is then snow.
+  snow: F64
+  snowfall: F64
   /// How thick the fog is at the ground, the metres in which it falls to a third, where the ground is, its colour, how much
   /// it scatters forward, and how far the shafts of light go.
   fog: F64
@@ -426,7 +446,7 @@ effects { ffi }
   const shared = gpu.Slot.Shared
   const numbers = gpu.Slot.Uniform
   return Layouts {
-    scene: gpu.layout([numbers, read, read, read, read, read, read, read, many, many, smooth, smooth, gpu.Slot.Seen("unfilterable-float", "2d"), many, many, read]),
+    scene: gpu.layout([numbers, read, read, read, read, read, read, read, many, many, smooth, smooth, gpu.Slot.Seen("unfilterable-float", "2d"), many, many, read, floats]),
     cull: gpu.layout([numbers, shared, shared, shared, shared, shared, shared]),
     far: gpu.layout([deep, shared, numbers]),
     draw: gpu.layout([numbers, read]),
@@ -437,7 +457,7 @@ effects { ffi }
     fog: gpu.layout([maps, compare, read, room, gpu.Slot.Stored("rgba16float", "3d"), room, read, floats]),
     light: gpu.layout([pixels, deep, maps, compare, read, floats, floats, room, out, read, gpu.Slot.Scene, read, read, floats, floats]),
     after: gpu.layout([floats, floats, pixels, deep, out, shared]),
-    film: gpu.layout([floats, floats, read]),
+    film: gpu.layout([floats, floats, read, deep, read]),
     grow: gpu.layout([numbers, shared, shared]),
     probe: gpu.layout([maps, compare, read, floats, gpu.Slot.Scene, read, read, read, shared, floats]),
   }
@@ -520,7 +540,7 @@ effects { ffi, fs }
       const m = model.materials[i]
       const look = map_get_or(scene.looks, f"{name}/{i}", map_get_or(scene.looks, name, plain_look()))
       mac.material(colors, details, layer, m)
-      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 }) + (if look.pieces { 16 } else { 0 }) + (if look.by_place > 0.0 { 8 + 32 * int_min(int_of_f64(look.by_place * 16.0), 2047) } else { 0 }) + 65536 * int_of_f64(look.autumn * 31.0) + if look.metal { 2097152 } else { 0 }
+      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 }) + (if look.pieces { 16 } else { 0 }) + (if look.by_place > 0.0 { 8 + 32 * int_min(int_of_f64(look.by_place * 16.0), 2047) } else { 0 }) + 65536 * int_of_f64(look.autumn * 31.0) + (if look.metal { 2097152 } else { 0 }) + if look.clean { 4194304 } else { 0 }
       about = list_concat(about, list_concat([f64_of_int(layer), f64_of_int(flags), if look.glow > 0.0 { look.glow } else { look.rough }, look.bumpy], list_push(look.tint, look.differ)))
       layer += 1
     }
@@ -530,6 +550,9 @@ effects { ffi, fs }
   gpu.fill(heights, 0, scene.land.pixels * 4, scene.land.heights)
   const cover = gpu.texture(gpu.Texture { ..gpu.plain(scene.land.cover_pixels, scene.land.cover_pixels, "rgba8unorm", ["sample", "write"]), layers: 2 })
   for i in list_range(0, 2) { gpu.fill_layer(cover, i, 0, scene.land.cover_pixels * 4, scene.land.covers[i]) }
+
+  const marks = gpu.texture(gpu.plain(scene.land.marks.pixels, scene.land.marks.pixels, "rgba8unorm", ["sample", "write"]))
+  gpu.fill(marks, 0, scene.land.marks.pixels * 4, scene.land.marks.bytes)
 
   const placed = list_length(scene.things) / 16
   const things = gpu.room("shared", (placed + most_grown()) * 64)
@@ -542,7 +565,7 @@ effects { ffi, fs }
     gpu.Item.Buffer(frame), buffer(models.shapes_packed(scene.loaded)), buffer(scene.loaded.forms), buffer(scene.loaded.clusters), gpu.Item.Buffer(corners),
     buffer(scene.loaded.triangles), buffer(bytes_pack_f32_le(about)), gpu.Item.Buffer(things), gpu.Item.Texture(colors, "2d-array"), gpu.Item.Texture(details, "2d-array"),
     gpu.Item.Sampler(gpu.smooth_sampler("repeat", 8)), gpu.Item.Sampler(gpu.smooth_sampler("clamp-to-edge", 1)), whole(heights), gpu.Item.Texture(cover, "2d-array"), gpu.Item.Texture(bumps, "2d-array"),
-    gpu.Item.Buffer(lamps),
+    gpu.Item.Buffer(lamps), whole(marks),
   ]
   const seen_group = gpu.group(l.scene, items)
   // The shader that writes the things cannot also read them.
@@ -687,7 +710,7 @@ effects { ffi }
   })
   const steady_groups = [after(lit, steady[1], steady[0]), after(lit, steady[0], steady[1])]
   const measure = after(smaller[5], lit, larger[5])
-  const film = list_map(steady, fn(from: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.film, [from, larger[0], s.taken]) })
+  const film = list_map(steady, fn(from: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.film, [from, larger[0], s.taken, depth, s.sun_light]) })
   const screen = gpu.pass_to([gpu.Drawn { view: gpu.screen(), clear: Some([0.0, 0.0, 0.0, 1.0]) }], None)
   const made = list_flat_map([
     textures, [draw, draw_again, resolve, find_gaps, blur_gaps, measure, screen], far, list_concat(scatter[0], scatter[1]), gather, list_concat(light[0], light[1]), steady_groups, list_flat_map(smaller_groups, fn(g: List<I64>) -> List<I64> { return g }), larger_groups, film,
@@ -768,10 +791,11 @@ effects { ffi }
     [camera.at.x, camera.at.y, camera.at.z, time], [eye_before.x, eye_before.y, eye_before.z, 0.0], [w, h, 1.0 / w, 1.0 / h], [sun.x, sun.y, sun.z, f64_of_int(r.number)],
     list_push(mood.sun, mood.exposure), list_push(mood.wind, time_before), [mood.fog, mood.fog_high, mood.fog_low, mood.fog_far], list_push(mood.fog_color, mood.fog_forward),
     [r.land.x, r.land.z, r.land.wide, f64_of_int(r.land.pixels)], shades[0], shades[1], shades[2], shades[3], pixels, [shade_deep(mood) * 2.0, shade_deep(mood) * 2.0, shade_deep(mood) * 2.0, shade_deep(mood) * 2.0],
-    [1.25, 0.35, 1.75, 0.0], [f64_of_int(probes_wide()), f64_of_int(probe_layers()), f64_of_int(probes_wide()), f64_of_int(r.parts)], [f64_of_int(r.placed), space.near(), 0.03125, focal], [mood.sky, f64_of_int(mood.settles), 0.0, 0.0],
+    [1.25, 0.35, 1.75, 0.0], [f64_of_int(probes_wide()), f64_of_int(probe_layers()), f64_of_int(probes_wide()), f64_of_int(r.parts)], [f64_of_int(r.placed), space.near(), 0.03125, focal], [mood.sky, f64_of_int(mood.settles), mood.snow, mood.snowfall],
     [r.water.high, r.water.waves, r.water.clear, r.water.foam], list_push(r.water.color, 0.0),
     [mood.clouds.cover, mood.clouds.low, mood.clouds.high, mood.clouds.thick], [sky_on.next_at.x, sky_on.next_at.y, sky_on.next_at.z, sky_on.next_time],
     [moved.x, moved.y, moved.z, if new_sky { -1.0 } else { f64_of_int(sky_on.next) }], fall_numbers(r.falls),
+    [r.land.marks.x, r.land.marks.z, r.land.marks.wide, r.land.marks.deep], [f64_of_int(r.land.marks.below), 0.0, 0.0, 0.0],
   ] { numbers = list_concat(numbers, more) }
   gpu.write(r.frame, bytes_pack_f32_le(numbers))
   gpu.write(r.lamp_room, bytes_pack_f32_le(lamps_near(r.lamps, camera.at, time)))

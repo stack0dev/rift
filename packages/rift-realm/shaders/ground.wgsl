@@ -37,8 +37,16 @@ fn mix_at(p: vec2f, level: f32) -> Mixed {
   return Mixed(much, height);
 }
 
+// The mark at a place: the metres that it is deep, and how much of what is below shows, from 0 to 1.
+fn mark_at(p: vec2f) -> vec2f {
+  if (frame.marks.z <= 0.0) { return vec2f(0.0); }
+  let uv = (p - frame.marks.xy) / frame.marks.z;
+  if (any(uv <= vec2f(0.0)) || any(uv >= vec2f(1.0))) { return vec2f(0.0); }
+  return textureSampleLevel(land_marks, smooth_edge, uv, 0.0).xy * vec2f(frame.marks.w, 1.0);
+}
+
 fn bump_at(p: vec2f, level: f32) -> f32 {
   // Far away the bumps are smaller than a cell.
   if (level > 7.0) { return 0.0; }
-  return mix_at(p, level).height;
+  return mix_at(p, level).height - mark_at(p).x;
 }

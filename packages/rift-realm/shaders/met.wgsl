@@ -27,8 +27,10 @@ fn thing_met(hit: RayIntersection) -> Met {
   let b = moved(thing, corner_of(met_corners[start + 1u]).place);
   let c = moved(thing, corner_of(met_corners[start + 2u]).place);
   let m = materials[material * 2u];
-  let color = textureSampleLevel(colors, repeated, vec2f(0.5), u32(m.x), 11.0).rgb * materials[material * 2u + 1u].rgb;
+  var color = textureSampleLevel(colors, repeated, vec2f(0.5), u32(m.x), 11.0).rgb * materials[material * 2u + 1u].rgb;
+  let normal = normalize(cross(b - a, c - a) + vec3f(0.0, 1.0e-12, 0.0));
+  if (frame.sky.z > 0.0) { color = mix(color, vec3f(0.75), frame.sky.z * smoothstep(0.3, 0.8, normal.y)); }
   // A small bright thing that few rays meet would only make spots.
   let glow = select(0.0, min(m.z, 12.0), (u32(m.y) & 4u) != 0u);
-  return Met(color, normalize(cross(b - a, c - a) + vec3f(0.0, 1.0e-12, 0.0)), (u32(m.y) & 3u) != 0u, color * glow);
+  return Met(color, normal, (u32(m.y) & 3u) != 0u, color * glow);
 }

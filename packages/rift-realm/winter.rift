@@ -1,0 +1,258 @@
+module winter
+
+import bake
+import crown
+import gltf
+import leaves
+import noise
+import space
+
+// Builds the plants of a wood in winter: birches without leaves, spruces, bushes with berries, and long dry grass.
+//
+//   rift run --entry winter.main packages/rift-realm packages/rift-gpu -- FOLDER OUT
+//
+// FOLDER gets the pictures of the bark, of the dry grass, and of snow, beside the folder `leaves` that leaves.rift fills and the folder
+// `fir_tree_01`, whose picture of twigs the spruces have.
+
+/// The materials after those of leaves.rift for leaves and wood.
+function bark() -> I64 => 2
+
+function straw() -> I64 => 3
+
+function berries() -> I64 => 4
+
+function needles() -> I64 => 5
+
+/// Grass that the frost took the green from.
+function dry(x: F64, y: F64) -> List<F64> {
+  const d = leaves.drawn(x, y)
+  const light = d[0] * 0.3 + d[1] * 0.6 + d[2] * 0.1
+  return [0.25 + light * 1.0, 0.232 + light * 0.95, 0.175 + light * 0.8, d[3], d[4]]
+}
+
+/// Smooth noise with `across` and `along` lumps in a picture, which repeats at each side.
+function tiled(x: F64, y: F64, across: F64, along: F64, own: I64) -> F64 {
+  const one = fn(u: F64, v: F64) -> F64 { return noise.smooth(u * across, v * along, own) }
+  const a = noise.ramp(0.8, 1.0, x)
+  const b = noise.ramp(0.8, 1.0, y)
+  return (one(x, y) * (1.0 - a) + one(x - 1.0, y) * a) * (1.0 - b) + (one(x, y - 1.0) * (1.0 - a) + one(x - 1.0, y - 1.0) * a) * b
+}
+
+/// Snow that fell a day ago: soft lumps, and grains at its surface.
+function fallen(x: F64, y: F64) -> List<F64> {
+  const lump = fn(size: F64, own: I64) -> F64 { return tiled(x, y, size, size, own) }
+  const grain = lump(260.0, 25)
+  const high = lump(5.0, 21) * 0.4 + lump(13.0, 22) * 0.26 + lump(34.0, 23) * 0.15 + lump(90.0, 24) * 0.09 + grain * 0.1
+  const light = 0.7 + 0.2 * high + (grain - 0.5) * 0.07
+  return [light * 0.985, light * 0.995, light * 1.015, high, 0.62 + 0.3 * grain]
+}
+
+/// The bark of a birch: white skin with short dark lines across, and black where it broke. It repeats at each side.
+function drawn(x: F64, y: F64) -> List<F64> {
+  const smooth = fn(across: F64, along: F64, own: I64) -> F64 { return tiled(x, y, across, along, own) }
+  const lines = noise.ramp(0.74, 0.86, smooth(17.0, 130.0, 3) * 0.72 + smooth(6.0, 24.0, 4) * 0.36)
+  const broken = noise.ramp(0.76, 0.86, smooth(4.0, 9.0, 5) * 0.75 + smooth(28.0, 46.0, 6) * 0.32)
+  const grey = smooth(5.0, 11.0, 7) * 0.6 + smooth(60.0, 60.0, 8) * 0.4
+  const peel = noise.ramp(0.62, 0.72, smooth(9.0, 34.0, 9))
+  const dark = f64_max(lines * 0.8, broken)
+  const mix = fn(skin: F64, line: F64) -> F64 { return skin * (0.72 + 0.4 * grey) * (1.0 - 0.13 * peel) * (1.0 - dark) + line * dark }
+  return [mix(0.60, 0.07), mix(0.565, 0.058), mix(0.51, 0.05), (0.55 + 0.2 * grey + 0.12 * peel) * (1.0 - dark * 0.7), 0.62 + 0.3 * dark]
+}
+
+/// Adds a small ball.
+function add_berry(inout out: gltf.Part, at: space.P, size: F64) -> Unit {
+  const first = list_length(out.points) / 3
+  const ways = [space.p(0.0, 1.0, 0.0), space.p(1.0, 0.0, 0.0), space.p(0.0, 0.0, 1.0), space.p(-1.0, 0.0, 0.0), space.p(0.0, 0.0, -1.0), space.p(0.0, -1.0, 0.0)]
+  for w in ways { leaves.corner(inout out, space.plus(at, space.times(w, size)), 0.9, 0.55) }
+  var triangles = out.triangles
+  for k in list_range(0, 4) {
+    const a = first + 1 + k
+    const b = first + 1 + (k + 1) % 4
+    triangles = list_concat(triangles, [first, b, a, first + 5, a, b])
+  }
+  out = gltf.Part { ..out, triangles: triangles }
+}
+
+/// Adds a branch without leaves and the branches on it. `fruit` is how many of its ends have berries.
+function add_bare(inout wood: gltf.Part, inout red: gltf.Part, from: space.P, way: space.P, long: F64, level: I64, fruit: F64, own: I64) -> Unit {
+  const steps = 5
+  var at = from
+  var to = space.unit(way)
+  var line = [at]
+  var ways = [to]
+  for i in list_range(0, steps) {
+    to = space.unit(space.plus(to, space.plus(space.times(leaves.any(own * 31 + i * 3), 0.24), space.p(0.0, 0.05, 0.0))))
+    at = space.plus(at, space.times(to, long / f64_of_int(steps)))
+    line = list_push(line, at)
+    ways = list_push(ways, to)
+  }
+  const wide = 0.0022 + long * 0.0075
+  leaves.add_twig(inout wood, line, wide, 0.0014, if level == 0 { 6 } else { 4 })
+  if level > 0 && noise.chance(own + 70) < fruit {
+    for i in list_range(0, 7) {
+      const k = 2 + i % (steps - 1)
+      const off = space.plus(space.times(leaves.any(own * 13 + i * 3), 0.022), space.p(0.0, -0.012, 0.0))
+      add_berry(inout red, space.plus(line[k], off), 0.0052 + 0.003 * noise.chance(own + 80 + i))
+    }
+  }
+  if level >= 3 { return }
+  for i in list_range(0, 4) {
+    const k = 1 + i
+    const turn = f64_of_int(i) * 2.39996 + noise.chance(own + 50) * 6.0
+    const side = space.unit(space.cross(ways[k], space.p(0.2, 1.0, 0.1)))
+    const other = space.cross(side, ways[k])
+    const next = space.plus(space.times(ways[k], 0.8), space.plus(space.times(side, f64_cos(turn)), space.times(other, f64_sin(turn))))
+    add_bare(inout wood, inout red, line[k], next, long * (0.4 + 0.22 * noise.chance(own + 60 + i)), level + 1, fruit, own * 11 + i * 17 + 3)
+  }
+}
+
+function bush(name: Text, stems: I64, high: F64, spread: F64, fruit: F64, own: I64) -> gltf.Mesh {
+  var wood = gltf.no_part(1)
+  var red = gltf.no_part(berries())
+  for i in list_range(0, stems) {
+    const turn = f64_of_int(i) * 2.39996
+    const lean = spread * f64_sqrt((f64_of_int(i) + 0.5) / f64_of_int(stems))
+    add_bare(inout wood, inout red, space.p(f64_cos(turn) * 0.05 * lean, -0.05, f64_sin(turn) * 0.05 * lean), space.p(f64_cos(turn) * lean, 1.0, f64_sin(turn) * lean), high * (0.65 + 0.4 * noise.chance(own + i)), 0, fruit, own * 101 + i * 1009)
+  }
+  return gltf.Mesh { name: name, parts: if fruit > 0.0 { [wood, red] } else { [wood] }, far: [] }
+}
+
+/// A tuft of long grass whose blades bend over at their tips. Some of them carry seeds.
+function tuft(name: Text, blades: I64, high: F64, spread: F64, own: I64) -> gltf.Mesh {
+  var out = gltf.no_part(straw())
+  for i in list_range(0, blades) {
+    const k = own * 1000 + i * 9
+    const turn = noise.chance(k) * 6.28318530718
+    const away = spread * f64_sqrt(noise.chance(k + 1))
+    const lean = turn + (noise.chance(k + 2) - 0.5) * 1.2
+    const long = high * (0.45 + 0.6 * noise.chance(k + 3))
+    leaves.add_blade(inout out, space.p(f64_cos(turn) * away, -0.04, f64_sin(turn) * away), space.p(f64_cos(lean), 0.0, f64_sin(lean)), long, 0.004 + 0.004 * noise.chance(k + 4), 0.45 + 0.95 * noise.chance(k + 5), 1 + int_of_f64(noise.chance(k + 6) * 6.99))
+  }
+  return gltf.Mesh { name: name, parts: [out], far: [] }
+}
+
+/// The twigs in the picture of the fir, as their edges at the left, the top, the right, and the bottom, and the middle of the stalk.
+function sprigs() -> List<List<F64>> => [
+  [0.300, 0.397, 0.648, 0.776, 0.484], [0.632, 0.450, 0.960, 0.830, 0.790], [0.650, 0.038, 0.940, 0.370, 0.809], [0.186, 0.044, 0.432, 0.312, 0.306],
+]
+
+/// Adds a twig with needles that starts at `at`, goes along `way`, and has its flat side to `up`. Its sides and its end hang.
+function add_sprig(inout out: gltf.Part, at: space.P, way: space.P, up: space.P, long: F64, own: I64) -> Unit {
+  const s = sprigs()[int_of_f64(noise.chance(own) * 3.99)]
+  const side = space.unit(space.cross(way, up))
+  const over = space.cross(side, way)
+  const scale = long / (s[3] - s[1])
+  const hang = 0.12 + 0.25 * noise.chance(own + 1)
+  const flip = if noise.chance(own + 2) < 0.5 { 1.0 } else { -1.0 }
+  const first = list_length(out.points) / 3
+  var to = out
+  for j in list_range(0, 4) {
+    const v = f64_of_int(j) / 3.0
+    for i in list_range(0, 3) {
+      const u = [s[0], s[4], s[2]][i]
+      const across = (u - s[4]) * scale * flip
+      const down = f64_abs(across) * 0.35 + v * v * long * hang
+      const p = space.plus(space.plus(at, space.times(way, v * long)), space.minus(space.times(side, across), space.times(over, down)))
+      const n = space.unit(space.plus(space.plus(over, space.times(side, f64_of_int(i - 1) * flip * 0.35)), space.times(way, v * hang)))
+      to = gltf.Part { ..to, points: list_concat(to.points, [p.x, p.y, p.z]), normals: list_concat(to.normals, [n.x, n.y, n.z]), places: list_concat(to.places, [u, s[3] + (s[1] - s[3]) * v]) }
+    }
+  }
+  var triangles = to.triangles
+  for j in list_range(0, 3) {
+    for i in list_range(0, 2) {
+      const a = first + j * 3 + i
+      const b = a + 3
+      triangles = list_concat(triangles, if flip > 0.0 { [a, a + 1, b, a + 1, b + 1, b] } else { [a, b, a + 1, a + 1, b, b + 1] })
+    }
+  }
+  out = gltf.Part { ..to, triangles: triangles }
+}
+
+/// Adds a bough of a spruce, which hangs in its middle and comes up at its end, with twigs on both sides and smaller boughs.
+function add_bough(inout wood: gltf.Part, inout green: gltf.Part, from: space.P, to: space.P, long: F64, level: I64, own: I64) -> Unit {
+  const twig = 0.2 + 0.1 * noise.chance(own)
+  const steps = int_max(int_of_f64(f64_round(long / 0.085)), 3)
+  const step = long / f64_of_int(steps)
+  const up = space.p(0.0, 1.0, 0.0)
+  var way = to
+  var at = from
+  var line = [from]
+  for i in list_range(0, steps) {
+    const t = f64_of_int(i + 1) / f64_of_int(steps)
+    way = space.unit(space.plus(way, space.plus(space.p(0.0, (if t < 0.55 { -0.75 } else { 0.85 }) * step, 0.0), space.times(leaves.any(own * 13 + i * 3), 0.05))))
+    at = space.plus(at, space.times(way, step))
+    line = list_push(line, at)
+    const side = space.unit(space.cross(way, up))
+    const hand = if i % 2 == 0 { 1.0 } else { -1.0 }
+    const away = space.unit(space.plus(space.times(way, 0.75), space.plus(space.times(side, hand), space.p(0.0, -0.12, 0.0))))
+    // The inner part of a long bough has no light, and few needles.
+    if t * long < 0.12 + long * 0.12 { continue }
+    const rest = long * (1.0 - t)
+    if level == 0 && long > 0.7 && i % 3 != 2 && rest > 0.2 {
+      add_bough(inout wood, inout green, at, away, f64_min(rest * 0.62, long * 0.4), 1, own * 7 + i * 31 + 5)
+    } else {
+      add_sprig(inout green, at, away, space.unit(space.plus(up, space.times(leaves.any(own * 17 + i * 3), 0.35))), twig * (0.75 + 0.4 * noise.chance(own + i + 9)), own * 23 + i * 7)
+    }
+    if i % 2 == 0 { add_sprig(inout green, at, space.unit(space.plus(way, space.times(leaves.any(own * 19 + i * 3), 0.3))), space.unit(space.plus(up, space.times(leaves.any(own * 29 + i * 3), 0.5))), twig, own * 37 + i * 7) }
+  }
+  add_sprig(inout green, at, way, up, twig * 1.1, own * 41)
+  leaves.add_twig(inout wood, line, 0.004 + long * 0.008, 0.002, if level == 0 { 5 } else { 3 })
+}
+
+/// A spruce with boughs from the ground to its top. `wide` is half its width.
+function spruce(name: Text, high: F64, wide: F64, own: I64) -> gltf.Mesh {
+  var wood = gltf.no_part(1)
+  var green = gltf.no_part(needles())
+  var at = space.p(0.0, -0.2, 0.0)
+  var line = [at]
+  for i in list_range(0, 12) {
+    at = space.plus(at, space.p((noise.chance(own * 3 + i) - 0.5) * 0.02 * high, (high + 0.2) / 12.0, (noise.chance(own * 5 + i) - 0.5) * 0.02 * high))
+    line = list_push(line, at)
+  }
+  leaves.add_twig(inout wood, line, 0.01 + high * 0.014, 0.004, 8)
+  const boughs = int_of_f64(28.0 + high * 26.0)
+  for i in list_range(0, boughs) {
+    // They are closer to each other near the top.
+    const t = 1.0 - f64_pow(1.0 - (f64_of_int(i) + 0.5) / f64_of_int(boughs), 0.8)
+    const y = 0.12 + (high - 0.2) * t
+    const k = f64_min((y + 0.2) / (high + 0.2) * 12.0, 11.99)
+    const low = line[int_of_f64(k)]
+    const from = space.plus(low, space.times(space.minus(line[int_of_f64(k) + 1], low), k - f64_floor(k)))
+    const turn = f64_of_int(i) * 2.39996 + noise.chance(own * 7 + i) * 0.7
+    const long = (0.1 + wide * f64_pow(1.0 - t, 0.85)) * (0.78 + 0.35 * noise.chance(own * 9 + i))
+    add_bough(inout wood, inout green, from, space.unit(space.p(f64_cos(turn), 0.05 + 0.75 * t * t, f64_sin(turn))), long, 0, own * 1000 + i * 17)
+  }
+  add_sprig(inout green, at, space.p(0.0, 1.0, 0.0), space.p(1.0, 0.0, 0.0), 0.28, own)
+  add_sprig(inout green, at, space.p(0.0, 1.0, 0.0), space.p(0.0, 0.0, 1.0), 0.28, own + 1)
+  return gltf.Mesh { name: name, parts: [green, wood], far: [] }
+}
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder for the picture and the file to write") }
+  if !file_exists(args[0]) { dir_create(args[0])? }
+  leaves.draw_pictures(args[0], "birch", drawn)?
+  leaves.draw_pictures(args[0], "straw", dry)?
+  leaves.draw_pictures(args[0], "snow", fallen)?
+  const birch = crown.Shape { name: "birch_1", stem: 4.2, stems: 1, high: 11.0, wide: 2.6, lobes: 10, points: 2600, step: 0.28, leaf: 1, leaf_size: 0.0, leaves: 0, own: 61 }
+  const bare = fn(s: crown.Shape) -> gltf.Mesh effects { io } {
+    const m = crown.tree(s)
+    // The first part has the leaves.
+    return gltf.Mesh { ..m, parts: list_drop(m.parts, 1), far: list_map(m.far, fn(f: gltf.Far) -> gltf.Far { return gltf.Far { ..f, of: f.of - 1 } }) }
+  }
+  const drawn_leaves = leaves.materials("../leaves")
+  const meshes = [
+    bare(birch), bare(crown.Shape { ..birch, name: "birch_2", stems: 2, stem: 3.4, high: 9.5, own: 67 }), bare(crown.Shape { ..birch, name: "birch_3", stem: 2.2, high: 6.0, wide: 1.6, points: 1500, step: 0.2, own: 71 }),
+    bush("berries_1", 7, 0.75, 0.9, 0.55, 1), bush("berries_2", 6, 0.95, 0.6, 0.4, 2), bush("bare_1", 8, 0.6, 1.1, 0.0, 3), bush("bare_2", 7, 0.8, 0.8, 0.0, 4),
+    tuft("straw_1", 170, 0.62, 0.1, 5), tuft("straw_2", 140, 0.8, 0.09, 6), tuft("straw_3", 200, 0.45, 0.13, 7), tuft("straw_4", 90, 0.55, 0.06, 8),
+    spruce("spruce_1", 5.2, 1.65, 11), spruce("spruce_2", 3.6, 1.35, 12), spruce("spruce_3", 1.5, 0.62, 13), spruce("spruce_4", 0.95, 0.5, 14),
+  ]
+  const materials = [
+    drawn_leaves[0], drawn_leaves[1], gltf.Material { name: "birch", color: "birch_diff.bmp", normal: "birch_nor.bmp", rough: "birch_arm.bmp" },
+    gltf.Material { name: "straw", color: "straw_diff.bmp", normal: "straw_nor.bmp", rough: "straw_arm.bmp" }, gltf.Material { ..drawn_leaves[0], name: "berries" },
+    gltf.Material { name: "needles", color: "../fir_tree_01/textures/fir_tree_01_twig_diff_2k.jpg", normal: "../fir_tree_01/textures/fir_tree_01_twig_nor_gl_2k.jpg", rough: "../fir_tree_01/textures/fir_tree_01_twig_arm_2k.jpg" },
+  ]
+  return bake.write(args[0], gltf.Model { meshes: meshes, materials: materials, pieced: false }, args[1], 500000)
+}
