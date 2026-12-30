@@ -2777,8 +2777,11 @@ impl<'a> Lowerer<'a> {
 
     /// A `match` statement or value, as `match_stmt` and `match_expr` in
     /// `src/compile.rs` compile it: the scrutinee once, then each arm's tests, outer case
-    /// first, its bindings, and its body. A failed test goes to the next arm. After the
-    /// last arm the program stops. Returns the value of a `match` value.
+    /// first, its bindings, and its body. A failed test goes to the next arm. The last arm
+    /// has no tests: the checker refuses a `match` that leaves a value out, and one it
+    /// cannot decide (`MAT006`), so every value that comes to the last arm matches it.
+    /// Bytecode keeps those tests and stops after them. Returns the value of a `match`
+    /// value.
     fn match_on(
         &mut self,
         scrut: ExprId,
@@ -2796,7 +2799,7 @@ impl<'a> Lowerer<'a> {
             edges: Vec::new(),
         };
         let before = self.snapshot(self.vars.len());
-        for (pat, body) in arms {
+        for (i, (pat, body)) in arms.iter().enumerate() {
             if self.cur.is_none() {
                 // An earlier arm matches every value.
                 break;
@@ -2806,7 +2809,9 @@ impl<'a> Lowerer<'a> {
                 extra: Vec::new(),
                 edges: Vec::new(),
             };
-            self.pattern_tests(pat, s, &mut Vec::new(), &mut fails);
+            if i + 1 < arms.len() {
+                self.pattern_tests(pat, s, &mut Vec::new(), &mut fails);
+            }
             self.pattern_binds(pat, s, &mut Vec::new());
             match body {
                 ArmBody::Block(b) => {
