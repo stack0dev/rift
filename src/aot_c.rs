@@ -7086,6 +7086,7 @@ static void rift_socket_dispose(RiftSocket *s) {
   if (s->ctx) tls.SSL_CTX_free(s->ctx);
   s->ssl = NULL;
   s->ctx = NULL;
+  rift_displace(s->fd);
   close(s->fd);
   s->fd = -1;
 }
@@ -7193,27 +7194,13 @@ typedef struct {
   bool unsure;
 } RiftNeed;
 
-/* Has the poller report what a task needs. */
-static int rift_poll_for(RiftNeed need) {
-  RiftWatch *known = need.unsure ? NULL : rift_watch_at(need.fd);
-  if (known && __atomic_load_n(&known->polled[need.dir], __ATOMIC_ACQUIRE)) return 0;
-  rift_lock();
-  int err = rift_open_poller();
-  RiftWatch *w = err ? NULL : rift_watch_of(need.fd);
-  if (!err && !w) err = ENOMEM;
-  if (!err && (need.unsure || !w->polled[need.dir])) {
-    err = rift_poll_fd(need.fd, need.dir, w->polled[need.dir], w->polled[!need.dir]);
-    if (!err) __atomic_store_n(&w->polled[need.dir], true, __ATOMIC_RELEASE);
-  }
-  rift_unlock();
-  return err;
-}
-
 /* Waits for what the task needs. Another task can end the wait for a socket that it
    changed, so the caller looks at the socket and tries again. */
 static int rift_ready(RiftNeed need, int64_t end) {
-  int err = rift_poll_for(need);
+  int err = rift_poll_for(need.fd, need.dir, need.unsure);
   if (err) return err;
+  int outcome = rift_wait_light(need.fd, need.dir, need.seen, end);
+  if (outcome >= 0) return outcome;
   RiftArm arm = { .op = RIFT_READY, .fd = need.fd, .dir = need.dir, .seen = need.seen,
                   .target = rift_val_unit(), .value = rift_val_unit() };
   int64_t selected = rift_choose_until(&arm, 1, RIFT_FOR_SOCKET, end).selected;
@@ -7678,7 +7665,7 @@ static bool rift_try_socket_arm(RiftArm *a, bool sure, RiftVal *result) {
     }
     if (taken || stopped) return true;
   }
-  int err = rift_poll_for(need);
+  int err = rift_poll_for(need.fd, need.dir, need.unsure);
   if (err) *result = rift_os_error(err);
   a->fd = need.fd;
   a->dir = need.dir;
@@ -7751,7 +7738,7 @@ static RiftVal rift_take_for_tls(RiftSocket *s) {
     fd = fcntl(s->fd, F_DUPFD_CLOEXEC, 0);
     if (fd < 0) err = errno;
     else {
-      rift_unpoll_fd(s->fd);
+      rift_forget_fd(s->fd);
       rift_set_state(s, RIFT_CLOSED);
       rift_release_fd(s);
     }
