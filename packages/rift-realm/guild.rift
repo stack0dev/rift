@@ -1,0 +1,411 @@
+module guild
+
+import bake
+import castle
+import gltf
+import mason
+import noise
+import render
+import shaped
+import space
+import stone
+
+// Builds the house of a guild from single stones: a window with shutters below a small roof, a pipe of copper, and a door with
+// a shield. The front lies at z = 0 and looks along z.
+//
+//   rift run --entry guild.main packages/rift-realm packages/rift-gpu -- ASSETS OUT
+//
+// ASSETS is the folder of the materials that fetch.py loaded.
+
+/// The materials, by their numbers in the parts.
+function stones() -> I64 => 0
+
+function wood() -> I64 => 1
+
+function green() -> I64 => 2
+
+function slate() -> I64 => 3
+
+function iron() -> I64 => 4
+
+function panes() -> I64 => 5
+
+function bronze() -> I64 => 6
+
+function copper() -> I64 => 7
+
+function enamel() -> I64 => 8
+
+function earth() -> I64 => 9
+
+/// The folder of the pictures of each material.
+function folders() -> List<Text> => ["rock_boulder_dry", "weathered_brown_planks", "weathered_brown_planks", "rock_boulder_dry", "rust_coarse_01", "beige_wall_001", "beige_wall_001", "green_metal_rust", "green_metal_rust", "forest_ground_04"]
+
+function look(material: I64) -> render.Look {
+  const plain = render.plain_look()
+  const pieces = render.Look { ..plain, pieces: true }
+  if material == stones() { return render.Look { ..pieces, tint: [0.33, 0.35, 0.385], bumpy: 1.8 } }
+  if material == wood() { return render.Look { ..pieces, tint: [0.42, 0.33, 0.27] } }
+  if material == green() { return render.Look { ..pieces, tint: [0.24, 0.42, 0.33] } }
+  if material == slate() { return render.Look { ..pieces, tint: [0.17, 0.17, 0.19], rough: 0.85 } }
+  if material == iron() { return render.Look { ..plain, tint: [0.16, 0.17, 0.18], rough: 0.7 } }
+  if material == panes() { return render.Look { ..plain, tint: [0.1, 0.11, 0.1], rough: 0.12, bumpy: 0.5 } }
+  if material == bronze() { return render.Look { ..plain, metal: true, tint: [1.15, 0.88, 0.52], rough: 0.8 } }
+  if material == copper() { return render.Look { ..pieces, tint: [0.4, 0.72, 2.0], rough: 0.95, bumpy: 1.6 } }
+  if material == enamel() { return render.Look { ..plain, tint: [0.1, 0.18, 0.85], rough: 0.9, bumpy: 1.6 } }
+  return plain
+}
+
+function num(i: I64) -> F64 => f64_of_int(i)
+
+function turn() -> F64 => 6.28318530718
+
+/// The house goes from the left to the right, and back from the front.
+function left() -> F64 => -5.0
+
+function right() -> F64 => 7.4
+
+function back() -> F64 => 8.0
+
+function eaves() -> F64 => 9.6
+
+/// How far the walls go below the ground.
+function deep() -> F64 => -1.0
+
+function front() -> fn(F64, F64, F64) -> space.P => mason.flat(0.0, 0.0, 0.0)
+
+/// An opening with a flat top.
+function square(x: F64, low: F64, half: F64, high: F64) -> mason.Open => mason.Open { x: x, low: low, wide: half, spring: high, arc: 0.0 }
+
+/// The window with the shutters, and the door.
+function shuttered() -> mason.Open => square(-1.55, 2.35, 0.62, 4.0)
+
+function door() -> mason.Open => mason.Open { x: 4.0, low: 0.95, wide: 1.05, spring: 2.95, arc: 1.58 }
+
+function pipe_x() -> F64 => 1.12
+
+/// One sheet that fills an opening with a flat top.
+function glass(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, o: mason.Open, d: F64) -> Unit {
+  mason.panel(inout out, at, [[o.x - o.wide, o.low], [o.x + o.wide, o.low], [o.x + o.wide, o.spring], [o.x - o.wide, o.spring]], d)
+}
+
+/// Bars of lead that cross each other and leave panes of `size` metres that stand on a corner.
+function lattice(inout lead: gltf.Part, at: fn(F64, F64, F64) -> space.P, o: mason.Open, d: F64, size: F64, own: I64) -> Unit {
+  const high = o.spring - o.low
+  const wide = o.wide * 2.0
+  const count = int_of_f64((high + wide) / size)
+  for way in [-1.0, 1.0] {
+    for i in list_range(1, count + 1) {
+      // The bar goes up from the point where it comes in, on the low side or on the upright one.
+      const sum = size * num(i)
+      const u0 = f64_max(sum - high, 0.0)
+      const u1 = f64_min(sum, wide)
+      if u1 - u0 < 0.03 { continue }
+      const place = fn(u: F64) -> space.P { return at(o.x + (u - o.wide) * way, o.low + sum - u, d) }
+      mason.beam(inout lead, place(u0), place(u1), space.minus(at(0.0, 0.0, 1.0), at(0.0, 0.0, 0.0)), 0.014, 0.016, own + i)
+    }
+  }
+}
+
+/// Stones around an opening with a flat top, and a sill.
+function frame(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, o: mason.Open, own: I64) -> Unit {
+  const bar = 0.17
+  const rows = int_max(int_of_f64((o.spring - o.low) / 0.5), 1)
+  for side in [-1.0, 1.0] {
+    for i in list_range(0, rows) {
+      const y = fn(k: I64) -> F64 { return o.low + (o.spring - o.low) * num(k) / num(rows) }
+      const inner = o.x + o.wide * side
+      const outer = inner + bar * side
+      stone.add_rounded(inout out, mason.box(at, f64_min(inner, outer), f64_max(inner, outer), y(i) + 0.003, y(i + 1) - 0.003, -0.45, 0.07), own + i + int_of_f64(side) * 10 + 10, 0.03)
+    }
+  }
+  stone.add_rounded(inout out, mason.box(at, o.x - o.wide - bar - 0.08, o.x + o.wide + bar + 0.08, o.spring, o.spring + 0.26, -0.45, 0.1), own + 30, 0.035)
+  stone.add_rounded(inout out, mason.box(at, o.x - o.wide - bar - 0.12, o.x + o.wide + bar + 0.12, o.low - 0.2, o.low, -0.45, 0.24), own + 31, 0.05)
+}
+
+/// A tall window with a post of stone in its middle and panes with bars.
+function tall(inout out: gltf.Part, inout cuts: shaped.Cuts, at: fn(F64, F64, F64) -> space.P, o: mason.Open, own: I64) -> Unit {
+  shaped.paint(inout cuts, out, stones())
+  frame(inout out, at, o, own)
+  stone.add_rounded(inout out, mason.box(at, o.x - 0.05, o.x + 0.05, o.low, o.spring, -0.36, -0.06), own + 40, 0.025)
+  shaped.paint(inout cuts, out, panes())
+  glass(inout out, at, o, -0.3)
+  shaped.paint(inout cuts, out, iron())
+  for side in [-1.0, 1.0] { stone.add_sawn(inout out, mason.box(at, o.x + o.wide * 0.5 * side - 0.012, o.x + o.wide * 0.5 * side + 0.012, o.low, o.spring, -0.31, -0.27), own + 50 + int_of_f64(side), 0.003) }
+  const rows = int_of_f64((o.spring - o.low) / 0.42)
+  for i in list_range(1, rows) {
+    const y = o.low + (o.spring - o.low) * num(i) / num(rows)
+    stone.add_sawn(inout out, mason.box(at, o.x - o.wide, o.x + o.wide, y - 0.012, y + 0.012, -0.31, -0.27), own + 60 + i, 0.003)
+  }
+}
+
+/// Stones that carry something, larger from below. Its top is at the height `y`.
+function corbel(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, x: F64, half: F64, y: F64, out_by: F64, own: I64) -> Unit {
+  for k in list_range(0, 3) { stone.add_rounded(inout out, mason.box(at, x - half, x + half, y - 0.6 + 0.2 * num(k), y - 0.404 + 0.2 * num(k), -0.2, out_by * (0.4 + 0.3 * num(k))), own + k, 0.05) }
+}
+
+/// The walls, with their steps, pillars, and tall windows, and the roof.
+function shell(inout out: gltf.Part, inout cuts: shaped.Cuts) -> Unit {
+  const at = front()
+  const above = [square(-3.15, 6.55, 0.5, 8.7), square(-1.2, 6.55, 0.5, 8.7), square(2.75, 6.55, 0.62, 8.9), square(4.45, 6.55, 0.62, 8.9), square(6.15, 6.55, 0.62, 8.9)]
+  shaped.paint(inout cuts, out, stones())
+  mason.courses_of(0.66, inout out, at, left(), right(), deep(), eaves(), list_concat([shuttered(), door()], above), 0.16, 0.7, 1)
+  // The foot of the wall stands out, and so does the pillar at the corner.
+  const foot = fn(u: F64, y: F64, d: F64) -> space.P { return at(u, y, d + 0.26) }
+  mason.courses(inout out, foot, left() - 0.2, right() + 0.2, deep(), 0.62, [], 0.0, 0.5, 2)
+  mason.ledge(inout out, at, left() - 0.25, right() + 0.25, 0.62, 0.8, 0.34, 3)
+  const pillar = fn(u: F64, y: F64, d: F64) -> space.P { return at(u, y, d + 0.42) }
+  mason.courses_of(0.66, inout out, pillar, left() - 0.2, left() + 0.95, deep(), 5.55, [], 0.0, 0.6, 4)
+  mason.courses_of(0.66, inout out, mason.flat(left() - 0.2, 0.0, 0.0 - turn() * 0.25), -0.35, 0.4, deep(), 5.55, [], 0.0, 0.3, 5)
+  // The steps between the storeys.
+  mason.ledge(inout out, at, left() - 0.3, right() + 0.15, 5.55, 5.75, 0.5, 6)
+  mason.ledge(inout out, at, left() - 0.1, right() + 0.1, 5.75, 5.93, 0.24, 7)
+  mason.ledge(inout out, at, left() - 0.15, right() + 0.15, eaves() - 0.3, eaves(), 0.3, 8)
+  for x in [0.55, 2.0, 5.65] { corbel(inout out, at, x, 0.17, 5.55, 0.46, 900 + int_of_f64(x * 10.0)) }
+  // Slim pillars beside the window.
+  for x in [-2.95, -0.15] { mason.buttress(inout out, at, x, 0.2, 0.7, 5.2, 0.26, 920 + int_of_f64(x)) }
+
+  const walls = [[left(), 0.0 - back() * 0.5, 0.0 - turn() * 0.25, back() * 0.5], [right(), 0.0 - back() * 0.5, turn() * 0.25, back() * 0.5], [(left() + right()) * 0.5, 0.0 - back(), turn() * 0.5, (right() - left()) * 0.5]]
+  for w in list_range(0, 3) {
+    const side = mason.flat(walls[w][0], walls[w][1], walls[w][2])
+    const half = walls[w][3]
+    const lights = [square(-1.9, 6.55, 0.5, 8.7), square(1.9, 6.55, 0.5, 8.7), square(0.0, 2.3, 0.45, 3.9)]
+    shaped.paint(inout cuts, out, stones())
+    mason.courses_of(0.66, inout out, side, 0.0 - half, half, deep(), eaves(), lights, 0.16, 0.6, 10 + w)
+    mason.ledge(inout out, side, 0.0 - half, half, 5.55, 5.8, 0.22, 20 + w)
+    for i in list_range(0, 3) { tall(inout out, inout cuts, side, lights[i], 3000 + w * 400 + i * 100) }
+  }
+  for i in list_range(0, list_length(above)) { tall(inout out, inout cuts, at, above[i], 2000 + i * 100) }
+
+  // The roof has its ridge along x, over a gable of stone on each side.
+  const high = 5.2
+  const reach = 0.55
+  const run = back() * 0.5 + reach
+  const long = f64_sqrt(run * run + high * high)
+  shaped.paint(inout cuts, out, stones())
+  for w in [0, 1] {
+    const side = mason.flat(walls[w][0], walls[w][1], walls[w][2])
+    for k in list_range(0, 11) {
+      const half = back() * 0.5 * (1.0 - num(k + 1) / 12.0)
+      mason.courses(inout out, side, 0.0 - half, half, eaves() + 0.4 * num(k), eaves() + 0.4 * num(k + 1), [], 0.0, 0.5, 30 + w * 20 + k)
+    }
+  }
+  const middle = (left() + right()) * 0.5
+  const half = (right() - left()) * 0.5 + 0.3
+  for w in [0, 1] {
+    const way = if w == 0 { 1.0 } else { -1.0 }
+    const plane = fn(u: F64, v: F64, d: F64) -> space.P {
+      return space.p(middle + u * way, eaves() - 0.1 + v * high / long + d * run / long, 0.0 - back() * 0.5 + (run - v * run / long + d * high / long) * way)
+    }
+    shaped.paint(inout cuts, out, slate())
+    mason.slates(inout out, plane, long, fn(_: F64) -> F64 { return 0.0 - half }, fn(_: F64) -> F64 { return half }, fn(_: F64) -> F64 { return 0.27 }, 70 + w)
+    shaped.paint(inout cuts, out, wood())
+    stone.add_sawn(inout out, mason.box(plane, 0.0 - half + 0.03, half - 0.03, 0.02, long, -0.12, -0.03), 72 + w, 0.01)
+  }
+  mason.beam(inout out, space.p(left() - 0.35, eaves() + high - 0.08, 0.0 - back() * 0.5), space.p(right() + 0.35, eaves() + high - 0.08, 0.0 - back() * 0.5), space.p(0.0, 0.0, 1.0), 0.2, 0.26, 74)
+}
+
+/// The window with panes that stand on a corner, its shutters, the small roof above it, and the box for flowers.
+function low_window(inout out: gltf.Part, inout cuts: shaped.Cuts) -> Unit {
+  const at = front()
+  const o = shuttered()
+  shaped.paint(inout cuts, out, stones())
+  frame(inout out, at, o, 1000)
+  shaped.paint(inout cuts, out, panes())
+  glass(inout out, at, o, -0.2)
+  shaped.paint(inout cuts, out, iron())
+  lattice(inout out, at, o, -0.185, 0.2, 1100)
+  shaped.paint(inout cuts, out, wood())
+  const wide = [o.x - o.wide, o.x + o.wide]
+  for x in [o.x - o.wide + 0.04, o.x, o.x + o.wide - 0.04] { mason.beam_on(inout out, at, [x, o.low], [x, o.spring], -0.1, 0.08, 1150 + int_of_f64(x * 20.0)) }
+  for y in [o.low + 0.04, o.low + 1.05, o.spring - 0.04] { mason.beam_on(inout out, at, [wide[0], y], [wide[1], y], -0.09, 0.08, 1160 + int_of_f64(y * 10.0)) }
+
+  // Each shutter hangs at the side of the window and stands open, almost at the wall.
+  for side in [-1.0, 1.0] {
+    const hinge = o.x + (o.wide + 0.16) * side
+    const open = fn(u: F64, y: F64, d: F64) -> space.P { return at(hinge + (u * 0.88 - d * 0.47) * side, y, 0.1 + u * 0.47 + d * 0.88) }
+    const own = 1200 + 40 * int_of_f64(side + 1.0)
+    // A box on the left side would be inside out, so its ends change places there.
+    const flat = fn(u0: F64, u1: F64, y0: F64, y1: F64, d0: F64, d1: F64) -> List<space.P> { return if side > 0.0 { mason.box(open, u0, u1, y0, y1, d0, d1) } else { mason.box(open, u1, u0, y0, y1, d0, d1) } }
+    shaped.paint(inout cuts, out, green())
+    for i in list_range(0, 4) { stone.add_rounded(inout out, flat(0.155 * num(i) + 0.003, 0.155 * num(i + 1) - 0.003, o.low + 0.02 * noise.chance(own + i), o.spring - 0.02 * noise.chance(own + i + 5), -0.02, 0.02), own + i, 0.008) }
+    for y in [o.low + 0.2, o.spring - 0.32] { stone.add_rounded(inout out, flat(0.01, 0.61, y, y + 0.12, 0.02, 0.055), own + 10 + int_of_f64(y * 4.0), 0.01) }
+    const face = space.minus(open(0.0, 0.0, 1.0), open(0.0, 0.0, 0.0))
+    mason.beam(inout out, open(0.05, o.low + 0.32, 0.037), open(0.56, o.spring - 0.32, 0.037), face, 0.11, 0.035, own + 20)
+    shaped.paint(inout cuts, out, iron())
+    for y in [o.low + 0.26, o.spring - 0.26] { stone.add_sawn(inout out, flat(-0.06, 0.5, y - 0.02, y + 0.02, 0.055, 0.067), own + 24 + int_of_f64(y), 0.003) }
+  }
+
+  // The small roof.
+  const from = o.x - 1.5
+  const to = o.x + 1.5
+  const y = 4.62
+  const reach = 0.98
+  const rise = 0.52
+  const long = f64_sqrt(reach * reach + rise * rise)
+  const plane = fn(u: F64, v: F64, d: F64) -> space.P { return at(u, y + v * rise / long + d * reach / long, reach - v * reach / long + d * rise / long) }
+  shaped.paint(inout cuts, out, slate())
+  mason.slates(inout out, plane, long, fn(_: F64) -> F64 { return from }, fn(_: F64) -> F64 { return to }, fn(_: F64) -> F64 { return 0.22 }, 12)
+  shaped.paint(inout cuts, out, wood())
+  stone.add_sawn(inout out, mason.box(plane, from + 0.02, to - 0.02, 0.02, long, -0.07, -0.028), 1300, 0.008)
+  mason.beam_on(inout out, at, [from - 0.05, y - 0.06], [to + 0.05, y - 0.06], reach + 0.02, 0.15, 1301)
+  for i in list_range(0, 8) {
+    const x = from + 0.12 + (to - from - 0.24) * num(i) / 7.0
+    mason.beam(inout out, plane(x, 0.02, -0.11), plane(x, long, -0.11), space.p(0.0, 1.0, 0.0), 0.07, 0.08, 1310 + i)
+    // A knob hangs below the end of each rafter.
+    shaped.turned(inout out, at(x, y - 0.33, reach - 0.07), [[0.0, 0.0], [0.022, 0.02], [0.045, 0.07], [0.04, 0.11], [0.02, 0.14], [0.035, 0.16], [0.035, 0.21]], 10, 0, 1320 + i)
+  }
+  for x in [from + 0.22, to - 0.22] {
+    mason.beam_on(inout out, at, [x, 3.45], [x, 5.1], 0.13, 0.15, 1330 + int_of_f64(x * 3.0))
+    mason.beam(inout out, at(x, 3.6, 0.1), at(x, y - 0.12, reach - 0.1), space.p(1.0, 0.0, 0.0), 0.12, 0.12, 1340 + int_of_f64(x * 3.0))
+  }
+
+  // The box for flowers stands on a stone that two others carry.
+  shaped.paint(inout cuts, out, stones())
+  stone.add_rounded(inout out, mason.box(at, o.x - 1.05, o.x + 1.05, 1.62, 1.78, -0.2, 0.56), 1400, 0.045)
+  for x in [o.x - 0.66, o.x + 0.66] { corbel(inout out, at, x, 0.16, 1.62, 0.5, 1410 + int_of_f64(x * 5.0)) }
+  shaped.paint(inout cuts, out, wood())
+  for i in list_range(0, 13) { stone.add_rounded(inout out, mason.box(at, o.x - 0.91 + 0.14 * num(i), o.x - 0.775 + 0.14 * num(i), 1.785, 2.0 + 0.015 * noise.chance(1420 + i), 0.46, 0.5), 1420 + i, 0.01) }
+  for side in [-1.0, 1.0] { stone.add_rounded(inout out, mason.box(at, o.x + 0.91 * side - 0.02, o.x + 0.91 * side + 0.02, 1.785, 2.02, 0.26, 0.5), 1440 + int_of_f64(side), 0.01) }
+  mason.beam_on(inout out, at, [o.x - 0.95, 1.97], [o.x + 0.95, 1.97], 0.53, 0.05, 1445)
+  shaped.paint(inout cuts, out, earth())
+  stone.add_rounded(inout out, mason.box(at, o.x - 0.9, o.x + 0.9, 1.79, 1.95, 0.24, 0.47), 1446, 0.03)
+}
+
+/// The pipe that brings water down from the roof.
+function pipe(inout out: gltf.Part, inout cuts: shaped.Cuts) -> Unit {
+  const at = front()
+  const x = pipe_x()
+  const d = 0.5
+  shaped.paint(inout cuts, out, copper())
+  // The upper part stands before the steps of the wall, and the lower one comes back to it.
+  shaped.tube(inout out, [at(x, eaves() - 0.2, d), at(x, 5.25, d)], 0.065, 14, 1500)
+  shaped.turned(inout out, at(x, 5.0, d), [[0.075, 0.0], [0.08, 0.1], [0.12, 0.2], [0.18, 0.38], [0.2, 0.4], [0.2, 0.47], [0.17, 0.49], [0.17, 0.53], [0.21, 0.55], [0.21, 0.6], [0.07, 0.61]], 16, 0, 1501)
+  shaped.tube(inout out, [at(x, 5.05, d), at(x, 4.75, d), at(x, 4.55, d - 0.03), at(x, 4.35, 0.3), at(x, 4.15, 0.21), at(x, 3.9, 0.2), at(x, 1.1, 0.2), at(x, 0.95, 0.24), at(x, 0.8, 0.42), at(x, 0.6, 0.45), at(x, 0.12, 0.45), at(x, 0.03, 0.6)], 0.075, 14, 1502)
+  for y in [3.85, 2.75, 1.65] {
+    shaped.turned(inout out, at(x, y, 0.2), [[0.077, 0.0], [0.092, 0.012], [0.092, 0.055], [0.077, 0.067]], 14, 0, 1510 + int_of_f64(y))
+    shaped.paint(inout cuts, out, iron())
+    stone.add_sawn(inout out, mason.box(at, x - 0.13, x + 0.13, y + 0.018, y + 0.05, 0.0, 0.2), 1520 + int_of_f64(y), 0.004)
+    shaped.paint(inout cuts, out, copper())
+  }
+}
+
+/// Half of the shield at a height from -1 at its point to 1 at its top.
+function shield_half(v: F64) -> F64 => if v > 0.1 { 1.0 + 0.05 * (v - 0.1) } else { f64_sqrt(f64_max(1.0 - f64_pow((0.1 - v) / 1.1, 1.9), 0.0)) }
+
+/// A shield with three ears of corn. Its middle is at (`x`, `y`), and `d` metres before the wall.
+function shield(inout out: gltf.Part, inout cuts: shaped.Cuts, at: fn(F64, F64, F64) -> space.P, x: F64, y: F64, d: F64, wide: F64, high: F64) -> Unit {
+  // The top goes down from its middle to a hollow, and up to the corners.
+  const place = fn(s: F64, v: F64) -> List<F64> {
+    const top = if v > 0.0 { v * v * v * (0.1 * s * s * s * s - 0.12 * s * s) } else { 0.0 }
+    return [x + wide * s * shield_half(v), y + high * (v + top)]
+  }
+  const curve = fn(s: F64) -> F64 { return d + 0.09 * (1.0 - s * s) }
+  shaped.paint(inout cuts, out, enamel())
+  shaped.net(inout out, list_map(list_range(0, 33), fn(j: I64) -> List<space.P> {
+    return list_map(list_range(0, 25), fn(i: I64) -> space.P {
+      const s = num(i) / 12.0 - 1.0
+      const q = place(s, num(j) / 16.0 - 1.0)
+      return at(q[0], q[1], curve(s))
+    })
+  }), 1600)
+  shaped.paint(inout cuts, out, bronze())
+  var edge: List<space.P> = []
+  const add = fn(s: F64, v: F64) -> space.P {
+    const q = place(s, v)
+    return at(q[0], q[1], curve(s))
+  }
+  for i in list_range(0, 40) { edge = list_push(edge, add(1.0, f64_max(num(i) / 20.0 - 1.0, -0.999))) }
+  for i in list_range(0, 24) { edge = list_push(edge, add(1.0 - num(i) / 12.0, 1.0)) }
+  for i in list_range(0, 40) { edge = list_push(edge, add(-1.0, 1.0 - num(i) / 20.0)) }
+  shaped.tube(inout out, list_push(edge, edge[0]), 0.042, 10, 1601)
+
+  for k in list_range(0, 3) {
+    const lean = (num(k) - 1.0) * 0.5
+    const foot = [x + 0.03 * (num(k) - 1.0), y - 0.42 * high]
+    const long = high * if k == 1 { 1.08 } else { 1.0 }
+    // A stalk bends out from the foot.
+    const line = fn(t: F64) -> List<F64> { return [foot[0] + f64_sin(lean) * long * t * (0.35 + 0.65 * t), foot[1] + f64_cos(lean * t) * long * t] }
+    const on = fn(q: List<F64>, up: F64) -> space.P { return at(q[0], q[1], curve((q[0] - x) / wide) + up) }
+    shaped.tube(inout out, list_map(list_range(0, 13), fn(i: I64) -> space.P { return on(line(num(i) / 12.0), 0.012) }), 0.014, 8, 1610 + k)
+    for i in list_range(0, 11) {
+      const t = 0.5 + 0.05 * num(i)
+      const q = line(t)
+      const side = if i == 10 { 0.0 } else if i % 2 == 0 { 1.0 } else { -1.0 }
+      shaped.star(inout out, at, q[0] + 0.03 * side, q[1] + 0.02, curve((q[0] - x) / wide) + 0.005, 2, 0.075, 0.026, 0.035, lean * t * 1.4 + 0.42 * side, 1620 + k * 20 + i)
+    }
+  }
+  shaped.hoop(inout out, at(x, y - 0.44 * high, curve(0.0) + 0.02), space.p(1.0, 0.0, 0.0), space.p(0.0, 1.0, 0.0), 0.05, 0.016, 18, 1690)
+}
+
+/// The door below a pointed arch, with a wheel and a shield on it.
+function entrance(inout out: gltf.Part, inout cuts: shaped.Cuts) -> Unit {
+  const at = front()
+  const o = door()
+  shaped.paint(inout cuts, out, stones())
+  mason.ring(inout out, at, o, 0.0, 0.2, -0.6, 0.1, 80)
+  mason.ring(inout out, at, mason.Open { ..o, low: o.spring }, 0.2, 0.42, -0.2, 0.2, 81)
+  mason.ring(inout out, at, mason.Open { ..o, low: o.spring }, 0.42, 0.54, -0.1, 0.27, 82)
+  for side in [-1.0, 1.0] {
+    const x = o.x + (o.wide + 0.32) * side
+    const high = o.spring - o.low
+    shaped.turned(inout out, at(x, o.low, 0.12), [[0.19, -0.02], [0.19, 0.1], [0.15, 0.14], [0.17, 0.18], [0.125, 0.24], [0.118, high - 0.34], [0.15, high - 0.32], [0.13, high - 0.27], [0.2, high - 0.12]], 20, 0, 1700 + int_of_f64(side))
+    stone.add_rounded(inout out, mason.box(at, x - 0.24, x + 0.24, o.spring - 0.12, o.spring + 0.06, -0.1, 0.34), 1702 + int_of_f64(side), 0.03)
+  }
+  // Two steps lead to it.
+  stone.add_rounded(inout out, mason.box(at, o.x - 1.7, o.x + 1.7, 0.72, 0.95, -0.6, 0.5), 1710, 0.04)
+  for i in list_range(0, 4) { stone.add_rounded(inout out, mason.box(at, o.x - 1.6 + 0.8 * num(i) + 0.005, o.x - 0.8 + 0.8 * num(i) - 0.005, 0.42, 0.7, 0.2, 0.85), 1712 + i, 0.045) }
+  for i in list_range(0, 4) { stone.add_rounded(inout out, mason.box(at, o.x - 1.7 + 0.85 * num(i) + 0.005, o.x - 0.85 + 0.85 * num(i) - 0.005, -0.2, 0.41, 0.2, 1.25), 1722 + i, 0.045) }
+
+  shaped.paint(inout cuts, out, wood())
+  const planks = 13
+  const each = (o.wide * 2.0 + 0.1) / num(planks)
+  for i in list_range(0, planks) {
+    const x = o.x - o.wide - 0.05 + each * num(i)
+    const middle = f64_min(f64_abs(x + each * 0.5 - o.x), o.wide - 0.02)
+    stone.add_rounded(inout out, mason.box(at, x + 0.004, x + each - 0.004, o.low, mason.top_at(o, middle) + 0.08, -0.36, -0.28 + 0.02 * noise.chance(1740 + i)), 1740 + i, 0.012)
+  }
+  shaped.paint(inout cuts, out, copper())
+  for y in [1.2, 1.5, 3.02] {
+    const half = mason.half_at(o, y, 0.0) - 0.04
+    stone.add_rounded(inout out, mason.box(at, o.x - half, o.x + half, y - 0.038, y + 0.038, -0.28, -0.22), 1760 + int_of_f64(y * 10.0), 0.012)
+    for i in list_range(0, 7) { shaped.ball(inout out, at(o.x - half * 0.92 + half * 1.84 * num(i) / 6.0, y, -0.22), 0.022, 1770 + i) }
+  }
+  shaped.paint(inout cuts, out, bronze())
+  const y = 3.55
+  shaped.band(inout out, at, o.x, y, 0.36, 0.45, -0.28, -0.17, 0.0, turn(), 1780)
+  shaped.band(inout out, at, o.x, y, 0.3, 0.335, -0.28, -0.2, 0.0, turn(), 1781)
+  for i in list_range(0, 12) {
+    const a = num(i) / 12.0 * turn()
+    const spot = fn(r: F64) -> space.P { return at(o.x + f64_cos(a) * r, y + f64_sin(a) * r, -0.225) }
+    shaped.tube(inout out, [spot(0.05), spot(0.32)], 0.016, 8, 1782 + i)
+  }
+  shaped.rosette(inout out, at, o.x, y, -0.24, 0.13, 1796)
+  shield(inout out, inout cuts, at, o.x, 2.28, -0.2, 0.6, 0.72)
+  shaped.paint(inout cuts, out, iron())
+  shaped.hoop(inout out, at(o.x + 0.83, 1.95, -0.2), space.p(1.0, 0.0, 0.0), space.p(0.0, 1.0, 0.0), 0.075, 0.013, 18, 1799)
+}
+
+function house() -> gltf.Mesh {
+  var out = gltf.no_part(stones())
+  var cuts = shaped.no_cuts()
+  shell(inout out, inout cuts)
+  low_window(inout out, inout cuts)
+  pipe(inout out, inout cuts)
+  entrance(inout out, inout cuts)
+  return castle.mesh("house", shaped.parts(out, cuts))
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder of the materials and the file to write") }
+  const from = args[0]
+  var materials: List<gltf.Material> = []
+  for folder in folders() {
+    const m = gltf.materials_in(f"{from}/{folder}")?[0]
+    materials = list_push(materials, gltf.Material { name: folder, color: f"../{folder}/{m.color}", normal: f"../{folder}/{m.normal}", rough: f"../{folder}/{m.rough}" })
+  }
+  return bake.write(f"{from}/{folders()[0]}", gltf.Model { meshes: [house()], materials: materials, pieced: true }, args[1], 1500000)
+}

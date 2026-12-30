@@ -8,6 +8,7 @@ import mac
 import render
 import snow
 import space
+import square
 import street
 import terrain
 import valley
@@ -21,7 +22,7 @@ import yard
 //   realm.main SOLID ASSETS SCENE FOLDER SECONDS PLACES
 //
 // SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, `falls`,
-// `castle`, `village`, `street`, `snow`, `lake`, or `yard:` and the names of models with commas between them. HEIGHT is above the land.
+// `castle`, `village`, `street`, `snow`, `lake`, `square`, or `yard:` and the names of models with commas between them. HEIGHT is above the land.
 // The camera of a film goes through PLACES, each as X,HEIGHT,Z,TURN,TILT with a space between two of them, and takes the same
 // time from each to the next. FOLDER gets 30 pictures for each second, named 00000.png and so on.
 
@@ -38,6 +39,7 @@ effects { fs, io }
   if name == "castle" { return Ok(Place { scene: bailey.scene(solid, assets)?, mood: bailey.mood(), height: bailey.height }) }
   if name == "snow" { return Ok(Place { scene: snow.scene(solid, assets)?, mood: snow.mood(), height: snow.height }) }
   if name == "falls" { return Ok(Place { scene: falls.scene(solid, assets)?, mood: falls.mood(), height: falls.height }) }
+  if name == "square" { return Ok(Place { scene: square.scene(solid, assets)?, mood: square.mood(), height: square.height }) }
   if name == "lake" { return Ok(Place { scene: lake.scene(solid, assets)?, mood: lake.mood(), height: lake.height }) }
   if name == "valley" {
     const land = valley.read(solid)?
