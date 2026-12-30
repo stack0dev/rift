@@ -9,7 +9,7 @@
 //! when the batch is mapped, a call whose target is within the 128 MB of `bl` becomes a
 //! `bl` to the target (`ExecMem::linked`). So a call between batches keeps the calling
 //! convention of a call in one batch. Code names a site, a constant, or the positions of
-//! a record update as `batch << 32 | index` (`store::table_index`). A function follows the arm64 calling convention: integer and
+//! a record update by batch, part of the batch, and index (`store::table_index`). A function follows the arm64 calling convention: integer and
 //! `Bool` arguments in `x0` to `x7` and `F64` arguments in `d0` to `d7`, each in order,
 //! `Unit` in none, and the arguments beyond those registers in 8-byte words at the
 //! caller's `sp` (`args.rs`); the result in `x0` or `d0`. A `Bool` is 0 or 1 in a 64-bit register.
@@ -89,18 +89,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::args::{self, Place};
-use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Imm12, Label, SP, X, XZR};
+use super::arm64::{self, Asm, Cond, D, Extend, INDEX_LIMIT, Imm12, Label, SP, X, XZR};
 use super::consts::{Immediate, Uses, immediate};
 use super::facts::{self, Entry, Facts, Known, Make, SlotFacts, flat_kind, stored_kind};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Held, KeptList, Loc};
-use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
+use super::store::{Batch, BatchId, EntryCode, MOST_PARTS, TableStarts, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, Frames, MEMORY_ARGS, MEMORY_END, OPERANDS,
     RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel, Src};
+use crate::par::par_map_slow;
 use crate::stops::{self, audit::mask};
 use crate::tir::{Borrows, Builtin, Const, End, Func, Inst, Kind, Op, Part, Proved, Target, Val};
 use crate::value::{Value, layout};
@@ -466,19 +467,28 @@ pub(super) fn stack_size(deepest: u32) -> Option<usize> {
     (size <= STACK_LIMIT).then_some(size)
 }
 
-/// What a batch's code refers to by index (`store::table_index`): the sites and the
-/// field positions of the record updates.
+/// What the code of one part of a batch refers to by index (`store::table_index`): the
+/// sites and the field positions of the record updates.
 struct CodeTables {
     batch: BatchId,
+    part: usize,
     sites: Vec<Site>,
     positions: Vec<Box<[u16]>>,
 }
 
 /// Where the calls of a batch's code go: a function of the batch by its label, and a
-/// function of an earlier batch through a veneer at the end of the batch, which loads
+/// function of an earlier batch through a veneer at the end of the part, which loads
 /// its address and branches there. `ExecMem::linked` writes a direct `bl` over each call
 /// whose target is in its reach once the batch's address is known (`far`).
 struct Linker {
+    calls: Arc<Calls>,
+    /// The veneers: the function, whether the veneer is for proved calls, its label.
+    veneers: Vec<(SymbolId, bool, Label)>,
+    far: Vec<(usize, u64)>,
+}
+
+/// What the parts of a batch share of their `Linker`s.
+struct Calls {
     labels: HashMap<Key, Label>,
     /// Where a proved call enters each function of the batch whose form starts with an
     /// `End::Entry` (plan 097): its second prologue, which goes on at the side without
@@ -493,9 +503,6 @@ struct Linker {
     /// Whether code tests a count for a loan before it changes it (`lent`).
     lends: bool,
     outside: HashMap<SymbolId, u64>,
-    /// The veneers: the function, whether the veneer is for proved calls, its label.
-    veneers: Vec<(SymbolId, bool, Label)>,
-    far: Vec<(usize, u64)>,
 }
 
 /// How many bytes before the start of a function with an `End::Entry` its entry for
@@ -505,15 +512,15 @@ const PROVED_ENTRY: u64 = 4;
 impl Linker {
     /// Whether code can call function `func`.
     fn knows(&self, func: SymbolId) -> bool {
-        self.labels.contains_key(&(func, None)) || self.outside.contains_key(&func)
+        self.calls.labels.contains_key(&(func, None)) || self.calls.outside.contains_key(&func)
     }
 
     /// `bl` to the normal code of function `func`, or, for a `proved` call, to where
     /// its form goes on without `requires` checks.
     fn call(&mut self, a: &mut Asm, func: SymbolId, proved: bool) {
         let inside = match proved {
-            true => self.proved.get(&func),
-            false => self.labels.get(&(func, None)),
+            true => self.calls.proved.get(&func),
+            false => self.calls.labels.get(&(func, None)),
         };
         if let Some(&l) = inside {
             a.bl(l);
@@ -535,10 +542,10 @@ impl Linker {
 
     /// The address a call of function `func` of an earlier batch goes to.
     fn address(&self, func: SymbolId, proved: bool) -> u64 {
-        self.outside[&func] - if proved { PROVED_ENTRY } else { 0 }
+        self.calls.outside[&func] - if proved { PROVED_ENTRY } else { 0 }
     }
 
-    /// The veneers, after the rest of the batch.
+    /// The veneers, after the rest of the part.
     fn emit_veneers(&self, a: &mut Asm) {
         for &(func, proved, l) in &self.veneers {
             a.bind(l);
@@ -559,6 +566,7 @@ pub(super) struct UnitWords {
 }
 
 /// The code of a batch before it is mapped.
+#[derive(Default)]
 pub(super) struct Generated {
     pub words: Vec<u32>,
     /// The calls of functions of earlier batches: the word of the `bl` and the target's
@@ -571,6 +579,8 @@ pub(super) struct Generated {
     pub sites: Vec<Site>,
     pub positions: Vec<Box<[u16]>>,
     pub values: Vec<Value>,
+    /// Where the entries of each part of the batch start in the three tables.
+    pub parts: Vec<TableStarts>,
     /// The items `RIFT_DUMP_CODE` names (`dump_name`): each one's name, the word where
     /// it starts, and the word after its last. Empty when the variable is not set.
     pub dumped: Vec<(Box<str>, usize, usize)>,
@@ -626,6 +636,34 @@ pub(super) fn write_dump(g: &Generated, base: u64) {
     }
 }
 
+/// Whether `unit` has a `spawn`, so that its values can be shared by threads.
+pub(super) fn spawns(unit: &Prepared) -> bool {
+    unit.items.iter().any(|p| p.item.func.spawns())
+}
+
+/// How many instructions of the typed form a part of a batch has at least, but for the
+/// last (`generate`): the work of about 200 microseconds.
+const PART_INSTS: usize = 2_000;
+
+/// `PART_INSTS`, or what a test set (`tests::small_parts`).
+fn part_insts() -> usize {
+    #[cfg(test)]
+    if tests::SMALL_PARTS.get() {
+        return 1;
+    }
+    PART_INSTS
+}
+
+/// What each part of a batch is generated from (`generate`).
+struct Batched<'u> {
+    batch: BatchId,
+    /// The labels that the parts share.
+    labels: Asm,
+    calls: Arc<Calls>,
+    numbers: &'u HashSet<SymbolId>,
+    audit: bool,
+}
+
 /// The words of batch `batch`: the entry stub, then each unit's items and the value
 /// entries of the function values it makes, then the value entries of the functions of
 /// `named`, then the veneers. `numbers` holds every function the batch's code calls whose
@@ -633,11 +671,11 @@ pub(super) fn write_dump(g: &Generated, base: u64) {
 /// batch it calls. `None` when a branch is too far for its instruction. With `audit`
 /// the code keeps the check of every instruction whose site is proved and marks its
 /// site (`Site::flagged`); without, it leaves the check out (plan 097).
-/// Whether `unit` has a `spawn`, so that its values can be shared by threads.
-pub(super) fn spawns(unit: &Prepared) -> bool {
-    unit.items.iter().any(|p| p.item.func.spawns())
-}
-
+///
+/// A large batch is generated in parts, on up to `threads` threads: runs of units, each
+/// with its own veneers and its own entries in the tables. The parts, and so the code,
+/// depend on the units alone.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn generate(
     batch: BatchId,
     units: &[Prepared],
@@ -646,47 +684,106 @@ pub(super) fn generate(
     named: &[(SymbolId, &Func)],
     audit: bool,
     lends: bool,
+    threads: usize,
 ) -> Option<Generated> {
-    // Room for the code at once, so that the buffer is not copied as it grows: about 13
-    // words per instruction in the benchmarks, and twice that as a margin. Pages of the
-    // room that the code does not reach are never touched.
-    let insts: usize = (units.iter().flat_map(|u| &u.items))
-        .map(|p| {
-            p.item
-                .func
-                .blocks
-                .iter()
-                .map(|b| b.insts.len() + 1)
-                .sum::<usize>()
-        })
-        .sum();
-    let mut a = Asm::with_capacity(32 * insts + 1024);
-    stub(&mut a);
-    let (steps, kept) = (a.label(), a.label());
-    a.bind(steps);
-    steps_trampoline(&mut a, kept);
-    a.bind(kept);
-    kept_call(&mut a);
-    let mut link = Linker {
-        labels: HashMap::new(),
-        proved: HashMap::new(),
-        steps,
-        kept,
-        lends,
-        outside: outside.clone(),
-        veneers: Vec::new(),
-        far: Vec::new(),
-    };
+    let mut shared = Asm::with_capacity(0);
+    let (steps, kept) = (shared.label(), shared.label());
+    let mut labels = HashMap::new();
+    let mut proved = HashMap::new();
     for p in units.iter().flat_map(|u| &u.items) {
-        link.labels.insert(p.item.key, a.label());
+        labels.insert(p.item.key, shared.label());
         if let (func, None) = p.item.key
             && has_proved_entry(p.item.func)
         {
-            link.proved.insert(func, a.label());
+            proved.insert(func, shared.label());
         }
     }
-    let mut tables = CodeTables {
+    let of = Batched {
         batch,
+        labels: shared,
+        calls: Arc::new(Calls {
+            labels,
+            proved,
+            steps,
+            kept,
+            lends,
+            outside: outside.clone(),
+        }),
+        numbers,
+        audit,
+    };
+    let parts = in_parts(units);
+    let last = parts.len() - 1;
+    let made = par_map_slow(&parts, threads, |k, &(units, insts)| {
+        let named = if k == last { named } else { &[] };
+        generate_part(&of, k, units, insts, named)
+    });
+    let mut all = Generated::default();
+    let mut codes = Vec::with_capacity(made.len());
+    let mut start = 0;
+    for part in made {
+        let (code, mut part) = part?;
+        part.move_by(start);
+        start += code.words.len();
+        codes.push(code);
+        all.append(part);
+    }
+    all.words = arm64::join(codes)?;
+    Some(all)
+}
+
+/// `units` in the parts that `generate` makes them in, each with its number of
+/// instructions: one at least, and at most `MOST_PARTS`.
+fn in_parts<'u, 'f>(units: &'u [Prepared<'f>]) -> Vec<(&'u [Prepared<'f>], usize)> {
+    let insts = |u: &Prepared| -> usize {
+        (u.items.iter().flat_map(|p| &p.item.func.blocks))
+            .map(|b| b.insts.len() + 1)
+            .sum()
+    };
+    let counts: Vec<usize> = units.iter().map(insts).collect();
+    let least = part_insts().max(counts.iter().sum::<usize>().div_ceil(MOST_PARTS - 1));
+    let mut out = Vec::new();
+    let (mut from, mut sum) = (0, 0);
+    for (i, n) in counts.iter().enumerate() {
+        sum += n;
+        if sum >= least && i + 1 < units.len() {
+            out.push((&units[from..=i], sum));
+            (from, sum) = (i + 1, 0);
+        }
+    }
+    out.push((&units[from..], sum));
+    out
+}
+
+/// Part `part` of a batch: the code of `units`, which have `insts` instructions, and of
+/// the value entries of `named`. The first part starts with the entry stub and the
+/// batch's trampolines.
+fn generate_part(
+    of: &Batched,
+    part: usize,
+    units: &[Prepared],
+    insts: usize,
+    named: &[(SymbolId, &Func)],
+) -> Option<(arm64::Part, Generated)> {
+    // Room for the code at once, so that the buffer is not copied as it grows: about 13
+    // words per instruction in the benchmarks, and twice that as a margin. Pages of the
+    // room that the code does not reach are never touched.
+    let mut a = of.labels.part(32 * insts + 1024);
+    if part == 0 {
+        stub(&mut a);
+        a.bind(of.calls.steps);
+        steps_trampoline(&mut a, of.calls.kept);
+        a.bind(of.calls.kept);
+        kept_call(&mut a);
+    }
+    let mut link = Linker {
+        calls: of.calls.clone(),
+        veneers: Vec::new(),
+        far: Vec::new(),
+    };
+    let mut tables = CodeTables {
+        batch: of.batch,
+        part,
         sites: Vec::new(),
         positions: Vec::new(),
     };
@@ -701,27 +798,27 @@ pub(super) fn generate(
         let mut starts = HashMap::with_capacity(u.items.len());
         for p in &u.items {
             if let (func, None) = p.item.key
-                && let Some(&proved) = link.proved.get(&func)
+                && let Some(&proved) = of.calls.proved.get(&func)
             {
                 // `PROVED_ENTRY` before the function's start.
                 a.b(proved);
             }
             starts.insert(p.item.key, a.position());
-            a.bind(link.labels[&p.item.key]);
+            a.bind(of.calls.labels[&p.item.key]);
             let value_base = values.len();
             values.extend(p.item.func.values.iter().cloned());
             let mut g = FnGen::new(
                 &mut a,
                 p.item.func,
                 &mut link,
-                numbers,
+                of.numbers,
                 &mut tables,
                 &p.asg,
                 &p.frame,
             )?;
             g.own_numbers = p.numbers;
             g.value_base = value_base;
-            g.audit = audit;
+            g.audit = of.audit;
             let (cold, second) = g.emit();
             colds.push(cold);
             seconds.extend(second);
@@ -750,18 +847,63 @@ pub(super) fn generate(
         named_out.push((begin, a.position() - begin));
     }
     link.emit_veneers(&mut a);
-    Some(Generated {
-        words: a.finish()?,
+    let made = Generated {
+        words: Vec::new(),
         far: link.far,
         units: out,
         named: named_out,
         sites: tables.sites,
         positions: tables.positions,
         values,
+        parts: Vec::new(),
         dumped,
         seconds,
         colds,
-    })
+    };
+    Some((a.finish_part()?, made))
+}
+
+impl Generated {
+    /// Adds `by` to every position in the code.
+    fn move_by(&mut self, by: usize) {
+        for (at, _) in &mut self.far {
+            *at += by;
+        }
+        for u in &mut self.units {
+            for at in u.starts.values_mut().chain(u.entries.values_mut()) {
+                *at += by;
+            }
+        }
+        for (at, _) in &mut self.named {
+            *at += by;
+        }
+        for (_, from, to) in &mut self.dumped {
+            *from += by;
+            *to += by;
+        }
+        for (from, to) in self.seconds.iter_mut().chain(&mut self.colds) {
+            *from += by;
+            *to += by;
+        }
+    }
+
+    /// Adds `part`, the next part of the batch, whose positions are those in the batch.
+    fn append(&mut self, part: Generated) {
+        self.parts.push(TableStarts {
+            sites: self.sites.len(),
+            values: self.values.len(),
+            positions: self.positions.len(),
+        });
+        self.far.extend(part.far);
+        self.units.extend(part.units);
+        self.named.extend(part.named);
+        self.sites.extend(part.sites);
+        self.positions.extend(part.positions);
+        self.values.extend(part.values);
+        self.dumped.extend(part.dumped);
+        self.seconds.extend(part.seconds);
+        self.colds.extend(part.colds);
+    }
 }
 
 /// The machine code of one call graph in a batch of its own, for tests and for checks
@@ -868,6 +1010,7 @@ pub(super) fn generate_graph(
         &named_funcs,
         false,
         spawns(&unit),
+        1,
     )?;
     let words = &generated.units[0];
     let starts = words.starts.clone();
@@ -1331,7 +1474,7 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     }
     match key {
         (s, None) => link.call(a, s, false),
-        key => a.bl(link.labels[&key]),
+        key => a.bl(link.calls.labels[&key]),
     }
     a.cbnz(STOP, stopped);
     match target.ret {
@@ -1360,9 +1503,14 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     for i in (0..target.params.len()).filter(|&i| target.borrows.has(i)) {
         if i < declared {
             a.ldr_x(SCRATCH, SP, area_word);
-            give_up(a, SCRATCH, i as u32 * slot, link.lends);
+            give_up(a, SCRATCH, i as u32 * slot, link.calls.lends);
         } else if !in_place {
-            give_up(a, SP, passed + (i - declared) as u32 * slot, link.lends);
+            give_up(
+                a,
+                SP,
+                passed + (i - declared) as u32 * slot,
+                link.calls.lends,
+            );
         }
     }
     a.b(epilogue);
@@ -1738,7 +1886,7 @@ struct FnGen<'g> {
     /// an instruction adds a reference inline.
     overflow: Option<Label>,
     cold: Vec<(Label, Cold<'g>)>,
-    /// The index of the function's first constant in the batch's constants.
+    /// The index of the function's first constant in the constants of its part.
     value_base: usize,
     /// The frames of the block being emitted, which each site made there reports.
     frames: Frames,
@@ -2647,7 +2795,7 @@ impl<'g> FnGen<'g> {
             around: self.frames.around.clone(),
             flagged: if self.audit { flagged } else { 0 },
         });
-        table_index(self.tables.batch, sites.len() - 1)
+        table_index(self.tables.batch, self.tables.part, sites.len() - 1)
     }
 
     /// The checks of an instruction that the code leaves out: the ones its site
@@ -2872,7 +3020,7 @@ impl<'g> FnGen<'g> {
         // the whole function, so both prologues leave the parameters where each side
         // reads them.
         if let Some(End::Entry { proved, .. }) = self.f.blocks.first().map(|b| &b.end)
-            && let Some(&entry) = self.link.proved.get(&self.f.symbol)
+            && let Some(&entry) = self.link.calls.proved.get(&self.f.symbol)
         {
             self.a.bind(entry);
             self.prologue();
@@ -3225,7 +3373,7 @@ impl<'g> FnGen<'g> {
             }
             Cold::Steps { site, back } => {
                 self.a.mov_imm(X(17), site);
-                self.a.bl(self.link.steps);
+                self.a.bl(self.link.calls.steps);
                 let stopped = self.stopped();
                 self.a.cbnz(TARGET, stopped);
                 self.a.b(back);
@@ -3910,7 +4058,7 @@ impl<'g> FnGen<'g> {
     /// other than 0. Every register that holds a value is as it was after the call.
     fn kept_status(&mut self, address: u64) {
         self.a.mov_imm(TARGET, address);
-        self.a.bl(self.link.kept);
+        self.a.bl(self.link.calls.kept);
         let stopped = self.stopped();
         self.a.cbnz(TARGET, stopped);
     }
@@ -4450,7 +4598,8 @@ impl<'g> FnGen<'g> {
             Op::ConstValue(i) => {
                 let to = self.owned(out());
                 self.a.mov(X(0), CONTEXT);
-                let index = table_index(self.tables.batch, self.value_base + *i as usize);
+                let index = self.value_base + *i as usize;
+                let index = table_index(self.tables.batch, self.tables.part, index);
                 self.a.mov_imm(X(1), index);
                 self.address(X(2), to);
                 self.call_status(typed_rt::const_address());
@@ -5115,7 +5264,7 @@ impl<'g> FnGen<'g> {
     fn positions(&mut self, positions: &[u16]) -> u64 {
         let table = &mut self.tables.positions;
         table.push(positions.into());
-        table_index(self.tables.batch, table.len() - 1)
+        table_index(self.tables.batch, self.tables.part, table.len() - 1)
     }
 
     /// The tag that field `pos` of a record has before an update writes `value` there, for
@@ -5344,7 +5493,7 @@ impl<'g> FnGen<'g> {
         self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
         self.a.b_cond(Cond::Eq, unit);
         self.a.bind(sub);
-        if self.link.lends {
+        if self.link.calls.lends {
             lent(self.a, slow);
         }
         self.a.bind(retry);
@@ -5353,7 +5502,8 @@ impl<'g> FnGen<'g> {
         self.a.b_cond(Cond::Eq, slow);
         self.a.sub_imm(T0, T0, 1);
         self.a.stlxr(T1, T0, T2);
-        self.a.cbnz(T1, if self.link.lends { slow } else { retry });
+        self.a
+            .cbnz(T1, if self.link.calls.lends { slow } else { retry });
         self.a.bind(unit);
         self.unit(SP, at);
     }
@@ -5379,7 +5529,7 @@ impl<'g> FnGen<'g> {
         self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
         self.a.b_cond(Cond::Eq, done);
         self.a.bind(add);
-        if self.link.lends {
+        if self.link.calls.lends {
             lent(self.a, slow);
         }
         self.a.movz(T0, 1, 0);
@@ -7144,7 +7294,7 @@ impl<'g> FnGen<'g> {
         }
         match callee {
             (func, None) => self.link.call(self.a, func, proved),
-            key => self.a.bl(self.link.labels[&key]),
+            key => self.a.bl(self.link.calls.labels[&key]),
         }
         self.a.add_imm(CALLS, CALLS, 1);
         let site = self.site(span, SiteKind::Frame);
@@ -7642,6 +7792,7 @@ pub(in crate::native) mod tests {
     use super::*;
     use crate::store::Workspace;
     use crate::tir::Borrows;
+    use std::cell::Cell;
 
     /// Where an item of a graph's code starts.
     struct At {
@@ -7694,6 +7845,23 @@ pub(in crate::native) mod tests {
                 }
             }
         }
+    }
+
+    thread_local! {
+        pub(super) static SMALL_PARTS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Puts each unit of the batches that this thread makes in a part of its own
+    /// (`in_parts`), until the result is dropped.
+    pub(crate) fn small_parts() -> impl Drop {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SMALL_PARTS.set(false);
+            }
+        }
+        SMALL_PARTS.set(true);
+        Reset
     }
 
     /// The code of `graph` and `lines` as `TypedCode::build` generates it.

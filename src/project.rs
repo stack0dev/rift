@@ -1493,8 +1493,7 @@ impl Project {
         let mut ws = Workspace::build(inputs, self.threads).0;
         ws.adopt_examples(&self.ws);
         ws.adopt_stops(&self.ws);
-        ws.prove_stops();
-        ws.run_examples();
+        ws.prove_and_test();
         self.ws = ws;
         names.extend(self.all_names());
         names.sort();
@@ -1755,8 +1754,8 @@ impl Project {
     /// Changes the workspace in place as `edits` say, then does for the changed part
     /// what `reload` does for everything: the stamps of the scan, the examples and laws
     /// that can reach a changed definition, the sites of the changed definitions and of
-    /// what names them, and the revisions of the changed names and files. `run_examples`,
-    /// `prove_stops`, and `refresh_revisions` are the ones an edit transaction calls.
+    /// what names them, and the revisions of the changed names and files. `prove_and_test`
+    /// and `refresh_revisions` are the ones an edit transaction calls.
     ///
     /// Definitions that are new go in first, then the new texts, then the removals, so
     /// a function renamed together with its callers is checked once and not once for
@@ -1826,8 +1825,7 @@ impl Project {
         self.synced.definitions += edits.iter().map(|e| e.changes() as u64).sum::<u64>();
         self.synced.signatures += done.ifaces_resolved as u64;
         self.synced.bodies += done.bodies_checked as u64;
-        self.ws.prove_stops();
-        self.ws.run_examples();
+        self.ws.prove_and_test();
         self.disk = scanned.into_iter().collect();
         names.sort();
         names.dedup();
@@ -1882,8 +1880,7 @@ impl Project {
         fresh.stops_of_prelude = self.ws.stops_of_prelude;
         fresh.examples_native = self.ws.examples_native;
         fresh.compile_options = self.ws.compile_options;
-        fresh.prove_stops();
-        fresh.run_examples();
+        fresh.prove_and_test();
         if let Some(d) = self.ws.differs_from(&fresh) {
             return Some(d);
         }
@@ -1966,8 +1963,7 @@ impl Project {
         fresh.stops_of_prelude = self.ws.stops_of_prelude;
         fresh.examples_native = self.ws.examples_native;
         fresh.compile_options = self.ws.compile_options;
-        fresh.prove_stops();
-        fresh.run_examples();
+        fresh.prove_and_test();
         Ok(self.ws.differs_from(&fresh))
     }
 
@@ -2586,8 +2582,7 @@ impl Project {
             Ok(a) => a,
             Err(reason) => return Ok(TxResult::rejected(self.snapshot, reason, Vec::new())),
         };
-        self.ws.prove_stops();
-        let ran = self.ws.run_examples();
+        let ran = self.ws.prove_and_test();
         let (failed_laws, failed_examples) = self
             .ws
             .test_diagnostics(&ran)
@@ -4252,8 +4247,7 @@ impl Applied {
             }
             Applied::Rebuilt(old) => p.ws = *old,
         }
-        p.ws.prove_stops();
-        p.ws.run_examples();
+        p.ws.prove_and_test();
     }
 }
 

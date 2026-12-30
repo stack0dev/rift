@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::args::{self, Place};
-use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
+use super::store::{Batch, BatchId, EntryCode, TableStarts, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, Frames, MEMORY_ARGS, MEMORY_END, OPERANDS,
     RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
@@ -1081,6 +1081,9 @@ pub(super) struct Generated {
     pub sites: Vec<Site>,
     pub values: Vec<Value>,
     pub positions: Vec<Box<[u16]>>,
+    /// Where the entries of each part of the batch start in the three tables. This
+    /// backend makes a batch as one part.
+    pub parts: Vec<TableStarts>,
     pub units: Vec<UnitWords>,
     pub named: Vec<(usize, usize)>,
     /// The items `RIFT_DUMP_CODE` names: `(name, start_byte, end_byte)`.
@@ -1582,6 +1585,7 @@ pub(super) fn spawns(unit: &Prepared) -> bool {
     unit.items.iter().any(|p| p.item.func.spawns())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn generate(
     batch: BatchId,
     units: &[Prepared],
@@ -1590,6 +1594,7 @@ pub(super) fn generate(
     named: &[(SymbolId, &Func)],
     audit: bool,
     lends: bool,
+    _threads: usize,
 ) -> Option<Generated> {
     let mut a = Asm::with_capacity(4096);
     emit_stub(&mut a);
@@ -1719,6 +1724,7 @@ pub(super) fn generate(
         sites,
         values,
         positions,
+        parts: vec![TableStarts::default()],
         units: unit_outs,
         named: named_out,
         dumped,
@@ -2415,19 +2421,19 @@ impl<'a, 'f> FnGen<'a, 'f> {
             around: self.frames.around.clone(),
             flagged: if self.audit { flagged } else { 0 },
         });
-        table_index(self.batch, idx)
+        table_index(self.batch, 0, idx)
     }
 
     fn const_value_index(&mut self, v: Value) -> u64 {
         let idx = self.values.len();
         self.values.push(v);
-        table_index(self.batch, idx)
+        table_index(self.batch, 0, idx)
     }
 
     fn positions_index(&mut self, pos: Box<[u16]>) -> u64 {
         let idx = self.positions.len();
         self.positions.push(pos);
-        table_index(self.batch, idx)
+        table_index(self.batch, 0, idx)
     }
 
     fn emit(&mut self, proved_lbl: Option<Label>) {

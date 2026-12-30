@@ -153,9 +153,8 @@ fn keep_lists(
             if !wanted {
                 return None;
             }
-            let free =
-                |&r: &Loc| !(held.iter()).any(|&(at, lo, hi, _)| at == r && hi > from && lo <= to);
-            let r = pools(false, crossing).find(free)?;
+            let busy = Busy::of(held, from, to, None);
+            let r = pools(false, crossing).find(|&r| !busy.holds(r))?;
             held.push((r, from, to, usize::MAX));
             note_used(r, used_x, &mut Vec::new());
             match r {
@@ -390,9 +389,8 @@ fn keep_constants(
             let crossing = (scan.call_positions.iter()).any(|&c| from < c && c < to);
             // A value read last by the jump of `before` is read before the constant is
             // built; any other value that lives in the range needs its register.
-            let free = pools(float, crossing).find(|&r| {
-                !(held.iter()).any(|&(at, lo, hi, v)| at == r && v != i && hi > from && lo <= to)
-            });
+            let busy = Busy::of(held, from, to, Some(i));
+            let free = pools(float, crossing).find(|&r| !busy.holds(r));
             let Some(r) = free else { continue };
             held.retain(|h| h.3 != i);
             held.push((r, from, to, i));
@@ -447,6 +445,39 @@ fn pools(float: bool, crossing: bool) -> impl Iterator<Item = Loc> {
     let caller = if crossing { &[] } else { caller };
     let reg = move |&r: &u8| if float { Loc::D(r) } else { Loc::X(r) };
     caller.iter().chain(callee).map(reg)
+}
+
+/// The registers that hold a value somewhere in a range of positions, a bit for each.
+#[derive(Default)]
+struct Busy {
+    x: u32,
+    d: u32,
+}
+
+impl Busy {
+    /// The registers of `held` that a value other than `but` holds after `from` and up to
+    /// `to`. A value whose interval ends at `from` is read there for the last time.
+    fn of(held: &[(Loc, u32, u32, usize)], from: u32, to: u32, but: Option<usize>) -> Busy {
+        let mut busy = Busy::default();
+        for &(at, lo, hi, v) in held {
+            if hi > from && lo <= to && Some(v) != but {
+                match at {
+                    Loc::X(r) => busy.x |= 1 << r,
+                    Loc::D(r) => busy.d |= 1 << r,
+                    Loc::Slot(_) | Loc::Owned(_) | Loc::Borrowed(_) => {}
+                }
+            }
+        }
+        busy
+    }
+
+    fn holds(&self, at: Loc) -> bool {
+        match at {
+            Loc::X(r) => self.x >> r & 1 == 1,
+            Loc::D(r) => self.d >> r & 1 == 1,
+            Loc::Slot(_) | Loc::Owned(_) | Loc::Borrowed(_) => false,
+        }
+    }
 }
 
 /// Whether `r` is a callee-saved register.
