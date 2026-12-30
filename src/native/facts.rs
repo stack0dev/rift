@@ -161,7 +161,7 @@
 //! the count, the index, and for a put after a take the `Unit`, through `Items`' own
 //! interface, whether or not the inline test was left out.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::regs::{self, Entered};
 use crate::compile::Arith;
@@ -263,6 +263,12 @@ impl State {
     fn get(&self, slot: u32) -> Option<&SlotFacts> {
         let at = self.0.binary_search_by_key(&slot, |e| e.0).ok()?;
         Some(&self.0[at].1)
+    }
+
+    /// Leaves one fact, that the list in `slot` has one reference.
+    fn mark(&mut self, slot: u32) {
+        self.0.clear();
+        self.slot(slot).unique = true;
     }
 
     fn slot(&mut self, slot: u32) -> &mut SlotFacts {
@@ -631,34 +637,41 @@ impl Facts {
             return Facts::default();
         }
         // The facts made on the way into loops (the module's comment). Each is taken as
-        // made, the facts are worked out, and one that some pass does not keep to the
-        // next is given up, until all that are left are kept.
+        // made, the facts are worked out, and those that some pass does not keep to the
+        // next are given up, until all that are left are kept. To give one up only ends
+        // facts, so the others found with it would be found again without it.
         let loops = regs::entered(func);
         let mut wanted = wanted(func, slot_of, live, &loops);
         let starts = loop {
             let starts = starts(func, slot_of, live, &loops, &wanted);
-            let found = not_kept(func, slot_of, &loops, &wanted, &starts)
-                .or_else(|| not_used(func, slot_of, &loops, &wanted, &starts));
-            let Some((at, kind_kept)) = found else {
+            let mut found = not_kept(func, slot_of, &loops, &wanted, &starts);
+            if found.is_empty() {
+                found = not_used(func, slot_of, &loops, &wanted, &starts);
+            }
+            if found.is_empty() {
                 break starts;
-            };
-            // A list whose kind every pass keeps, but not its one reference, still has
-            // its kind made on the way in, for the instructions that read it.
-            // So does one that an instruction before the write reads (`Wanted::read`).
-            let w = &mut wanted[at];
-            let read = w.read.take();
-            if w.unique && (kind_kept || read.is_some()) {
-                w.unique = false;
-                w.inst = read.unwrap_or(w.inst);
-            } else {
-                wanted.remove(at);
+            }
+            // From the last, so that the places of the others in `wanted` stay.
+            for (at, kind_kept) in found.into_iter().rev() {
+                // A list whose kind every pass keeps, but not its one reference, still
+                // has its kind made on the way in, for the instructions that read it.
+                // So does one that an instruction before the write reads
+                // (`Wanted::read`).
+                let w = &mut wanted[at];
+                let read = w.read.take();
+                if w.unique && (kind_kept || read.is_some()) {
+                    w.unique = false;
+                    w.inst = read.unwrap_or(w.inst);
+                } else {
+                    wanted.remove(at);
+                }
             }
         };
         // What is known at each list instruction, and the facts relied on, by slot.
         let mut known = HashMap::new();
         let mut relied: HashSet<(u32, Relied)> = HashSet::new();
-        // The instructions that rely on a fact: the slot, the block, and the index.
-        let mut reliers: Vec<(u32, usize, usize)> = Vec::new();
+        // By slot, and block where one is: the last instruction that relies on a fact.
+        let mut reliers: BTreeMap<u32, HashMap<usize, usize>> = BTreeMap::new();
         for (bi, b) in func.blocks.iter().enumerate() {
             let mut state = (starts[bi].clone()).expect("every block is reached from the entry");
             for (ii, inst) in b.insts.iter().enumerate() {
@@ -673,7 +686,7 @@ impl Facts {
                 }
                 let op = list_op(func, inst).expect("`step` found a list instruction");
                 if k.kind || k.unique || k.inside || k.taken {
-                    reliers.push((slot, bi, ii));
+                    reliers.entry(slot).or_default().insert(bi, ii);
                 }
                 if k.kind {
                     relied.insert((slot, Relied::Kind));
@@ -695,41 +708,32 @@ impl Facts {
         // A fact of a slot matters at a place only when an instruction that relies on a
         // fact of that slot can run after it: by slot and block, whether such an
         // instruction is in a block that one jump or more from the block leads to.
-        let mut slots: Vec<u32> = reliers.iter().map(|r| r.0).collect();
-        slots.sort_unstable();
-        slots.dedup();
-        let ahead: HashMap<u32, Vec<bool>> = (slots.iter())
-            .map(|&slot| {
-                let mut has = vec![false; func.blocks.len()];
-                for r in reliers.iter().filter(|r| r.0 == slot) {
-                    has[r.1] = true;
-                }
+        let mut before: Vec<Vec<usize>> = vec![Vec::new(); func.blocks.len()];
+        for (bi, b) in func.blocks.iter().enumerate() {
+            for t in b.end.each_target() {
+                before[t.block.0 as usize].push(bi);
+            }
+        }
+        let ahead: HashMap<u32, Vec<bool>> = (reliers.iter())
+            .map(|(&slot, last)| {
                 let mut ahead = vec![false; func.blocks.len()];
-                loop {
-                    let mut changed = false;
-                    for (bi, b) in func.blocks.iter().enumerate() {
-                        let next = |t: &Target| {
-                            let to = t.block.0 as usize;
-                            has[to] || ahead[to]
-                        };
-                        if !ahead[bi] && b.end.each_target().any(next) {
-                            ahead[bi] = true;
-                            changed = true;
+                let mut reached: Vec<usize> = last.keys().copied().collect();
+                while let Some(to) = reached.pop() {
+                    for &from in &before[to] {
+                        if !std::mem::replace(&mut ahead[from], true) {
+                            reached.push(from);
                         }
                     }
-                    if !changed {
-                        break (slot, ahead);
-                    }
                 }
+                (slot, ahead)
             })
             .collect();
         // Whether an instruction that relies on a fact of `slot` can run after
         // instruction `after` of block `bi`, or after the start of the block.
         let relies_later = |slot: u32, bi: usize, after: Option<usize>| {
-            let here = |r: &(u32, usize, usize)| {
-                (r.0, r.1) == (slot, bi) && after.is_none_or(|ii| r.2 > ii)
-            };
-            reliers.iter().any(here) || ahead.get(&slot).is_some_and(|a| a[bi])
+            let last = reliers.get(&slot).and_then(|of| of.get(&bi));
+            last.is_some_and(|&last| after.is_none_or(|ii| last > ii))
+                || ahead.get(&slot).is_some_and(|a| a[bi])
         };
         let known = (known.into_iter())
             .map(|(at, (slot, mut k))| {
@@ -825,12 +829,15 @@ fn starts(
     // `None` is every fact, for a block that no jump has reached yet.
     let mut starts: Vec<Option<State>> = vec![None; func.blocks.len()];
     starts[0] = Some(State::default());
-    loop {
-        let mut changed = false;
+    // The blocks whose start changed since their instructions were read.
+    let mut stale = vec![false; func.blocks.len()];
+    stale[0] = true;
+    while stale.contains(&true) {
         for (bi, b) in func.blocks.iter().enumerate() {
-            let Some(mut state) = starts[bi].clone() else {
+            if !std::mem::take(&mut stale[bi]) {
                 continue;
-            };
+            }
+            let mut state = starts[bi].clone().expect("a jump reached the block");
             for inst in &b.insts {
                 step(func, slot_of, inst, &mut state);
             }
@@ -847,23 +854,21 @@ fn starts(
                     }
                 }
                 match &mut starts[to] {
-                    Some(at) => changed |= at.keep_common(&out),
+                    Some(at) => stale[to] |= at.keep_common(&out),
                     at @ None => {
                         *at = Some(out);
-                        changed = true;
+                        stale[to] = true;
                     }
                 }
             }
         }
-        if !changed {
-            return starts;
-        }
     }
+    starts
 }
 
-/// The first fact of `wanted` that some pass of its loop does not keep to the next,
-/// with whether every pass keeps its kind: the fact must be known again after each
-/// jump back and the instructions of the header that the jump is written with, where
+/// The facts of `wanted`, by place, that some pass of their loop does not keep to the
+/// next, each with whether every pass keeps its kind: the fact must be known again after
+/// each jump back and the instructions of the header that the jump is written with, where
 /// the code goes to the body without the code that made the fact. `starts` are the
 /// facts with every fact of `wanted` taken as made.
 fn not_kept(
@@ -872,37 +877,48 @@ fn not_kept(
     loops: &[Entered],
     wanted: &[Wanted],
     starts: &[Option<State>],
-) -> Option<(usize, bool)> {
-    for (at, w) in wanted.iter().enumerate() {
-        let l = &loops[w.at];
-        let (mut kind, mut unique) = (true, true);
-        for (s, b) in func.blocks.iter().enumerate() {
-            if !l.holds(s) {
+) -> Vec<(usize, bool)> {
+    let mut found = Vec::new();
+    let mut first = 0;
+    for of_loop in wanted.chunk_by(|a, b| a.at == b.at) {
+        let l = &loops[of_loop[0].at];
+        // What is known where each jump back goes on to the body.
+        let mut again: Vec<State> = Vec::new();
+        for (s, b) in func.blocks.iter().enumerate().filter(|&(s, _)| l.holds(s)) {
+            let mut back = (b.end.each_target())
+                .filter(|t| t.block.0 as usize == l.header)
+                .peekable();
+            if back.peek().is_none() {
                 continue;
             }
-            for t in (b.end.each_target()).filter(|t| t.block.0 as usize == l.header) {
-                let mut state = (starts[s].clone()).expect("every block is reached");
-                for inst in &b.insts {
-                    step(func, slot_of, inst, &mut state);
-                }
-                let mut state = passed(func, slot_of, &state, t);
+            let mut end = (starts[s].clone()).expect("every block is reached");
+            for inst in &b.insts {
+                step(func, slot_of, inst, &mut end);
+            }
+            for t in back {
+                let mut state = passed(func, slot_of, &end, t);
                 for inst in &func.blocks[l.header].insts {
                     step(func, slot_of, inst, &mut state);
                 }
-                let f = state.get(w.slot);
-                kind &= f.is_some_and(|f| f.kind == Some(w.kind));
-                unique &= f.is_some_and(|f| f.unique);
+                again.push(state);
             }
         }
-        if !kind || w.unique && !unique {
-            return Some((at, kind));
+        for (at, w) in (first..).zip(of_loop) {
+            let kept = |has: &dyn Fn(&SlotFacts) -> bool| {
+                again.iter().all(|state| state.get(w.slot).is_some_and(has))
+            };
+            let kind = kept(&|f| f.kind == Some(w.kind));
+            if !kind || w.unique && !kept(&|f| f.unique) {
+                found.push((at, kind));
+            }
         }
+        first += of_loop.len();
     }
-    None
+    found
 }
 
-/// The first fact of `wanted` that the instruction it is made for does not rely on
-/// where it runs, with whether that instruction still relies on the kind. An
+/// The facts of `wanted`, by place, that the instruction each is made for does not rely on
+/// where it runs, each with whether that instruction still relies on the kind. An
 /// instruction of the body before it can end the facts of the slot: a `Dup` of the
 /// list gives it a second reference, so a list that the way in copied to have one
 /// reference would be copied again by the instruction, where one copy was made
@@ -915,7 +931,8 @@ fn not_used(
     loops: &[Entered],
     wanted: &[Wanted],
     starts: &[Option<State>],
-) -> Option<(usize, bool)> {
+) -> Vec<(usize, bool)> {
+    let mut found = Vec::new();
     for (at, w) in wanted.iter().enumerate() {
         let body = loops[w.at].body;
         let mut state = (starts[body].clone()).expect("every block is reached");
@@ -927,10 +944,10 @@ fn not_used(
         let kind = known.as_ref().is_some_and(|k| k.kind);
         let unique = known.as_ref().is_some_and(|k| k.unique);
         if !kind || w.unique && !unique {
-            return Some((at, kind));
+            found.push((at, kind));
         }
     }
-    None
+    found
 }
 
 /// The facts that the code could make on the way into each loop of `loops`: for the
@@ -1023,6 +1040,17 @@ fn calls_out(op: &Op) -> bool {
     )
 }
 
+/// What the list instructions of a loop do with one list, for `wishes`.
+#[derive(Default)]
+struct ListUse {
+    /// One after the header reads or writes an element at the address of the first.
+    base: bool,
+    /// One after the header reads the length.
+    len: bool,
+    /// One in the header pushes.
+    pushed: bool,
+}
+
 /// The lists that the loops of `loops` could keep in registers (`Wish`).
 fn wishes(
     func: &Func,
@@ -1030,12 +1058,6 @@ fn wishes(
     live: &Liveness,
     loops: &[Entered],
 ) -> Vec<Wish> {
-    // The slots of the lists of the list instructions.
-    let mut slots: Vec<u32> = (func.blocks.iter().flat_map(|b| &b.insts))
-        .filter_map(|i| slot_of(list_op(func, i)?.list))
-        .collect();
-    slots.sort_unstable();
-    slots.dedup();
     let mut out = Vec::new();
     for l in loops {
         // As for the facts made on the way in (`wanted`): not in a loop that calls.
@@ -1043,50 +1065,52 @@ fn wishes(
         if (blocks.iter().flat_map(|b| &b.insts)).any(|i| calls_out(&i.op)) {
             continue;
         }
-        for &slot in &slots {
+        // By slot, what the list instructions of the loop read from registers.
+        let mut uses: BTreeMap<u32, ListUse> = BTreeMap::new();
+        for (bi, b) in blocks.iter().enumerate() {
+            for inst in &b.insts {
+                let Some(o) = list_op(func, inst) else {
+                    continue;
+                };
+                let Some(slot) = slot_of(o.list) else {
+                    continue;
+                };
+                let found = uses.entry(slot).or_default();
+                // The header's instructions run before the way in, at the top, and
+                // read and write no register: a push there would leave the length
+                // in the register behind.
+                if bi == 0 {
+                    found.pushed |= o.access == Access::Push;
+                    continue;
+                }
+                // A set or a push of an owned value goes through the header.
+                found.base |= match inst.op {
+                    Op::ListGet { .. }
+                    | Op::Index { .. }
+                    | Op::Borrow { .. }
+                    | Op::ListTakeAt { .. }
+                    | Op::ListPutAt { .. }
+                    | Op::ElementUpdate { .. }
+                    | Op::BytesGet { .. }
+                    | Op::BytesRead { .. }
+                    | Op::BytesPush { .. } => true,
+                    Op::ListSet { .. } | Op::ListPush { .. } => o.kind != Some(layout::KIND_VALUES),
+                    _ => false,
+                };
+                found.len |= o.index.is_some()
+                    || matches!(o.access, Access::Len | Access::Span | Access::Push);
+            }
+        }
+        for (slot, ListUse { base, len, pushed }) in uses {
+            let len = len && !pushed;
+            if !base && !len {
+                continue;
+            }
             let held = match lent(slot) {
                 Some(v) => live.live_in[l.body].contains(v),
                 None => (live.live_in[l.body].iter()).any(|v| slot_of(v) == Some(slot)),
             };
-            if !held || disturbed(func, slot_of, l, slot) {
-                continue;
-            }
-            let (mut base, mut len, mut pushed) = (false, false, false);
-            for bi in l.header..=l.last {
-                for inst in &func.blocks[bi].insts {
-                    let Some(o) = list_op(func, inst).filter(|o| slot_of(o.list) == Some(slot))
-                    else {
-                        continue;
-                    };
-                    // The header's instructions run before the way in, at the top, and
-                    // read and write no register: a push there would leave the length
-                    // in the register behind.
-                    if bi == l.header {
-                        pushed |= o.access == Access::Push;
-                        continue;
-                    }
-                    // A set or a push of an owned value goes through the header.
-                    base |= match inst.op {
-                        Op::ListGet { .. }
-                        | Op::Index { .. }
-                        | Op::Borrow { .. }
-                        | Op::ListTakeAt { .. }
-                        | Op::ListPutAt { .. }
-                        | Op::ElementUpdate { .. }
-                        | Op::BytesGet { .. }
-                        | Op::BytesRead { .. }
-                        | Op::BytesPush { .. } => true,
-                        Op::ListSet { .. } | Op::ListPush { .. } => {
-                            o.kind != Some(layout::KIND_VALUES)
-                        }
-                        _ => false,
-                    };
-                    len |= o.index.is_some()
-                        || matches!(o.access, Access::Len | Access::Span | Access::Push);
-                }
-            }
-            len &= !pushed;
-            if base || len {
+            if held && !disturbed(func, slot_of, l, slot) {
                 out.push(Wish {
                     at: *l,
                     slot,
@@ -1105,22 +1129,19 @@ fn wishes(
 /// and `passed` themselves, with one fact in the slot before each instruction and each
 /// jump, so that this follows the rules of the facts and no other.
 fn disturbed(func: &Func, slot_of: &dyn Fn(Val) -> Option<u32>, l: &Entered, slot: u32) -> bool {
-    let marked = || {
-        let mut state = State::default();
-        state.slot(slot).unique = true;
-        state
-    };
+    let mut state = State::default();
     for bi in l.header..=l.last {
         let b = &func.blocks[bi];
         for inst in &b.insts {
-            let mut state = marked();
+            state.mark(slot);
             step(func, slot_of, inst, &mut state);
             if state.get(slot).is_none() {
                 return true;
             }
         }
         for t in (b.end.each_target()).filter(|t| l.holds(t.block.0 as usize)) {
-            if passed(func, slot_of, &marked(), t).get(slot).is_none() {
+            state.mark(slot);
+            if passed(func, slot_of, &state, t).get(slot).is_none() {
                 return true;
             }
         }

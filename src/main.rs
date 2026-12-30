@@ -1255,10 +1255,9 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             .as_ref()
             .is_some_and(|(pol, _)| pol.block_open_stops);
     ws.stops_of_prelude = false;
-    let before_stops = Instant::now();
-    ws.prove_stops();
-    let stops_time = before_stops.elapsed();
-    ws.run_examples();
+    let before_tests = Instant::now();
+    ws.prove_and_test();
+    let tests_time = before_tests.elapsed();
     let elapsed = start.elapsed();
     let diags = user_diagnostics(&ws);
     let errors = diags
@@ -1419,7 +1418,10 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
                 t.bodies.as_secs_f64() * 1000.0,
                 t.index.as_secs_f64() * 1000.0
             );
-            say!("  stops {:.1} ms", stops_time.as_secs_f64() * 1000.0);
+            say!(
+                "  stops and tests {:.1} ms",
+                tests_time.as_secs_f64() * 1000.0
+            );
         }
         say!("{}", rift::stops::report::summary(&stops));
         say!("{}", rift::stops::report::not_analysed());
@@ -1665,8 +1667,7 @@ fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
     let (mut ws, _) = Workspace::build(inputs.clone(), threads);
     ws.deny_open = strict || policy_val.block_open_stops;
     ws.stops_of_prelude = false;
-    ws.prove_stops();
-    ws.run_examples();
+    ws.prove_and_test();
     let elapsed = start.elapsed();
 
     let diags = user_diagnostics(&ws);

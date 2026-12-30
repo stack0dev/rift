@@ -34,11 +34,11 @@
 //! pages of small batches.
 //!
 //! What a run reads (`Tables`): the batches by id, for the sites, constants, and record
-//! update positions that code names as `batch << 32 | index`, and the value entries of
-//! the targets of function values. A run takes one `Arc<Tables>` when it starts, under
-//! the store's lock, and reads it without a lock until it ends. A change makes new
-//! `Tables` and never changes old ones, so another thread that adds a batch while the
-//! run goes on moves and frees nothing the run reads.
+//! update positions that code names by batch and index (`table_index`), and the value
+//! entries of the targets of function values. A run takes one `Arc<Tables>` when it
+//! starts, under the store's lock, and reads it without a lock until it ends. A change
+//! makes new `Tables` and never changes old ones, so another thread that adds a batch
+//! while the run goes on moves and frees nothing the run reads.
 
 mod private;
 mod ranges;
@@ -73,6 +73,8 @@ pub struct Batch {
     pub(super) sites: Vec<Site>,
     pub(super) values: Vec<Value>,
     pub(super) positions: Vec<Box<[u16]>>,
+    /// Where the entries of each part of the batch start in the three tables.
+    parts: Vec<TableStarts>,
     /// The batches whose code this batch's code calls, kept mapped while it is.
     _calls_into: Vec<Arc<Batch>>,
     /// Where the id goes back when the batch is unmapped.
@@ -128,33 +130,56 @@ pub struct Tables {
 }
 
 impl Tables {
-    fn batch(&self, at: u64) -> &Batch {
+    /// The batch, the part of it, and the index that code names as `at` (`table_index`).
+    fn batch(&self, at: u64) -> (&Batch, usize, usize) {
         let id = (at >> 32) as usize;
+        let part = (at as u32 >> INDEX_BITS) as usize;
         match self.batches.get(id) {
-            Some(Some(b)) => b,
+            Some(Some(b)) => (b, part, at as usize & (MOST_ENTRIES - 1)),
             _ => panic!("code names batch {id}, which is not in the run's tables"),
         }
     }
 
     /// The site that code names as `at` (`table_index`).
     pub(super) fn site(&self, at: u64) -> &Site {
-        &self.batch(at).sites[at as u32 as usize]
+        let (b, part, index) = self.batch(at);
+        &b.sites[b.parts[part].sites + index]
     }
 
     /// The constant that code names as `at`.
     pub(super) fn value(&self, at: u64) -> &Value {
-        &self.batch(at).values[at as u32 as usize]
+        let (b, part, index) = self.batch(at);
+        &b.values[b.parts[part].values + index]
     }
 
     /// The field positions of the record update that code names as `at`.
     pub(super) fn positions(&self, at: u64) -> &[u16] {
-        &self.batch(at).positions[at as u32 as usize]
+        let (b, part, index) = self.batch(at);
+        &b.positions[b.parts[part].positions + index]
     }
 }
 
-/// How code names entry `index` of a table of batch `batch`.
-pub fn table_index(batch: BatchId, index: usize) -> u64 {
-    (batch as u64) << 32 | index as u64
+/// The bits of a name that hold the index in the part's own entries (`table_index`).
+const INDEX_BITS: u32 = 24;
+const MOST_ENTRIES: usize = 1 << INDEX_BITS;
+
+/// The most parts a batch is generated in (`typed::generate`).
+pub const MOST_PARTS: usize = 1 << (u32::BITS - INDEX_BITS);
+
+/// How code names entry `index` of the entries that part `part` of batch `batch` has in a
+/// table. A part does not know how many entries the parts before it have
+/// (`TableStarts`), so the parts can be made at the same time.
+pub fn table_index(batch: BatchId, part: usize, index: usize) -> u64 {
+    assert!(part < MOST_PARTS && index < MOST_ENTRIES);
+    (batch as u64) << 32 | (part as u64) << INDEX_BITS | index as u64
+}
+
+/// Where the entries of one part of a batch start in each table of the batch.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TableStarts {
+    pub sites: usize,
+    pub values: usize,
+    pub positions: usize,
 }
 
 /// Where the value entry of each target of a function value starts: the code a call of
@@ -638,6 +663,7 @@ impl CodeStore {
                     &named_funcs,
                     audit,
                     st.lends,
+                    ws.threads,
                 )
             })
             .flatten();
@@ -691,6 +717,7 @@ impl CodeStore {
             sites: g.sites,
             values: g.values,
             positions: g.positions,
+            parts: g.parts,
             _calls_into: calls_into,
             ids: self.ids.clone(),
         });
@@ -908,6 +935,7 @@ pub(super) fn single_batch(
         sites: g.sites,
         values: g.values,
         positions: g.positions,
+        parts: g.parts,
         _calls_into: Vec::new(),
         ids,
     });
@@ -1031,6 +1059,89 @@ function fresh(n: I64) -> I64 {
             let stop = run(&ws, "fresh", 3, Native::Typed);
             assert!(stop.starts_with("division by zero"), "{stop}");
             assert_eq!((ws.functions_compiled(), ws.code_batches()), (6, 2));
+        }
+    }
+
+    /// Every kind of thing that code of one part names in another, or in its own tables:
+    /// calls both ways and in a cycle, a proved call, function values and named functions,
+    /// constants, record updates, and sites of stops with frames in several functions.
+    #[cfg(target_arch = "aarch64")]
+    const PARTS: &str = "module t
+
+type Pair = record { a: I64, b: Text, c: I64 }
+
+function half(n: I64) -> I64
+  requires n >= 0
+{
+  return n / 2
+}
+
+function even(n: I64) -> Bool {
+  if n <= 0 {
+    return n == 0
+  }
+  return odd(n - 1)
+}
+
+function odd(n: I64) -> Bool {
+  if n <= 0 {
+    return false
+  }
+  return even(n - 1)
+}
+
+function turned(p: Pair, n: I64) -> Pair {
+  return Pair { ..p, a: p.c + n, c: p.a }
+}
+
+function named(p: Pair) -> Pair {
+  return Pair { ..p, b: \"<\" + p.b + \">\" }
+}
+
+function deep(n: I64) -> I64 {
+  if n <= 0 {
+    return 10 / n
+  }
+  return deep(n - 1) + 1
+}
+
+function twice(f: fn(I64) -> I64, x: I64) -> I64 {
+  return f(f(x))
+}
+
+function main(n: I64) -> Text {
+  var p = Pair { a: 1, b: \"one\", c: 2 }
+  var i = 0
+  while i < 5 {
+    p = named(turned(p, i))
+    i = i + 1
+  }
+  if n > 3 {
+    return text_of_int(deep(n))
+  }
+  const add = fn(x: I64) -> I64 { return x + n }
+  const k = twice(add, 5) + twice(half, 20)
+  return if even(k) { p.b + text_of_int(half(100)) } else { \"odd \" + text_of_int(p.a) }
+}
+";
+
+    #[test]
+    #[cfg(target_arch = "aarch64")]
+    fn a_batch_made_in_many_parts_runs_the_same_on_any_number_of_threads() {
+        let _small = crate::native::typed::tests::small_parts();
+        for threads in [1, 8] {
+            let (ws, _) = Workspace::build(vec![("t.rift".into(), PARTS.into())], threads);
+            assert!(ws.errors().is_empty(), "{:?}", ws.errors());
+            for n in [0, 1, 2, 3, 4, 7] {
+                let want = run(&ws, "main", n, Native::Off);
+                assert_eq!(run(&ws, "main", n, Native::Typed), want, "{n} {threads}");
+            }
+            let stop = run(&ws, "main", 4, Native::Typed);
+            assert!(stop.starts_with("division by zero"), "{stop}");
+            let st = ws.code_store().state.read().unwrap();
+            let batch = &st.slots[0].as_ref().unwrap().batch;
+            assert!(batch.parts.len() > 6, "{} parts", batch.parts.len());
+            assert!(batch.sites.len() > batch.parts.len());
         }
     }
 }

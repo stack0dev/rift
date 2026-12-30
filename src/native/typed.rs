@@ -9,7 +9,7 @@
 //! when the batch is mapped, a call whose target is within the 128 MB of `bl` becomes a
 //! `bl` to the target (`ExecMem::linked`). So a call between batches keeps the calling
 //! convention of a call in one batch. Code names a site, a constant, or the positions of
-//! a record update as `batch << 32 | index` (`store::table_index`). A function follows the arm64 calling convention: integer and
+//! a record update by batch, part of the batch, and index (`store::table_index`). A function follows the arm64 calling convention: integer and
 //! `Bool` arguments in `x0` to `x7` and `F64` arguments in `d0` to `d7`, each in order,
 //! `Unit` in none, and the arguments beyond those registers in 8-byte words at the
 //! caller's `sp` (`args.rs`); the result in `x0` or `d0`. A `Bool` is 0 or 1 in a 64-bit register.
@@ -89,18 +89,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::args::{self, Place};
-use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Imm12, Label, SP, X, XZR};
+use super::arm64::{self, Asm, Cond, D, Extend, INDEX_LIMIT, Imm12, Label, SP, X, XZR};
 use super::consts::{Immediate, Uses, immediate};
 use super::facts::{self, Entry, Facts, Known, Make, SlotFacts, flat_kind, stored_kind};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Held, KeptList, Loc};
-use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
+use super::store::{Batch, BatchId, EntryCode, MOST_PARTS, TableStarts, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, CAPTURES, ENTRIES, Frames, MEMORY_ARGS, MEMORY_END, OPERANDS,
     RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel, Src};
+use crate::par::par_map_slow;
 use crate::stops::{self, audit::mask};
 use crate::tir::{Borrows, Builtin, Const, End, Func, Inst, Kind, Op, Part, Proved, Target, Val};
 use crate::value::{Value, layout};
@@ -161,6 +162,15 @@ const _: () = {
     assert!(layout::LIST_WORD_SIZE == 8 && layout::LIST_BOOL_SIZE == 1);
     assert!(1 << LIST_VALUE_SHIFT == layout::SIZE);
     assert!(layout::LIST_DATA + layout::SIZE < 4096);
+};
+
+const TEXT_LEN_WORD: u32 = (layout::THIN_LEN / 8) as u32;
+
+const _: () = {
+    // The length of a text is a word above a flag in its top bit, and its bytes start at
+    // a word (`texts_differ`).
+    assert!(layout::THIN_LEN.is_multiple_of(8) && layout::THIN_DATA.is_multiple_of(8));
+    assert!(layout::THIN_FLAG == 1 << 63);
 };
 
 const _: () = {
@@ -466,19 +476,28 @@ pub(super) fn stack_size(deepest: u32) -> Option<usize> {
     (size <= STACK_LIMIT).then_some(size)
 }
 
-/// What a batch's code refers to by index (`store::table_index`): the sites and the
-/// field positions of the record updates.
+/// What the code of one part of a batch refers to by index (`store::table_index`): the
+/// sites and the field positions of the record updates.
 struct CodeTables {
     batch: BatchId,
+    part: usize,
     sites: Vec<Site>,
     positions: Vec<Box<[u16]>>,
 }
 
 /// Where the calls of a batch's code go: a function of the batch by its label, and a
-/// function of an earlier batch through a veneer at the end of the batch, which loads
+/// function of an earlier batch through a veneer at the end of the part, which loads
 /// its address and branches there. `ExecMem::linked` writes a direct `bl` over each call
 /// whose target is in its reach once the batch's address is known (`far`).
 struct Linker {
+    calls: Arc<Calls>,
+    /// The veneers: the function, whether the veneer is for proved calls, its label.
+    veneers: Vec<(SymbolId, bool, Label)>,
+    far: Vec<(usize, u64)>,
+}
+
+/// What the parts of a batch share of their `Linker`s.
+struct Calls {
     labels: HashMap<Key, Label>,
     /// Where a proved call enters each function of the batch whose form starts with an
     /// `End::Entry` (plan 097): its second prologue, which goes on at the side without
@@ -490,12 +509,11 @@ struct Linker {
     steps: Label,
     /// The batch's `kept_call`.
     kept: Label,
+    /// The batch's `texts_differ`.
+    texts: Label,
     /// Whether code tests a count for a loan before it changes it (`lent`).
     lends: bool,
     outside: HashMap<SymbolId, u64>,
-    /// The veneers: the function, whether the veneer is for proved calls, its label.
-    veneers: Vec<(SymbolId, bool, Label)>,
-    far: Vec<(usize, u64)>,
 }
 
 /// How many bytes before the start of a function with an `End::Entry` its entry for
@@ -505,15 +523,15 @@ const PROVED_ENTRY: u64 = 4;
 impl Linker {
     /// Whether code can call function `func`.
     fn knows(&self, func: SymbolId) -> bool {
-        self.labels.contains_key(&(func, None)) || self.outside.contains_key(&func)
+        self.calls.labels.contains_key(&(func, None)) || self.calls.outside.contains_key(&func)
     }
 
     /// `bl` to the normal code of function `func`, or, for a `proved` call, to where
     /// its form goes on without `requires` checks.
     fn call(&mut self, a: &mut Asm, func: SymbolId, proved: bool) {
         let inside = match proved {
-            true => self.proved.get(&func),
-            false => self.labels.get(&(func, None)),
+            true => self.calls.proved.get(&func),
+            false => self.calls.labels.get(&(func, None)),
         };
         if let Some(&l) = inside {
             a.bl(l);
@@ -535,10 +553,10 @@ impl Linker {
 
     /// The address a call of function `func` of an earlier batch goes to.
     fn address(&self, func: SymbolId, proved: bool) -> u64 {
-        self.outside[&func] - if proved { PROVED_ENTRY } else { 0 }
+        self.calls.outside[&func] - if proved { PROVED_ENTRY } else { 0 }
     }
 
-    /// The veneers, after the rest of the batch.
+    /// The veneers, after the rest of the part.
     fn emit_veneers(&self, a: &mut Asm) {
         for &(func, proved, l) in &self.veneers {
             a.bind(l);
@@ -559,6 +577,7 @@ pub(super) struct UnitWords {
 }
 
 /// The code of a batch before it is mapped.
+#[derive(Default)]
 pub(super) struct Generated {
     pub words: Vec<u32>,
     /// The calls of functions of earlier batches: the word of the `bl` and the target's
@@ -571,6 +590,8 @@ pub(super) struct Generated {
     pub sites: Vec<Site>,
     pub positions: Vec<Box<[u16]>>,
     pub values: Vec<Value>,
+    /// Where the entries of each part of the batch start in the three tables.
+    pub parts: Vec<TableStarts>,
     /// The items `RIFT_DUMP_CODE` names (`dump_name`): each one's name, the word where
     /// it starts, and the word after its last. Empty when the variable is not set.
     pub dumped: Vec<(Box<str>, usize, usize)>,
@@ -626,6 +647,34 @@ pub(super) fn write_dump(g: &Generated, base: u64) {
     }
 }
 
+/// Whether `unit` has a `spawn`, so that its values can be shared by threads.
+pub(super) fn spawns(unit: &Prepared) -> bool {
+    unit.items.iter().any(|p| p.item.func.spawns())
+}
+
+/// How many instructions of the typed form a part of a batch has at least, but for the
+/// last (`generate`): the work of about 200 microseconds.
+const PART_INSTS: usize = 2_000;
+
+/// `PART_INSTS`, or what a test set (`tests::small_parts`).
+fn part_insts() -> usize {
+    #[cfg(test)]
+    if tests::SMALL_PARTS.get() {
+        return 1;
+    }
+    PART_INSTS
+}
+
+/// What each part of a batch is generated from (`generate`).
+struct Batched<'u> {
+    batch: BatchId,
+    /// The labels that the parts share.
+    labels: Asm,
+    calls: Arc<Calls>,
+    numbers: &'u HashSet<SymbolId>,
+    audit: bool,
+}
+
 /// The words of batch `batch`: the entry stub, then each unit's items and the value
 /// entries of the function values it makes, then the value entries of the functions of
 /// `named`, then the veneers. `numbers` holds every function the batch's code calls whose
@@ -633,11 +682,11 @@ pub(super) fn write_dump(g: &Generated, base: u64) {
 /// batch it calls. `None` when a branch is too far for its instruction. With `audit`
 /// the code keeps the check of every instruction whose site is proved and marks its
 /// site (`Site::flagged`); without, it leaves the check out (plan 097).
-/// Whether `unit` has a `spawn`, so that its values can be shared by threads.
-pub(super) fn spawns(unit: &Prepared) -> bool {
-    unit.items.iter().any(|p| p.item.func.spawns())
-}
-
+///
+/// A large batch is generated in parts, on up to `threads` threads: runs of units, each
+/// with its own veneers and its own entries in the tables. The parts, and so the code,
+/// depend on the units alone.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn generate(
     batch: BatchId,
     units: &[Prepared],
@@ -646,47 +695,109 @@ pub(super) fn generate(
     named: &[(SymbolId, &Func)],
     audit: bool,
     lends: bool,
+    threads: usize,
 ) -> Option<Generated> {
-    // Room for the code at once, so that the buffer is not copied as it grows: about 13
-    // words per instruction in the benchmarks, and twice that as a margin. Pages of the
-    // room that the code does not reach are never touched.
-    let insts: usize = (units.iter().flat_map(|u| &u.items))
-        .map(|p| {
-            p.item
-                .func
-                .blocks
-                .iter()
-                .map(|b| b.insts.len() + 1)
-                .sum::<usize>()
-        })
-        .sum();
-    let mut a = Asm::with_capacity(32 * insts + 1024);
-    stub(&mut a);
-    let (steps, kept) = (a.label(), a.label());
-    a.bind(steps);
-    steps_trampoline(&mut a, kept);
-    a.bind(kept);
-    kept_call(&mut a);
-    let mut link = Linker {
-        labels: HashMap::new(),
-        proved: HashMap::new(),
-        steps,
-        kept,
-        lends,
-        outside: outside.clone(),
-        veneers: Vec::new(),
-        far: Vec::new(),
-    };
+    let mut shared = Asm::with_capacity(0);
+    let (steps, kept, texts) = (shared.label(), shared.label(), shared.label());
+    let mut labels = HashMap::new();
+    let mut proved = HashMap::new();
     for p in units.iter().flat_map(|u| &u.items) {
-        link.labels.insert(p.item.key, a.label());
+        labels.insert(p.item.key, shared.label());
         if let (func, None) = p.item.key
             && has_proved_entry(p.item.func)
         {
-            link.proved.insert(func, a.label());
+            proved.insert(func, shared.label());
         }
     }
-    let mut tables = CodeTables {
+    let of = Batched {
         batch,
+        labels: shared,
+        calls: Arc::new(Calls {
+            labels,
+            proved,
+            steps,
+            kept,
+            texts,
+            lends,
+            outside: outside.clone(),
+        }),
+        numbers,
+        audit,
+    };
+    let parts = in_parts(units);
+    let last = parts.len() - 1;
+    let made = par_map_slow(&parts, threads, |k, &(units, insts)| {
+        let named = if k == last { named } else { &[] };
+        generate_part(&of, k, units, insts, named)
+    });
+    let mut all = Generated::default();
+    let mut codes = Vec::with_capacity(made.len());
+    let mut start = 0;
+    for part in made {
+        let (code, mut part) = part?;
+        part.move_by(start);
+        start += code.words.len();
+        codes.push(code);
+        all.append(part);
+    }
+    all.words = arm64::join(codes)?;
+    Some(all)
+}
+
+/// `units` in the parts that `generate` makes them in, each with its number of
+/// instructions: one at least, and at most `MOST_PARTS`.
+fn in_parts<'u, 'f>(units: &'u [Prepared<'f>]) -> Vec<(&'u [Prepared<'f>], usize)> {
+    let insts = |u: &Prepared| -> usize {
+        (u.items.iter().flat_map(|p| &p.item.func.blocks))
+            .map(|b| b.insts.len() + 1)
+            .sum()
+    };
+    let counts: Vec<usize> = units.iter().map(insts).collect();
+    let least = part_insts().max(counts.iter().sum::<usize>().div_ceil(MOST_PARTS - 1));
+    let mut out = Vec::new();
+    let (mut from, mut sum) = (0, 0);
+    for (i, n) in counts.iter().enumerate() {
+        sum += n;
+        if sum >= least && i + 1 < units.len() {
+            out.push((&units[from..=i], sum));
+            (from, sum) = (i + 1, 0);
+        }
+    }
+    out.push((&units[from..], sum));
+    out
+}
+
+/// Part `part` of a batch: the code of `units`, which have `insts` instructions, and of
+/// the value entries of `named`. The first part starts with the entry stub and the
+/// batch's trampolines.
+fn generate_part(
+    of: &Batched,
+    part: usize,
+    units: &[Prepared],
+    insts: usize,
+    named: &[(SymbolId, &Func)],
+) -> Option<(arm64::Part, Generated)> {
+    // Room for the code at once, so that the buffer is not copied as it grows: about 13
+    // words per instruction in the benchmarks, and twice that as a margin. Pages of the
+    // room that the code does not reach are never touched.
+    let mut a = of.labels.part(32 * insts + 1024);
+    if part == 0 {
+        stub(&mut a);
+        a.bind(of.calls.steps);
+        steps_trampoline(&mut a, of.calls.kept);
+        a.bind(of.calls.kept);
+        kept_call(&mut a);
+        a.bind(of.calls.texts);
+        texts_differ(&mut a, of.calls.kept);
+    }
+    let mut link = Linker {
+        calls: of.calls.clone(),
+        veneers: Vec::new(),
+        far: Vec::new(),
+    };
+    let mut tables = CodeTables {
+        batch: of.batch,
+        part,
         sites: Vec::new(),
         positions: Vec::new(),
     };
@@ -701,27 +812,27 @@ pub(super) fn generate(
         let mut starts = HashMap::with_capacity(u.items.len());
         for p in &u.items {
             if let (func, None) = p.item.key
-                && let Some(&proved) = link.proved.get(&func)
+                && let Some(&proved) = of.calls.proved.get(&func)
             {
                 // `PROVED_ENTRY` before the function's start.
                 a.b(proved);
             }
             starts.insert(p.item.key, a.position());
-            a.bind(link.labels[&p.item.key]);
+            a.bind(of.calls.labels[&p.item.key]);
             let value_base = values.len();
             values.extend(p.item.func.values.iter().cloned());
             let mut g = FnGen::new(
                 &mut a,
                 p.item.func,
                 &mut link,
-                numbers,
+                of.numbers,
                 &mut tables,
                 &p.asg,
                 &p.frame,
             )?;
             g.own_numbers = p.numbers;
             g.value_base = value_base;
-            g.audit = audit;
+            g.audit = of.audit;
             let (cold, second) = g.emit();
             colds.push(cold);
             seconds.extend(second);
@@ -750,18 +861,63 @@ pub(super) fn generate(
         named_out.push((begin, a.position() - begin));
     }
     link.emit_veneers(&mut a);
-    Some(Generated {
-        words: a.finish()?,
+    let made = Generated {
+        words: Vec::new(),
         far: link.far,
         units: out,
         named: named_out,
         sites: tables.sites,
         positions: tables.positions,
         values,
+        parts: Vec::new(),
         dumped,
         seconds,
         colds,
-    })
+    };
+    Some((a.finish_part()?, made))
+}
+
+impl Generated {
+    /// Adds `by` to every position in the code.
+    fn move_by(&mut self, by: usize) {
+        for (at, _) in &mut self.far {
+            *at += by;
+        }
+        for u in &mut self.units {
+            for at in u.starts.values_mut().chain(u.entries.values_mut()) {
+                *at += by;
+            }
+        }
+        for (at, _) in &mut self.named {
+            *at += by;
+        }
+        for (_, from, to) in &mut self.dumped {
+            *from += by;
+            *to += by;
+        }
+        for (from, to) in self.seconds.iter_mut().chain(&mut self.colds) {
+            *from += by;
+            *to += by;
+        }
+    }
+
+    /// Adds `part`, the next part of the batch, whose positions are those in the batch.
+    fn append(&mut self, part: Generated) {
+        self.parts.push(TableStarts {
+            sites: self.sites.len(),
+            values: self.values.len(),
+            positions: self.positions.len(),
+        });
+        self.far.extend(part.far);
+        self.units.extend(part.units);
+        self.named.extend(part.named);
+        self.sites.extend(part.sites);
+        self.positions.extend(part.positions);
+        self.values.extend(part.values);
+        self.dumped.extend(part.dumped);
+        self.seconds.extend(part.seconds);
+        self.colds.extend(part.colds);
+    }
 }
 
 /// The machine code of one call graph in a batch of its own, for tests and for checks
@@ -868,6 +1024,7 @@ pub(super) fn generate_graph(
         &named_funcs,
         false,
         spawns(&unit),
+        1,
     )?;
     let words = &generated.units[0];
     let starts = words.starts.clone();
@@ -1214,6 +1371,61 @@ fn kept_call(a: &mut Asm) {
     a.ret();
 }
 
+/// Texts longer than this many bytes are compared by the runtime (`rt_texts_differ`), whose
+/// `memcmp` reads more than a word at a time.
+const LONG_TEXT: u32 = 128;
+
+/// The code that compares the bytes of two texts of one length, once in each batch. `x12`
+/// and `x13` hold the addresses of their allocations. `x14` comes back as 0 when the bytes
+/// are equal and as another number when they are not. It changes the scratch registers
+/// `x12` to `x17` alone, so a comparison is not a call for the registers (`regs::calls`).
+///
+/// It compares a word at a time, from the front. The last word is loaded whole when the
+/// texts end inside it: a word at a multiple of 8 bytes is in one page, so the load reads
+/// nothing that is not mapped, and the bytes past the end are shifted out before the test.
+fn texts_differ(a: &mut Asm, kept: Label) {
+    let (x, y, left, wx, wy) = (X(12), X(13), X(14), X(15), X(17));
+    let (words, tail, long, done) = (a.label(), a.label(), a.label(), a.label());
+    a.ldr_x(left, x, TEXT_LEN_WORD);
+    a.lsl(left, left, 1);
+    a.lsr(left, left, 1);
+    a.cmp_imm(left, LONG_TEXT);
+    a.b_cond(Cond::Hi, long);
+    a.add_imm(x, x, layout::THIN_DATA as u32);
+    a.add_imm(y, y, layout::THIN_DATA as u32);
+    a.bind(words);
+    a.subs_imm(left, left, 8);
+    a.b_cond(Cond::Lo, tail);
+    a.ldr_x(wx, x, 0);
+    a.ldr_x(wy, y, 0);
+    a.add_imm(x, x, 8);
+    a.add_imm(y, y, 8);
+    a.eor(wx, wx, wy);
+    a.cbz(wx, words);
+    a.mov(left, wx);
+    a.ret();
+    // `left` is the number of bytes in the last word, less 8. The word is shifted by the
+    // bits past the end: 64 less 8 for each byte, which is `-8 * left` modulo 64.
+    a.bind(tail);
+    a.add_imm(left, left, 8);
+    a.cbz(left, done);
+    a.ldr_x(wx, x, 0);
+    a.ldr_x(wy, y, 0);
+    a.eor(wx, wx, wy);
+    a.lsl(left, left, 3);
+    a.negs(left, left);
+    a.lslv(left, wx, left);
+    a.bind(done);
+    a.ret();
+    a.bind(long);
+    a.push_x(X(12), LR);
+    a.mov_imm(TARGET, typed_rt::texts_differ_address());
+    a.bl(kept);
+    a.pop_x(X(12), LR);
+    a.mov(left, X(17));
+    a.ret();
+}
+
 /// The bytes below the saved `x29` and `x30` of a value entry with `captures` captures,
 /// above the arguments it passes in memory: an owned slot for each capture, then the
 /// words that keep the address of the caller's argument area and the address for the
@@ -1331,7 +1543,7 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     }
     match key {
         (s, None) => link.call(a, s, false),
-        key => a.bl(link.labels[&key]),
+        key => a.bl(link.calls.labels[&key]),
     }
     a.cbnz(STOP, stopped);
     match target.ret {
@@ -1360,9 +1572,14 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     for i in (0..target.params.len()).filter(|&i| target.borrows.has(i)) {
         if i < declared {
             a.ldr_x(SCRATCH, SP, area_word);
-            give_up(a, SCRATCH, i as u32 * slot, link.lends);
+            give_up(a, SCRATCH, i as u32 * slot, link.calls.lends);
         } else if !in_place {
-            give_up(a, SP, passed + (i - declared) as u32 * slot, link.lends);
+            give_up(
+                a,
+                SP,
+                passed + (i - declared) as u32 * slot,
+                link.calls.lends,
+            );
         }
     }
     a.b(epilogue);
@@ -1738,7 +1955,7 @@ struct FnGen<'g> {
     /// an instruction adds a reference inline.
     overflow: Option<Label>,
     cold: Vec<(Label, Cold<'g>)>,
-    /// The index of the function's first constant in the batch's constants.
+    /// The index of the function's first constant in the constants of its part.
     value_base: usize,
     /// The frames of the block being emitted, which each site made there reports.
     frames: Frames,
@@ -2164,6 +2381,7 @@ impl<'g> FnGen<'g> {
             let folds = match last.op {
                 Op::Compare { kind, .. } => kind != Kind::Unit,
                 Op::Not { .. } | Op::TagIs { .. } => true,
+                Op::CompareText { rel, .. } => regs::equality(rel),
                 _ => false,
             };
             if folds && last.dst == Some(*cond) && count[cond.0 as usize] == 1 {
@@ -2647,7 +2865,7 @@ impl<'g> FnGen<'g> {
             around: self.frames.around.clone(),
             flagged: if self.audit { flagged } else { 0 },
         });
-        table_index(self.tables.batch, sites.len() - 1)
+        table_index(self.tables.batch, self.tables.part, sites.len() - 1)
     }
 
     /// The checks of an instruction that the code leaves out: the ones its site
@@ -2872,7 +3090,7 @@ impl<'g> FnGen<'g> {
         // the whole function, so both prologues leave the parameters where each side
         // reads them.
         if let Some(End::Entry { proved, .. }) = self.f.blocks.first().map(|b| &b.end)
-            && let Some(&entry) = self.link.proved.get(&self.f.symbol)
+            && let Some(&entry) = self.link.calls.proved.get(&self.f.symbol)
         {
             self.a.bind(entry);
             self.prologue();
@@ -3225,7 +3443,7 @@ impl<'g> FnGen<'g> {
             }
             Cold::Steps { site, back } => {
                 self.a.mov_imm(X(17), site);
-                self.a.bl(self.link.steps);
+                self.a.bl(self.link.calls.steps);
                 let stopped = self.stopped();
                 self.a.cbnz(TARGET, stopped);
                 self.a.b(back);
@@ -3910,9 +4128,72 @@ impl<'g> FnGen<'g> {
     /// other than 0. Every register that holds a value is as it was after the call.
     fn kept_status(&mut self, address: u64) {
         self.a.mov_imm(TARGET, address);
-        self.a.bl(self.link.kept);
+        self.a.bl(self.link.calls.kept);
         let stopped = self.stopped();
         self.a.cbnz(TARGET, stopped);
+    }
+
+    /// Compares the texts `x` and `y`. The register returned is 0 when they are equal and
+    /// another number when they are not. Texts of two lengths differ, and no byte of them
+    /// is read; the bytes of texts of one length are compared by the batch's
+    /// `texts_differ`. Uses the scratch registers `x12` to `x17` alone.
+    fn texts_differ(&mut self, x: Val, y: Val) -> X {
+        if cfg!(debug_assertions) {
+            let args = [Arg::Slot(self.owned(x)), Arg::Slot(self.owned(y))];
+            self.debug_check(typed_rt::check_texts_address(), &args);
+        }
+        for (constant, other) in [(x, y), (y, x)] {
+            if let Some((len, word)) = self.asg.short[constant.0 as usize] {
+                return self.differs_from_short(other, len, word);
+            }
+        }
+        let done = self.a.label();
+        let (px, py) = (self.payload(x, T0), self.payload(y, T1));
+        self.a.ldr_x(T2, px, TEXT_LEN_WORD);
+        self.a.ldr_x(X(15), py, TEXT_LEN_WORD);
+        self.a.eor(T2, T2, X(15));
+        // Without the flag above the length.
+        self.a.lsl(T2, T2, 1);
+        self.a.cbnz(T2, done);
+        for (to, from) in [(T0, px), (T1, py)] {
+            if to != from {
+                self.a.mov(to, from);
+            }
+        }
+        self.a.bl(self.link.calls.texts);
+        self.a.bind(done);
+        T2
+    }
+
+    /// `texts_differ` of `x` and a constant of `len` bytes, at most 8, which are the first
+    /// of `word` (`Assignment::short`): the length and then the one word of the text are
+    /// compared with immediates.
+    fn differs_from_short(&mut self, x: Val, len: u32, word: u64) -> X {
+        let at = self.payload(x, T0);
+        self.a.ldr_x(T2, at, TEXT_LEN_WORD);
+        // Without the flag above the length: twice the length.
+        self.a.lsl(T2, T2, 1);
+        if len == 0 {
+            return T2;
+        }
+        let done = self.a.label();
+        self.a.sub_imm(T2, T2, 2 * len);
+        self.a.cbnz(T2, done);
+        if len == 1 {
+            self.a.ldrb(T2, at, layout::THIN_DATA as u32);
+            self.a.sub_imm(T2, T2, word as u32);
+        } else {
+            // The bytes past the end are shifted out of the word.
+            let past = 64 - 8 * len;
+            self.a.ldr_x(T2, at, (layout::THIN_DATA / 8) as u32);
+            if past > 0 {
+                self.a.lsl(T2, T2, past);
+            }
+            self.a.mov_imm(T1, word << past);
+            self.a.eor(T2, T2, T1);
+        }
+        self.a.bind(done);
+        T2
     }
 
     /// The owned slot that holds the element `value` of a `ListSet` or `ListPush` for its
@@ -4165,6 +4446,9 @@ impl<'g> FnGen<'g> {
             | Op::BytesLen { .. }
             | Op::BytesGet { .. }
             | Op::BytesRead { .. } => true,
+            Op::CompareText { rel, .. } => regs::equality(*rel),
+            // A constant read in place, whose `Drop` is no code.
+            Op::ConstValue(_) => inst.dst.is_some_and(|d| self.in_borrowed_slot(d)),
             Op::CallBuiltin { builtin, .. } => *builtin != Builtin::IntOfF64,
             Op::F64Arith { op, .. } => *op != Arith::Rem,
             Op::ListGet { .. } | Op::ListSet { .. } => {
@@ -4358,7 +4642,7 @@ impl<'g> FnGen<'g> {
             Op::F64Arith { op, a, b } => num::f64_bin(self, *op, slot(out()), src(*a), src(*b)),
             Op::F64Neg { a } => num::f64_neg(self, slot(out()), src(*a)),
             // The block's branch computes the condition (`FnGen::test`).
-            Op::Compare { .. } | Op::Not { .. } | Op::TagIs { .. }
+            Op::Compare { .. } | Op::Not { .. } | Op::TagIs { .. } | Op::CompareText { .. }
                 if self.fused[out().0 as usize] => {}
             Op::Compare { kind, rel, a, b } => self.compare(out(), *kind, *rel, *a, *b),
             Op::Not { a } => {
@@ -4446,11 +4730,16 @@ impl<'g> FnGen<'g> {
                 let at = self.owned(*a);
                 self.drop_slot(at);
             }
+            // The comparisons have the constant as an immediate. The checks of a debug
+            // build read its slot.
+            Op::ConstValue(_)
+                if self.asg.short[out().0 as usize].is_some() && !cfg!(debug_assertions) => {}
             Op::ConstValue(i) if self.in_borrowed_slot(out()) => self.constant_in_place(out(), *i),
             Op::ConstValue(i) => {
                 let to = self.owned(out());
                 self.a.mov(X(0), CONTEXT);
-                let index = table_index(self.tables.batch, self.value_base + *i as usize);
+                let index = self.value_base + *i as usize;
+                let index = table_index(self.tables.batch, self.tables.part, index);
                 self.a.mov_imm(X(1), index);
                 self.address(X(2), to);
                 self.call_status(typed_rt::const_address());
@@ -4511,6 +4800,13 @@ impl<'g> FnGen<'g> {
                 } else {
                     typed_rt::concat_address()
                 });
+            }
+            Op::CompareText { rel, a, b } if regs::equality(*rel) => {
+                let differ = self.texts_differ(*a, *b);
+                let r = self.dst_x(out(), T0);
+                self.a.cmp_imm(differ, 0);
+                self.a.cset(r, int_cond(*rel));
+                self.write_x(out(), r);
             }
             Op::CompareText { rel, a, b } => {
                 let (x, y) = (self.owned(*a), self.owned(*b));
@@ -5115,7 +5411,7 @@ impl<'g> FnGen<'g> {
     fn positions(&mut self, positions: &[u16]) -> u64 {
         let table = &mut self.tables.positions;
         table.push(positions.into());
-        table_index(self.tables.batch, table.len() - 1)
+        table_index(self.tables.batch, self.tables.part, table.len() - 1)
     }
 
     /// The tag that field `pos` of a record has before an update writes `value` there, for
@@ -5344,7 +5640,7 @@ impl<'g> FnGen<'g> {
         self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
         self.a.b_cond(Cond::Eq, unit);
         self.a.bind(sub);
-        if self.link.lends {
+        if self.link.calls.lends {
             lent(self.a, slow);
         }
         self.a.bind(retry);
@@ -5353,7 +5649,8 @@ impl<'g> FnGen<'g> {
         self.a.b_cond(Cond::Eq, slow);
         self.a.sub_imm(T0, T0, 1);
         self.a.stlxr(T1, T0, T2);
-        self.a.cbnz(T1, if self.link.lends { slow } else { retry });
+        self.a
+            .cbnz(T1, if self.link.calls.lends { slow } else { retry });
         self.a.bind(unit);
         self.unit(SP, at);
     }
@@ -5379,7 +5676,7 @@ impl<'g> FnGen<'g> {
         self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
         self.a.b_cond(Cond::Eq, done);
         self.a.bind(add);
-        if self.link.lends {
+        if self.link.calls.lends {
             lent(self.a, slow);
         }
         self.a.movz(T0, 1, 0);
@@ -7144,7 +7441,7 @@ impl<'g> FnGen<'g> {
         }
         match callee {
             (func, None) => self.link.call(self.a, func, proved),
-            key => self.a.bl(self.link.labels[&key]),
+            key => self.a.bl(self.link.calls.labels[&key]),
         }
         self.a.add_imm(CALLS, CALLS, 1);
         let site = self.site(span, SiteKind::Frame);
@@ -7562,6 +7859,13 @@ impl<'g> FnGen<'g> {
                 let word = self.case_tag(a);
                 self.compare_tag(word, tag)
             }
+            Op::CompareText { rel, a, b } => {
+                let differ = self.texts_differ(a, b);
+                match rel {
+                    Rel::Eq => Test::Zero(differ),
+                    _ => Test::NotZero(differ),
+                }
+            }
             _ => unreachable!("expected a fused branch condition"),
         }
     }
@@ -7642,6 +7946,7 @@ pub(in crate::native) mod tests {
     use super::*;
     use crate::store::Workspace;
     use crate::tir::Borrows;
+    use std::cell::Cell;
 
     /// Where an item of a graph's code starts.
     struct At {
@@ -7694,6 +7999,23 @@ pub(in crate::native) mod tests {
                 }
             }
         }
+    }
+
+    thread_local! {
+        pub(super) static SMALL_PARTS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Puts each unit of the batches that this thread makes in a part of its own
+    /// (`in_parts`), until the result is dropped.
+    pub(crate) fn small_parts() -> impl Drop {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                SMALL_PARTS.set(false);
+            }
+        }
+        SMALL_PARTS.set(true);
+        Reset
     }
 
     /// The code of `graph` and `lines` as `TypedCode::build` generates it.
@@ -8120,6 +8442,8 @@ function fib(n: I64) -> I64 {
             (append_address(), "append"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
+            (texts_differ_address(), "texts_differ"),
+            (check_texts_address(), "check_texts"),
             (compare_value_address(), "compare_value"),
             (make_record_address(), "make_record"),
             (field_address(), "field"),

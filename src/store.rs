@@ -22,7 +22,7 @@ use crate::host::Host;
 use crate::lexer::Fnv;
 use crate::native;
 use crate::par::{
-    par_chunks_mut, par_map, par_map_chunks, par_map_slow, par_zip2_mut, threads_for_source,
+    self, par_chunks_mut, par_map, par_map_chunks, par_map_slow, par_zip2_mut, threads_for_source,
 };
 use crate::parser::{
     ParsedDef, ParserScratch, Preamble, parse_def, parse_def_with, parse_preamble,
@@ -206,6 +206,21 @@ struct TestRun {
     first: usize,
     n: usize,
     law: bool,
+}
+
+/// What `Workspace::run_examples` has to do: the tests to run, and the definitions whose
+/// results changed without a run.
+struct TestsToRun {
+    runs: Vec<TestRun>,
+    changed: Vec<SymbolId>,
+}
+
+/// What `Workspace::prove_stops` has to do: the definitions to decide the sites of, each
+/// with what they are kept under (`StopResults::key`), and the definitions whose sites
+/// changed without deciding them again.
+struct StopsToDecide {
+    todo: Vec<(SymbolId, u64)>,
+    changed: Vec<SymbolId>,
 }
 
 impl TestRun {
@@ -497,6 +512,10 @@ pub struct Workspace {
     /// The sites the typed form of each definition was made from (`analysed`), decided
     /// the first time the form is made and dropped with it. Allocated lazily on first run.
     analysed: OnceLock<Vec<OnceLock<Box<Analysed>>>>,
+    /// The sites of each definition that `prove_stops` decides, while it does: decided once,
+    /// by its threads or by a typed form that needs them first (`decide_stops_of`). Empty
+    /// at any other time.
+    deciding: HashMap<SymbolId, OnceLock<Option<crate::stops::Analysis>>>,
     /// Whether runs keep every check and report a stop at a proved site as a defect of
     /// Rift (`rift run --audit-proofs`, `audit_proofs`).
     audit: bool,
@@ -1041,6 +1060,7 @@ impl Workspace {
             extern_kinds: OnceLock::new(),
             typed: OnceLock::new(),
             analysed: OnceLock::new(),
+            deciding: HashMap::new(),
             audit: audit_from_env(),
             last_entry: None,
             #[cfg(all(
@@ -2076,11 +2096,16 @@ impl Workspace {
             return NONE.get_or_init(Analysed::default);
         };
         cell.get_or_init(|| {
-            let kept = (!self.all_stops_dirty && self.stops_dirty.is_empty())
-                .then(|| self.defs[id as usize].as_ref()?.stops.as_ref())
-                .flatten();
+            let kept = if self.deciding.contains_key(&id) {
+                (self.decide_stops_of(id)).map(|a| (a.sites.clone(), a.gave_up))
+            } else if self.stops_current() {
+                let kept = self.defs[id as usize].as_ref();
+                (kept.and_then(|e| e.stops.as_ref())).map(|r| (r.sites.clone(), r.gave_up))
+            } else {
+                None
+            };
             let (sites, gave_up) = match kept {
-                Some(r) => (r.sites.clone(), r.gave_up),
+                Some(kept) => kept,
                 None => {
                     self.stops_decided_for_code.fetch_add(1, Ordering::Relaxed);
                     match crate::stops::analyse_whole(self, id) {
@@ -2243,7 +2268,7 @@ impl Workspace {
 
     /// The store of the machine code that runs now: the plain one while a check runs what
     /// the quick way left. `example_entries` is empty outside `run_examples`.
-    fn code_store(&self) -> &native::CodeStore {
+    pub(crate) fn code_store(&self) -> &native::CodeStore {
         if self.checks_quickly() && !self.example_entries.is_empty() {
             &self.tests_machine
         } else {
@@ -2740,6 +2765,40 @@ impl Workspace {
     /// function or law is skipped while it or a definition it can reach has an error.
     /// Returns the definitions whose results changed, in id order.
     pub fn run_examples(&mut self) -> Vec<SymbolId> {
+        let work = self.tests_to_run();
+        let found = self.run_tests(&work.runs);
+        self.keep_tests(work, found)
+    }
+
+    /// `prove_stops` and then `run_examples`, and what `run_examples` returns. In a
+    /// workspace with no typed form made from sites yet, as one that was just built, the
+    /// two go on at the same time: a test whose typed form needs the sites of a definition
+    /// takes them, or decides them (`deciding`). In any other, forms made from sites that
+    /// changed go first (`keep_stops`).
+    pub fn prove_and_test(&mut self) -> Vec<SymbolId> {
+        let stops = self.stops_to_decide();
+        let tests = self.tests_to_run();
+        let apart = self.threads <= 1
+            || self.analysed.get().is_some()
+            || stops.todo.is_empty()
+            || tests.runs.is_empty();
+        let found = if apart {
+            self.decide_stops(&stops.todo);
+            None
+        } else {
+            let ((), found) = par::both(
+                || self.decide_stops(&stops.todo),
+                || self.run_tests(&tests.runs),
+            );
+            Some(found)
+        };
+        self.keep_stops(stops);
+        let found = found.unwrap_or_else(|| self.run_tests(&tests.runs));
+        self.keep_tests(tests, found)
+    }
+
+    /// The tests that `run_examples` runs, each with its entry ids (`example_entries`).
+    fn tests_to_run(&mut self) -> TestsToRun {
         let mut affected = Vec::new();
         if std::mem::take(&mut self.all_examples_dirty) {
             self.examples_dirty.clear();
@@ -2841,7 +2900,13 @@ impl Workspace {
                 law,
             });
         }
-        let found = self.run_tests(&runs);
+        TestsToRun { runs, changed }
+    }
+
+    /// Keeps what the tests of `work` found, and returns the definitions whose results
+    /// changed, in id order.
+    fn keep_tests(&mut self, work: TestsToRun, found: Vec<Found>) -> Vec<SymbolId> {
+        let TestsToRun { runs, mut changed } = work;
         self.example_entries.clear();
         for (&TestRun { id, key, .. }, found) in runs.iter().zip(found) {
             match &found {
@@ -3626,10 +3691,18 @@ impl Workspace {
     /// it or a definition it names has an error. Returns the definitions decided, in id
     /// order.
     ///
-    /// Call it before `run_examples`: the typed forms that examples and laws run take
-    /// their flags from the sites kept here, and decide them again when there are none
-    /// (`analysed`).
+    /// A caller that runs the tests too calls `prove_and_test`: the typed forms that
+    /// examples and laws run take their flags from the sites decided here, and
+    /// `run_examples` before this decides them again (`analysed`).
     pub fn prove_stops(&mut self) -> Vec<SymbolId> {
+        let work = self.stops_to_decide();
+        self.decide_stops(&work.todo);
+        self.keep_stops(work)
+    }
+
+    /// The definitions that `prove_stops` decides, with a place for the sites of each in
+    /// `deciding`.
+    fn stops_to_decide(&mut self) -> StopsToDecide {
         let mut affected: Vec<SymbolId> = if std::mem::take(&mut self.all_stops_dirty) {
             self.stops_dirty.clear();
             (0..self.defs.len() as SymbolId).collect()
@@ -3760,13 +3833,32 @@ impl Workspace {
                 Some(k) => todo.push((id, k)),
             }
         }
-        let decided = {
-            let ws = &*self;
-            par_map_slow(&todo, self.threads, |_, &(id, _)| {
-                crate::stops::analyse_whole(ws, id)
-            })
-        };
-        for (&(id, key), whole) in todo.iter().zip(decided) {
+        self.deciding = todo.iter().map(|&(id, _)| (id, OnceLock::new())).collect();
+        StopsToDecide { todo, changed }
+    }
+
+    /// Decides the sites of each definition of `todo`, on the check's threads.
+    fn decide_stops(&self, todo: &[(SymbolId, u64)]) {
+        par_map_slow(todo, self.threads, |_, &(id, _)| {
+            self.decide_stops_of(id);
+        });
+    }
+
+    /// The sites of definition `id`, decided now or by another thread, when `prove_stops`
+    /// is to decide them.
+    fn decide_stops_of(&self, id: SymbolId) -> Option<&crate::stops::Analysis> {
+        let cell = self.deciding.get(&id)?;
+        cell.get_or_init(|| crate::stops::analyse_whole(self, id))
+            .as_ref()
+    }
+
+    /// Keeps the sites decided for `work`, drops the typed forms made from others, and
+    /// returns the definitions whose sites changed, in id order.
+    fn keep_stops(&mut self, work: StopsToDecide) -> Vec<SymbolId> {
+        let StopsToDecide { todo, mut changed } = work;
+        let mut decided = std::mem::take(&mut self.deciding);
+        for (id, key) in todo {
+            let whole = decided.remove(&id).and_then(OnceLock::into_inner).flatten();
             self.stops_decided += 1;
             let e = self.defs[id as usize].as_mut().expect("decided its sites");
             let new = whole.map(|a| StopResults {
@@ -4950,5 +5042,62 @@ mod tests {
             }
         }
         assert!(!std::path::Path::new(&path).exists());
+    }
+
+    /// Functions with sites, and tests that take more than `QUICK_STEPS`, so that they run
+    /// as machine code, whose typed forms read the sites. One example is false and one
+    /// law stops.
+    fn with_long_tests() -> String {
+        let mut text = String::from("module m\n");
+        for k in 0..40 {
+            text += &format!(
+                "
+function sum{k}(n: I64) -> I64
+  example sum{k}(3) == {}
+  example sum{k}(20000) > 0
+{{
+  var s = {k}
+  var i = 0
+  while i < n {{
+    s = s + i % ({k} + 7)
+    i = i + 1
+  }}
+  return s
+}}
+",
+                // Wrong for the function 5.
+                k + 3 + usize::from(k == 5)
+            );
+        }
+        text + "
+law sums_divide(n: I64)
+  requires n >= 0
+  requires n < 3
+{
+  return 100 / (sum1(20000 + n) % 1) == n
+}
+"
+    }
+
+    #[test]
+    fn stops_and_tests_decided_at_the_same_time_give_what_they_give_one_after_the_other() {
+        let build = |threads| {
+            let (mut ws, _) = Workspace::build(vec![("m.rift".into(), with_long_tests())], threads);
+            assert_eq!(ws.error_count(), 0, "{:#?}", ws.errors());
+            ws.stops_of_prelude = false;
+            ws
+        };
+        let mut apart = build(1);
+        apart.prove_stops();
+        let ran = apart.run_examples();
+        assert_eq!(ran.len(), 41);
+        let decided = |ws: &Workspace| (ws.stops_decided(), ws.stops_decided_for_code());
+        for _ in 0..20 {
+            let mut together = build(8);
+            assert_eq!(together.prove_and_test(), ran);
+            assert_eq!(together.differs_from(&apart), None);
+            assert_eq!(decided(&together), decided(&apart));
+            assert!(together.deciding.is_empty());
+        }
     }
 }

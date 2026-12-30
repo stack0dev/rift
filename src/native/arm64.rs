@@ -128,6 +128,63 @@ pub struct Asm {
     /// nothing written since can have changed the register, that word, or `sp`
     /// (`keeps`), and no label was bound. At most `MOST_LOADED`.
     loaded: Vec<(u8, u32)>,
+    /// How many of `labels`, the first, are the labels of every part (`Asm::part`).
+    shared: usize,
+}
+
+/// The code of one part of a batch, for `join`.
+pub struct Part {
+    pub words: Vec<u32>,
+    /// Where the part binds each label that the parts share.
+    shared: Vec<Option<usize>>,
+    /// The branches to the labels it does not bind.
+    open: Vec<(usize, Label, Field)>,
+}
+
+/// The words of `parts` one after the other, with the offset of each branch from one to
+/// another written, or `None` when one is too far for its instruction. The parts have the
+/// same shared labels.
+pub fn join(mut parts: Vec<Part>) -> Option<Vec<u32>> {
+    if parts.len() == 1 && parts[0].open.is_empty() {
+        return parts.pop().map(|p| p.words);
+    }
+    let mut bound: Vec<Option<usize>> = vec![None; parts.first()?.shared.len()];
+    let mut words = Vec::with_capacity(parts.iter().map(|p| p.words.len()).sum());
+    for p in &parts {
+        for (all, own) in bound.iter_mut().zip(&p.shared) {
+            if let Some(at) = own {
+                debug_assert!(all.is_none(), "one part binds a label");
+                *all = Some(words.len() + at);
+            }
+        }
+        words.extend_from_slice(&p.words);
+    }
+    let mut start = 0;
+    for p in parts {
+        for (at, label, field) in p.open {
+            let to = bound[label.0].expect("every label a branch names is bound");
+            aim(&mut words[start + at], start + at, to, field)?;
+        }
+        start += p.words.len();
+    }
+    Some(words)
+}
+
+/// Writes into the branch `word`, at position `at`, its offset to position `to`. `None`
+/// when that is too far for the instruction.
+fn aim(word: &mut u32, at: usize, to: usize, field: Field) -> Option<()> {
+    let delta = to as i64 - at as i64;
+    let (bits, shift) = match field {
+        Field::Imm26 => (26, 0),
+        Field::Imm19 => (19, 5),
+    };
+    let limit = 1i64 << (bits - 1);
+    if !(-limit..limit).contains(&delta) {
+        return None;
+    }
+    let mask = (1u32 << bits) - 1;
+    *word |= ((delta as u32) & mask) << shift;
+    Some(())
 }
 
 /// The most registers `Asm::loaded` follows. The oldest is forgotten first.
@@ -256,22 +313,39 @@ impl Asm {
 
     /// The words with every branch offset written, or `None` when a branch is too far
     /// for its instruction.
-    pub fn finish(mut self) -> Option<Vec<u32>> {
-        for &(at, label, field) in &self.fixups {
-            let to = self.labels[label.0].expect("every label a branch names is bound");
-            let delta = to as i64 - at as i64;
-            let (bits, shift) = match field {
-                Field::Imm26 => (26, 0),
-                Field::Imm19 => (19, 5),
-            };
-            let limit = 1i64 << (bits - 1);
-            if !(-limit..limit).contains(&delta) {
-                return None;
+    pub fn finish(self) -> Option<Vec<u32>> {
+        join(vec![self.finish_part()?])
+    }
+
+    /// An assembler for one part of a batch that `join` puts together, with room for
+    /// `words` words. It begins with the labels of `self`, each to bind in one part and to
+    /// name in any.
+    pub fn part(&self, words: usize) -> Asm {
+        let mut a = Asm::with_capacity(words);
+        a.labels = vec![None; self.labels.len()];
+        a.shared = self.labels.len();
+        a
+    }
+
+    /// The words of a part with the offset of each branch to a label it binds written, or
+    /// `None` when one is too far for its instruction.
+    pub fn finish_part(mut self) -> Option<Part> {
+        let mut open = Vec::new();
+        for (at, label, field) in self.fixups {
+            match self.labels[label.0] {
+                Some(to) => aim(&mut self.words[at], at, to, field)?,
+                None => {
+                    assert!(label.0 < self.shared, "every label a branch names is bound");
+                    open.push((at, label, field));
+                }
             }
-            let mask = (1u32 << bits) - 1;
-            self.words[at] |= ((delta as u32) & mask) << shift;
         }
-        Some(self.words)
+        self.labels.truncate(self.shared);
+        Some(Part {
+            words: self.words,
+            shared: self.labels,
+            open,
+        })
     }
 
     fn branch(&mut self, word: u32, to: Label, field: Field) {
@@ -1657,7 +1731,7 @@ mod tests {
     /// The methods of `Asm` that write no general register: stores, instructions on
     /// floating-point registers, comparisons, branches, and the methods that write no
     /// instruction.
-    const NOT_WRITERS: [&str; 47] = [
+    const NOT_WRITERS: [&str; 49] = [
         "new",
         "with_capacity",
         "position",
@@ -1665,6 +1739,8 @@ mod tests {
         "label",
         "bind",
         "finish",
+        "part",
+        "finish_part",
         "str_x",
         "stur_x",
         "ldr_d",
@@ -1841,5 +1917,49 @@ mod tests {
         let mut a = Asm::new();
         a.ldr_x(XZR, SP, 3);
         assert!(!a.holds(XZR, 3));
+    }
+
+    #[test]
+    fn a_branch_from_one_part_to_another_has_the_offset_it_has_in_one_piece() {
+        // `first` is bound in the first part and `second` in the second; each part
+        // branches to both and to a label of its own.
+        let body = |a: &mut Asm, bind: Label, other: Label| {
+            let own = a.label();
+            a.bl(other);
+            a.bind(bind);
+            a.cbz(X(3), own);
+            a.b(bind);
+            a.mov(X(1), X(2));
+            a.bind(own);
+            a.b_cond(Cond::Eq, other);
+        };
+        let mut whole = Asm::new();
+        let (first, second) = (whole.label(), whole.label());
+        let mut one = whole.part(8);
+        let mut two = whole.part(8);
+        body(&mut one, first, second);
+        body(&mut two, second, first);
+        let parts = vec![one.finish_part().unwrap(), two.finish_part().unwrap()];
+        body(&mut whole, first, second);
+        body(&mut whole, second, first);
+        assert_eq!(join(parts), whole.finish());
+    }
+
+    #[test]
+    fn a_branch_too_far_into_another_part_gives_no_code() {
+        let far = |words: usize| {
+            let mut labels = Asm::new();
+            let to = labels.label();
+            let (mut one, mut two) = (labels.part(0), labels.part(0));
+            one.cbz(X(0), to);
+            for _ in 1..words {
+                one.mov(X(1), X(2));
+            }
+            two.bind(to);
+            two.mov(X(1), X(2));
+            join(vec![one.finish_part().unwrap(), two.finish_part().unwrap()])
+        };
+        assert!(far((1 << 18) - 1).is_some());
+        assert!(far(1 << 18).is_none());
     }
 }

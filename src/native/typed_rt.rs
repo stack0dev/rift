@@ -2975,6 +2975,42 @@ unsafe extern "C" fn rt_compare_text(
     }
 }
 
+/// Whether the bytes of two texts of one length differ, by the addresses `a` and `b` of
+/// their allocations: 1 or 0 as the value, with status 0. Machine code calls it for long
+/// texts (`texts_differ` in `typed.rs`).
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" fn rt_texts_differ(_: *mut RawContext, a: *const u8, b: *const u8) -> Out {
+    // SAFETY: each address is the payload word of a `Value::Text` that the caller's frame
+    // holds or borrows, so its allocation lives and nothing writes it for the length of
+    // this call. It has the length at `THIN_LEN`, below the flag, and that many bytes from
+    // `THIN_DATA`. The code found the two lengths equal.
+    let differ = unsafe {
+        let len = a.add(layout::THIN_LEN).cast::<u64>().read() & !layout::THIN_FLAG;
+        let bytes =
+            |p: *const u8| std::slice::from_raw_parts(p.add(layout::THIN_DATA), len as usize);
+        bytes(a) != bytes(b)
+    };
+    Out {
+        status: 0,
+        value: differ as u64,
+    }
+}
+
+/// Checks, in a debug build, that the slots at `a` and `b` hold texts before inline code
+/// compares them. Returns 0, or 1 after a panic, which a failed check is.
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" fn rt_check_texts(raw: *mut RawContext, a: SlotPtr, b: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`; `a` and `b` are owned or borrowed slots (see `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            for v in [a.borrow(), b.borrow()] {
+                assert!(matches!(v, Value::Text(_)), "a text comparison reads {v:?}");
+            }
+        })
+    };
+    done.is_none() as u64
+}
+
 /// Whether `a rel b` holds on the owned values at `a` and `b` by `Value`'s `==`, with
 /// `rel` by its index in `RELS`: 1 or 0 with status 0, or status 1 after a panic.
 unsafe extern "C" fn rt_compare_value(
@@ -3686,6 +3722,16 @@ pub fn bytes_push_address() -> u64 {
 #[cfg(target_arch = "aarch64")]
 pub fn list_ready_address() -> u64 {
     rt_list_ready as *const () as u64
+}
+
+#[cfg(target_arch = "aarch64")]
+pub fn texts_differ_address() -> u64 {
+    rt_texts_differ as *const () as u64
+}
+
+#[cfg(target_arch = "aarch64")]
+pub fn check_texts_address() -> u64 {
+    rt_check_texts as *const () as u64
 }
 
 #[cfg(target_arch = "aarch64")]

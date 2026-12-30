@@ -30,6 +30,20 @@ fn start_helpers<'scope, R: Send + 'scope>(
         .collect()
 }
 
+/// Runs `a` on a thread of its own while the caller runs `b`, or both on the caller when
+/// the system refuses the thread, and returns the results of both.
+pub fn both<A: Send, B>(a: impl Fn() -> A + Sync, b: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|s| {
+        let helper = start_helpers(s, 1, &a).pop();
+        let from_b = b();
+        let from_a = match helper {
+            Some(helper) => helper.join().unwrap_or_else(|e| resume_unwind(e)),
+            None => a(),
+        };
+        (from_a, from_b)
+    })
+}
+
 /// Maps `f` over `items` on up to `threads` scoped threads, keeping input order.
 pub fn par_map<T: Sync, R: Send>(
     items: &[T],
@@ -306,5 +320,15 @@ mod tests {
             a.iter_mut().chain(b).for_each(|x| *x += 1);
         });
         assert_eq!((&a, &b), (&expected, &expected));
+    }
+
+    #[test]
+    fn both_works_are_done_when_the_system_refuses_the_thread() {
+        for refuse in [false, true] {
+            REFUSE.set(refuse);
+            let caller = std::thread::current().id();
+            let (a, b) = both(|| std::thread::current().id(), || 2);
+            assert_eq!((a == caller, b), (refuse, 2));
+        }
     }
 }
