@@ -15,6 +15,8 @@
 @group(1) @binding(12) var<storage, read> met_parts: array<u32>;
 @group(1) @binding(13) var clouds: texture_2d<f32>;
 @group(1) @binding(14) var cloud_shades: texture_2d<f32>;
+// The picture of the frame before, and how far each pixel was from the camera, which is 0 where there is none yet.
+@group(1) @binding(15) var last: texture_2d<f32>;
 
 // Surfaces that are less rough than this send a ray for what they mirror. Leaves are too small to show it.
 const MIRROR = 0.42;

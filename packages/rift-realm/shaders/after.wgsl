@@ -69,10 +69,12 @@ fn steady(@builtin(global_invocation_id) id: vec3u) {
   mean /= 9.0;
   let spread = sqrt(max(square / 9.0 - mean * mean, vec3f(0.0)));
   let current = filtered / weights;
+  // How far the pixel is from the camera, for the water of the next frame.
+  let away = textureLoad(now, i, 0).a;
   let motion = motion_of(textureLoad(pixels, near_at, 0));
   let from = (vec2f(i) + 0.5) * frame.size.zw - motion;
   if (any(from < vec2f(0.0)) || any(from > vec2f(1.0)) || frame.sun.w < 1.0) {
-    textureStore(out, i, vec4f(release(from_ycocg(current)), 1.0));
+    textureStore(out, i, vec4f(release(from_ycocg(current)), away));
     return;
   }
   let speed = length(motion * frame.size.xy);
@@ -86,7 +88,7 @@ fn steady(@builtin(global_invocation_id) id: vec3u) {
   let out_by = max(max(abs(v.x), abs(v.y)), abs(v.z));
   if (out_by > 1.0) { old = middle + (old - middle) / out_by; }
   let much = mix(0.06, 0.16, clamp(speed * 0.1, 0.0, 1.0));
-  textureStore(out, i, vec4f(max(release(from_ycocg(mix(old, current, much))), vec3f(0.0)), 1.0));
+  textureStore(out, i, vec4f(max(release(from_ycocg(mix(old, current, much))), vec3f(0.0)), away));
 }
 
 // --- The glow, in six steps down and up (Jimenez) ---

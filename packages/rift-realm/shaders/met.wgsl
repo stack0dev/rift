@@ -29,8 +29,14 @@ fn thing_met(hit: RayIntersection) -> Met {
   let m = materials[material * 2u];
   var color = textureSampleLevel(colors, repeated, vec2f(0.5), u32(m.x), 11.0).rgb * materials[material * 2u + 1u].rgb;
   let normal = normalize(cross(b - a, c - a) + vec3f(0.0, 1.0e-12, 0.0));
+  let leaf = (u32(m.y) & 3u) != 0u;
+  // One triangle stands for many leaves here, of which some are in the shade of others.
+  if (leaf) {
+    let place = a + (b - a) * hit.barycentrics.x + (c - a) * hit.barycentrics.y;
+    color *= 0.4 + 1.1 * noise3(place * 3.0);
+  }
   if (frame.sky.z > 0.0) { color = mix(color, vec3f(0.75), frame.sky.z * smoothstep(0.3, 0.8, normal.y)); }
   // A small bright thing that few rays meet would only make spots.
   let glow = select(0.0, min(m.z, 12.0), (u32(m.y) & 4u) != 0u);
-  return Met(color, normal, (u32(m.y) & 3u) != 0u, color * glow);
+  return Met(color, normal, leaf, color * glow);
 }

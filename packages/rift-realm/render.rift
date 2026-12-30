@@ -455,7 +455,7 @@ effects { ffi }
     sky: gpu.layout([out, out, out, floats, floats, floats, shared]),
     clouds: gpu.layout([out, out, gpu.Slot.Stored("rgba16float", "3d"), room, floats, floats, floats, read]),
     fog: gpu.layout([maps, compare, read, room, gpu.Slot.Stored("rgba16float", "3d"), room, read, floats]),
-    light: gpu.layout([pixels, deep, maps, compare, read, floats, floats, room, out, read, gpu.Slot.Scene, read, read, floats, floats]),
+    light: gpu.layout([pixels, deep, maps, compare, read, floats, floats, room, out, read, gpu.Slot.Scene, read, read, floats, floats, floats]),
     after: gpu.layout([floats, floats, pixels, deep, out, shared]),
     film: gpu.layout([floats, floats, read, deep, read]),
     grow: gpu.layout([numbers, shared, shared]),
@@ -704,8 +704,8 @@ effects { ffi }
   const scatter = list_map(s.cloud_shades, fn(cover: gpu.Item) -> List<I64> effects { ffi } { return list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[1 - i], s.fog[i], s.probes[i], cover) }) })
   const gather = list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[i], s.gathered, s.probes[i], s.cloud_shades[0]) })
   const light = list_map([0, 1], fn(i: I64) -> List<I64> effects { ffi } {
-    return list_map(s.probes, fn(probes: gpu.Item) -> I64 effects { ffi } {
-      return gpu.group(l.light, [pixels, depth, s.maps, s.compare, s.sun_light, s.sky, gaps[1], s.gathered, lit, probes, s.solids, s.met_corners, s.met_parts, s.clouds[i], s.cloud_shades[i]])
+    return list_map([0, 1], fn(odd: I64) -> I64 effects { ffi } {
+      return gpu.group(l.light, [pixels, depth, s.maps, s.compare, s.sun_light, s.sky, gaps[1], s.gathered, lit, s.probes[odd], s.solids, s.met_corners, s.met_parts, s.clouds[i], s.cloud_shades[i], steady[1 - odd]])
     })
   })
   const steady_groups = [after(lit, steady[1], steady[0]), after(lit, steady[0], steady[1])]
