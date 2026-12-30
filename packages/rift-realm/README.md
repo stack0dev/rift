@@ -72,6 +72,8 @@ the shapes of models in a row.
    A look that is `glass` shows a room behind each window: walls, beams, a table, a cupboard, curtains, and a lamp in the part of
    the rooms that `Look.lit` says. No model of the room exists (`room.wgsl`), and it moves behind the window as a real one does.
    `mason.glazed` makes such glass.
+   Feet press the land down (`render.tread`, `press.wgsl`): deep in snow, less in earth, and not at all on stone. A track has a
+   raised rim and fills again, faster while snow falls. The one who walks through a scene leaves such tracks.
    After rain all things are darker and smoother, and puddles stand on flat ground (`Mood.wet`, or `wet:` before the name of a scene).
    A surface can be metal (`Look.metal`) or glow (`Look.glow`). The pictures of land far away do not show that they repeat.
 7. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128

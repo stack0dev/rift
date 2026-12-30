@@ -203,7 +203,7 @@ effects { fs, io }
   const drawn = f"{assets}/winter/snow"
   // The light in the gaps of the picture goes with its height.
   const fallen = fn(wide: F64, high: F64) -> render.Ground {
-    return render.Ground { from: mac.Material { color: drawn + "_diff.bmp", alpha: "", normal: drawn + "_nor.bmp", rough: drawn + "_arm.bmp" }, bumps: drawn + "_arm.bmp", wide: wide, high: high, tint: [1.0, 1.0, 1.0] }
+    return render.Ground { from: mac.Material { color: drawn + "_diff.bmp", alpha: "", normal: drawn + "_nor.bmp", rough: drawn + "_arm.bmp" }, bumps: drawn + "_arm.bmp", wide: wide, high: high, soft: 0.11, tint: [1.0, 1.0, 1.0] }
   }
   const grounds = [
     fallen(2.3, 0.12), fallen(3.1, 0.3), ground("rock_boulder_dry", 11.0, 0.3, [0.6, 0.66, 0.76])?, ground("forest_leaves_02", 2.6, 0.08, [0.42, 0.45, 0.5])?,

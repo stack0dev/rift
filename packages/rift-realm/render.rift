@@ -20,6 +20,18 @@ type Ground = record {
   wide: F64
   high: F64
   tint: List<F64>
+  /// The metres that a foot sinks into it.
+  soft: F64
+}
+
+/// The metres that a foot sinks into a material, from what its name says about it.
+function softness(name: Text) -> F64 {
+  const has = fn(word: Text) -> Bool { return text_contains(name, word) }
+  if has("rock_path") || has("trail") { return 0.012 }
+  if has("rock") || has("cobble") || has("stone") || has("pathway") { return 0.0 }
+  if has("mud") { return 0.04 }
+  if has("grass") { return 0.012 }
+  return if has("ground") || has("leaves") || has("sand") || has("soil") { 0.022 } else { 0.0 }
 }
 
 /// A material of the land from the folder that fetch.py loaded it into.
@@ -30,7 +42,7 @@ effects { fs }
   const all = gltf.materials_of(folder, json_parse(file_read(f"{folder}/{name}.gltf")?)?)
   if list_length(all) == 0 { return Err(f"{folder} has no material") }
   const m = all[0]
-  return Ok(Ground { from: mac.Material { color: f"{folder}/{m.color}", alpha: "", normal: f"{folder}/{m.normal}", rough: f"{folder}/{m.rough}" }, bumps: folder + "/textures/displacement.jpg", wide: wide, high: high, tint: [1.0, 1.0, 1.0] })
+  return Ok(Ground { from: mac.Material { color: f"{folder}/{m.color}", alpha: "", normal: f"{folder}/{m.normal}", rough: f"{folder}/{m.rough}" }, bumps: folder + "/textures/displacement.jpg", wide: wide, high: high, tint: [1.0, 1.0, 1.0], soft: softness(name) })
 }
 
 /// The land: a square with its corner at (`x`, `z`), with `pixels` heights along each side.
@@ -56,6 +68,17 @@ type Marks = record {
   deep: F64
   below: I64
   bytes: Bytes
+}
+
+/// A foot that comes down on the land at (`x`, `z`). `size` is 1 for that of a grown person, `hard` says how deep it goes in,
+/// and `side` is -1 for a left foot and 1 for a right one.
+type Foot = record {
+  x: F64
+  z: F64
+  turn: F64
+  size: F64
+  hard: F64
+  side: F64
 }
 
 function no_marks() -> Marks => Marks { x: 0.0, z: 0.0, wide: 0.0, pixels: 1, deep: 0.0, below: 0, bytes: bytes_push_u32_le(bytes_empty(), 0) }
@@ -234,6 +257,9 @@ function shade_pixels() -> I64 => 3072
 
 function most_grown() -> I64 => 393216
 
+/// The feet that can come down in a frame.
+function most_feet() -> I64 => 16
+
 /// The lamps nearest to the camera that give light.
 function most_lamps() -> I64 => 64
 
@@ -256,6 +282,7 @@ type Layouts = record {
   after: I64
   film: I64
   grow: I64
+  press: I64
   probe: I64
 }
 
@@ -296,6 +323,7 @@ type Pipes = record {
   film: I64
   clear_land: I64
   grow: I64
+  press: I64
   trace: I64
 }
 
@@ -402,6 +430,11 @@ type Renderer = record {
   cloud_groups: CloudGroups
   grow: List<I64>
   grow_sides: List<I64>
+  /// The feet that wait for the next frame, where the shader finds them, and whether one ever came down.
+  feet: List<Foot>
+  feet_room: I64
+  press: I64
+  tracked: Bool
   /// How many things have grown.
   made: I64
   /// The groups that fill the probes in the even and the odd frames, and the most parts of a shape.
@@ -452,7 +485,7 @@ effects { ffi }
   const shared = gpu.Slot.Shared
   const numbers = gpu.Slot.Uniform
   return Layouts {
-    scene: gpu.layout([numbers, read, read, read, read, read, read, read, many, many, smooth, smooth, gpu.Slot.Seen("unfilterable-float", "2d"), many, many, read, floats]),
+    scene: gpu.layout([numbers, read, read, read, read, read, read, read, many, many, smooth, smooth, gpu.Slot.Seen("unfilterable-float", "2d"), many, many, read, floats, read]),
     cull: gpu.layout([numbers, shared, shared, shared, shared, shared, shared]),
     far: gpu.layout([deep, shared, numbers]),
     draw: gpu.layout([numbers, read]),
@@ -465,6 +498,7 @@ effects { ffi }
     after: gpu.layout([floats, floats, pixels, deep, out, shared]),
     film: gpu.layout([floats, floats, read, deep, read]),
     grow: gpu.layout([numbers, shared, shared]),
+    press: gpu.layout([numbers, shared]),
     probe: gpu.layout([maps, compare, read, floats, gpu.Slot.Scene, read, read, read, shared, floats]),
   }
 }
@@ -497,7 +531,7 @@ effects { ffi }
     steady: gpu.compute("after", "steady", [l.scene, l.after]), smaller: gpu.compute("after", "smaller", [l.scene, l.after]),
     larger: gpu.compute("after", "larger", [l.scene, l.after]), measure: gpu.compute("after", "measure", [l.scene, l.after]),
     film: gpu.pipeline(gpu.Draws { ..gpu.draws("film", "whole", "develop", [l.scene, l.film]), target: "canvas", depth: "", cull: "none", samples: 1 }),
-    clear_land: gpu.compute("grow", "clear_land", [l.scene, l.grow]), grow: gpu.compute("grow", "grow", [l.scene, l.grow]),
+    clear_land: gpu.compute("grow", "clear_land", [l.scene, l.grow]), grow: gpu.compute("grow", "grow", [l.scene, l.grow]), press: gpu.compute("press", "press", [l.scene, l.press]),
     trace: gpu.compute("probe", "trace", [l.scene, l.probe]),
   }
 }
@@ -537,7 +571,7 @@ effects { ffi, fs }
     const g = scene.grounds[int_min(i, list_length(scene.grounds) - 1)]
     mac.material(colors, details, i, g.from)
     mac.picture_file(bumps, i, g.bumps)?
-    about = list_concat(about, list_concat([f64_of_int(i), 0.0, g.wide, g.high], list_push(g.tint, 0.0)))
+    about = list_concat(about, list_concat([f64_of_int(i), g.soft, g.wide, g.high], list_push(g.tint, 0.0)))
   }
   var layer = 8
   for name in map_keys(scene.loaded.models) {
@@ -564,6 +598,9 @@ effects { ffi, fs }
   const things = gpu.room("shared", (placed + most_grown()) * 64)
   if placed > 0 { gpu.write_at(things, 0, bytes_pack_f32_le(scene.things)) }
   const nothing = gpu.room("storage", 64)
+  // Two numbers for each cell of ground.wgsl.
+  const tracks = gpu.room("shared", 2048 * 2048 * 8)
+  const feet_room = gpu.room("uniform", most_feet() * 32)
   const buffer = fn(bytes: Bytes) -> gpu.Item effects { ffi } { return gpu.Item.Buffer(gpu.buffer("storage", bytes)) }
   const corners = gpu.buffer("storage", scene.loaded.corners)
   const lamps = gpu.room("storage", (most_lamps() * 2 + 1) * 16)
@@ -571,11 +608,11 @@ effects { ffi, fs }
     gpu.Item.Buffer(frame), buffer(models.shapes_packed(scene.loaded)), buffer(scene.loaded.forms), buffer(scene.loaded.clusters), gpu.Item.Buffer(corners),
     buffer(scene.loaded.triangles), buffer(bytes_pack_f32_le(about)), gpu.Item.Buffer(things), gpu.Item.Texture(colors, "2d-array"), gpu.Item.Texture(details, "2d-array"),
     gpu.Item.Sampler(gpu.smooth_sampler("repeat", 8)), gpu.Item.Sampler(gpu.smooth_sampler("clamp-to-edge", 1)), whole(heights), gpu.Item.Texture(cover, "2d-array"), gpu.Item.Texture(bumps, "2d-array"),
-    gpu.Item.Buffer(lamps), whole(marks),
+    gpu.Item.Buffer(lamps), whole(marks), gpu.Item.Buffer(tracks),
   ]
   const seen_group = gpu.group(l.scene, items)
-  // The shader that writes the things cannot also read them.
-  const growing_group = gpu.group(l.scene, list_set(items, 7, gpu.Item.Buffer(nothing)))
+  // The shaders that write the things or the tracks cannot also read them.
+  const growing_group = gpu.group(l.scene, list_set(list_set(items, 7, gpu.Item.Buffer(nothing)), 17, gpu.Item.Buffer(nothing)))
 
   const made = gpu.room("shared", 16)
   // What hid things in the frame before: far.wgsl.
@@ -658,7 +695,7 @@ effects { ffi, fs }
   mac.loaded()?
   return Ok(Renderer {
     layouts: l, pipes: p, frame: frame, scene: seen_group, scene_growing: growing_group, views: views, culls: culls, draws: draws, founds: founds,
-    shade_passes: shade_passes, sky_groups: sky_groups, sky_on: CloudsMade { shown: 0, next: 0, at: space.p(0.0, 0.0, 0.0), time: 0.0, next_at: space.p(0.0, 0.0, 0.0), next_time: 0.0 }, cloud_groups: cloud_groups, grow: grow, grow_sides: sides, made: made,
+    shade_passes: shade_passes, sky_groups: sky_groups, sky_on: CloudsMade { shown: 0, next: 0, at: space.p(0.0, 0.0, 0.0), time: 0.0, next_at: space.p(0.0, 0.0, 0.0), next_time: 0.0 }, cloud_groups: cloud_groups, grow: grow, grow_sides: sides, feet: [], feet_room: feet_room, press: gpu.group(l.press, [gpu.Item.Buffer(feet_room), gpu.Item.Buffer(tracks)]), tracked: false, made: made,
     probe: probe, parts: met.most, placed: placed, land: land, lamps: scene.lamps, water: scene.water, falls: scene.falls, lamp_room: lamps, shared: shared, sized: sized(l, shared, wide, high), number: 0, shades: [], before: [], eye_before: space.p(0.0, 0.0, 0.0), time_before: 0.0, sky_for: [],
   })
 }
@@ -728,6 +765,9 @@ effects { ffi }
 }
 
 // --- A frame ---
+
+/// Puts a foot down on the land in the next frame.
+function tread(r: Renderer, foot: Foot) -> Renderer => Renderer { ..r, feet: list_push(r.feet, foot) }
 
 /// How far a shadow map sees to each side of its middle along the light.
 function shade_deep(mood: Mood) -> F64 => f64_max(500.0, mood.shades[3] * 1.3)
@@ -800,7 +840,7 @@ effects { ffi }
     [r.water.high, r.water.waves, r.water.clear, r.water.foam], list_push(r.water.color, 0.0),
     [mood.clouds.cover, mood.clouds.low, mood.clouds.high, mood.clouds.thick], [sky_on.next_at.x, sky_on.next_at.y, sky_on.next_at.z, sky_on.next_time],
     [moved.x, moved.y, moved.z, if new_sky { -1.0 } else { f64_of_int(sky_on.next) }], fall_numbers(r.falls),
-    [r.land.marks.x, r.land.marks.z, r.land.marks.wide, r.land.marks.deep], [f64_of_int(r.land.marks.below), mood.wet, 0.0, 0.0],
+    [r.land.marks.x, r.land.marks.z, r.land.marks.wide, r.land.marks.deep], [f64_of_int(r.land.marks.below), mood.wet, if mood.snowfall > 0.0 { 48.0 / mood.snowfall } else { 600.0 }, if r.tracked || list_length(r.feet) > 0 { 1.0 } else { 0.0 }],
   ] { numbers = list_concat(numbers, more) }
   gpu.write(r.frame, bytes_pack_f32_le(numbers))
   gpu.write(r.lamp_room, bytes_pack_f32_le(lamps_near(r.lamps, camera.at, time)))
@@ -836,6 +876,23 @@ effects { ffi }
       gpu.dispatch(inout f, r.grow_sides[i], r.grow_sides[i], 1)
     }
     gpu.end(inout f)
+  }
+
+  const now = int_min(list_length(r.feet), most_feet())
+  if now > 0 {
+    var feet: List<F64> = []
+    for i in list_range(0, now) {
+      const foot = r.feet[i]
+      feet = list_concat(feet, [foot.x, foot.z, foot.turn, time, foot.size, foot.hard, foot.side, 0.0])
+    }
+    gpu.write(r.feet_room, bytes_pack_f32_le(feet))
+    gpu.begin_compute(inout f)
+    gpu.use_pipeline(inout f, r.pipes.press)
+    gpu.use_group(inout f, 0, r.scene_growing)
+    gpu.use_group(inout f, 1, r.press)
+    gpu.dispatch(inout f, 6, 6, now)
+    gpu.end(inout f)
+    r = Renderer { ..r, feet: list_slice(r.feet, now, list_length(r.feet)), tracked: true }
   }
 
   view(inout f, r, 0, r.sized.draw, [r.pipes.solid, r.pipes.holed, r.pipes.land])

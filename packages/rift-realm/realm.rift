@@ -62,6 +62,28 @@ effects { fs, io }
   return Err(f"There is no scene {name}")
 }
 
+/// Someone who walks: where the last foot came down, and its side.
+type Walk = record {
+  x: F64
+  z: F64
+  side: F64
+}
+
+/// The tracks of someone who walks where the camera is, one foot for each 0.7 metres. One who flies leaves none.
+function walked(inout r: render.Renderer, w: Walk, p: Place, at: space.P) -> Walk {
+  const x = at.x - w.x
+  const z = at.z - w.z
+  const far = f64_sqrt(x * x + z * z)
+  const height = p.height
+  if far < 0.7 { return w }
+  if far > 3.0 || at.y - height(at.x, at.z) > 2.6 { return Walk { ..w, x: at.x, z: at.z } }
+  // The feet come down 0.11 metres beside the line that the camera goes, a little turned out.
+  const side = 0.0 - w.side
+  const beside = 0.11 * side / far
+  r = render.tread(r, render.Foot { x: at.x - z * beside, z: at.z + x * beside, turn: f64_atan2(x, 0.0 - z) + 0.1 * side, size: 1.0, hard: 1.0, side: side })
+  return Walk { x: at.x, z: at.z, side: side }
+}
+
 function shaders() -> Text => "packages/rift-realm/shaders"
 
 function camera(p: Place, x: F64, up: F64, z: F64, turn: F64, tilt: F64) -> space.Camera {
@@ -141,11 +163,14 @@ effects { ffi, fs }
   const count = int_of_f64(seconds * 30.0)
   // The first frames find the light. Then each second picture that is drawn goes into the film.
   const before = 64
+  var walk = Walk { x: through[0][0], z: through[0][2], side: 1.0 }
   for i in list_range(0, before + count * 2) {
     const part = f64_of_int(int_max(i - before, 0)) / f64_of_int(count * 2)
     // The camera starts and ends slowly.
     const n = between(through, part + (part * part * (3.0 - 2.0 * part) - part) * 0.5)
-    r = render.draw(r, camera(p, n[0], n[1], n[2], n[3], n[4]), p.mood, 3.0 + f64_of_int(i) / 60.0, wide, high)?
+    const c = camera(p, n[0], n[1], n[2], n[3], n[4])
+    walk = walked(inout r, walk, p, c.at)
+    r = render.draw(r, c, p.mood, 3.0 + f64_of_int(i) / 60.0, wide, high)?
     if i >= before && i % 2 == 1 {
       const name = text_of_int((i - before) / 2)
       mac.shot(f"{folder}/{text_slice("00000", 0, int_max(5 - text_length(name), 0))}{name}.png")?
@@ -173,6 +198,7 @@ effects { clock, env, ffi, fs, io }
   const first = mac.input()?
   var r = render.start(shaders(), p.scene, first.wide, first.high)?
   var c = camera(p, 0.0, 1.7, 8.0, 0.0, 0.0)
+  var walk = Walk { x: c.at.x, z: c.at.z, side: 1.0 }
   const start = now_ms()
   var last = start
   while true {
@@ -188,6 +214,7 @@ effects { clock, env, ffi, fs, io }
     c = space.Camera { ..c, at: space.plus(c.at, space.times(go, speed * step)), turn: c.turn + input.right * 0.0024, tilt: f64_min(f64_max(c.tilt - input.down * 0.0024, -1.5), 1.5) }
     const floor = camera(p, c.at.x, 0.4, c.at.z, c.turn, c.tilt)
     if c.at.y < floor.at.y { c = floor }
+    walk = walked(inout r, walk, p, c.at)
     r = render.draw(r, c, p.mood, f64_of_int(now - start) / 1000.0, input.wide, input.high)?
   }
   mac.close()
