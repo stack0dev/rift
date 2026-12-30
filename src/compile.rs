@@ -646,7 +646,7 @@ struct Gen<'a> {
     last_reads: std::collections::HashSet<ExprId>,
     /// Field reads that move the field out of a local record; see `liveness::field_takes`.
     field_takes: std::collections::HashSet<ExprId>,
-    /// Captures after which the variable is not read again; see `liveness::last_captures`.
+    /// Captures after which the variable is not read again; see `liveness::last_uses`.
     last_captures: std::collections::HashSet<(ExprId, Box<str>)>,
     /// The definition's function values compiled so far.
     lambdas: Vec<Chunk>,
@@ -765,11 +765,11 @@ fn build(
     options: Options,
     law: bool,
 ) -> Chunk {
-    let last_reads = liveness::last_reads(f, ann);
+    let (last_reads, last_captures) = liveness::last_uses(f, ann);
     let field_takes = liveness::field_takes(f, ann, &last_reads);
     let mut g = Gen::new(symbol, f, ann, text, call_kind, last_reads, field_takes);
     g.options = options;
-    g.last_captures = liveness::last_captures(f, ann);
+    g.last_captures = last_captures;
     for (p, _) in &f.params {
         g.declare(&p.text, false);
     }
@@ -908,7 +908,7 @@ impl<'a> Gen<'a> {
         let index = self.lambdas.len();
         // Reserve the index; nested function values compile while this one does.
         self.lambdas.push(Chunk::empty(self.symbol));
-        let last_reads = liveness::last_reads_in(self.f, self.ann, &l.body);
+        let (last_reads, last_captures) = liveness::last_uses_in(self.f, self.ann, &l.body);
         let field_takes = liveness::field_takes_in(self.f, self.ann, &l.body, &last_reads);
         let mut child = Gen::new(
             self.symbol,
@@ -920,7 +920,7 @@ impl<'a> Gen<'a> {
             field_takes,
         );
         child.options = self.options;
-        child.last_captures = liveness::last_captures_in(self.f, self.ann, &l.body);
+        child.last_captures = last_captures;
         child.lambdas = std::mem::take(&mut self.lambdas);
         for (p, _) in &l.params {
             child.declare(&p.text, false);

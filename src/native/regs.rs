@@ -13,12 +13,16 @@
 //! with loads and stores and calls into the runtime. A borrowed value (`Op::Borrow`, or a
 //! parameter the function borrows) gets a 16-byte slot of another kind
 //! (`Loc::Borrowed`), which a stop does not drop. When every use of a borrowed value
-//! reads it through its payload word, or through its payload and tag words
+//! reads it through its payload word, or reads that and its case tag
 //! (`borrowed_needs`), it also gets one or two general registers by the same rules as a
 //! number (`Assignment::held`), and the code keeps it there: its slot is written only in
 //! a debug build, for the checks, and by a slow path that passes the slot to the runtime.
 //! When no register is free, it is read from its slot, as a number without a register
-//! is.
+//! is. A borrowed value that is only passed to calls, which take the address of its 16
+//! bytes, and does not live across one, keeps that address in one register instead
+//! (`Need::Place`, `Assignment::placed`): the address inside the record, the case, or the
+//! list that holds the value, or the one the function got it at. Nothing is copied to its
+//! slot then.
 //!
 //! Two rules of plan 099 change this. In the pass, a number that a jump passes to a block
 //! parameter takes the parameter's register when the parameter is dead from the number's
@@ -83,6 +87,10 @@ pub struct Assignment {
     /// By `Val`: the registers of a borrowed value the code keeps in registers. Its
     /// `Loc::Borrowed` slot stays in `locs`.
     pub held: Vec<Option<Held>>,
+    /// By `Val`: the register that holds the address of a borrowed value that is only
+    /// passed to calls (`Need::Place`). By the borrow rule of `tir` its holder is neither
+    /// given up nor written while the value is used, so its 16 bytes stay at the address.
+    pub placed: Vec<Option<u8>>,
     /// By `Val`: whether the value is a constant kept in a register across a loop
     /// (`keep_constants`). The code does not write it where its `Op::Const` is.
     pub kept: Vec<bool>,
@@ -404,8 +412,8 @@ fn within(scan: &Scan, l: &Loop, i: usize) -> bool {
     scan.starts[l.header] <= scan.lo[i] && scan.hi[i] <= scan.ends[l.last]
 }
 
-/// The registers of a borrowed value kept in registers: its payload word, and its tag
-/// word when a use reads it (`TagIs`).
+/// The registers of a borrowed value kept in registers: its payload word, and its case
+/// tag when a use reads it (`TagIs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
     pub payload: u8,
@@ -632,16 +640,30 @@ pub fn keeps_registers(func: &Func, op: &Op, known: Option<&Known>) -> bool {
     }
 }
 
-/// What the uses of a borrowed value read of it, from least to most.
+/// What the uses of a borrowed value read of it. A value with uses that need different
+/// words needs the greatest, but for `Place`, which goes with no other (`both`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Need {
+    /// Only its address: every use passes the value to a function that borrows it.
+    Place,
     /// The payload word: the address of the list, the record, or the case that the uses
     /// read through.
     Payload,
-    /// The payload word and the tag word.
+    /// The payload word and the case tag.
     Tag,
-    /// The 16-byte slot: a use passes the slot's address to a callee or to the runtime.
+    /// The 16-byte slot: a use passes the slot's address to the runtime, or to a callee
+    /// while another use reads the value.
     Slot,
+}
+
+impl Need {
+    /// What a value needs that has uses of both sorts.
+    fn both(self, other: Need) -> Need {
+        if (self == Need::Place) != (other == Need::Place) {
+            return Need::Slot;
+        }
+        self.max(other)
+    }
 }
 
 /// By `Val`, what the uses of each borrowed value, and of each constant read in place
@@ -649,8 +671,9 @@ pub enum Need {
 /// `FieldNumber`, `PayloadNumber`, `ListLen`, `ListGet`, `Index`, and a `Borrow` from it
 /// read its payload word; the slow paths of the list instructions, which pass the list's
 /// slot to the runtime, write the slot first, with the tag word of a list. `TagIs` reads
-/// the tag word too. Every other use (an argument of a call, `Field`, `Payload`,
-/// `Concat`, and the comparisons) reads its slot.
+/// the case tag too. A call takes the address of the value. Every other use (`Field`,
+/// `Payload`, `Concat`, and the comparisons) reads its slot, and so does a call that a
+/// constant is passed to, which has an address nowhere else.
 pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
     let mut needs: Vec<Option<Need>> = vec![None; func.kinds.len()];
     let (borrowed, constants) = (func.borrowed(), func.constants_in_place());
@@ -661,6 +684,7 @@ pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
     for v in all {
         needs[v.0 as usize] = Some(Need::Payload);
     }
+    let mut used = vec![false; needs.len()];
     for inst in func.blocks.iter().flat_map(|b| &b.insts) {
         // The `Drop` of a constant read in place is no code.
         if let Op::Drop { .. } = inst.op {
@@ -681,9 +705,11 @@ pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
                 | Op::Index { .. }
                 | Op::Borrow { .. } => Need::Payload,
                 Op::TagIs { .. } => Need::Tag,
+                Op::Call { .. } | Op::CallLambda { .. } if borrowed.contains(v) => Need::Place,
                 _ => Need::Slot,
             };
-            *need = (*need).max(here);
+            let first = !std::mem::replace(&mut used[v.0 as usize], true);
+            *need = if first { here } else { need.both(here) };
         });
     }
     needs
@@ -772,7 +798,7 @@ pub fn assign(func: &Func) -> Assignment {
         }
     }
     // The registers a value takes: one for a number, `Bool`, or `F64`, and one or two for
-    // a borrowed value that its uses read through its words.
+    // a borrowed value that its uses read through its words or take the address of.
     let words = |i: usize| match (func.kinds[i], needs[i]) {
         (Kind::Unit, _) | (Kind::Value, None | Some(Need::Slot)) => 0,
         (Kind::Value, Some(Need::Tag)) => 2,
@@ -786,6 +812,7 @@ pub fn assign(func: &Func) -> Assignment {
     // memory (`args.rs`). No value has one.
     let mut slots = args::most_words_passed(func);
     let mut held: Vec<Option<Held>> = vec![None; n];
+    let mut placed: Vec<Option<u8>> = vec![None; n];
     // The registers held, each with the value whose interval holds it.
     let mut active: Vec<(usize, Loc)> = Vec::new();
     // Every register given, with the interval and the value it is given for.
@@ -852,6 +879,11 @@ pub fn assign(func: &Func) -> Assignment {
         }
         let float = func.kinds[i] == Kind::F64;
         let crossing = crosses(i);
+        // An address that lives across a call would come back from the stack and then be
+        // read through. The value's own slot, which the callee reads at once, costs less.
+        if crossing && needs[i] == Some(Need::Place) {
+            continue;
+        }
         // The first free registers of the pools, as many as the value takes. A value of
         // little weight takes no callee-saved register that the prologue would save for
         // it alone.
@@ -896,6 +928,7 @@ pub fn assign(func: &Func) -> Assignment {
                 for a in out {
                     given_up[a] = true;
                     held[a] = None;
+                    placed[a] = None;
                     if func.kinds[a] != Kind::Value {
                         locs[a] = Some(Loc::Slot(slots));
                         slots += 1;
@@ -923,7 +956,9 @@ pub fn assign(func: &Func) -> Assignment {
             Loc::X(r) => r,
             other => unreachable!("a borrowed value's word in {other:?}"),
         };
-        if func.kinds[i] == Kind::Value {
+        if needs[i] == Some(Need::Place) {
+            placed[i] = Some(x(free[0]));
+        } else if func.kinds[i] == Kind::Value {
             held[i] = Some(Held {
                 payload: x(free[0]),
                 tag: free.get(1).map(|&l| x(l)),
@@ -965,6 +1000,7 @@ pub fn assign(func: &Func) -> Assignment {
         saved_x: in_pairs(used_x, &CALLEE_X),
         saved_d: in_pairs(used_d, &CALLEE_D),
         held,
+        placed,
     }
 }
 
@@ -1773,10 +1809,11 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
     }
 
     #[test]
-    fn a_borrowed_parameter_read_by_its_tag_and_parts_keeps_both_words_in_registers() {
-        // `trees.check(v0: &Value)` tests v0's case and borrows its two values, v4 and v5,
-        // which it passes to calls: v0 is kept in two caller-saved registers, since its
-        // last use comes before the first call, and v4 and v5 keep their slots.
+    fn a_borrowed_value_is_in_registers_or_is_its_address_by_what_reads_it() {
+        // `trees.check(v0: &Value)` tests v0's case and borrows its two values, which it
+        // passes to calls: v0 is kept in two caller-saved registers, since its last use
+        // comes before the first call. The first value is its address, in a caller-saved
+        // register, and the second, which lives across the first call, keeps its slot.
         let src = std::fs::read_to_string(format!(
             "{}/bench/lang/rift/trees.rift",
             env!("CARGO_MANIFEST_DIR")
@@ -1787,15 +1824,24 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
         let a = assign(f);
         let needs = borrowed_needs(f);
         assert_eq!(needs[0], Some(Need::Tag));
-        assert_eq!((needs[4], needs[5]), (Some(Need::Slot), Some(Need::Slot)));
+        let borrowed = f.borrowed();
+        let mut parts = borrowed.iter().filter(|&v| v != Val(0));
+        let (first, second) = (parts.next().unwrap(), parts.next().unwrap());
+        assert_eq!(parts.next(), None, "{f}");
         let h = a.held[0].expect("v0 is kept in registers");
-        let tag = h.tag.expect("its tag word too");
+        let tag = h.tag.expect("its case tag too");
         assert!(
             CALLER_X.contains(&h.payload) && CALLER_X.contains(&tag),
             "{h:?}"
         );
-        assert_eq!((a.held[4], a.held[5]), (None, None));
-        assert!(matches!(a.locs[4], Some(Loc::Borrowed(_))));
+        for part in [first, second].map(|v| v.0 as usize) {
+            assert_eq!(needs[part], Some(Need::Place));
+            assert_eq!(a.held[part], None);
+            assert!(matches!(a.locs[part], Some(Loc::Borrowed(_))));
+        }
+        let address = a.placed[first.0 as usize].expect("the address of the first value");
+        assert!(CALLER_X.contains(&address), "{address}");
+        assert_eq!(a.placed[second.0 as usize], None);
     }
 
     /// The typed form of function `name` of the module body `src`.

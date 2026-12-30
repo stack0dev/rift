@@ -5,7 +5,7 @@
 //! recursive one whose arguments trade places, a function value with captures, one called
 //! in the form, a `spawn`, the entry of a run, an example and a law, a `requires` line
 //! that is checked or proved, a call into code generated before, and a stop in the
-//! callee; check that a graph has machine code up to 128 parameters and agrees past them;
+//! callee; on calls that end at the function's first test, which make no frame; check that a graph has machine code up to 128 parameters and agrees past them;
 //! and compare 600 generated programs.
 
 mod common;
@@ -788,6 +788,149 @@ fn a_caller_generated_after_its_callee_passes_the_words_in_memory_through_the_ve
     }
 }
 
+/// Functions whose first test ends the call: machine code returns before it makes a frame,
+/// from the places the caller put the arguments in. Each calls itself on its other side.
+const FIRST_TESTS: &str = r#"type Shape = union {
+  Empty
+  Point(I64)
+  Both(Shape, Shape)
+}
+
+function least(a: I64, n: I64) -> I64 {
+  if n < 2 { return a }
+  return least(n, n - 1) + 1
+}
+
+function least_last(n: I64) -> I64 {
+  if n >= 2 { return least_last(n - 1) + 1 }
+  return n
+}
+
+function large(n: I64) -> I64 {
+  if n > 1000000007 { return -5000000000 }
+  return large(n * 1000) + 1
+}
+
+function narrow(n: U8, m: I32) -> I32 {
+  if n == 200 { return m }
+  return narrow(n + 1, m - 1)
+}
+
+function high(n: U64) -> U64 {
+  if n > 9300000000000000000 { return n }
+  return high(n * 2 + 1)
+}
+
+function float(x: F64, y: F64, n: I64) -> F64 {
+  if x < y { return y }
+  return float(x - 1.0, y, n + 1) + 0.5
+}
+
+function constant(x: F64, y: F64) -> F64 {
+  if x != y { return 2.25 }
+  return constant(x + 1.0, y) * 2.0
+}
+
+function flag(done: Bool, n: I64) -> Bool {
+  if done { return done }
+  return !flag(n == 0, n - 1)
+}
+
+function no_flag(more: Bool, n: I64) -> Bool {
+  if !more { return true }
+  return !no_flag(n != 0, n - 1)
+}
+
+function nothing(n: I64) -> Unit effects { io } {
+  if n == 0 { return () }
+  print("nothing " + text_of_int(n))
+  nothing(n - 1)
+}
+
+function built(n: I64, so_far: Text) -> Text {
+  if n == 0 { return so_far }
+  return built(n - 1, so_far + text_of_int(n))
+}
+
+function given_up(n: I64, unread: Text, so_far: Text) -> Text {
+  if n == 0 { return so_far }
+  return given_up(n - 1, so_far, so_far + unread)
+}
+
+function found(n: I64) -> Option<Text> {
+  if n == 0 { return None }
+  match found(n - 1) {
+    None => return Some("some")
+    Some(t) => return Some(t + "!")
+  }
+}
+
+function points(s: Shape) -> I64 {
+  match s {
+    Shape.Empty => return 0
+    Shape.Point(n) => return n
+    Shape.Both(a, b) => return points(a) + points(b)
+  }
+}
+
+function empties(s: Shape, a: I64) -> I64 {
+  if match s { Shape.Point(_) => true _ => false } { return a }
+  match s {
+    Shape.Both(l, r) => return empties(l, a + 1) * 2 + empties(r, a)
+    _ => return 1
+  }
+}
+
+function in_memory(a: I64, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, last: I64, n: I64) -> I64 {
+  if n <= 0 { return last }
+  return in_memory(b, c, d, e, f, g, h, last, a, n - 1)
+}
+
+function text_in_memory(a: I64, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, last: Text, n: I64) -> Text {
+  if n <= 0 { return last }
+  return text_in_memory(b, c, d, e, f, g, h, a, last + text_of_int(a), n - 1)
+}
+
+function same(a: I64, b: I64) -> I64 {
+  if a == b { return 1 }
+  return same(a + 1, b) + 1
+}
+
+function limited(n: I64) -> I64
+  requires n >= 0
+{
+  if n == 0 { return 7 }
+  return limited(n - 1)
+}"#;
+
+#[test]
+fn calls_that_end_at_the_first_test_return_the_same_in_every_mode_at_every_step_limit() {
+    let body = r#"  print(text_of_int(least(1, 0)) + " " + text_of_int(least(9, 5)) + " " + text_of_int(least_last(4)))
+  print(text_of_int(large(3)) + " " + text_of_int(int_of_i32(narrow(197, -4))) + " " + text_of_int(int_bits(high(5))))
+  const nan = 0.0 / 0.0
+  print(text_of_f64(float(3.0, 1.0, 0)) + " " + text_of_f64(constant(4.0, 4.0)) + " " + text_of_f64(constant(nan, nan)))
+  for b in [flag(true, 1), flag(false, 2), no_flag(false, 1), no_flag(true, 3)] { print(if b { "yes" } else { "no" }) }
+  nothing(2)
+  print(built(3, "<") + built(0, "kept") + given_up(2, "u", "v") + given_up(0, "gone", "last"))
+  print(match found(0) { None => "none" Some(t) => t } + match found(3) { None => "none" Some(t) => t })
+  const both = Shape.Both(Shape.Both(Shape.Empty, Shape.Point(4)), Shape.Point(5))
+  print(text_of_int(points(both)) + " " + text_of_int(points(Shape.Empty)) + " " + text_of_int(empties(both, 3)))
+  print(text_of_int(in_memory(1, 2, 3, 4, 5, 6, 7, 8, 9, 4)) + " " + text_in_memory(1, 2, 3, 4, 5, 6, 7, 8, "t", 3))
+  print(text_of_int(same(3, 6)) + " " + text_of_int(limited(2)))
+  const called = [least, same]
+  for f in called { print(text_of_int(f(1, 1))) }"#;
+    let src = format!(
+        "module t\n\n{FIRST_TESTS}\n\nfunction main() -> Unit effects {{ io }} {{\n{body}\n}}\n"
+    );
+    let o = agree_at_every_limit(&src);
+    assert_eq!(o.result.as_deref(), Ok("Unit"), "{o:?}");
+    assert_eq!(
+        o.output,
+        "1 6 4\n-4999999997 -7 -4611686018427387905\n2.5 4.5 2.25\nyes\nno\nyes\nyes\n\
+         nothing 2\nnothing 1\n<321keptvuvlast\nnonesome!!\n9 0 15\n4 t123\n4 7\n1\n1\n"
+    );
+}
+
 #[test]
 fn examples_and_laws_call_functions_with_many_parameters_in_every_mode() {
     let names = joined(10, |i| format!("a{i}"));
@@ -820,7 +963,7 @@ requires a9 > 0
     let checked = |native: Native| {
         let mut ws = Workspace::build(vec![("t.rift".into(), src.clone())], 1).0;
         assert!(ws.errors().is_empty(), "{:#?}", ws.errors());
-        ws.examples_native = native;
+        ws.examples_native = Some(native);
         ws.run_examples();
         let mut out = common::normalized_with_repairs(&ws).join("\n");
         out.push_str(&format!(

@@ -96,7 +96,7 @@ fn fifty_callers() -> String {
 
 fn checked(src: &str) -> Workspace {
     let mut ws = workspace(&[("t.rift", src)]);
-    ws.examples_native = Native::Typed;
+    ws.examples_native = Some(Native::Typed);
     ws.run_examples();
     ws
 }
@@ -167,9 +167,60 @@ fn an_edit_generates_the_edited_function_and_its_callers_again_and_nothing_else(
 }
 
 #[test]
+fn a_run_after_a_quick_check_gets_code_of_its_own_and_an_edit_drops_both() {
+    // The example takes more steps than a quick check gives bytecode, so the check makes
+    // code for it, without the passes that a run's code gets.
+    let src = "function count(n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    i = i + 1
+  }
+  return i
+}
+
+function long(n: I64) -> I64
+example long(100000) == 100000
+{
+  return count(n)
+}
+";
+    let mut ws = workspace(&[("t.rift", &program(src))]);
+    ws.examples_native = None;
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (1, 0));
+    let run = |ws: &Workspace| {
+        let long = ws.lookup("t", "long").unwrap();
+        run_entry(ws, long, vec![Value::Int(5)], Native::Typed, None)
+            .0
+            .result
+    };
+    let batches = |ws: &Workspace| ws.code_batches();
+    // A workspace that audits proofs has one store for both.
+    let own = MACHINE && !ws.audits_proofs();
+    let first = batches(&ws);
+    assert_eq!(first, u64::from(MACHINE));
+    for _ in 0..2 {
+        assert_eq!(run(&ws), Ok("Int(5)".into()));
+        assert_eq!(batches(&ws), first + u64::from(own));
+    }
+
+    replace(&mut ws, "count", "return i", "return i + 1");
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (1, 1));
+    assert_eq!(run(&ws), Ok("Int(6)".into()));
+    if own {
+        assert_eq!(batches(&ws), 4);
+    }
+    replace(&mut ws, "count", "return i + 1", "return i + 0");
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (1, 0));
+    assert_eq!(run(&ws), Ok("Int(5)".into()));
+}
+
+#[test]
 fn the_typed_interpreter_translates_each_function_once_and_again_after_an_edit() {
     let mut ws = workspace(&[("t.rift", &fifty_callers())]);
-    ws.examples_native = Native::Tir;
+    ws.examples_native = Some(Native::Tir);
     ws.run_examples();
     assert_eq!(ws.example_counts(), (50, 0));
     // `helper` and the fifty callers, whose lines call them.

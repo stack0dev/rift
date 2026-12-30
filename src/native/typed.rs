@@ -41,7 +41,7 @@
 //! map, and a function value. `FieldNumber`, `PayloadNumber`, `Field`, and `Payload` read
 //! a record's fields and a case's values inline, and `TakeField` and `UpdateRecord`
 //! write a record with one reference in place; the rules that code relies on are in the
-//! comment before `FnGen::element_at`. `TagIs` reads the tag byte and the case tag
+//! comment before `FnGen::element_at`. `TagIs` reads the case tag of a union value
 //! inline, and a case with no values is written inline. `ListLen` reads a list's length
 //! inline. `ListGet`, `ListSet`, and `ListPush` read and write a list stored flat, and
 //! `Index`, `ListTakeAt`, `ListPutAt`, and `ListSet` and `ListPush` of an owned value a
@@ -1704,6 +1704,15 @@ struct StepRun {
     whole: bool,
 }
 
+/// What a call returns that ends before the function makes a frame
+/// (`FnGen::early_return`).
+#[derive(Clone, Copy, Debug)]
+enum Leaf {
+    Parameter(Val),
+    Constant(Const),
+    EmptyCase(u16),
+}
+
 /// The code generator of one function.
 struct FnGen<'g> {
     a: &'g mut Asm,
@@ -1719,6 +1728,9 @@ struct FnGen<'g> {
     frame: &'g Frame,
     blocks: Vec<Label>,
     epilogue: Label,
+    /// By `Val`, where the caller put each parameter, while the code before the prologue
+    /// is written (`early_return`).
+    at_entry: Option<Vec<Option<Loc>>>,
     /// The code that drops the frame's owned slots and returns with the stop flag set,
     /// made the first time a runtime function can stop.
     stopped: Option<Label>,
@@ -2057,16 +2069,6 @@ fn rel_code(rel: Rel) -> u64 {
     code.expect("every relation has a code") as u64
 }
 
-/// The bits of a `Value`'s tag word that hold its tag byte and a case's tag; `tag_is`
-/// masks a tag word in a register with `and w, #TAG_CASE_MASK`, whose fields are
-/// `immr` 16 and `imms` 23: a run of 24 ones in a 32-bit element, rotated right by 16.
-const TAG_CASE_MASK: u32 = 0xFFFF_00FF;
-const _: () = {
-    assert!(layout::TAG.is_multiple_of(8) && VARIANT_SHIFT == 16);
-    assert!(TAG_CASE_MASK == (0xFF | 0xFFFF << VARIANT_SHIFT));
-    assert!(TAG_CASE_MASK == 0x00FF_FFFFu32.rotate_right(16));
-};
-
 /// The word at a `Value`'s tag word that the case `tag` without values has: the tag
 /// byte of `Variant` and the case tag. The other bytes of the word are padding.
 fn variant_word(tag: u16) -> u64 {
@@ -2188,6 +2190,7 @@ impl<'g> FnGen<'g> {
             frame,
             blocks,
             epilogue,
+            at_entry: None,
             stopped: None,
             overflow: None,
             cold: Vec::new(),
@@ -2245,6 +2248,12 @@ impl<'g> FnGen<'g> {
         self.asg.held[v.0 as usize]
     }
 
+    /// The register that holds the address of borrowed value `v` when the code keeps only
+    /// that (`regs::Assignment::placed`).
+    fn address_of(&self, v: Val) -> Option<X> {
+        self.asg.placed[v.0 as usize].map(X)
+    }
+
     /// The register that holds the payload word of owned or borrowed value `v`, the
     /// address of its list, record, or case: a borrowed value kept in registers has its
     /// own, and any other is loaded from its slot into `scratch`.
@@ -2269,12 +2278,12 @@ impl<'g> FnGen<'g> {
     }
 
     /// Defines borrowed value `v` as the 16 bytes at `base + offset`, a field, a case
-    /// value, or a list's element: in its registers when the code keeps it there, and in
-    /// its slot when not, or in a debug build, where the checks read the slot. Uses `T1`
-    /// and `T2`.
+    /// value, or a list's element: in its registers when the code keeps it there, as its
+    /// address when the code keeps that, and in its slot when neither, or in a debug
+    /// build, where the checks read the slot. Uses `T1` and `T2`.
     fn define_borrowed(&mut self, v: Val, base: X, offset: u32) {
-        let held = self.held(v);
-        if held.is_none() || cfg!(debug_assertions) {
+        let (held, placed) = (self.held(v), self.address_of(v));
+        if (held.is_none() && placed.is_none()) || cfg!(debug_assertions) {
             let to = self.owned(v);
             self.a.ldr_x(T1, base, offset / 8 + TAG_WORD);
             self.a.ldr_x(T2, base, offset / 8 + PAYLOAD_WORD);
@@ -2283,18 +2292,28 @@ impl<'g> FnGen<'g> {
             if let Some(h) = held {
                 self.a.mov(X(h.payload), T2);
                 if let Some(t) = h.tag {
-                    self.a.mov(X(t), T1);
+                    self.a.lsr(T1, T1, VARIANT_SHIFT);
+                    self.a.and_low(X(t), T1, 16);
                 }
             }
-            return;
         }
-        let h = held.expect("tested above");
+        if let Some(r) = placed {
+            return self.address_from(r, base, offset);
+        }
+        // A debug build loaded the registers with the slot.
+        let Some(h) = held.filter(|_| !cfg!(debug_assertions)) else {
+            return;
+        };
         // The register that is `base`, when one is, is written last.
-        let mut words = vec![(h.payload, PAYLOAD_WORD)];
-        words.extend(h.tag.map(|t| (t, TAG_WORD)));
-        words.sort_by_key(|&(r, _)| r == base.0);
-        for (r, word) in words {
-            self.a.ldr_x(X(r), base, offset / 8 + word);
+        let payload_last = h.payload == base.0;
+        if !payload_last {
+            self.a.ldr_x(X(h.payload), base, offset / 8 + PAYLOAD_WORD);
+        }
+        if let Some(t) = h.tag {
+            self.a.ldrh(X(t), base, offset + layout::VARIANT_TAG as u32);
+        }
+        if payload_last {
+            self.a.ldr_x(X(h.payload), base, offset / 8 + PAYLOAD_WORD);
         }
     }
 
@@ -2320,54 +2339,57 @@ impl<'g> FnGen<'g> {
             self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
         }
         if let Some(h) = held {
+            debug_assert!(h.tag.is_none(), "a text or a `Bytes` has no case");
             self.a.mov_address(X(h.payload), payload);
-            if let Some(t) = h.tag {
-                self.a.mov_imm(X(t), tag);
-            }
         }
     }
 
     /// Loads the registers of borrowed value `v`, which the code keeps in registers, from
-    /// its slot, which a runtime function wrote.
+    /// its slot, which a runtime function wrote, or puts the address of the slot in the
+    /// register of a value whose address the code keeps.
     fn held_from_slot(&mut self, v: Val) {
+        if let Some(r) = self.address_of(v) {
+            let at = self.owned(v);
+            return self.address(r, at);
+        }
         let Some(h) = self.held(v) else {
             return;
         };
         let at = self.owned(v);
         self.a.ldr_x(X(h.payload), SP, at / 8 + PAYLOAD_WORD);
         if let Some(t) = h.tag {
-            self.a.ldr_x(X(t), SP, at / 8 + TAG_WORD);
+            self.load_half(X(t), at + layout::VARIANT_TAG as u32);
         }
     }
 
     /// Writes the slot of list `v`, a borrowed value the code keeps in registers, from
-    /// them, for a runtime function that reads the slot: the tag word of a `List`, or its
-    /// own when a register holds it, and the payload word. Uses `T1`.
+    /// them, for a runtime function that reads the slot: the tag word of a `List` and the
+    /// payload word. Uses `T1`.
     fn held_to_slot(&mut self, v: Val) {
         let Some(h) = self.held(v) else {
             return;
         };
         let at = self.owned(v);
-        let tag = match h.tag {
-            Some(t) => X(t),
-            None => {
-                self.a.movz(T1, layout::TAG_LIST as u16, 0);
-                T1
-            }
-        };
-        self.a.str_x(tag, SP, at / 8 + TAG_WORD);
+        debug_assert!(h.tag.is_none(), "a list has no case");
+        self.a.movz(T1, layout::TAG_LIST as u16, 0);
+        self.a.str_x(T1, SP, at / 8 + TAG_WORD);
         self.a.str_x(X(h.payload), SP, at / 8 + PAYLOAD_WORD);
     }
 
     /// Puts `sp + offset` in `rd`.
     fn address(&mut self, rd: X, offset: u32) {
+        self.address_from(rd, SP, offset);
+    }
+
+    /// Puts `base + offset` in `rd`.
+    fn address_from(&mut self, rd: X, base: X, offset: u32) {
         if offset >= INDEX_LIMIT {
-            self.a.add_imm_lsl12(rd, SP, offset >> 12);
+            self.a.add_imm_lsl12(rd, base, offset >> 12);
             if offset & 0xfff != 0 {
                 self.a.add_imm(rd, rd, offset & 0xfff);
             }
         } else {
-            self.a.add_imm(rd, SP, offset);
+            self.a.add_imm(rd, base, offset);
         }
     }
 
@@ -2532,8 +2554,12 @@ impl<'g> FnGen<'g> {
         self.a.blr(TARGET);
     }
 
+    /// Where value `v` lives, or before the prologue where the caller put it.
     fn loc(&self, v: Val) -> Option<Loc> {
-        self.asg.locs[v.0 as usize]
+        match &self.at_entry {
+            Some(places) => places[v.0 as usize],
+            None => self.asg.locs[v.0 as usize],
+        }
     }
 
     /// The register that holds integer or `Bool` value `v`: its own register, or
@@ -2669,92 +2695,165 @@ impl<'g> FnGen<'g> {
         l
     }
 
-    /// Return a constant before making a frame for a scalar or borrowed
-    /// argument. Neither path can have a step, a check or an owned argument
-    /// to drop. No jump targets block zero. The caller still counts the call. The same
-    /// for any comparison and for a parameter returned made `fib` run 14% fewer
-    /// instructions and take 6% to 14% more cycles on an M3 Ultra, in each of three
-    /// layouts, so only these two tests are written here.
-    fn constant_case(&mut self) -> Option<Label> {
-        let entry = &self.f.blocks[0];
-        let [param] = self.f.params.as_slice() else {
+    /// Writes the return of a call that ends at the function's first test, before the
+    /// frame is made: block 0 holds only a comparison of the parameters, and one side of
+    /// its branch only returns a parameter, a constant, or a case without values. Such
+    /// code has no step, no check, and no owned value to drop, so nothing in it can stop,
+    /// and it changes only the registers of a call's result. No jump goes to block 0. The
+    /// caller counts the call as any other. Returns the block where the code goes on after
+    /// the prologue, or writes nothing when the function has no such side.
+    fn early_return(&mut self) -> Option<usize> {
+        let End::Branch { cond, then, els } = &self.f.blocks[0].end else {
             return None;
         };
-        let End::Branch { cond, then, els } = &entry.end else {
-            return None;
-        };
-        if !self.fused[cond.0 as usize] || !then.args.is_empty() || !els.args.is_empty() {
+        if !then.args.is_empty() || !els.args.is_empty() {
             return None;
         }
-        let arm = &self.f.blocks[then.block.0 as usize];
-        let [
-            Inst {
-                dst: Some(v), op, ..
+        self.at_entry = Some(self.entry_places());
+        // What is returned, the other side, and whether the test holds there.
+        let found = if self.tests_parameters(*cond) {
+            (self.leaf(then).map(|leaf| (leaf, els, false)))
+                .or_else(|| self.leaf(els).map(|leaf| (leaf, then, true)))
+        } else {
+            None
+        };
+        let next = found.map(|(leaf, other, when)| {
+            let body = self.a.label();
+            let test = self.entry_test(*cond);
+            self.jump_if(test, when, body);
+            self.write_leaf(leaf);
+            self.a.ret();
+            self.a.bind(body);
+            other.block.0 as usize
+        });
+        self.at_entry = None;
+        next
+    }
+
+    /// By `Val`, where the caller put each parameter: its register, or its word at `sp`,
+    /// which is the caller's until the prologue runs.
+    fn entry_places(&self) -> Vec<Option<Loc>> {
+        let kinds: Vec<Kind> = self.f.params.iter().map(|&p| self.f.kind(p)).collect();
+        let mut at = vec![None; self.f.kinds.len()];
+        for (&p, place) in self.f.params.iter().zip(args::places(&kinds)) {
+            at[p.0 as usize] = arg_loc(place);
+        }
+        at
+    }
+
+    /// Whether block 0 computes only its condition `cond`, from parameters and from
+    /// constants that the comparison takes as an immediate.
+    fn tests_parameters(&self, cond: Val) -> bool {
+        let passed = |v: Val| self.loc(v).is_some();
+        let Some((last, before)) = self.f.blocks[0].insts.split_last() else {
+            return passed(cond);
+        };
+        let unwritten = |i: &Inst| {
+            matches!(i.op, Op::Const(_)) && i.dst.is_some_and(|d| !self.written[d.0 as usize])
+        };
+        self.fused[cond.0 as usize]
+            && before.iter().all(unwritten)
+            && match &last.op {
+                Op::Compare { a, b, .. } => {
+                    passed(*a) && passed(*b)
+                        || matches!(
+                            immediate(&self.ints, &last.op),
+                            Some(Immediate::Compare { reg, .. }) if passed(reg)
+                        )
+                }
+                Op::Not { a } => passed(*a),
+                Op::TagIs { a, .. } => {
+                    self.f.borrowed_params().any(|p| p == *a)
+                        && matches!(self.loc(*a), Some(Loc::X(_)))
+                }
+                _ => false,
+            }
+    }
+
+    /// What the branch of block 0 tests, read where the caller put the parameters.
+    fn entry_test(&mut self, cond: Val) -> Test {
+        if let Some(Inst {
+            op: Op::TagIs { a, tag },
+            ..
+        }) = self.f.blocks[0].insts.last()
+            && let Some(Loc::X(address)) = self.loc(*a)
+        {
+            self.a.ldrh(T0, X(address), layout::VARIANT_TAG as u32);
+            return self.compare_tag(T0, *tag);
+        }
+        self.test(0, cond)
+    }
+
+    /// What the block that `side` goes to returns, when it does nothing else.
+    fn leaf(&self, side: &Target) -> Option<Leaf> {
+        let block = &self.f.blocks[side.block.0 as usize];
+        let End::Return(v) = block.end else {
+            return None;
+        };
+        match block.insts.as_slice() {
+            [] => {
+                let readable = match self.f.kind(v) {
+                    Kind::Unit => true,
+                    // An owned parameter is taken from the caller's slot, whose address
+                    // must be in a register.
+                    Kind::Value => matches!(self.loc(v), Some(Loc::X(_))),
+                    _ => self.loc(v).is_some(),
+                };
+                readable.then_some(Leaf::Parameter(v))
+            }
+            [Inst { dst, op, .. }] if *dst == Some(v) => match op {
+                Op::Const(c) => Some(Leaf::Constant(*c)),
+                Op::MakeVariant { tag, values } if values.is_empty() => Some(Leaf::EmptyCase(*tag)),
+                _ => None,
             },
-        ] = arm.insts.as_slice()
-        else {
-            return None;
-        };
-        if arm.end != End::Return(*v) {
-            return None;
+            _ => None,
         }
-        enum Return {
-            Word(u64),
-            EmptyCase(u16),
-        }
-        let result = match op {
-            Op::Const(Const::Int(n)) => Return::Word(*n as u64),
-            Op::Const(Const::Bool(b)) => Return::Word(u64::from(*b)),
-            Op::MakeVariant { tag, values } if values.is_empty() => Return::EmptyCase(*tag),
-            _ => return None,
-        };
-        let body;
-        match entry.insts.as_slice() {
-            [
-                Inst {
-                    op: Op::TagIs { a, tag },
-                    ..
-                },
-            ] if a == param && self.f.borrows.has(0) => {
-                body = self.a.label();
-                self.a.ldr_x(T0, X(0), TAG_WORD);
-                self.a.and_w_mask(T0, T0, 16, 23);
-                self.compare_tag(*tag);
-                self.a.b_cond(Cond::Ne, body);
+    }
+
+    /// Puts what `leaf` returns where a call returns it.
+    fn write_leaf(&mut self, leaf: Leaf) {
+        match leaf {
+            Leaf::Parameter(v) => match self.f.kind(v) {
+                Kind::Value => {
+                    let Some(Loc::X(from)) = self.loc(v) else {
+                        unreachable!("tested in `leaf`");
+                    };
+                    self.take_value((X(from), 0), (RESULT, 0));
+                }
+                _ => self.return_number(v),
+            },
+            Leaf::Constant(Const::Int(n)) => self.a.mov_imm(X(0), n as u64),
+            Leaf::Constant(Const::Bool(b)) => self.a.mov_imm(X(0), u64::from(b)),
+            Leaf::Constant(Const::F64(x)) => {
+                self.a.mov_imm(T0, x.to_bits());
+                self.a.fmov_from_x(D(0), T0);
             }
-            [
-                Inst {
-                    dst: Some(z),
-                    op: Op::Const(Const::Int(0)),
-                    ..
-                },
-                Inst {
-                    op:
-                        Op::Compare {
-                            a,
-                            b,
-                            rel: Rel::Eq,
-                            kind: Kind::Int(_),
-                        },
-                    ..
-                },
-            ] if a == param && b == z && !self.written[z.0 as usize] => {
-                body = self.a.label();
-                self.a.cbnz(X(0), body);
-            }
-            _ => return None,
-        }
-        match result {
-            Return::Word(bits) => self.a.mov_imm(X(0), bits),
-            Return::EmptyCase(tag) => {
+            Leaf::Constant(Const::Unit) => {}
+            Leaf::EmptyCase(tag) => {
                 self.a.mov_imm(T0, variant_word(tag));
                 self.a.str_x(T0, RESULT, TAG_WORD);
                 self.a.str_x(XZR, RESULT, PAYLOAD_WORD);
             }
         }
-        self.a.ret();
-        self.a.bind(body);
-        Some(self.blocks[els.block.0 as usize])
+    }
+
+    /// Puts `v`, which is no owned value, in the register that returns it.
+    fn return_number(&mut self, v: Val) {
+        match self.f.kind(v) {
+            Kind::Unit => {}
+            Kind::F64 => {
+                let r = self.read_d(v, D(0));
+                if r != D(0) {
+                    self.a.fmov(D(0), r);
+                }
+            }
+            _ => {
+                let r = self.read_x(v, X(0));
+                if r != X(0) {
+                    self.a.mov(X(0), r);
+                }
+            }
+        }
     }
 
     /// Writes the function's code: the prologue, the blocks, the start for proved calls,
@@ -2762,10 +2861,10 @@ impl<'g> FnGen<'g> {
     /// has one, and the epilogue. Returns where the cold code of the first copy starts
     /// and ends, and where the second copy does.
     fn emit(mut self) -> ((usize, usize), Option<(usize, usize)>) {
-        let fallthrough = self.constant_case();
+        let start = self.early_return();
         self.prologue();
         self.with_facts = true;
-        self.emit_blocks(None, fallthrough);
+        self.emit_blocks(None, start);
         self.with_facts = false;
         // Where a proved call enters (plan 097): the prologue again, the first block's
         // instructions again, which are drops of parameters no side reads (`verify`),
@@ -2876,20 +2975,33 @@ impl<'g> FnGen<'g> {
     }
 
     /// Writes the blocks of the function in order, each at its label: all of them, or
-    /// those of `only`.
-    fn emit_blocks(&mut self, only: Option<&[bool]>, fallthrough: Option<Label>) {
-        let written = |bi: usize| only.is_none_or(|o| o[bi]);
+    /// those of `only`. With `start`, the code before the frame wrote block 0
+    /// (`early_return`), and block 0 only goes on to block `start`: the block that
+    /// returned there is left out when nothing else goes to it.
+    fn emit_blocks(&mut self, only: Option<&[bool]>, start: Option<usize>) {
+        let returned = start.and_then(|start| {
+            let sides = self.f.blocks[0]
+                .end
+                .each_target()
+                .map(|t| t.block.0 as usize);
+            let side = sides.into_iter().find(|&b| b != start)?;
+            let edges = (self.f.blocks.iter()).flat_map(|b| b.end.each_target());
+            (edges.filter(|t| t.block.0 as usize == side).count() == 1).then_some(side)
+        });
+        let written = |bi: usize| only.is_none_or(|o| o[bi]) && returned != Some(bi);
         let count = self.f.blocks.len();
         for bi in (0..count).filter(|&bi| written(bi)) {
-            let start = match self.second_starts.get(&bi) {
+            let at = match self.second_starts.get(&bi) {
                 Some(&l) if self.second => l,
                 _ => self.blocks[bi],
             };
-            self.a.bind(start);
+            self.a.bind(at);
             if bi == 0
-                && let Some(next) = fallthrough
+                && let Some(start) = start
             {
-                self.a.b(next);
+                if (1..start).any(written) {
+                    self.a.b(self.blocks[start]);
+                }
                 continue;
             }
             let block = &self.f.blocks[bi];
@@ -2960,6 +3072,16 @@ impl<'g> FnGen<'g> {
                 {
                     lent.push((X(r), p));
                 }
+                // A parameter the function borrows and only passes on: the address.
+                (Some(from), Some(Loc::Borrowed(_))) if let Some(X(to)) = self.address_of(p) => {
+                    if cfg!(debug_assertions)
+                        && let Loc::X(r) = from
+                    {
+                        let slot = self.owned(p);
+                        self.copy_value((X(r), 0), (SP, slot));
+                    }
+                    moves.push((from, Loc::X(to)));
+                }
                 // A parameter the function borrows: its 16 bytes, which the caller's slot
                 // keeps, with no reference added.
                 (Some(Loc::X(r)), Some(Loc::Borrowed(_))) => {
@@ -2993,6 +3115,7 @@ impl<'g> FnGen<'g> {
         }
         regs::emit_all(self.a, &moves);
         let from_slots: Vec<Val> = (self.f.borrowed_params())
+            .filter(|&p| self.address_of(p).is_none())
             .filter(|&p| !direct || cfg!(debug_assertions) && self.held(p).is_some())
             .filter(|&p| memory.iter().all(|&(m, _)| m != p))
             .collect();
@@ -3035,10 +3158,18 @@ impl<'g> FnGen<'g> {
         }
     }
 
-    /// Restores what the prologue saved and returns.
+    /// Writes the epilogue that the function's stops jump to.
     fn epilogue(&mut self) {
         self.a.bind(self.epilogue);
-        self.a.sub_imm(SP, FP, self.frame.saved);
+        self.leave();
+    }
+
+    /// Restores what the prologue saved and returns. Each `End::Return` has its own, so a
+    /// call that returns takes no jump to the end of the function.
+    fn leave(&mut self) {
+        if self.frame.room != 0 {
+            self.a.sub_imm(SP, FP, self.frame.saved);
+        }
         for pair in self.asg.saved_d.chunks(2).rev() {
             self.a.pop_d(D(pair[0]), D(pair[1]));
         }
@@ -6218,40 +6349,44 @@ impl<'g> FnGen<'g> {
         (writes && last.dst == Some(*v) && self.f.kind(*v) == Kind::Value).then_some(*v)
     }
 
-    /// Whether the case in `a`'s slot has tag `tag`, inline: its tag byte and its case
-    /// tag against a `Variant`'s tag byte and `tag`. Any other value has another tag
-    /// byte, so the bytes at the case tag's place, which are padding then, decide
-    /// nothing.
+    /// Whether the case `a` has tag `tag`, inline. The type of `a` is a union, so it holds
+    /// a `Variant`, which a debug build checks, and its case tag alone decides.
     fn tag_is(&mut self, v: Val, a: Val, tag: u16) {
-        self.tag_flags(a, tag);
+        let word = self.case_tag(a);
+        self.tag_flags(word, tag);
         let r = self.dst_x(v, T2);
         self.a.cset(r, Cond::Eq);
         self.write_x(v, r);
     }
 
-    fn tag_flags(&mut self, a: Val, tag: u16) {
+    /// The register that holds the case tag of `a`: its own when the code keeps one
+    /// (`regs::Held`), else `T0`, loaded from the slot.
+    fn case_tag(&mut self, a: Val) -> X {
         let at = self.owned(a);
-        if let Some(Held {
-            tag: Some(word), ..
-        }) = self.held(a)
-        {
-            // The tag byte and the case tag of the tag word in a register: the bits of
-            // `TAG_CASE_MASK`, a 32-bit logical immediate (`and_w_mask`).
-            self.a.and_w_mask(T0, X(word), 16, 23);
-        } else {
-            self.load_byte(T0, at + layout::TAG as u32);
-            self.load_half(T1, at + layout::VARIANT_TAG as u32);
-            self.a.orr_lsl(T0, T0, T1, VARIANT_SHIFT);
+        self.debug_check(typed_rt::check_case_address(), &[Arg::Slot(at)]);
+        if let Some(Held { tag: Some(t), .. }) = self.held(a) {
+            return X(t);
         }
-        self.compare_tag(tag);
+        self.load_half(T0, at + layout::VARIANT_TAG as u32);
+        T0
     }
 
-    fn compare_tag(&mut self, tag: u16) {
+    /// The test that holds when the case tag in `word` is `tag`. Uses `T1`.
+    fn compare_tag(&mut self, word: X, tag: u16) -> Test {
         if tag == 0 {
-            self.a.cmp_imm(T0, variant_word(tag) as u32);
+            return Test::Zero(word);
+        }
+        self.tag_flags(word, tag);
+        Test::Flags(Cond::Eq, self.a.position())
+    }
+
+    /// Sets the flags of a comparison of the case tag in `word` with `tag`. Uses `T1`.
+    fn tag_flags(&mut self, word: X, tag: u16) {
+        if u32::from(tag) < 4096 {
+            self.a.cmp_imm(word, u32::from(tag));
         } else {
-            self.a.mov_imm(T1, variant_word(tag));
-            self.a.cmp(T0, T1);
+            self.a.mov_imm(T1, u64::from(tag));
+            self.a.cmp(word, T1);
         }
     }
 
@@ -6940,7 +7075,8 @@ impl<'g> FnGen<'g> {
     }
 
     /// Puts `args` where a call passes them (`args.rs`): each number in its register or its
-    /// word at `sp`, and each owned or borrowed value as the address of its slot there.
+    /// word at `sp`, and each owned or borrowed value as an address: that of its slot, or
+    /// for a borrowed value whose address the code keeps, that one.
     /// Returns their kinds and places. `verify` rejects a `spawn` that takes a borrowed
     /// value.
     fn pass_args(&mut self, args: &[Val]) -> (Vec<Kind>, Vec<Place>) {
@@ -6950,6 +7086,9 @@ impl<'g> FnGen<'g> {
         let mut addresses = Vec::new();
         for (&v, &place) in args.iter().zip(&places) {
             match (arg_loc(place), self.loc(v)) {
+                (Some(to), Some(Loc::Borrowed(_))) if let Some(X(from)) = self.address_of(v) => {
+                    moves.push((Loc::X(from), to));
+                }
                 (Some(to), Some(Loc::Owned(_) | Loc::Borrowed(_))) => {
                     addresses.push((to, self.owned(v)));
                 }
@@ -7275,21 +7414,9 @@ impl<'g> FnGen<'g> {
                         self.a.ldr_x(T1, SP, at / 8);
                         self.take_value((SP, from), (T1, 0));
                     }
-                    Kind::F64 => {
-                        let r = self.read_d(*v, D(0));
-                        if r != D(0) {
-                            self.a.fmov(D(0), r);
-                        }
-                    }
-                    Kind::Unit => {}
-                    _ => {
-                        let r = self.read_x(*v, X(0));
-                        if r != X(0) {
-                            self.a.mov(X(0), r);
-                        }
-                    }
+                    _ => self.return_number(*v),
                 }
-                self.a.b(self.epilogue);
+                self.leave();
             }
             End::Stop { message, span } => {
                 // As a failed `Check`: the stop drops the frame's slots and returns.
@@ -7432,8 +7559,8 @@ impl<'g> FnGen<'g> {
             }
             Op::Not { a } => Test::Zero(self.read_x(a, T0)),
             Op::TagIs { a, tag } => {
-                self.tag_flags(a, tag);
-                Test::Flags(Cond::Eq, self.a.position())
+                let word = self.case_tag(a);
+                self.compare_tag(word, tag)
             }
             _ => unreachable!("expected a fused branch condition"),
         }
@@ -7651,6 +7778,7 @@ function fib(n: I64) -> I64 {
             (spawn_job_address(), "spawn_job"),
             (check_part_address(), "check_part"),
             (check_count_address(), "check_count"),
+            (check_case_address(), "check_case"),
             (count_overflow_address(), "count_overflow"),
             (frame_address(), "frame"),
             (int_of_f64_address(), "int_of_f64"),
@@ -7956,6 +8084,7 @@ function fib(n: I64) -> I64 {
             (value_target_address(), "value_target"),
             (check_part_address(), "check_part"),
             (check_count_address(), "check_count"),
+            (check_case_address(), "check_case"),
             (count_overflow_address(), "count_overflow"),
             (captures_address(), "captures"),
             (value_extern_address(), "value_extern"),
@@ -9511,11 +9640,6 @@ function run(p: P, steps: I64) -> P {
             (Value::Variant(4, None), false),
             (Value::Variant(3 | 1 << 8, None), false),
             (Value::variant(0, vec![Value::text("x")]), false),
-            // Not a case: the bytes where a case keeps its tag decide nothing.
-            (Value::Int(3 << 16 | 0x0600), false),
-            (Value::Int(-1), false),
-            (Value::text("abc"), false),
-            (Value::Unit, false),
         ];
         for (v, want) in cases {
             let r = run_graph(&[&tag_is], vec![v.clone()], 1).unwrap();
@@ -9523,9 +9647,9 @@ function run(p: P, steps: I64) -> P {
         }
         // `TagIs` calls nothing: the stub's call, that of `kept_call`, which the step
         // trampoline calls `rt_steps` through, the `Drop`, and the frame's drop, and in
-        // a debug build the check of the `Drop`.
+        // a debug build the check that the operand is a case and that of the `Drop`.
         let words = generate(&[&tag_is], &[], false).unwrap().words;
-        let calls = if cfg!(debug_assertions) { 5 } else { 4 };
+        let calls = if cfg!(debug_assertions) { 6 } else { 4 };
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
         let payload = one_block(
             &[V, V],
@@ -10909,47 +11033,55 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         assert_eq!(stop, "index 1 is outside the list (length 1)");
     }
 
-    /// `f(l, i)`: borrows element `i` of `l`, tests whether it is case 0, then takes it
-    /// out and puts it back; returns the list and the test, boxed.
+    /// `f(l, i, x)`: borrows element `i` of `l`, tests whether it equals `x`, then takes
+    /// it out and puts it back; returns the list and the test, boxed.
     fn borrow_then_take() -> Func {
-        // v2 the element borrowed, v3 the test, v4 the element taken, v5 the list after
-        // the put, v6 the test boxed, v7 the result.
+        // v3 the element borrowed, v4 the test, v5 the element taken, v6 the list after
+        // the put, v7 the test boxed, v8 the result.
         one_block(
-            &[V, I, V, B, V, V, V, V],
-            2,
+            &[V, I, V, V, B, V, V, V, V],
+            3,
             vec![
                 inst(
-                    Some(2),
+                    Some(3),
                     Op::Borrow {
                         holder: Val(0),
                         part: Part::Element(Val(1)),
                     },
                 ),
-                inst(Some(3), Op::TagIs { a: Val(2), tag: 0 }),
                 inst(
                     Some(4),
+                    Op::CompareValue {
+                        rel: Rel::Eq,
+                        a: Val(3),
+                        b: Val(2),
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(2) }),
+                inst(
+                    Some(5),
                     Op::ListTakeAt {
                         list: Val(0),
                         index: Val(1),
                     },
                 ),
                 inst(
-                    Some(5),
+                    Some(6),
                     Op::ListPutAt {
                         list: Val(0),
                         index: Val(1),
-                        value: Val(4),
+                        value: Val(5),
                     },
                 ),
-                inst(Some(6), Op::Box { a: Val(3) }),
+                inst(Some(7), Op::Box { a: Val(4) }),
                 inst(
-                    Some(7),
+                    Some(8),
                     Op::MakeList {
-                        items: vec![Val(5), Val(6)],
+                        items: vec![Val(6), Val(7)],
                     },
                 ),
             ],
-            7,
+            8,
         )
     }
 
@@ -10962,12 +11094,16 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         // list of 8-byte numbers.
         for (l, _) in every_element() {
             for i in 0..2 {
-                let case0 = matches!(l.as_list().get(i), Some(Value::Variant(0, _)));
-                let r = run_graph(&[&f], vec![l.clone(), Value::Int(i as i64)], 1).unwrap();
-                let want = Value::List(vec![l.clone(), Value::Bool(case0)].into());
-                assert_eq!(r, want, "{l:?} at {i}");
+                let element = l.as_list().get(i).expect("two elements");
+                for (x, equal) in [(element, true), (Value::text("none"), false)] {
+                    let args = vec![l.clone(), Value::Int(i as i64), x];
+                    let r = run_graph(&[&f], args, 1).unwrap();
+                    let want = Value::List(vec![l.clone(), Value::Bool(equal)].into());
+                    assert_eq!(r, want, "{l:?} at {i}");
+                }
             }
-            let stop = run_graph(&[&f], vec![l.clone(), Value::Int(2)], 1).unwrap_err();
+            let args = vec![l.clone(), Value::Int(2), Value::Unit];
+            let stop = run_graph(&[&f], args, 1).unwrap_err();
             assert_eq!(stop.message, "index 2 is outside the list (length 2)");
         }
     }

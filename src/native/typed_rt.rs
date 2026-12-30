@@ -2808,6 +2808,24 @@ unsafe extern "C" fn rt_check_lent(raw: *mut RawContext, value: SlotPtr) -> u64 
     done.is_none() as u64
 }
 
+/// Checks, in a debug build, that the slot at `value` holds a case before inline code reads
+/// its case tag and not its tag byte. Returns 0, or 1 after a panic, which a failed check
+/// is.
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" fn rt_check_case(raw: *mut RawContext, value: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`; `value` is an owned or a borrowed slot (see `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            let v = value.borrow();
+            assert!(
+                matches!(v, Value::Variant(..)),
+                "{v:?} is tested for its case"
+            );
+        })
+    };
+    done.is_none() as u64
+}
+
 /// Checks, in a debug build, that the owned slot at `slot` holds `Unit` before inline code
 /// writes a value there, as `SlotPtr::put` checks before a runtime function writes one
 /// (plan 102). Owned values share slots (`regs::owned_slots`), and a slot is free for the
@@ -3699,6 +3717,11 @@ pub fn check_borrow_address() -> u64 {
 #[cfg(target_arch = "aarch64")]
 pub fn check_lent_address() -> u64 {
     rt_check_lent as *const () as u64
+}
+
+#[cfg(target_arch = "aarch64")]
+pub fn check_case_address() -> u64 {
+    rt_check_case as *const () as u64
 }
 
 #[cfg(target_arch = "aarch64")]

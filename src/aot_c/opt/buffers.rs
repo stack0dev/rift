@@ -28,7 +28,7 @@ impl Plan {
                 && !self.packed.contains(&old)
                 && !self.splits.contains(&old)
                 && !self.regions.contains(&old)
-                && !self.records.contains_key(&old)
+                && !self.layout.has(old)
                 && !self.code.contains_key(&new)
         };
         tir::emptied::find(f, facts, ordinary)

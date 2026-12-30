@@ -249,17 +249,23 @@ fn is_deep(ws: &Workspace, id: SymbolId) -> bool {
         return false;
     };
     // The braces of the definition's tokens: one in a text or bytes literal or in a
-    // comment is no token, so it opens and closes nothing here.
-    let mut braces = 0usize;
-    for t in crate::lexer::lex(&e.text).0 {
-        match t.tok {
-            crate::lexer::Tok::LBrace => braces += 1,
-            crate::lexer::Tok::RBrace => braces = braces.saturating_sub(1),
-            _ => {}
+    // comment is no token, so it opens and closes nothing here. Most definitions have
+    // fewer braces of any kind, and their tokens are not needed.
+    if e.text.bytes().filter(|&b| b == b'{').count() > DEEP {
+        let mut braces = 0usize;
+        for t in crate::lexer::lex(&e.text).0 {
+            match t.tok {
+                crate::lexer::Tok::LBrace => braces += 1,
+                crate::lexer::Tok::RBrace => braces = braces.saturating_sub(1),
+                _ => {}
+            }
+            if braces > DEEP {
+                return true;
+            }
         }
-        if braces > DEEP {
-            return true;
-        }
+    }
+    if f.exprs.len() <= DEEP {
+        return false;
     }
     // The spans in the order a walk of the tree meets them: an expression before the
     // ones inside it. The ones still open are the levels above the next.

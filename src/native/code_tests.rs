@@ -1459,3 +1459,57 @@ fn a_node_of_two_calls_is_built_from_their_slots_and_goes_to_the_callers_slot() 
         "{words:x?}"
     );
 }
+
+/// The place of the first `ret` in `words`, and that of the first instruction that makes
+/// a frame, `stp x29, x30, [sp, #-16]!`.
+fn first_return_and_frame(words: &[u32]) -> (usize, usize) {
+    let at = |wanted: u32| words.iter().position(|&w| w == wanted);
+    let missing = "every function here returns and makes a frame";
+    (
+        at(0xD65F_03C0).expect(missing),
+        at(0xA9BF_7BFD).expect(missing),
+    )
+}
+
+#[test]
+fn a_call_that_ends_at_the_first_test_makes_no_frame() {
+    for (params, test, leaf, ty) in [
+        ("n: I64, a: I64", "n < 2", "n", "I64"),
+        ("n: I64, a: I64", "a >= n", "a", "I64"),
+        ("n: I64, a: F64", "n == 0", "a", "F64"),
+        ("n: I64, a: F64", "a < 0.5 * 0.0 + a", "a", "F64"),
+        ("n: I64, a: Bool", "a", "a", "Bool"),
+        ("n: I64, a: Bool", "!a", "true", "Bool"),
+        ("n: I64, a: F64", "n == 9", "1.5", "F64"),
+        ("n: I64, a: Text", "n == 0", "a", "Text"),
+        ("n: I64, a: I64", "n == 0", "None", "Option<I64>"),
+    ] {
+        let src = format!(
+            "function f({params}) -> {ty} {{\n  if {test} {{ return {leaf} }}\n  return f(n - 1, a)\n}}"
+        );
+        let (ret, frame) = first_return_and_frame(&code(&src, "f"));
+        // A test that computes something first is not one of these.
+        assert_eq!(ret < frame, !test.contains('*'), "{src}");
+    }
+    // The side that returns can be the second one.
+    let second = "function f(n: I64) -> I64 {\n  if n > 0 { return f(n - 1) }\n  return n\n}";
+    let (ret, frame) = first_return_and_frame(&code(second, "f"));
+    assert!(ret < frame);
+    // A sum can stop, and an owned value that is not returned is given up: both need the
+    // frame.
+    for src in [
+        "function f(n: I64) -> I64 {\n  if n == 0 { return n + 1 }\n  return f(n - 1)\n}",
+        "function f(n: I64, a: Text, b: Text) -> Text {\n  if n == 0 { return a }\n  return f(n - 1, b, a)\n}",
+    ] {
+        let (ret, frame) = first_return_and_frame(&code(src, "f"));
+        assert!(frame < ret, "{src}");
+    }
+}
+
+#[test]
+fn each_return_restores_the_frame_itself() {
+    let src = "function f(n: I64) -> I64 {\n  const m = n * 3\n  if m < 5 { return m }\n  if m < 9 { return f(m) }\n  return f(m - 1) + 1\n}";
+    let returns = code(src, "f").iter().filter(|&&w| w == 0xD65F_03C0).count();
+    // Those of the three returns, and the one that a stop reaches.
+    assert_eq!(returns, 4);
+}

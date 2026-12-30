@@ -529,6 +529,153 @@ fn borrowing_functions_reached_in_every_way_agree_in_every_mode() {
     assert_eq!(o.output, BOUNDARIES_OUTPUT);
 }
 
+/// Values that are only passed on: fields, case values, and elements that go to a call by
+/// the address they have in their holder, elements of a list of numbers, which have none,
+/// parameters passed on in another order and in memory, and the last arms of `match`es,
+/// which have no tests.
+const PASSED_ON: &str = r#"module t
+
+type Q = record { n: I64, t: Text }
+
+type P = record { a: Q, b: Q, ps: List<Q> }
+
+type Shape = union {
+  Empty
+  One(Q)
+  Two(Q, Q)
+  Many(List<Shape>)
+  Inside(Option<Shape>)
+}
+
+function read(q: Q) -> I64 { return q.n * 10 + text_length(q.t) }
+
+function minus(a: Q, b: Q) -> I64 { return read(a) - read(b) }
+
+function swapped(a: Q, b: Q, k: I64) -> I64 {
+  if k == 0 { return minus(a, b) }
+  return swapped(b, a, k - 1)
+}
+
+function parts(p: P) -> I64 { return minus(p.a, p.b) + minus(p.b, p.a) * 3 + minus(p.a, p.a) }
+
+function elements(p: P, i: I64) -> I64 { return minus(p.ps[i], p.ps[0]) }
+
+function second<T>(unread: T, n: I64) -> I64 { return n }
+
+function counted<T>(xs: List<T>, i: I64) -> I64 { return second<T>(xs[i], i + 1) }
+
+function ends(a: Q, b: Q, c: Q, d: Q, e: Q, f: Q, g: Q, h: Q, i: Q, j: Q, x: F64) -> I64 {
+  return minus(a, j) + minus(i, b) * 2 + minus(j, c) * 3 + int_of_f64(x)
+}
+
+function many(a: Q, b: Q, c: Q, d: Q, e: Q, f: Q, g: Q, h: Q, i: Q, j: Q, k: I64) -> I64 {
+  if k == 0 { return ends(a, b, c, d, e, f, g, h, i, j, 1.0) }
+  return many(j, a, b, c, d, e, f, g, h, i, k - 1)
+}
+
+function size(s: Shape) -> I64 {
+  return match s {
+    Shape.Empty => 0
+    Shape.One(q) => read(q)
+    Shape.Two(a, b) => minus(a, b) * 7
+    Shape.Many(list) => total(list, 0)
+    Shape.Inside(Some(inner)) => 1 + size(inner)
+    Shape.Inside(None) => 2
+  }
+}
+
+function total(list: List<Shape>, from: I64) -> I64 {
+  if from == list_length<Shape>(list) { return 0 }
+  return size(list[from]) + total(list, from + 1)
+}
+
+function kind(s: Shape) -> Text {
+  match s {
+    Shape.Many(_) => return "list"
+    Shape.Inside(None) => return "nothing"
+    Shape.Empty | Shape.One(_) | Shape.Two(_, _) | Shape.Inside(Some(_)) => return "other"
+  }
+}
+
+function truth(a: Option<Bool>) -> I64 {
+  match a {
+    None => return 0
+    Some(false) => return 1
+    Some(true) => return 2
+  }
+}
+
+function weights(m: Map<Text, Q>) -> I64 {
+  var t = 0
+  for name in map_keys<Text, Q>(m) {
+    match map_get<Text, Q>(m, name) {
+      None => { t = t - 1 }
+      Some(value) => { t = t * 3 + minus(value, value) + read(value) + text_length(name) }
+    }
+  }
+  return t
+}
+
+function main() -> Unit effects { io } {
+  const q = Q { n: 2, t: "q" }
+  const r = Q { n: 5, t: "rrr" }
+  const s = Q { n: 9, t: "" }
+  const p = P { a: q, b: r, ps: [q, r, s] }
+  print(text_of_int(parts(p)) + " " + text_of_int(swapped(q, r, 0)) + " " + text_of_int(swapped(q, r, 3)))
+  print(text_of_int(elements(p, 1)) + " " + text_of_int(elements(p, 2)))
+  print(text_of_int(counted<I64>([4, 5, 4], 1)) + " " + text_of_int(counted<Q>([q, r, q], 2)))
+  print(text_of_int(many(q, r, s, q, r, s, q, r, s, s, 4)))
+  const shapes = [Shape.Two(q, r), Shape.Empty, Shape.Inside(Some(Shape.One(r))), Shape.Inside(None)]
+  const all = Shape.Many(list_push<Shape>(shapes, Shape.Many(shapes)))
+  print(text_of_int(size(all)) + " " + kind(all))
+  for x in shapes { print(kind(x)) }
+  print(text_of_int(truth(None) + truth(Some(true)) * 10 + truth(Some(false)) * 100))
+  print(text_of_int(weights(map_set<Text, Q>(map_set<Text, Q>(map_empty<Text, Q>(), "a", q), "b", r))))
+  const c = channel<Q>(2)
+  send<Q>(c, r)
+  close<Q>(c)
+  for _ in list_range(0, 2) {
+    match receive<Q>(c) {
+      Some(got) => print(text_of_int(minus(got, q)))
+      None => print("closed")
+    }
+  }
+}
+"#;
+
+#[test]
+fn values_that_are_only_passed_on_agree_in_every_mode_at_every_step_limit_and_leak_nothing() {
+    let ws = workspace(&[("t.rift", PASSED_ON)]);
+    for name in ["swapped", "elements", "many", "size", "total"] {
+        assert!(borrowed(&ws, name)[0], "t.{name}:\n{}", form(&ws, name));
+    }
+    let o = agree_in_every_mode(&ws, None, "passed on");
+    assert_eq!(
+        o.output,
+        "64 -32 32\n32 69\n2 3\n-68\n-336 list\nother\nother\nother\nnothing\n120\n120\n32\nclosed\n"
+    );
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        no_leak(&ws, main, &[], mode, None, "passed on");
+    }
+    let mut stopped = 0;
+    for limit in 1..=600 {
+        let what = format!("limit {limit}");
+        let o = agree_in_every_mode(&ws, Some(limit), &what);
+        if o.result.is_ok() {
+            break;
+        }
+        stopped += 1;
+        no_leak(&ws, main, &[], Native::Typed, Some(limit), &what);
+    }
+    assert!(stopped > 100 && stopped < 600, "{stopped}");
+    // An index outside the list stops where the element's address would be taken.
+    let outside = PASSED_ON.replace("elements(p, 2)", "elements(p, 3)");
+    let ws = workspace(&[("t.rift", &outside)]);
+    let o = agree_in_every_mode(&ws, None, "an element outside its list");
+    assert!(o.result.is_err());
+}
+
 #[test]
 fn every_step_limit_from_1_to_300_agrees_on_borrowing_functions_and_leaks_nothing() {
     let ws = workspace(&[("t.rift", BOUNDARIES)]);
@@ -597,7 +744,7 @@ fn checked(files: &[(&str, &str)], native: Native) -> String {
         .collect();
     let mut ws = Workspace::build(files, 1).0;
     assert!(ws.errors().is_empty(), "{:#?}", ws.errors());
-    ws.examples_native = native;
+    ws.examples_native = Some(native);
     ws.run_examples();
     let mut out = common::normalized_with_repairs(&ws).join("\n");
     out.push_str(&format!(

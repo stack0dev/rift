@@ -707,17 +707,11 @@ requires low <= high
 }
 ";
     let mut ws = workspace(&[("t.rift", src)]);
+    ws.examples_native = Some(Native::Typed);
     ws.run_examples();
     let errors: Vec<_> = common::diags_of(&ws);
     assert!(errors.is_empty(), "{errors:#?}");
-    // Laws run in the mode `RIFT_NATIVE` names, `typed` when it is not set;
-    // `scripts/verify.sh` runs the whole suite in the other modes too.
-    let builds = if Native::from_env() == Native::Typed {
-        1
-    } else {
-        0
-    };
-    assert_eq!(ws.code_batches(), builds);
+    assert_eq!(ws.code_batches(), 1);
 }
 
 // Machine code for `I32`, `U8`, `U32`, and `U64` (plan 050).

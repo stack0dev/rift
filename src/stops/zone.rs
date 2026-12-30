@@ -6,8 +6,11 @@
 //!
 //! The matrix is kept closed: when `a - b <= x` and `b - c <= y` are known, `a - c <=
 //! x + y` is stored too, so one lookup answers a question. `add` keeps it closed in
-//! `n * n` steps. A widened matrix (`widen`) may not be closed; every entry is still a
-//! true bound, and `close` closes it again.
+//! `n * n` steps, and so do `join` and `widen`.
+
+use std::rc::Rc;
+
+use super::engine::MAX_TERMS;
 
 /// No bound.
 pub(super) const INF: i128 = i128::MAX / 4;
@@ -19,7 +22,8 @@ pub(super) const ZERO: usize = 0;
 pub(super) struct Zone {
     n: usize,
     /// `d[a * n + b]` is an upper bound of `term a - term b`.
-    d: Vec<i128>,
+    /// A copied state shares it until one of the two learns or drops a fact.
+    d: Rc<Vec<i128>>,
     /// No run reaches this point.
     dead: bool,
 }
@@ -28,7 +32,7 @@ impl Zone {
     pub(super) fn new() -> Zone {
         Zone {
             n: 1,
-            d: vec![0],
+            d: Rc::new(vec![0]),
             dead: false,
         }
     }
@@ -54,7 +58,7 @@ impl Zone {
             row[..self.n].copy_from_slice(old);
         }
         self.n = n;
-        self.d = d;
+        self.d = Rc::new(d);
     }
 
     /// The upper bound of `term a - term b`, or `INF`.
@@ -101,24 +105,31 @@ impl Zone {
             self.dead = true;
             return;
         }
-        // The new path b -> a -> b costs at least zero. Row b cannot
-        // improve, so use it as the fixed suffix of every new path.
-        let (before, rest) = self.d.split_at_mut(b * n);
-        let (suffix, after) = rest.split_at_mut(n);
+        // A path x -> a -> b -> y can be shorter than x -> y only when a -> b -> y is
+        // shorter than a -> y, because x -> a -> y is accounted for already. The new
+        // fact often shortens the paths to one or two terms, so find those first, one bit
+        // for each.
+        const { assert!(MAX_TERMS <= 64) }
+        let mut shorter = 0_u64;
+        let (row_a, row_b) = (&self.d[a * n..][..n], &self.d[b * n..][..n]);
+        for (y, (&direct, &by)) in row_a.iter().zip(row_b).enumerate() {
+            shorter |= u64::from(by < INF && c + by < direct) << y;
+        }
+        // The new path b -> a -> b costs at least zero, so row b cannot improve.
+        let (before, rest) = Rc::make_mut(&mut self.d).split_at_mut(b * n);
+        let (row_b, after) = rest.split_at_mut(n);
         for row in before.chunks_exact_mut(n).chain(after.chunks_exact_mut(n)) {
-            if row[a] >= INF {
+            // The same holds for the end of the path: when x -> a -> b does not
+            // improve x -> b, no y after b can.
+            if row[a] >= INF || row[a] + c >= row[b] {
                 continue;
             }
             let through = row[a] + c;
-            // Closure already accounts for every path through b. If
-            // x -> a -> b cannot improve x -> b, no suffix can help.
-            if row[b] < INF && through >= row[b] {
-                continue;
-            }
-            for (bound, &by) in row.iter_mut().zip(suffix.iter()) {
-                if by < INF {
-                    *bound = (*bound).min(through + by);
-                }
+            let mut left = shorter;
+            while left != 0 {
+                let y = left.trailing_zeros() as usize;
+                left &= left - 1;
+                row[y] = row[y].min(through + row_b[y]);
             }
         }
     }
@@ -130,10 +141,15 @@ impl Zone {
             return;
         }
         let n = self.n;
+        // Most terms forgotten at the end of a scope have no facts left.
+        if (0..n).all(|x| x == a || (self.d[a * n + x] >= INF && self.d[x * n + a] >= INF)) {
+            return;
+        }
+        let d = Rc::make_mut(&mut self.d);
         for x in 0..n {
             if x != a {
-                self.d[a * n + x] = INF;
-                self.d[x * n + a] = INF;
+                d[a * n + x] = INF;
+                d[x * n + a] = INF;
             }
         }
     }
@@ -148,10 +164,11 @@ impl Zone {
         // Closure has already propagated all bounds through the source.
         // Equality copies its row and column, including both zero bounds.
         let n = self.n;
+        let d = Rc::make_mut(&mut self.d);
         for x in 0..n {
             if x != to {
-                self.d[to * n + x] = self.d[from * n + x];
-                self.d[x * n + to] = self.d[x * n + from];
+                d[to * n + x] = d[from * n + x];
+                d[x * n + to] = d[x * n + from];
             }
         }
     }
@@ -162,15 +179,16 @@ impl Zone {
             return;
         }
         let n = self.n;
+        let d = Rc::make_mut(&mut self.d);
         for x in 0..n {
             if x == a {
                 continue;
             }
-            if self.d[a * n + x] < INF {
-                self.d[a * n + x] += c;
+            if d[a * n + x] < INF {
+                d[a * n + x] += c;
             }
-            if self.d[x * n + a] < INF {
-                self.d[x * n + a] -= c;
+            if d[x * n + a] < INF {
+                d[x * n + a] -= c;
             }
         }
     }
@@ -184,19 +202,32 @@ impl Zone {
             *self = other.clone();
             return;
         }
+        if Rc::ptr_eq(&self.d, &other.d) {
+            return;
+        }
         let n = self.n.max(other.n);
         self.grow(n);
         if n == other.n {
-            for (d, &o) in self.d.iter_mut().zip(&other.d) {
+            // Often one of the two says nothing the other does not: then it is the join.
+            let mut pairs = self.d.iter().zip(other.d.iter());
+            if pairs.clone().all(|(d, o)| o <= d) {
+                return;
+            }
+            if pairs.all(|(d, o)| d <= o) {
+                self.d = Rc::clone(&other.d);
+                return;
+            }
+            for (d, &o) in Rc::make_mut(&mut self.d).iter_mut().zip(other.d.iter()) {
                 *d = (*d).max(o);
             }
             return;
         }
+        let d = Rc::make_mut(&mut self.d);
         for a in 0..n {
             for b in 0..n {
                 let o = other.upper(a, b);
-                if o > self.d[a * n + b] {
-                    self.d[a * n + b] = o;
+                if o > d[a * n + b] {
+                    d[a * n + b] = o;
                 }
             }
         }
@@ -215,38 +246,64 @@ impl Zone {
         }
         let n = self.n.max(next.n);
         self.grow(n);
-        for a in 0..n {
-            for b in 0..n {
-                if a != b && next.upper(a, b) > self.d[a * n + b] {
-                    self.d[a * n + b] = INF;
+        let mut dropped = Vec::new();
+        for (a, row) in self.d.chunks_exact(n).enumerate() {
+            for (b, &bound) in row.iter().enumerate() {
+                if bound < INF && next.upper(a, b) > bound {
+                    dropped.push((a, b));
                 }
             }
         }
-        self.close();
+        if dropped.is_empty() {
+            return;
+        }
+        let d = Rc::make_mut(&mut self.d);
+        for &(a, b) in &dropped {
+            d[a * n + b] = INF;
+        }
+        // The matrix was closed, so no path is shorter than a bound that was kept. Only
+        // the dropped ones can follow from others (Floyd and Warshall over those alone).
+        for k in 0..n {
+            for of_a in dropped.chunk_by(|x, y| x.0 == y.0) {
+                let a = of_a[0].0;
+                let ak = d[a * n + k];
+                if ak >= INF {
+                    continue;
+                }
+                for &(_, b) in of_a {
+                    let kb = d[k * n + b];
+                    if kb < INF && ak + kb < d[a * n + b] {
+                        d[a * n + b] = ak + kb;
+                    }
+                }
+            }
+        }
     }
 
     /// Closes the matrix (Floyd and Warshall).
-    pub(super) fn close(&mut self) {
+    #[cfg(test)]
+    fn close(&mut self) {
         let n = self.n;
+        let d = Rc::make_mut(&mut self.d);
         for k in 0..n {
             for a in 0..n {
-                let ak = self.d[a * n + k];
+                let ak = d[a * n + k];
                 if ak >= INF {
                     continue;
                 }
                 for b in 0..n {
-                    let kb = self.d[k * n + b];
-                    if kb < INF && ak + kb < self.d[a * n + b] {
-                        self.d[a * n + b] = ak + kb;
+                    let kb = d[k * n + b];
+                    if kb < INF && ak + kb < d[a * n + b] {
+                        d[a * n + b] = ak + kb;
                     }
                 }
             }
         }
         for a in 0..n {
-            if self.d[a * n + a] < 0 {
+            if d[a * n + a] < 0 {
                 self.dead = true;
             }
-            self.d[a * n + a] = 0;
+            d[a * n + a] = 0;
         }
     }
 
@@ -260,7 +317,8 @@ impl Zone {
             return false;
         }
         if self.n == other.n {
-            return self.d.iter().zip(&other.d).all(|(a, b)| a <= b);
+            return Rc::ptr_eq(&self.d, &other.d)
+                || self.d.iter().zip(other.d.iter()).all(|(a, b)| a <= b);
         }
         let n = self.n.max(other.n);
         for a in 0..n {
@@ -306,15 +364,18 @@ mod tests {
                         expected.forget(b);
                         if a != b {
                             expected.grow(a.max(b) + 1);
-                            expected.d[a * expected.n + b] = 0;
-                            expected.d[b * expected.n + a] = 0;
+                            let n = expected.n;
+                            let d = Rc::make_mut(&mut expected.d);
+                            d[a * n + b] = 0;
+                            d[b * n + a] = 0;
                         }
                     }
                     _ => {
                         z.add(a, b, c);
                         if a != b || c < 0 {
                             expected.grow(a.max(b) + 1);
-                            let d = &mut expected.d[a * expected.n + b];
+                            let n = expected.n;
+                            let d = &mut Rc::make_mut(&mut expected.d)[a * n + b];
                             *d = (*d).min(c);
                         }
                     }
@@ -328,6 +389,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_widened_or_joined_matrix_is_closed_and_leaves_the_other_as_it_was() {
+        let mut seed = 41_u32;
+        let mut pick = |n: usize| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as usize % n
+        };
+        let mut recovered = 0;
+        for round in 0..4000 {
+            let mut facts = |z: &mut Zone, count: usize| {
+                for _ in 0..count {
+                    let mut with = z.clone();
+                    with.add(pick(9), pick(9), pick(31) as i128 - 8);
+                    if !with.is_dead() {
+                        *z = with;
+                    }
+                }
+            };
+            let mut shared = Zone::new();
+            facts(&mut shared, 6);
+            let (mut old, mut next) = (shared.clone(), shared.clone());
+            facts(&mut old, round % 8);
+            facts(&mut next, round % 5);
+            let (old_before, next_before) = (old.clone(), next.clone());
+
+            let n = old.n.max(next.n);
+            let mut kept = old.clone();
+            kept.grow(n);
+            for a in 0..n {
+                for b in 0..n {
+                    if a != b && next.upper(a, b) > old.upper(a, b) {
+                        Rc::make_mut(&mut kept.d)[a * n + b] = INF;
+                    }
+                }
+            }
+            let mut widened = old.clone();
+            widened.widen(&next);
+            let mut closed = kept.clone();
+            closed.close();
+            recovered += usize::from(closed != kept);
+            assert_eq!(widened, closed);
+
+            let mut joined = old.clone();
+            joined.join(&next);
+            let mut closed = joined.clone();
+            closed.close();
+            assert_eq!(joined, closed);
+            assert!(old.within(&joined) && next.within(&joined));
+            assert!(old == old_before && next == next_before);
+        }
+        assert!(recovered > 100, "{recovered} bounds followed from others");
     }
 
     #[test]

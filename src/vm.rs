@@ -333,6 +333,12 @@ impl Native {
         static MODE: std::sync::OnceLock<Native> = std::sync::OnceLock::new();
         *MODE.get_or_init(|| Native::from_value(std::env::var_os("RIFT_NATIVE").as_deref()))
     }
+
+    /// The one mode that examples and laws run in: `Native::from_env` when the variable is
+    /// set, and else none (`Workspace::examples_native`).
+    pub fn of_tests() -> Option<Native> {
+        std::env::var_os("RIFT_NATIVE").map(|_| Native::from_env())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

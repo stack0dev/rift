@@ -89,8 +89,10 @@ impl Plan {
         loops.sort_by_key(|(_, blocks)| std::cmp::Reverse(blocks.len()));
         for (header, blocks) in &loops {
             for &param in &f.blocks[*header].params {
-                let places = match self.records.get(&param) {
-                    Some(&len) => (0..len as u16).map(|i| Place::Field(param, i)).collect(),
+                let places = match self.layout.records.get(&param) {
+                    Some(fields) => (0..fields.len() as u16)
+                        .map(|i| Place::Field(param, i))
+                        .collect(),
                     None if f.kind(param) == Kind::Value => vec![Place::Value(param)],
                     None => continue,
                 };
@@ -233,7 +235,7 @@ impl Plan {
                     positions,
                 },
             ) if *base != v => {
-                let d = inst.dst.filter(|d| self.records.contains_key(d))?;
+                let d = inst.dst.filter(|d| self.layout.records.contains_key(d))?;
                 let at = values.iter().position(|&x| x == v)?;
                 Some(Some(Place::Field(d, positions[at])))
             }

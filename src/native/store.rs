@@ -301,6 +301,8 @@ struct State {
 /// The machine code of a workspace. See the module.
 #[derive(Default)]
 pub struct CodeStore {
+    /// Whether units skip the passes that change only machine code (`CodeStore::plain`).
+    plain: bool,
     state: RwLock<State>,
     ids: Arc<Mutex<Ids>>,
     functions_compiled: AtomicU64,
@@ -322,6 +324,17 @@ struct Forms<'w> {
 }
 
 impl CodeStore {
+    /// A store whose units are made from their typed forms as they are, without the passes
+    /// of `private::optimized` and the copies of callbacks. Those take about as long as
+    /// the rest of the work on a unit, which code that runs for a few milliseconds does
+    /// not earn back. The code gives the same results in more instructions.
+    pub fn plain() -> CodeStore {
+        CodeStore {
+            plain: true,
+            ..CodeStore::default()
+        }
+    }
+
     /// How many times a function's normal code was generated.
     pub fn functions_compiled(&self) -> u64 {
         self.functions_compiled.load(Ordering::Relaxed)
@@ -454,13 +467,15 @@ impl CodeStore {
         }
         let index: HashMap<Unit, usize> =
             forms.iter().enumerate().map(|(i, f)| (f.unit, i)).collect();
-        let optimized = par_map_slow(&forms, ws.threads, |_, f| private::optimized(ws, f.unit));
         let mut copies = private::Copies::default();
-        for (f, body) in forms.iter().zip(optimized) {
-            copies.add(ws, f.unit, body);
-        }
-        for f in &mut forms {
-            copies.add_names(f);
+        if !self.plain {
+            let optimized = par_map_slow(&forms, ws.threads, |_, f| private::optimized(ws, f.unit));
+            for (f, body) in forms.iter().zip(optimized) {
+                copies.add(ws, f.unit, body);
+            }
+            for f in &mut forms {
+                copies.add_names(f);
+            }
         }
         // Each unit's own checks, its registers, and its frames, on the workspace's
         // threads.

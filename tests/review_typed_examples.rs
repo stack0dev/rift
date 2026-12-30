@@ -81,8 +81,9 @@ fn results(ws: &Workspace) -> String {
     out
 }
 
-/// Checks `files` in mode `native` and runs their examples and laws.
-fn checked_in(files: &[(String, String)], native: Native) -> Workspace {
+/// Checks `files` and runs their examples and laws in mode `native`, or with `None` the
+/// quick way: as bytecode first, and then what is left in the `typed` mode.
+fn checked_in(files: &[(String, String)], native: Option<Native>) -> Workspace {
     let mut ws = Workspace::build(files.to_vec(), 1).0;
     assert!(ws.errors().is_empty(), "{:#?}", ws.errors());
     ws.examples_native = native;
@@ -90,10 +91,11 @@ fn checked_in(files: &[(String, String)], native: Native) -> Workspace {
     ws
 }
 
-/// Asserts that `files` give the same results in every mode, and returns them.
+/// Asserts that `files` give the same results in every mode and the quick way, and
+/// returns them.
 fn same_in_every_mode(files: &[(String, String)], what: &str) -> String {
-    let off = results(&checked_in(files, Native::Off));
-    for native in MODES {
+    let off = results(&checked_in(files, Some(Native::Off)));
+    for native in MODES.map(Some).into_iter().chain([None]) {
         let r = results(&checked_in(files, native));
         assert_eq!(r, off, "{what}: {native:?} and Off differ");
     }
@@ -432,7 +434,7 @@ fn a_check_of_each_example_program_in_typed_mode_builds_no_bytecode_and_one_batc
     programs.push(("LAWS".into(), one(LAWS)));
     for (name, files) in programs {
         for native in [Native::Tir, Native::Typed] {
-            let ws = checked_in(&files, native);
+            let ws = checked_in(&files, Some(native));
             assert_eq!(ws.chunk_builds(), 0, "{name} in {native:?}");
             let machine = native == Native::Typed
                 && cfg!(all(
@@ -498,8 +500,96 @@ fn the_rift_check_command_in_typed_mode_builds_no_bytecode_for_examples_and_laws
     for mode in ["tir", "typed"] {
         assert_eq!(check(mode), off, "{mode}");
     }
-    let ws = checked_in(&one(EXAMPLES), Native::Typed);
+    let ws = checked_in(&one(EXAMPLES), Some(Native::Typed));
     assert_eq!(ws.chunk_builds(), 0);
+}
+
+/// Whether this platform has machine code.
+const MACHINE: bool = cfg!(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+));
+
+/// A function whose example counts to `last`, which `count_from` gives a start.
+const COUNTS: &str = "module m
+
+function count_from(start: I64, last: I64) -> I64
+example count_from(0, 10) == 10
+{
+  var i = start
+  while i < last {
+    i = i + 1
+  }
+  return i
+}
+
+law counts_up(n: I64)
+requires n >= 0 && n < 20
+{
+  return count_from(0, n) == n
+}
+";
+
+#[test]
+fn a_quick_check_makes_typed_code_only_for_tests_that_fail_or_run_long() {
+    // Every test passes in a few steps: bytecode runs them all.
+    let ws = checked_in(&one(COUNTS), None);
+    if ws.audits_proofs() {
+        // The audit watches typed code, so every test runs there.
+        assert_eq!(ws.chunk_builds(), 0);
+        return;
+    }
+    assert_eq!(results(&ws), "\nexamples (1, 0) laws (1, 0)");
+    assert!(ws.chunk_builds() > 0);
+    let made = |ws: &Workspace| (ws.code_batches(), ws.functions_translated());
+    assert_eq!(made(&ws), (0, 0));
+    // The steps of a law are those of the run whose result is kept.
+    let typed = checked_in(&one(COUNTS), Some(Native::Typed));
+    assert_eq!(ws.law_steps(), typed.law_steps());
+
+    // A long example, a false one, and one that stops: one batch of code for the three,
+    // and none for the function whose examples pass.
+    let long = "\nfunction long(n: I64) -> I64\nexample long(100000) == 100000\n{\n  return count_from(0, n)\n}\n";
+    let wrong = "\nfunction wrong(n: I64) -> I64\nexample wrong(1) == 1\nexample wrong(1) == 3\n{\n  return n\n}\n";
+    let stops = "\nfunction stops(n: I64) -> I64\nexample stops(0) == 1\n{\n  return 10 / n\n}\n";
+    let src = one(&format!("{COUNTS}{long}{wrong}{stops}"));
+    let ws = checked_in(&src, None);
+    let typed = checked_in(&src, Some(Native::Typed));
+    assert_eq!(results(&ws), results(&typed));
+    assert_eq!(ws.example_counts(), (5, 2));
+    if MACHINE {
+        assert_eq!(ws.code_batches(), 1);
+        assert!(ws.functions_compiled() < typed.functions_compiled());
+    }
+
+    // A slow law counts the steps of its run as machine code alone.
+    let slow = "\nlaw slow(n: I64)\n{\n  return count_from(0, 200) == 200\n}\n";
+    let src = one(&format!("{COUNTS}{slow}"));
+    let ws = checked_in(&src, None);
+    let typed = checked_in(&src, Some(Native::Typed));
+    assert_eq!(results(&ws), "\nexamples (1, 0) laws (2, 0)");
+    assert_eq!(ws.law_steps(), typed.law_steps());
+}
+
+#[test]
+fn examples_that_take_all_the_steps_of_the_quick_way_pass_and_the_next_one_does_too() {
+    // A pass of the loop counts a few steps, so the loops end around the 10,000 steps that
+    // bytecode may take: the last step of one example is the last of them, or one before,
+    // or the example after it has none left.
+    let mut src = COUNTS.to_string();
+    for last in (3000..=10_100).step_by(7) {
+        src.push_str(&format!(
+            "\nfunction to_{last}() -> I64\nexample to_{last}() == {last}\nexample to_{last}() > 0\n{{\n  return count_from(0, {last})\n}}\n"
+        ));
+    }
+    let ws = checked_in(&one(&src), None);
+    let functions = (3000..=10_100).step_by(7).count();
+    let wanted = format!("\nexamples ({}, 0) laws (1, 0)", 2 * functions + 1);
+    assert_eq!(results(&ws), wanted);
+    if MACHINE && !ws.audits_proofs() {
+        let compiled = ws.functions_compiled() as usize;
+        assert!(compiled > 1 && compiled < functions, "{compiled}");
+    }
 }
 
 #[test]
@@ -530,7 +620,7 @@ requires n > 0 && n < 1000
 }
 ";
     let mut ws = build(&[("test.rift", src)]);
-    ws.examples_native = Native::Typed;
+    ws.examples_native = Some(Native::Typed);
     ws.run_examples();
     assert_eq!(results(&ws), "\nexamples (2, 0) laws (1, 0)");
     let g = ws.lookup("m", "g").unwrap();
@@ -546,7 +636,7 @@ requires n > 0 && n < 1000
     );
     assert!(after.contains("examples (2, 2) laws (1, 1)"), "{after}");
     let mut off = build(&[("test.rift", src)]);
-    off.examples_native = Native::Off;
+    off.examples_native = Some(Native::Off);
     off.run_examples();
     let g = off.lookup("m", "g").unwrap();
     off.replace_def(
@@ -569,7 +659,13 @@ requires n > 0 && n < 1000
 }
 
 #[test]
-fn a_thousand_checks_of_one_workspace_in_typed_mode_leave_the_allocation_count_flat() {
+fn a_thousand_checks_of_one_workspace_leave_the_allocation_count_flat() {
+    for native in [Some(Native::Typed), None] {
+        a_thousand_checks_leave_the_allocation_count_flat(native);
+    }
+}
+
+fn a_thousand_checks_leave_the_allocation_count_flat(native: Option<Native>) {
     // Three versions of `f`, in turn: each edit gives a text whose results are not kept,
     // so every check runs the examples and the law again.
     let versions = [
@@ -601,7 +697,7 @@ requires n > 0 && n < 5
         versions[0]
     );
     let mut ws = build(&[("test.rift", &src)]);
-    ws.examples_native = Native::Typed;
+    ws.examples_native = native;
     ws.run_examples();
     let f = ws.lookup("m", "f").unwrap();
     let mut next = 1;
@@ -618,9 +714,14 @@ requires n > 0 && n < 5
         check(&mut ws);
     }
     let after_1000 = live();
-    println!("{after_100} live allocations after check 100, {after_1000} after check 1000");
-    assert_eq!(after_100, after_1000, "checks leak");
-    assert_eq!(ws.chunk_builds(), 0);
+    println!(
+        "{native:?}: {after_100} live allocations after check 100, {after_1000} after check 1000"
+    );
+    assert_eq!(after_100, after_1000, "{native:?}: checks leak");
+    assert_eq!(
+        ws.chunk_builds() == 0,
+        native.is_some() || ws.audits_proofs()
+    );
 }
 
 /// Whether definition `id` has `example` lines or is a law.
