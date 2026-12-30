@@ -35,6 +35,8 @@
 //! (`the_cost_of_100_000_timers_in_a_heap_and_as_timer_events_of_the_system`, whose
 //! comment has the numbers).
 
+use crate::tasks::{LeftReady, STALLED};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Instant;
@@ -246,13 +248,55 @@ pub fn pause_before_ready(ms: u64) {
     PAUSE_BEFORE_READY_MS.store(ms, Ordering::Relaxed);
 }
 
+/// What the poller left to the threads that are awake. It holds memory of a run, so the
+/// end of a run takes its entry out (`forget_left`).
+static LEFT: Mutex<Vec<LeftReady>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static IS_POLLER: Cell<bool> = const { Cell::new(false) };
+}
+
+fn left() -> MutexGuard<'static, Vec<LeftReady>> {
+    LEFT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Calls `f` with what the poller left, on the poller thread, and gives `None` on another.
+/// Not inlined: a task can go on with another thread after a wait, and a compiler can keep
+/// the address of a thread-local for a whole function.
+#[inline(never)]
+pub(crate) fn with_left<T>(f: impl FnOnce(&mut Vec<LeftReady>) -> T) -> Option<T> {
+    IS_POLLER.get().then(|| f(&mut left()))
+}
+
+/// Takes the entries that `of` names out: their run is over.
+pub(crate) fn forget_left(of: impl Fn(&LeftReady) -> bool) {
+    left().retain(|l| !of(l));
+}
+
+/// Looks again at what the poller left, and gives the time until the next look.
+fn look_at_left() -> Option<u64> {
+    let mut left = left();
+    if left.is_empty() {
+        return None;
+    }
+    let now = now();
+    left.retain_mut(|l| l.look(now));
+    (!left.is_empty()).then_some(STALLED)
+}
+
 /// The loop of the poller thread: waits for events, no longer than until the earliest
 /// deadline, tells each socket, and tells the target of each timer whose time came.
 fn serve(fd: i32, wake: i32) {
     let mut events = sys::Events::new();
     let mut due = Vec::new();
+    IS_POLLER.set(true);
     loop {
-        let n = sys::wait(fd, &mut events, sleep_for());
+        let look = look_at_left();
+        let limit = match (sleep_for(), look) {
+            (Some(timer), Some(look)) => Some(timer.min(look)),
+            (timer, look) => timer.or(look),
+        };
+        let n = sys::wait(fd, &mut events, limit);
         let pause = PAUSE_BEFORE_READY_MS.load(Ordering::Relaxed);
         if pause > 0 {
             std::thread::sleep(std::time::Duration::from_millis(pause));
@@ -872,10 +916,30 @@ mod sys {
     /// Waits for events, for at most `timeout` nanoseconds, rounded up to a millisecond:
     /// how many `events` holds. An interrupted wait returns with none, and the caller
     /// looks at the timers again.
+    /// Waits until `epoll` has an event or `ns` passed. `epoll_wait` counts milliseconds.
+    fn wait_below_a_millisecond(ep: i32, ns: u64) {
+        let mut fd = libc::pollfd {
+            fd: ep,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let limit = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: ns as libc::c_long,
+        };
+        // SAFETY: `fd` and `limit` live for the call, and no signal mask is passed.
+        unsafe { libc::ppoll(&raw mut fd, 1, &raw const limit, std::ptr::null()) };
+    }
+
     pub fn wait(ep: i32, events: &mut Events, timeout: Option<u64>) -> usize {
-        let ms = timeout.map_or(-1, |ns| {
-            ns.min(super::LONGEST_WAIT_NS).div_ceil(1_000_000) as i32
-        });
+        let ms = match timeout {
+            Some(ns @ 1..1_000_000) => {
+                wait_below_a_millisecond(ep, ns);
+                0
+            }
+            Some(ns) => ns.min(super::LONGEST_WAIT_NS).div_ceil(1_000_000) as i32,
+            None => -1,
+        };
         // SAFETY: `events` has room for `BATCH` events.
         let n = unsafe { libc::epoll_wait(ep, events.0.as_mut_ptr(), BATCH as i32, ms) };
         n.max(0) as usize

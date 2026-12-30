@@ -911,6 +911,9 @@ impl Drop for Aside {
 
 /// The stack runs ready to resume on one thread of the pool (`Run::queues`), first in
 /// first out: woken by the tasks that ran on the thread, or when the run settled.
+///
+/// Each thread writes its own at every turn, so two share no cache line.
+#[repr(align(128))]
 struct Ready {
     /// In a run without a step limit, steps issued on this worker less
     /// unused steps returned here. A stack can resume on another worker.
@@ -921,6 +924,10 @@ struct Ready {
     parked: Mutex<Parked>,
     /// How many runs are in it, for a thread that looks for work without its lock.
     len: AtomicUsize,
+    /// How many stack runs the thread took from a queue. Only the thread itself writes it.
+    taken: AtomicU64,
+    /// When the turn that the thread measures started, or 0. As `taken`.
+    turn_since: AtomicU64,
     /// The thread takes a job before the runs on this queue, once
     /// (`Here::end_slice`). Only the thread itself reads and writes it and `job_turn`.
     job_first: AtomicBool,
@@ -948,6 +955,8 @@ impl Ready {
             runs: Lock::new(VecDeque::new()),
             parked: Mutex::new(Parked::default()),
             len: AtomicUsize::new(0),
+            taken: AtomicU64::new(0),
+            turn_since: AtomicU64::new(0),
             job_first: AtomicBool::new(false),
             job_turn: AtomicBool::new(true),
         }
@@ -967,6 +976,118 @@ impl Ready {
         let run = q.pop_front();
         self.len.store(q.len(), Ordering::Relaxed);
         run
+    }
+}
+
+/// The threads of a run that sleep for work.
+#[derive(Default)]
+struct Sleepers {
+    /// A job or a ready stack run for a thread that sleeps, the pool closed, or the run
+    /// settled with no stack run left. With the pool's lock.
+    work: Condvar,
+    /// The threads that wait for `work`, counted under the pool's lock.
+    idle: AtomicUsize,
+    /// What a task took lately between two waits, in nanoseconds, or 0 when not known.
+    turn: AtomicU64,
+}
+
+/// A thread measures one turn in this many: a look at the clock takes as long as the turn
+/// of a task that passes a message on.
+const TURNS_PER_MEASURE: u64 = 16;
+
+/// A turn that takes longer, in nanoseconds, is worth a thread that wakes for it.
+const LONG_TURN: u64 = 50_000;
+
+impl Sleepers {
+    /// Threads can lose each other's measures here. One very long turn among short ones
+    /// counts as a few that are a little too long.
+    #[cold]
+    fn measured(&self, turn: u64) {
+        let turn = turn.clamp(1, 4 * LONG_TURN);
+        let next = match self.turn.load(Ordering::Relaxed) {
+            0 => turn,
+            before => (3 * before + turn) / 4,
+        };
+        self.turn.store(next, Ordering::Relaxed);
+    }
+
+    fn turns_are_short(&self) -> bool {
+        (1..LONG_TURN).contains(&self.turn.load(Ordering::Relaxed))
+    }
+}
+
+/// The stack runs that the poller made ready in one run and left to the threads that are
+/// awake (`Run::deliver_socket`). A thread that takes one costs less than a thread that
+/// wakes for it, while tasks run for a short time between two waits (`Sleepers::turn`).
+/// With `bench/net/rift/server.rift` and 64 connections, a thread woken for each event
+/// took 81 µs of processor time a request on macOS and 54 on Linux, and this 22 and 11.
+///
+/// The poller looks again after `STALLED`, and wakes a thread when the awake ones took
+/// none, or have more than `MOST_EACH` to take each. It holds the queues and not the run,
+/// which can end meanwhile.
+pub(crate) struct LeftReady {
+    queues: Arc<[Ready]>,
+    sleepers: Arc<Sleepers>,
+    /// `Ready::taken` of all threads at the last look, and the time of it.
+    taken: u64,
+    at: u64,
+    /// When a thread was woken because all of them slept.
+    woke: Option<u64>,
+}
+
+/// The time between two looks of the poller at the stack runs it left, in nanoseconds.
+pub(crate) const STALLED: u64 = 50_000;
+
+const MOST_EACH: usize = 16;
+
+impl LeftReady {
+    fn taken(queues: &[Ready]) -> u64 {
+        queues
+            .iter()
+            .fold(0, |n, q| n.wrapping_add(q.taken.load(Ordering::Relaxed)))
+    }
+
+    /// Whether to wake a thread at `now`, when all of them sleep: not when the one woken
+    /// for an event before can still be on its way.
+    fn wakes(&mut self, now: u64) -> bool {
+        let wakes = self.woke.is_none_or(|woke| now >= woke + STALLED);
+        if wakes {
+            self.woke = Some(now);
+        }
+        wakes
+    }
+
+    /// Whether these are of the run whose queues are `queues`.
+    fn is_of(&self, queues: &Arc<[Ready]>) -> bool {
+        Arc::ptr_eq(&self.queues, queues)
+    }
+
+    /// Wakes a thread when it is time and one is worth it. False when the poller need not
+    /// look again: nothing is ready, or every thread is awake, and each looks at the
+    /// queues before it sleeps. A thread that is about to sleep can miss the notice, since
+    /// the poller does not take the pool's lock for it: then the next look gives another.
+    pub(crate) fn look(&mut self, now: u64) -> bool {
+        if now < self.at + STALLED {
+            return true;
+        }
+        let ready: usize = self
+            .queues
+            .iter()
+            .map(|q| q.len.load(Ordering::Relaxed))
+            .sum();
+        let idle = self.sleepers.idle.load(Ordering::SeqCst);
+        if ready == 0 || idle == 0 {
+            return false;
+        }
+        let taken = LeftReady::taken(&self.queues);
+        let awake = self.queues.len().saturating_sub(idle);
+        if taken == self.taken || ready > MOST_EACH * awake {
+            self.woke = Some(now);
+            self.sleepers.work.notify_one();
+        }
+        self.taken = taken;
+        self.at = now;
+        true
     }
 }
 
@@ -2590,20 +2711,17 @@ pub struct Run<'h> {
     pool: Mutex<Pool>,
     /// Each thread's ready stack runs, by the thread's index in the pool (the caller's
     /// thread is 0).
-    queues: Box<[Ready]>,
+    queues: Arc<[Ready]>,
     /// The threads that run work they took (`next_work`) or the entry's task
     /// (`begin_work`), and the stack runs on the queues (see `settle`).
     running: AtomicUsize,
-    /// The threads that sleep for work in `work`, counted under the pool's lock.
-    idle: AtomicUsize,
+    /// The threads that sleep for work.
+    sleepers: Arc<Sleepers>,
     /// The threads that look for work before they sleep (`spin`).
     spinning: AtomicUsize,
     /// How many jobs are on the queue, for a thread that looks for work without the
     /// pool's lock; set under it.
     jobs_len: AtomicUsize,
-    /// A job or a ready stack run for a thread that sleeps, the pool closed, or the run
-    /// settled with no stack run left.
-    work: Condvar,
     /// A task finished, a thread finished a job, or the run is stopping.
     settled: Condvar,
     /// The threads of the pool started.
@@ -2793,10 +2911,9 @@ impl<'h> Run<'h> {
             aside: AtomicUsize::new(0),
             queues: (0..tasks).map(|_| Ready::new()).collect(),
             running: AtomicUsize::new(0),
-            idle: AtomicUsize::new(0),
+            sleepers: Arc::default(),
             spinning: AtomicUsize::new(0),
             jobs_len: AtomicUsize::new(0),
-            work: Condvar::new(),
             settled: Condvar::new(),
             started: AtomicBool::new(false),
             cause: Mutex::new(Cause::default()),
@@ -3372,7 +3489,7 @@ impl<'h> Run<'h> {
             self.queue_ready(at, RunPtr(unsafe { NonNull::new_unchecked(run) }));
         }
         // The pool's lock is held, as `push_ready` takes it to wake a thread.
-        self.work.notify_all();
+        self.sleepers.work.notify_all();
     }
 
     /// Keeps `trap`, the error that stopped the job of the task with token `token`, when
@@ -3409,8 +3526,8 @@ impl<'h> Run<'h> {
             Vec::new()
         };
         self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
-        if self.idle.load(Ordering::Relaxed) > 0 {
-            self.work.notify_one();
+        if self.sleepers.idle.load(Ordering::Relaxed) > 0 {
+            self.sleepers.work.notify_one();
         }
         drop(p);
         drop(started);
@@ -3464,7 +3581,7 @@ impl<'h> Run<'h> {
                 self.jobs_len.store(0, Ordering::Relaxed);
                 // The queue's jobs kept the run from its end: the thread that stopped
                 // running last saw them and woke nobody (`end_work`). Under the lock.
-                self.work.notify_all();
+                self.sleepers.work.notify_all();
                 drop(p);
                 if self.carried.load(Ordering::Acquire) != 0 {
                     self.drop_carriers();
@@ -3531,7 +3648,7 @@ impl<'h> Run<'h> {
             // Counted before the queues are looked at again, with a fence on both sides:
             // of a thread that puts a stack run on a queue (`push_ready`) and this one,
             // one sees the other.
-            self.idle.fetch_add(1, Ordering::SeqCst);
+            self.sleepers.idle.fetch_add(1, Ordering::SeqCst);
             fence(Ordering::SeqCst);
             let settled = self.running.load(Ordering::Acquire) == 0;
             let look_again = self.any_ready()
@@ -3539,10 +3656,14 @@ impl<'h> Run<'h> {
                 || p.closed
                 || (settled && (until_done || !p.live.is_empty()));
             if !look_again {
-                p = self.work.wait(p).unwrap_or_else(PoisonError::into_inner);
+                p = self
+                    .sleepers
+                    .work
+                    .wait(p)
+                    .unwrap_or_else(PoisonError::into_inner);
                 flushed = false;
             }
-            self.idle.fetch_sub(1, Ordering::SeqCst);
+            self.sleepers.idle.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
@@ -3645,7 +3766,14 @@ impl<'h> Run<'h> {
     /// oldest on another thread's, the next thread's first.
     fn take_ready(&self, me: usize) -> Option<RunPtr> {
         let n = self.queues.len();
-        (0..n).find_map(|i| self.queues[(me + i) % n].pop())
+        let run = (0..n).find_map(|i| self.queues[(me + i) % n].pop())?;
+        let queue = &self.queues[me];
+        let taken = queue.taken.load(Ordering::Relaxed);
+        queue.taken.store(taken + 1, Ordering::Relaxed);
+        if taken.is_multiple_of(TURNS_PER_MEASURE) && self.waits_for_world() {
+            queue.turn_since.store(poller::now(), Ordering::Relaxed);
+        }
+        Some(run)
     }
 
     /// Whether a stack run is on a queue.
@@ -3711,12 +3839,17 @@ impl<'h> Run<'h> {
     /// Thread `me` no longer runs work. When that leaves no thread that runs work and no
     /// stack run ready (`running` falls to 0), the run settles (`settle_locked`).
     fn end_work(&self, me: usize) {
+        let since = self.queues[me].turn_since.load(Ordering::Relaxed);
+        if since != 0 {
+            self.queues[me].turn_since.store(0, Ordering::Relaxed);
+            self.sleepers.measured(poller::now() - since);
+        }
         let before = self.running.fetch_sub(1, Ordering::AcqRel);
         if before == 1 {
             let mut p = lock(&self.pool);
             if !self.settle_locked(&mut p, me) && p.live.is_empty() && p.jobs.is_empty() {
                 // The thread that called the run waits for this (`next_work`).
-                self.work.notify_all();
+                self.sleepers.work.notify_all();
             }
         } else if before & LOW == 1 && self.returned.load(Ordering::SeqCst) {
             // Only tasks that wait on sockets may be left after the entry returned.
@@ -4275,12 +4408,7 @@ impl<'h> Run<'h> {
     /// on every thread count.
     fn deliver(&self, at: usize, run: RunPtr) {
         self.queues[at].push(run);
-        // As in `push_ready`.
-        fence(Ordering::SeqCst);
-        if self.spinning.load(Ordering::SeqCst) == 0 && self.idle.load(Ordering::SeqCst) > 0 {
-            let _p = lock(&self.pool);
-            self.work.notify_one();
-        }
+        self.wake_for_ready();
     }
 
     /// Puts `run`, the stack run of a task that waited on a socket or for a time, on the
@@ -4290,7 +4418,40 @@ impl<'h> Run<'h> {
     /// (`net::Socket::park`, `Flight`).
     pub(crate) fn deliver_socket(&self, at: usize, run: RunPtr) {
         self.running.fetch_sub(SOCKET - 1, Ordering::AcqRel);
-        self.deliver(at, run);
+        self.queues[at].push(run);
+        // As in `wake_for_ready`.
+        fence(Ordering::SeqCst);
+        let idle = self.sleepers.idle.load(Ordering::SeqCst);
+        if idle == 0 || self.spinning.load(Ordering::SeqCst) > 0 || self.leave_to_awake(idle) {
+            return;
+        }
+        let _p = lock(&self.pool);
+        self.sleepers.work.notify_one();
+    }
+
+    /// On the thread of the poller, leaves what is ready to the threads that are awake, or
+    /// to the one woken a moment ago when all slept (`LeftReady`). False when the caller
+    /// must wake a thread.
+    fn leave_to_awake(&self, idle: usize) -> bool {
+        if !self.sleepers.turns_are_short() {
+            return false;
+        }
+        let leave = |left: &mut Vec<LeftReady>| {
+            let now = poller::now();
+            let known = left.iter().position(|l| l.is_of(&self.queues));
+            let at = known.unwrap_or_else(|| {
+                left.push(LeftReady {
+                    queues: Arc::clone(&self.queues),
+                    sleepers: Arc::clone(&self.sleepers),
+                    taken: LeftReady::taken(&self.queues),
+                    at: now,
+                    woke: None,
+                });
+                left.len() - 1
+            });
+            idle < self.tasks || !left[at].wakes(now)
+        };
+        poller::with_left(leave).unwrap_or(false)
     }
 
     /// Keeps `s`, a socket a task of the run made, in the run's list, which a stop closes
@@ -4555,13 +4716,22 @@ impl<'h> Run<'h> {
         if self.tasks == 1 {
             return;
         }
+        self.wake_for_ready();
+    }
+
+    /// Wakes a thread that sleeps for the stack run this thread put on a queue, when none
+    /// looks for work.
+    #[inline]
+    fn wake_for_ready(&self) {
         // As in `next_work`: this thread put the run on the queue and then looks at the
         // spinning and sleeping threads, which count themselves and then look at the
         // queues.
         fence(Ordering::SeqCst);
-        if self.spinning.load(Ordering::SeqCst) == 0 && self.idle.load(Ordering::SeqCst) > 0 {
+        if self.spinning.load(Ordering::SeqCst) == 0
+            && self.sleepers.idle.load(Ordering::SeqCst) > 0
+        {
             let _p = lock(&self.pool);
-            self.work.notify_one();
+            self.sleepers.work.notify_one();
         }
     }
 
@@ -4580,11 +4750,7 @@ impl<'h> Run<'h> {
         if self.tasks == 1 {
             return;
         }
-        fence(Ordering::SeqCst);
-        if self.spinning.load(Ordering::SeqCst) == 0 && self.idle.load(Ordering::SeqCst) > 0 {
-            let _p = lock(&self.pool);
-            self.work.notify_one();
-        }
+        self.wake_for_ready();
     }
 
     /// A stack run finished its body: out of `Pool::live`, and kept for the next job, or
@@ -4648,7 +4814,7 @@ impl<'h> Run<'h> {
     pub fn close(&self) {
         let mut p = lock(&self.pool);
         p.closed = true;
-        self.work.notify_all();
+        self.sleepers.work.notify_all();
     }
 
     /// Waits on this thread until the clock of the timers (`poller::now`) is at
@@ -5232,6 +5398,7 @@ impl Drop for Run<'_> {
     /// Every stack run finished before the run returned.
     fn drop(&mut self) {
         self.cycles.collect_at_end();
+        poller::forget_left(|left| left.is_of(&self.queues));
         let p = self.pool.get_mut().unwrap_or_else(PoisonError::into_inner);
         assert!(
             p.live.is_empty()
@@ -9525,6 +9692,61 @@ mod tests {
     }
 
     #[test]
+    fn the_poller_wakes_a_thread_when_the_awake_ones_do_not_keep_up() {
+        let set = |queue: &Ready, ready: usize, taken: u64| {
+            queue.len.store(ready, Ordering::Relaxed);
+            queue.taken.store(taken, Ordering::Relaxed);
+        };
+        let mut left = LeftReady {
+            queues: (0..4).map(|_| Ready::new()).collect(),
+            sleepers: Arc::default(),
+            taken: 0,
+            at: 0,
+            woke: None,
+        };
+        let queues = Arc::clone(&left.queues);
+        left.sleepers.idle.store(3, Ordering::Relaxed);
+        // The awake thread took one since the last look, and few are left.
+        set(&queues[1], 2, 1);
+        assert!(left.look(STALLED));
+        assert_eq!(left.woke, None);
+        // It took none, but the next look is not due.
+        assert!(left.look(2 * STALLED - 1));
+        assert_eq!(left.woke, None);
+        assert!(left.look(2 * STALLED));
+        assert_eq!(left.woke, Some(2 * STALLED));
+        // It took some, and more wait than it is to take alone.
+        set(&queues[1], MOST_EACH + 1, 9);
+        assert!(left.look(3 * STALLED));
+        assert_eq!(left.woke, Some(3 * STALLED));
+        // When all sleep, one wakes, and not a second while the first is on its way.
+        assert!(!left.wakes(4 * STALLED - 1));
+        assert!(left.wakes(4 * STALLED));
+        // Every thread is awake, or nothing is ready.
+        left.sleepers.idle.store(0, Ordering::Relaxed);
+        assert!(!left.look(5 * STALLED));
+        left.sleepers.idle.store(3, Ordering::Relaxed);
+        set(&queues[1], 0, 9);
+        assert!(!left.look(5 * STALLED));
+    }
+
+    #[test]
+    fn a_long_turn_among_short_ones_changes_the_measure_for_a_moment_only() {
+        let sleepers = Sleepers::default();
+        assert!(!sleepers.turns_are_short(), "not known yet");
+        sleepers.measured(LONG_TURN / 10);
+        assert!(sleepers.turns_are_short());
+        sleepers.measured(1000 * LONG_TURN);
+        assert!(!sleepers.turns_are_short());
+        sleepers.measured(LONG_TURN / 10);
+        assert!(sleepers.turns_are_short());
+        for _ in 0..3 {
+            sleepers.measured(2 * LONG_TURN);
+        }
+        assert!(!sleepers.turns_are_short());
+    }
+
+    #[test]
     fn a_flight_is_abandoned_before_its_child_process_is_killed() {
         let flight = Flight {
             sleeps: false,
@@ -9962,7 +10184,7 @@ mod tests {
                 let _ = ended.send(());
                 r
             });
-            while run.idle.load(Ordering::SeqCst) == 0 {
+            while run.sleepers.idle.load(Ordering::SeqCst) == 0 {
                 std::thread::yield_now();
             }
             run.stop_by(7);

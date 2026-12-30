@@ -3003,3 +3003,80 @@ fn a_connection_in_a_record_that_tasks_copied_closes_when_the_last_copy_is_gone(
         }
     }
 }
+
+/// Seven connections talk for a while, so the run knows that their tasks take a short
+/// time between two waits. Then the task of an eighth computes, and the seven go on.
+fn long_answer(burn: i64) -> String {
+    program(&format!(
+        r#"
+function burn(n: I64) -> I64 {{
+  var x = 1
+  for i in list_range(0, n) {{ x = (x * 48271 + i) % 2147483647 }}
+  return x
+}}
+
+function answer(c: Conn, order: Channel<Text>) -> Result<Unit, Text>
+effects {{ net }}
+{{
+  while true {{
+    const part = net_read(c, 16)?
+    if bytes_length(part) == 0 {{ return Ok(()) }}
+    if part[0] == b'l' && burn({burn}) > 0 {{ send<Text>(order, "long") }}
+    const _ = net_write(c, part)?
+  }}
+  return Ok(())
+}}
+
+function talk(conns: List<Conn>, rounds: I64) -> Result<Unit, Text>
+effects {{ net }}
+{{
+  for i in list_range(0, rounds) {{
+    const c = conns[1 + i % 7]
+    const _ = net_write(c, b"s")?
+    const _ = net_read(c, 16)?
+  }}
+  return Ok(())
+}}
+
+function main() -> Result<Unit, Text>
+effects {{ io, net }}
+{{
+  const l = net_listen("127.0.0.1:0")?
+  const order = channel<Text>(2)
+  var conns: List<Conn> = []
+  for _ in list_range(0, 8) {{
+    const c = net_connect(net_listener_address(l))?
+    const _ = spawn answer(net_accept(l)?, order)
+    conns = list_push<Conn>(conns, c)
+  }}
+  talk(conns, 700)?
+  const _ = net_write(conns[0], b"l")?
+  talk(conns, 350)?
+  send<Text>(order, "short")
+  for _ in list_range(0, 2) {{
+    match receive<Text>(order) {{ Some(name) => {{ print(name) }} None => {{}} }}
+  }}
+  for c in conns {{ net_close(c) }}
+  return Ok(())
+}}
+"#
+    ))
+}
+
+#[test]
+fn a_long_computation_does_not_keep_the_tasks_that_were_left_to_its_thread() {
+    let _s = serial();
+    for (mode, burn) in [
+        (Native::Off, 40_000_000),
+        (Native::Tir, 40_000_000),
+        (Native::Typed, 600_000_000),
+    ] {
+        let ws = workspace(&[("t.rift", &long_answer(burn))]);
+        for tasks in [2, 8] {
+            let what = format!("{mode:?} on {tasks}");
+            let (out, r, _) = record(&ws, mode, None, tasks);
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            assert_eq!(out, "short\nlong\n", "{what}");
+        }
+    }
+}
