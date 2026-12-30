@@ -4,7 +4,8 @@
 //
 // A group is a buffer with eight bytes for each binding: the address of a buffer, or the id of a texture, a sampler, or an
 // acceleration structure. wgsl.rift writes the structs that read it. The queue holds all memory resident, so a pass names
-// only what the GPU itself writes, and Metal then orders the passes that write it and read it.
+// only what changes: what the GPU itself writes, and what gets new bytes after it was used. Metal then orders the passes and
+// the copies that write it and the passes that read it.
 //
 // Call all functions on the main thread.
 
@@ -39,6 +40,7 @@ enum { MOST_FRAMES = 3, MOST_PASSES = 96, MOST_TRACKED = 32 };
 @property NSArray<id<MTLResource>> *writes;
 @property NSArray *held;
 @property BOOL written; // by the GPU
+@property BOOL changed; // by copies after it was used: see `changes`
 @property BOOL used;    // in commands that the GPU got
 @property MTLCullMode cull;
 @property MTLPrimitiveType shape;
@@ -181,6 +183,14 @@ int64_t gp_room(const char *kind, int64_t length) {
     return keep(t);
 }
 
+// Says that a thing gets new bytes after the GPU used it, so each pass that reads it names it from now on. The passes before
+// did not name it, so the first copy waits until they are done.
+static void changes(GPThing *t) {
+    if (t.written || t.changed) return;
+    t.changed = YES;
+    [latest waitUntilCompleted];
+}
+
 // Bytes go to a buffer at once while the GPU has not used it, and else with the next commands, after those it has.
 void gp_write_at(int64_t own, int64_t at, const uint8_t *bytes, int64_t length) {
     @autoreleasepool {
@@ -191,6 +201,7 @@ void gp_write_at(int64_t own, int64_t at, const uint8_t *bytes, int64_t length) 
             memcpy((uint8_t *)t.buffer.contents + at, bytes, (size_t)length);
             return;
         }
+        changes(t);
         id<MTLBuffer> from = [device newBufferWithBytes:bytes length:(NSUInteger)length options:MTLResourceStorageModeShared];
         id<MTLBuffer> to = t.buffer;
         stage(^(id<MTLBlitCommandEncoder> blit) {
@@ -315,6 +326,7 @@ static void fill(GPThing *t, NSUInteger layer, NSUInteger mip, const void *bytes
         [texture replaceRegion:MTLRegionMake2D(0, 0, wide, high) mipmapLevel:mip slice:layer withBytes:bytes bytesPerRow:row bytesPerImage:row * rows];
         return;
     }
+    changes(t);
     id<MTLBuffer> from = [device newBufferWithBytes:bytes length:row * rows options:MTLResourceStorageModeShared];
     stage(^(id<MTLBlitCommandEncoder> blit) {
         [blit copyFromBuffer:from sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:row * rows sourceSize:MTLSizeMake(wide, high, 1)
@@ -1126,7 +1138,14 @@ static MTLRenderPassDescriptor *pass_of(GPThing *pass, BOOL *on_screen) {
 }
 
 static void set_group(id<MTLCommandEncoder> pass, BOOL draws, NSUInteger slot, GPThing *group) {
-    for (GPThing *t in group.held) if ([t isKindOfClass:GPThing.class]) t.used = YES;
+    for (GPThing *t in group.held) {
+        if (![t isKindOfClass:GPThing.class]) continue;
+        t.used = YES;
+        if (!t.changed) continue;
+        id<MTLResource> resource = t.buffer ? (id<MTLResource>)t.buffer : t.texture;
+        if (draws) [(id<MTLRenderCommandEncoder>)pass useResource:resource usage:MTLResourceUsageRead stages:MTLRenderStageVertex | MTLRenderStageFragment];
+        else [(id<MTLComputeCommandEncoder>)pass useResource:resource usage:MTLResourceUsageRead];
+    }
     id<MTLResource> __unsafe_unretained some[MOST_TRACKED];
     for (int k = 0; k < 2; k++) {
         NSArray *all = k ? group.writes : group.reads;
