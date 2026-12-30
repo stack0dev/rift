@@ -100,7 +100,8 @@ function land_from(wide: F64, pixels: I64, height: fn(F64, F64) -> F64, cover: f
   return Land { x: wide * -0.5, z: wide * -0.5, wide: wide, pixels: pixels, heights: bytes_pack_f32_le(heights), cover_pixels: pixels, covers: [four(0), four(4)], marks: no_marks() }
 }
 
-/// Sixteen numbers for a thing, as in common.wgsl. `bend` is how much the wind moves it, or below 0 how much settles on it.
+/// Sixteen numbers for a thing, as in common.wgsl. `bend` is how much the wind moves it, or below 0 how much settles on it, or
+/// what `flies` gives for a bird.
 function thing(shape: I64, at: space.P, turn: F64, lean_x: F64, lean_z: F64, size: F64, own: I64, bend: F64, far: F64) -> List<F64> {
   const up = space.unit(space.p(lean_x, 1.0, lean_z))
   const x = space.unit(space.cross(up, space.p(f64_cos(turn), 0.0, f64_sin(turn))))
@@ -110,6 +111,9 @@ function thing(shape: I64, at: space.P, turn: F64, lean_x: F64, lean_z: F64, siz
     f64_of_int(shape), f64_of_int(own & 65535), bend, far,
   ]
 }
+
+/// The `bend` of a bird that circles its place, at most `wide` metres from it: `flight` in common.wgsl.
+function flies(wide: F64) -> F64 => -100.0 - wide
 
 /// A plant or a stone that grows by itself. `on` says how many of the cells have one on each material of the land.
 type Kind = record {
@@ -235,6 +239,10 @@ type Mood = record {
   fog_far: F64
   wind: List<F64>
   exposure: F64
+  /// How many metres wide the lens is. A wide one blurs more of what is out of focus when the camera looks at something near.
+  lens: F64
+  /// The most seconds in which a frame takes light. A long time blurs more of what moves.
+  shutter: F64
   /// Half of what each of the four shadow maps sees, in metres.
   shades: List<F64>
   clouds: Clouds
@@ -320,6 +328,9 @@ type Pipes = record {
   smaller: I64
   larger: I64
   measure: I64
+  spread: I64
+  focus: I64
+  smear: I64
   film: I64
   clear_land: I64
   grow: I64
@@ -379,7 +390,10 @@ type Sized = record {
   smaller: List<List<I64>>
   larger: List<I64>
   measure: I64
-  film: List<I64>
+  spread: I64
+  focus: List<I64>
+  smear: I64
+  film: I64
   screen: I64
   sizes: List<List<I64>>
   /// Its textures, groups, and passes, to free with it.
@@ -495,7 +509,7 @@ effects { ffi }
     clouds: gpu.layout([out, out, gpu.Slot.Stored("rgba16float", "3d"), room, floats, floats, floats, read]),
     fog: gpu.layout([maps, compare, read, room, gpu.Slot.Stored("rgba16float", "3d"), room, read, floats]),
     light: gpu.layout([pixels, deep, maps, compare, read, floats, floats, room, out, read, gpu.Slot.Scene, read, read, floats, floats, floats]),
-    after: gpu.layout([floats, floats, pixels, deep, out, shared]),
+    after: gpu.layout([floats, floats, pixels, deep, out, shared, floats]),
     film: gpu.layout([floats, floats, read, deep, read]),
     grow: gpu.layout([numbers, shared, shared]),
     press: gpu.layout([numbers, shared]),
@@ -530,6 +544,7 @@ effects { ffi }
     shine: gpu.compute("light", "shine_on", [l.scene, l.light]),
     steady: gpu.compute("after", "steady", [l.scene, l.after]), smaller: gpu.compute("after", "smaller", [l.scene, l.after]),
     larger: gpu.compute("after", "larger", [l.scene, l.after]), measure: gpu.compute("after", "measure", [l.scene, l.after]),
+    spread: gpu.compute("after", "spread", [l.scene, l.after]), focus: gpu.compute("after", "focus", [l.scene, l.after]), smear: gpu.compute("after", "smear", [l.scene, l.after]),
     film: gpu.pipeline(gpu.Draws { ..gpu.draws("film", "whole", "develop", [l.scene, l.film]), target: "canvas", depth: "", cull: "none", samples: 1 }),
     clear_land: gpu.compute("grow", "clear_land", [l.scene, l.grow]), grow: gpu.compute("grow", "grow", [l.scene, l.grow]), press: gpu.compute("press", "press", [l.scene, l.press]),
     trace: gpu.compute("probe", "trace", [l.scene, l.probe]),
@@ -707,7 +722,7 @@ effects { ffi }
   const full = fn(_: I64) -> I64 effects { ffi } { return painted(wide, high, "rgba16float") }
   var textures = [
     gpu.texture(gpu.plain(wide, high, "r32uint", ["sample", "draw"])), gpu.texture(gpu.plain(wide, high, "depth32float", ["sample", "draw"])), painted(wide, high, "rgba32uint"),
-    half(0), half(1), full(0), full(1), full(2),
+    half(0), half(1), full(0), full(1), full(2), full(3), full(4), painted((wide + 15) / 16, (high + 15) / 16, "rgba16float"),
   ]
   const numbers = whole(textures[0])
   const depth = whole(textures[1])
@@ -715,6 +730,9 @@ effects { ffi }
   const gaps = [whole(textures[3]), whole(textures[4])]
   const lit = whole(textures[5])
   const steady = [whole(textures[6]), whole(textures[7])]
+  const focused = whole(textures[8])
+  const moving = whole(textures[9])
+  const squares = whole(textures[10])
 
   var sizes: List<List<I64>> = []
   var down: List<gpu.Item> = []
@@ -730,7 +748,8 @@ effects { ffi }
   }
   const smaller = down
   const larger = up
-  const after = fn(now: gpu.Item, last: gpu.Item, out: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.after, [now, last, pixels, depth, out, s.taken]) }
+  const after_with = fn(now: gpu.Item, last: gpu.Item, out: gpu.Item, found: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.after, [now, last, pixels, depth, out, s.taken, found]) }
+  const after = fn(now: gpu.Item, last: gpu.Item, out: gpu.Item) -> I64 effects { ffi } { return after_with(now, last, out, squares) }
   var smaller_groups: List<List<I64>> = []
   var larger_groups: List<I64> = []
   for i in list_range(0, 6) {
@@ -753,14 +772,17 @@ effects { ffi }
   })
   const steady_groups = [after(lit, steady[1], steady[0]), after(lit, steady[0], steady[1])]
   const measure = after(smaller[5], lit, larger[5])
-  const film = list_map(steady, fn(from: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.film, [from, larger[0], s.taken, depth, s.sun_light]) })
+  const spread = after_with(lit, lit, squares, lit)
+  const focus = list_map(steady, fn(from: gpu.Item) -> I64 effects { ffi } { return after(from, lit, focused) })
+  const smear = after(focused, lit, moving)
+  const film = gpu.group(l.film, [moving, larger[0], s.taken, depth, s.sun_light])
   const screen = gpu.pass_to([gpu.Drawn { view: gpu.screen(), clear: Some([0.0, 0.0, 0.0, 1.0]) }], None)
   const made = list_flat_map([
-    textures, [draw, draw_again, resolve, find_gaps, blur_gaps, measure, screen], far, list_concat(scatter[0], scatter[1]), gather, list_concat(light[0], light[1]), steady_groups, list_flat_map(smaller_groups, fn(g: List<I64>) -> List<I64> { return g }), larger_groups, film,
+    textures, [draw, draw_again, resolve, find_gaps, blur_gaps, measure, spread, smear, film, screen], far, list_concat(scatter[0], scatter[1]), gather, list_concat(light[0], light[1]), steady_groups, list_flat_map(smaller_groups, fn(g: List<I64>) -> List<I64> { return g }), larger_groups, focus,
   ], fn(some: List<I64>) -> List<I64> { return some })
   return Sized {
     wide: wide, high: high, draw: draw, draw_again: draw_again, far: far, resolve: resolve, find_gaps: find_gaps, blur_gaps: blur_gaps, scatter: scatter, gather: gather, light: light,
-    steady: steady_groups, smaller: smaller_groups, larger: larger_groups, measure: measure, film: film, screen: screen, sizes: sizes, made: made,
+    steady: steady_groups, smaller: smaller_groups, larger: larger_groups, measure: measure, spread: spread, focus: focus, smear: smear, film: film, screen: screen, sizes: sizes, made: made,
   }
 }
 
@@ -833,11 +855,11 @@ effects { ffi }
   const moved = space.minus(space.minus(camera.at, sky_on.at), space.times(space.p(mood.wind[0], 0.0, mood.wind[1]), 12.0 * (time - sky_on.time)))
   var numbers = list_concat(list_concat(clip, still), list_concat(before, space.inverse(clip)))
   for more in [
-    [camera.at.x, camera.at.y, camera.at.z, time], [eye_before.x, eye_before.y, eye_before.z, 0.0], [w, h, 1.0 / w, 1.0 / h], [sun.x, sun.y, sun.z, f64_of_int(r.number)],
+    [camera.at.x, camera.at.y, camera.at.z, time], [eye_before.x, eye_before.y, eye_before.z, f64_min(mood.shutter / f64_max(time - time_before, 0.0001), 1.0)], [w, h, 1.0 / w, 1.0 / h], [sun.x, sun.y, sun.z, f64_of_int(r.number)],
     list_push(mood.sun, mood.exposure), list_push(mood.wind, time_before), [mood.fog, mood.fog_high, mood.fog_low, mood.fog_far], list_push(mood.fog_color, mood.fog_forward),
     [r.land.x, r.land.z, r.land.wide, f64_of_int(r.land.pixels)], shades[0], shades[1], shades[2], shades[3], pixels, [shade_deep(mood) * 2.0, shade_deep(mood) * 2.0, shade_deep(mood) * 2.0, shade_deep(mood) * 2.0],
     [1.25, 0.35, 1.75, 0.0], [f64_of_int(probes_wide()), f64_of_int(probe_layers()), f64_of_int(probes_wide()), f64_of_int(r.parts)], [f64_of_int(r.placed), space.near(), 0.03125, focal], [mood.sky, f64_of_int(mood.settles), mood.snow, mood.snowfall],
-    [r.water.high, r.water.waves, r.water.clear, r.water.foam], list_push(r.water.color, 0.0),
+    [r.water.high, r.water.waves, r.water.clear, r.water.foam], list_push(r.water.color, mood.lens),
     [mood.clouds.cover, mood.clouds.low, mood.clouds.high, mood.clouds.thick], [sky_on.next_at.x, sky_on.next_at.y, sky_on.next_at.z, sky_on.next_time],
     [moved.x, moved.y, moved.z, if new_sky { -1.0 } else { f64_of_int(sky_on.next) }], fall_numbers(r.falls),
     [r.land.marks.x, r.land.marks.z, r.land.marks.wide, r.land.marks.deep], [f64_of_int(r.land.marks.below), mood.wet, if mood.snowfall > 0.0 { 48.0 / mood.snowfall } else { 600.0 }, if r.tracked || list_length(r.feet) > 0 { 1.0 } else { 0.0 }],
@@ -918,10 +940,13 @@ effects { ffi }
   for i in list_range(0, 6) { step(inout f, r, r.pipes.smaller, s.smaller[i][odd], across(s.sizes[i][0], 8), across(s.sizes[i][1], 8), 1) }
   for i in [4, 3, 2, 1, 0] { step(inout f, r, r.pipes.larger, s.larger[i], across(s.sizes[i][0], 8), across(s.sizes[i][1], 8), 1) }
   step(inout f, r, r.pipes.measure, s.measure, 1, 1, 1)
+  step(inout f, r, r.pipes.spread, s.spread, across(wide, 128), across(high, 128), 1)
+  step(inout f, r, r.pipes.focus, s.focus[odd], across(wide, 8), across(high, 8), 1)
+  step(inout f, r, r.pipes.smear, s.smear, across(wide, 8), across(high, 8), 1)
   gpu.begin(inout f, s.screen)
   gpu.use_pipeline(inout f, r.pipes.film)
   gpu.use_group(inout f, 0, r.scene)
-  gpu.use_group(inout f, 1, s.film[odd])
+  gpu.use_group(inout f, 1, s.film)
   gpu.draw(inout f, 3, 1, 0)
   gpu.end(inout f)
   gpu.submit(f)?

@@ -1,5 +1,6 @@
 module street
 
+import birds
 import city
 import leaves
 import models
@@ -118,7 +119,7 @@ effects { fs }
 function mood() -> render.Mood {
   return render.Mood {
     turn: 3.75, height: 0.075, sun: [20.0, 20.0, 21.5], sky: 1.0, settles: 0, snow: 0.0, snowfall: 0.0, wet: 0.0, fog: 0.0018, fog_high: 55.0, fog_low: -10.0, fog_color: [0.8, 0.95, 1.2], fog_forward: 0.7, fog_far: 260.0,
-    wind: [0.7, 0.7, 0.45], exposure: 0.5, shades: [9.0, 34.0, 110.0, 460.0], clouds: render.Clouds { cover: 0.8, low: 1300.0, high: 3000.0, thick: 0.03 },
+    wind: [0.7, 0.7, 0.45], exposure: 0.5, lens: 0.012, shutter: 0.01, shades: [9.0, 34.0, 110.0, 460.0], clouds: render.Clouds { cover: 0.8, low: 1300.0, high: 3000.0, thick: 0.03 },
   }
 }
 
@@ -291,8 +292,8 @@ effects { fs, io }
     ground("forest_ground_04", 3.4, 0.12, [0.5, 0.5, 0.4])?, ground("rocky_trail", 3.0, 0.08, [0.75, 0.72, 0.66])?, ground("leafy_grass", 6.0, 0.06, [0.5, 0.52, 0.38])?, ground("rock_boulder_dry", 5.0, 0.3, [0.5, 0.48, 0.45])?,
   ]
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
-  return Ok(render.Scene {
+  return birds.over(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: [], lamps: lamps, water: render.no_water(), falls: [], grounds: grounds,
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers, marks: render.no_marks() },
-  })
+  }, solid, [birds.Flock { at: space.p(0.0, 34.0, -45.0), count: 24, wide: 34.0, size: 1.0 }])
 }

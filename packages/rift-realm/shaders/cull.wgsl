@@ -100,6 +100,8 @@ fn cull_things(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= u32(view.how.w) + atomicLoad(&made[0])) { return; }
   let thing = thing_of(i);
+  // A bird is too small and too far for its shadow to show.
+  if (is_bird(thing) && view.how.z > 0.0) { return; }
   let shape = shape_of(thing.shape);
   let ball = ball_of(thing, shape, shape.ball);
   if (!in_view(ball)) { return; }

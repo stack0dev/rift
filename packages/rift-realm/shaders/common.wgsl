@@ -10,6 +10,7 @@ struct Frame {
   back: mat4x4f,
   // The camera, and the time in seconds.
   eye: vec4f,
+  // The camera one frame before, and the part of the time since then in which the picture takes light.
   eye_before: vec4f,
   // Pixels, and one over them.
   size: vec4f,
@@ -41,7 +42,7 @@ struct Frame {
   sky: vec4f,
   // The height of the water, or far below the land, how high its waves are, how many metres one sees into it, and its foam.
   water: vec4f,
-  // The colour that deep water throws back.
+  // The colour that deep water throws back, and how many metres wide the lens of the camera is.
   water_color: vec4f,
   // How much of the sky has clouds, from 0 to 1, the heights between which they are, and how fast light gets lost in them.
   clouds: vec4f,
@@ -245,8 +246,56 @@ fn turned(thing: Thing, n: vec3f) -> vec3f { return vec4f(n, 0.0) * thing.rows; 
 
 fn size_of(thing: Thing) -> f32 { return length(vec3f(thing.rows[0].x, thing.rows[1].x, thing.rows[2].x)); }
 
-// How far the wind moves a point of a plant: the whole plant leans, and its leaves shake.
+// --- Birds ---
+//
+// The thing of a bird stands still in the middle of what its flock flies around (`flies` in render.rift).
+
+fn is_bird(thing: Thing) -> bool { return thing.bend <= -100.0; }
+
+// Where a bird is around the middle of its flock. The flock goes around in one direction, and the middle of it wanders.
+fn bird_at(thing: Thing, time: f32) -> vec3f {
+  let wide = -100.0 - thing.bend;
+  let own = thing.own * 16u;
+  let flock = chance(u32(thing.rows[0].w * 8.0 + thing.rows[2].w * 64.0 + 65536.0));
+  let around = wide * mix(0.22, 0.6, chance(own + 1u));
+  let speed = mix(8.0, 11.0, chance(own + 2u)) / around * select(-1.0, 1.0, flock > 0.5);
+  let a = chance(own + 3u) * 6.283 + time * speed + 0.5 * sin(time * 0.31 + chance(own + 4u) * 6.283);
+  let far = around * (1.0 + 0.3 * sin(time * 0.23 + chance(own + 5u) * 6.283));
+  let up = wide * 0.12 * (chance(own + 6u) * 2.0 - 1.0 + 0.6 * sin(time * 0.41 + chance(own + 7u) * 6.283));
+  let drift = wide * 0.2 * vec2f(sin(time * 0.067 + flock * 9.0), sin(time * 0.049 + flock * 17.0));
+  return vec3f(cos(a) * far + drift.x, up, sin(a) * far + drift.y);
+}
+
+// Where a point of the model of a bird is around the middle of its flock.
+fn flight(thing: Thing, p: vec3f, time: f32) -> vec3f {
+  let own = thing.own * 16u;
+  // It beats its wings for a while and then glides. The hand follows the arm.
+  let beat = mix(0.12, 1.0, smoothstep(-0.45, 0.1, sin(time * 0.7 + chance(own + 8u) * 6.283)));
+  let phase = (time * mix(3.1, 3.9, chance(own + 9u)) + chance(own + 10u)) * 6.283;
+  let arm = max(abs(p.x) - 0.03, 0.0);
+  let hand = max(abs(p.x) - 0.2, 0.0);
+  let lift = 0.14 + beat * 0.62 * sin(phase);
+  let more = beat * 0.75 * sin(phase - 1.1) - 0.1;
+  let near = arm - hand;
+  var q = p;
+  if (arm > 0.0) {
+    q.x = sign(p.x) * (0.03 + near * cos(lift) + hand * cos(lift + more));
+    q.y += near * sin(lift) + hand * sin(lift + more);
+  }
+  q.y -= beat * 0.02 * sin(phase);
+  let here = bird_at(thing, time);
+  let front = normalize(bird_at(thing, time + 0.08) - here);
+  let later = normalize(bird_at(thing, time + 0.4) - bird_at(thing, time + 0.32));
+  let level = normalize(vec3f(-front.z, 0.0, front.x));
+  // It leans into its turn, as far as the turn is tight.
+  let up = normalize(cross(level, front) + level * clamp(dot(later - front, level) * 3.0, -0.9, 0.9));
+  let right = normalize(cross(front, up));
+  return here + (right * q.x + cross(right, front) * q.y - front * q.z) * size_of(thing);
+}
+
+// How far the wind moves a point of a plant: the whole plant leans, and its leaves shake. For a bird, how far it is from its place.
 fn sway(thing: Thing, shape: Shape, p: vec3f, place: vec3f, time: f32) -> vec3f {
+  if (is_bird(thing)) { return vec3f(thing.rows[0].w, thing.rows[1].w, thing.rows[2].w) + flight(thing, p, time) - place; }
   if (thing.bend <= 0.0) { return vec3f(0.0); }
   let root = vec2f(thing.rows[0].w, thing.rows[2].w);
   let along = frame.wind.xy;
@@ -262,6 +311,7 @@ fn sway(thing: Thing, shape: Shape, p: vec3f, place: vec3f, time: f32) -> vec3f 
 
 // The farthest that `sway` moves a point of a thing.
 fn sway_most(thing: Thing, shape: Shape) -> f32 {
+  if (is_bird(thing)) { return -100.0 - thing.bend + size_of(thing); }
   let tall = shape.height * size_of(thing);
   let along = length(frame.wind.xy);
   return frame.wind.z * max(thing.bend, 0.0) * (tall * along * 0.072 + min(tall, 3.0) * max(along, 1.0) * 0.03);

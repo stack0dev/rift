@@ -1,5 +1,6 @@
 module square
 
+import birds
 import castle
 import guild
 import models
@@ -137,14 +138,14 @@ effects { fs, io }
     ground("mossy_cobblestone", 2.8, 0.07, [0.6, 0.62, 0.52])?, ground("rocky_trail", 2.8, 0.1, [0.7, 0.66, 0.6])?, ground("forest_leaves_02", 2.6, 0.08, [0.75, 0.72, 0.68])?, ground("rock_boulder_dry", 5.0, 0.3, [0.5, 0.49, 0.46])?,
   ]
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
-  return Ok(render.Scene {
+  return birds.over(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: lamps, water: render.no_water(), falls: [], grounds: grounds, land: render.land_from(side(), pixels(), height, cover_at),
-  })
+  }, solid, [birds.Flock { at: space.p(0.0, 34.0, -30.0), count: 26, wide: 36.0, size: 1.0 }])
 }
 
 function mood() -> render.Mood {
   return render.Mood {
     turn: -2.15, height: 0.62, sun: [17.5, 16.6, 15.2], sky: 1.0, settles: 4, snow: 0.0, snowfall: 0.0, wet: 0.0, fog: 0.0014, fog_high: 30.0, fog_low: 0.0, fog_color: [0.8, 0.9, 1.05], fog_forward: 0.6, fog_far: 300.0,
-    wind: [0.8, 0.6, 0.5], exposure: 0.68, shades: [9.0, 36.0, 130.0, 480.0], clouds: render.Clouds { cover: 0.92, low: 1200.0, high: 3000.0, thick: 0.045 },
+    wind: [0.8, 0.6, 0.5], exposure: 0.68, lens: 0.012, shutter: 0.01, shades: [9.0, 36.0, 130.0, 480.0], clouds: render.Clouds { cover: 0.92, low: 1200.0, high: 3000.0, thick: 0.045 },
   }
 }

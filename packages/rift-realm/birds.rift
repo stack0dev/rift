@@ -1,0 +1,90 @@
+module birds
+
+import bake
+import castle
+import gltf
+import models
+import render
+import shaped
+import space
+
+// The birds of a scene: the model of a rook, and flocks that fly around a place. common.wgsl moves them (`flight`), so a bird is
+// one thing that never changes.
+
+/// Birds that circle a place, at most `wide` metres from it. A bird of the size 1 is 0.95 metres from tip to tip.
+type Flock = record {
+  at: space.P
+  count: I64
+  wide: F64
+  size: F64
+}
+
+/// The model has x to the right, y up, and the head along -z. The wings are flat, and common.wgsl beats them.
+function body(inout out: gltf.Part) -> Unit {
+  const sides = 10
+  // From the tail to the tip of the beak: z, the radius, and the height of the middle.
+  const rows = list_map([[0.2, 0.006, 0.006], [0.13, 0.026, 0.004], [0.05, 0.047, 0.0], [-0.04, 0.05, 0.0], [-0.1, 0.038, 0.008], [-0.145, 0.036, 0.014], [-0.178, 0.027, 0.014], [-0.19, 0.012, 0.01], [-0.215, 0.008, 0.006], [-0.243, 0.002, 0.0]], fn(l: List<F64>) -> List<space.P> {
+    return list_map(list_range(0, sides + 1), fn(k: I64) -> space.P {
+      const a = f64_of_int(k % sides) / f64_of_int(sides) * 6.28318530718
+      return space.p(f64_cos(a) * l[1], l[2] + f64_sin(a) * l[1], l[0])
+    })
+  })
+  shaped.net(inout out, rows, 1)
+}
+
+/// A flat piece between a front and a back edge. Both have x and z.
+function vane(inout out: gltf.Part, front: List<List<F64>>, back: List<List<F64>>, y: F64, own: I64) -> Unit {
+  const line = fn(edge: List<List<F64>>) -> List<space.P> { return list_map(edge, fn(e: List<F64>) -> space.P { return space.p(e[0], y, e[1]) }) }
+  shaped.net(inout out, [line(back), line(front)], own)
+}
+
+function wing(inout out: gltf.Part, side: F64) -> Unit {
+  const to = fn(edge: List<List<F64>>) -> List<List<F64>> { return list_map(edge, fn(e: List<F64>) -> List<F64> { return [e[0] * side, e[1]] }) }
+  vane(inout out, to([[0.02, -0.075], [0.08, -0.095], [0.15, -0.115], [0.2, -0.12], [0.26, -0.105], [0.31, -0.085]]), to([[0.02, 0.09], [0.08, 0.1], [0.15, 0.085], [0.2, 0.085], [0.26, 0.09], [0.31, 0.085]]), 0.02, 2)
+  // The long feathers of the hand stand apart like fingers.
+  for i in list_range(0, 5) {
+    const part = f64_of_int(i) / 4.0
+    const root = -0.085 + 0.17 * part
+    const a = -0.12 + 0.95 * part
+    const long = 0.165 - 0.035 * part
+    const tip = fn(z: F64, far: F64) -> List<F64> { return [0.3 + f64_cos(a) * long * far, z + f64_sin(a) * long * far] }
+    vane(inout out, to([[0.3, root - 0.02], tip(root - 0.015, 0.6), tip(root, 1.0)]), to([[0.3, root + 0.028], tip(root + 0.017, 0.6), tip(root + 0.004, 1.0)]), 0.02 + 0.001 * f64_of_int(i), 3 + i)
+  }
+}
+
+function rook() -> gltf.Mesh {
+  var out = gltf.no_part(0)
+  body(inout out)
+  wing(inout out, 1.0)
+  wing(inout out, -1.0)
+  vane(inout out, [[-0.025, 0.12], [0.0, 0.12], [0.025, 0.12]], [[-0.075, 0.265], [0.0, 0.29], [0.075, 0.265]], 0.004, 9)
+  return castle.mesh("rook", [out])
+}
+
+/// The scene with birds in it.
+function over(scene: render.Scene, solid: Text, flocks: List<Flock>) -> Result<render.Scene, Text>
+effects { fs }
+{
+  const loaded = models.add(scene.loaded, "rook", f"{solid}/rook.solid")?
+  const shape = match map_get(loaded.models, "rook") {
+    Some(m) => m.first
+    None => 0
+  }
+  var things = scene.things
+  for i in list_range(0, list_length(flocks)) {
+    const flock = flocks[i]
+    for k in list_range(0, flock.count) {
+      things = list_concat(things, render.thing(shape, flock.at, 0.0, 0.0, 0.0, flock.size, 211 * i + 7 * k + 1, render.flies(flock.wide), 0.0))
+    }
+  }
+  return Ok(render.Scene { ..scene, loaded: loaded, things: things, looks: map_set(scene.looks, "rook", render.Look { ..render.plain_look(), rough: 0.6, tint: [0.05, 0.065, 0.1], clean: true }) })
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder of the materials and the file to write") }
+  const folder = f"{args[0]}/brown_leather"
+  return bake.write(folder, gltf.Model { meshes: [rook()], materials: [gltf.materials_in(folder)?[0]], pieced: false }, args[1], 1000)
+}
