@@ -19,23 +19,34 @@ fn waves(p: vec2f, wide: f32) -> vec2f {
   return lean * frame.water.y;
 }
 
-// The light that comes back from the water in one direction: from what stands around it, or from the sky.
+// The light that comes back from a mirror or from water in one direction: from what stands around it, or from the sky.
 fn mirrored_by(place: vec3f, r: vec3f, above: vec3f) -> vec3f {
-  var query: ray_query;
-  rayQueryInitialize(&query, solids, RayDesc(1u, 255u, 0.05, 4000.0, place, r));
-  rayQueryProceed(&query);
-  let hit = rayQueryGetCommittedIntersection(&query);
-  if (hit.kind == 0u) { return above; }
-  let at = place + r * hit.t;
+  var from = 0.05;
+  var at: vec3f;
+  var long: f32;
   var met: Met;
-  if ((hit.instance_custom_data & LAND) != 0u) { met = land_met(at); } else { met = thing_met(hit); }
+  for (var i = 0; i < 2; i++) {
+    var query: ray_query;
+    rayQueryInitialize(&query, solids, RayDesc(1u, 255u, from, 4000.0, place, r));
+    rayQueryProceed(&query);
+    let hit = rayQueryGetCommittedIntersection(&query);
+    if (hit.kind == 0u) { return above; }
+    long = hit.t;
+    at = place + r * long;
+    if ((hit.instance_custom_data & LAND) != 0u) { met = land_met(at); } else { met = thing_met(hit); }
+    // The rays meet a simpler form than the one that is drawn, so a place can lie a little inside its own thing. A ray that
+    // leaves a thing through its back right after its start goes on.
+    if (met.leaf || long > 4.0 || dot(met.normal, r) <= 0.0) { break; }
+    from = long + 0.02;
+  }
   if (dot(met.normal, r) > 0.0) { met.normal = -met.normal; }
   let nl = dot(met.normal, frame.sun.xyz);
   var sun = max(nl, 0.0);
   if (met.leaf) { sun = sun * 0.7 + 0.25; }
   if (sun > 0.0) { sun *= shade_once(maps, compare, at + met.normal * 0.5) * cloud_shade(at); }
-  let color = met.color * (light[9].rgb * sun / PI + around(met.normal) * frame.sky.x * 0.6);
-  return far_fog(color, place, r, 0.0, hit.t);
+  let near = bounced_at(at, met.normal);
+  let color = met.color * (light[9].rgb * sun / PI + mix(around(met.normal) * frame.sky.x * 0.6, bounced_on(near, met.normal), near.sure)) + met.glow;
+  return far_fog(color, place, r, 0.0, long);
 }
 
 // `below` is the light of the ground under the water, `long` metres behind the surface.

@@ -66,7 +66,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         if (far >= lamp.reach || side <= 0.0) { continue; }
         if (lamp_seen(solids, lamp, place + met.normal * 0.02, vec3f(0.0))) { lamp_light += lamp.light * lamp_part(lamp, far) * side; }
       }
-      color = met.color * ((light[9].rgb * sun + lamp_light) / PI + bounced_on(b, met.normal) * b.sure * 0.95);
+      color = met.color * ((light[9].rgb * sun + lamp_light) / PI + bounced_on(b, met.normal) * b.sure * 0.95) + met.glow;
     }
     sums[0] += color * 0.282095;
     sums[1] += color * 0.488603 * d.y;

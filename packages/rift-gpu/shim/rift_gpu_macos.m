@@ -1038,6 +1038,8 @@ bool gw_open(const char *title, double wide, double high, bool mouse) {
         [window makeFirstResponder:view];
         [NSApp finishLaunching];
         [NSApp activate];
+        // The system can refuse to activate a program while another one is in use. The window still goes to the front.
+        [window orderFrontRegardless];
         return true;
     }
 }

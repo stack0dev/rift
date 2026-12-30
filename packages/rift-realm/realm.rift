@@ -6,6 +6,7 @@ import forest
 import mac
 import render
 import space
+import street
 import terrain
 import valley
 import village
@@ -16,8 +17,8 @@ import yard
 //   realm.main SOLID ASSETS SCENE
 //   realm.main SOLID ASSETS SCENE FILE X HEIGHT Z TURN TILT
 //
-// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, `falls`, `castle`, `village`, or `yard:`
-// and the names of models with commas between them. HEIGHT is above the land.
+// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, `falls`, `castle`, `village`, `street`, or
+// `yard:` and the names of models with commas between them. HEIGHT is above the land.
 
 type Place = record {
   scene: render.Scene
@@ -38,6 +39,10 @@ effects { fs, io }
   if name == "village" {
     const land = village.read(solid)?
     return Ok(Place { scene: village.scene(solid, assets, land)?, mood: village.mood(), height: fn(x: F64, z: F64) -> F64 { return terrain.height_of(land, x, z) } })
+  }
+  if name == "street" {
+    const land = street.read(solid)?
+    return Ok(Place { scene: street.scene(solid, assets, land)?, mood: street.mood(), height: fn(x: F64, z: F64) -> F64 { return terrain.height_of(land, x, z) } })
   }
   if text_starts_with(name, "yard:") { return Ok(Place { scene: yard.scene(solid, assets, text_split(text_slice(name, 5, text_length(name)), ","))?, mood: yard.mood(), height: yard.height }) }
   return Err(f"There is no scene {name}")

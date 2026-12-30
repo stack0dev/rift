@@ -69,3 +69,14 @@ effects { fs }
     models: map_set(to.models, name, Model { shapes: words(about, "shapes"), first: list_length(to.shapes) / 12, materials: materials }),
   })
 }
+
+/// The shapes as the shaders read them. Only the ball and the height of a shape are fractions. The rest are whole numbers,
+/// because a fraction of 32 bits cannot hold each number of a corner in a scene with more than 16 million of them.
+function shapes_packed(loaded: Loaded) -> Bytes {
+  var out = bytes_empty()
+  for i in list_range(0, list_length(loaded.shapes)) {
+    const column = i % 12
+    out = if column < 4 || column == 10 { bytes_concat(out, bytes_pack_f32_le([loaded.shapes[i]])) } else { bytes_push_u32_le(out, u32_wrap(int_of_f64(loaded.shapes[i]))) }
+  }
+  return out
+}

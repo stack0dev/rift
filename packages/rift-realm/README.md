@@ -33,11 +33,14 @@ the shapes of models in a row.
 | `mason.rift` | walls, arches, windows, battlements, beams, and roofs from single stones, planks, and slates |
 | `crag.rift` | builds the layered rocks of a hill |
 | `cottage.rift` | builds the houses, the barn, the fences, and the haystack of a village |
+| `shaped.rift` | smooth things: what a lathe turns, bent bars, rings, stars, and cloth |
+| `city.rift` | builds what stands in the street of a rich town: paving, an arch, a sphere of rings, lamps, pots, a cart, and cloths |
+| `town.rift` | builds the houses of that street |
 | `castle.rift` | builds the parts of a castle with them: a gatehouse, a house, a keep, a round tower, a wall, and what hangs on them |
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `rays.rift` | what rays meet: a simple form of each thing, and the land |
 | `render.rift` | the types of a scene and the passes of a frame |
-| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift` and `village.rift` also make their land |
+| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `street.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift`, `village.rift`, and `street.rift` also make their land |
 | `realm.rift` | the window and the pictures |
 | `shaders/` | the shaders. Each line of `parts.txt` has the files of one shader |
 
@@ -58,9 +61,11 @@ the shapes of models in a row.
    or snow on things. Large rocks can take their pictures by the place of each point (`Look.by_place`), so
    that pieces of a cliff meet without seams. Each stone of a wall can have a tone of its own, and the wall marks
    of rain (`Look.pieces`). A part of the trees can have the colours of autumn (`Look.autumn`).
+   A surface can be metal (`Look.metal`) or glow (`Look.glow`). The pictures of land far away do not show that they repeat.
 7. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The
-   shadows of the 64 nearest lamps are traced with rays (`lamps.wgsl`). The sky comes from the air
+   shadows of the 64 nearest lamps are traced with rays (`lamps.wgsl`): two rays for each pixel go to the lamps that
+   are the brightest there. A smooth surface sends a ray for what it mirrors (`water.wgsl`). The sky comes from the air
    (`sky.wgsl`). The clouds are a picture of the whole sky, made in 64 parts, one in each frame, while the
    last whole one is shown (`clouds.wgsl`). They also shade the land and the fog. A waterfall
    is five curved sheets that a ray meets where an equation says, with spray in the fog (`falls.wgsl`).
@@ -70,9 +75,9 @@ the shapes of models in a row.
 The forest has 10,700 placed things and grows 157,000 more. The valley has 441,000 trees on 4 by 4 km of
 land and grows 171,000 smaller things. The waterfall has cliffs of 60 m around a lake and grows 235,000
 plants and stones. The castle grows 174,000. The village has 323,000 trees
-around a lake and grows 261,000 plants and stones. A frame of 1920 by 1080 took 23 ms in the forest, 19 ms
-in the valley and at the waterfall, 17 ms at the castle, and 18 to 23 ms in the village, on an M3 Ultra with 60 GPU cores that other
-programs used too (measured 2026-12-29).
+around a lake and grows 261,000 plants and stones. The street has 26 lamps under mountains that water cut. A frame of 1920
+by 1080 took 21 ms in the forest, 19 ms in the valley, 20 ms at the waterfall and the castle, 20 to 22 ms in the village,
+and 16 to 19 ms in the street, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-29).
 
 ## Checks
 

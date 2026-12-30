@@ -43,7 +43,7 @@ struct Seen {
   normal: vec3f,
   flat_normal: vec3f,
   rough: f32,
-  // How much light goes through, from 0 to 1, or 2 when the surface glows. `rough` then says how much.
+  // How much light goes through, from 0 to 1, or 2 when the surface glows, and `rough` then says how much, or 3 for metal.
   through: f32,
   motion: vec2f,
 }
@@ -53,8 +53,9 @@ fn pack(s: Seen) -> vec4u {
   let n = vec2u((to_octahedral(s.normal) * 0.5 + 0.5) * 65535.0 + 0.5);
   let g = vec2u((to_octahedral(s.flat_normal) * 0.5 + 0.5) * 1023.0 + 0.5);
   let r = u32(clamp(s.rough, 0.0, 1.0) * 255.0 + 0.5);
-  // The last step says that the surface glows: see pixel.wgsl.
-  let t = select(u32(clamp(s.through, 0.0, 1.0) * 14.0 + 0.5), 15u, s.through > 1.0);
+  // The last two steps say that the surface is metal or glows: see pixel.wgsl.
+  var t = u32(clamp(s.through, 0.0, 1.0) * 13.0 + 0.5);
+  if (s.through > 1.0) { t = select(15u, 14u, s.through > 2.0); }
   return vec4u(c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u), n.x | (n.y << 16u), g.x | (g.y << 10u) | (r << 20u) | (t << 28u), pack2x16float(s.motion * 64.0));
 }
 
@@ -269,7 +270,7 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let motion = on_screen(now * i.at, frame.still) - on_screen(before * i.at, frame.before);
   let own = 0.86 + 0.28 * chance(thing.own + 77u);
   var shade = color.rgb * tint.rgb * mix(1.0, own, tint.a);
-  let share = f32(flags >> 16u) / 31.0;
+  let share = f32((flags >> 16u) & 31u) / 31.0;
   if (share > 0.0) { shade *= autumn(thing.own, now[0].xz, share); }
   // The plants of leaves.rift have a tone for each leaf in the whole part of u.
   if ((flags & 2u) != 0u && uv.x >= 1.0) { shade *= mix(vec3f(0.62, 0.7, 0.75), vec3f(1.65, 1.3, 0.8), clamp(floor(uv.x) / 7.0, 0.0, 1.0)); }
@@ -297,10 +298,38 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     return canopy(Seen(skin, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing, tint.a);
   }
   if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, log2(m.z + 1.0) * 0.1, 2.0, motion); }
-  let whole = Seen(shade, detail.w, n, face, max(detail.z * m.z, 0.04), select(0.0, 0.8, (flags & 2u) != 0u), motion);
+  let whole = Seen(shade, detail.w, n, face, max(detail.z * m.z, 0.04), select(select(0.0, 0.8, (flags & 2u) != 0u), 3.0, (flags & METAL) != 0u), motion);
   if (thing.bend >= 0.0 || (flags & 2u) != 0u) { return whole; }
   let place = now * i.at;
   return settled(whole, place, -thing.bend, distance(place, frame.eye.xyz) / frame.how.w);
+}
+
+// Two moves of a picture, and how much there is of the second one. They change from place to place, so far away the picture
+// does not show that it repeats (Quilez, "texture repetition").
+struct Spread {
+  a: vec2f,
+  b: vec2f,
+  part: f32,
+}
+
+fn spread_at(uv: vec2f) -> Spread {
+  let k = noise2(uv * 0.37) * 8.0;
+  let i = floor(k);
+  return Spread(sin(vec2f(3.0, 7.0) * i) * 5.0, sin(vec2f(3.0, 7.0) * (i + 1.0)) * 5.0, smoothstep(0.25, 0.75, k - i));
+}
+
+fn land_color(uv: vec2f, layer: i32, x: vec2f, y: vec2f, far: f32) -> vec4f {
+  let one = textureSampleGrad(colors, repeated, uv, layer, x, y);
+  if (far <= 0.0) { return one; }
+  let s = spread_at(uv);
+  return mix(one, mix(textureSampleGrad(colors, repeated, uv + s.a, layer, x, y), textureSampleGrad(colors, repeated, uv + s.b, layer, x, y), s.part), far);
+}
+
+fn land_detail(uv: vec2f, layer: i32, x: vec2f, y: vec2f, far: f32) -> vec4f {
+  let one = textureSampleGrad(details, repeated, uv, layer, x, y);
+  if (far <= 0.0) { return one; }
+  let s = spread_at(uv);
+  return mix(one, mix(textureSampleGrad(details, repeated, uv + s.a, layer, x, y), textureSampleGrad(details, repeated, uv + s.b, layer, x, y), s.part), far);
 }
 
 fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
@@ -329,24 +358,27 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
   let wall = vec2f(dot(place.xz, side), -place.y);
   let wall_x = vec2f(clamp(dot(x.xz, side), -most, most), clamp(-x.y, -most, most));
   let wall_y = vec2f(clamp(dot(y.xz, side), -most, most), clamp(-y.y, -most, most));
+  let spread = smoothstep(25.0, 70.0, far);
   for (var i = 0; i < 8; i++) {
     if (much[i] <= 0.0) { continue; }
     let m = materials[i * 2];
+    var again = vec3f(0.0);
     var c = vec4f(0.0);
     var d = vec4f(0.0);
     if (steep < 1.0) {
-      c = textureSampleGrad(colors, repeated, place.xz / m.z, i, dx / m.z, dy / m.z) * (1.0 - steep);
-      d = textureSampleGrad(details, repeated, place.xz / m.z, i, dx / m.z, dy / m.z) * (1.0 - steep);
+      c = land_color(place.xz / m.z, i, dx / m.z, dy / m.z, spread) * (1.0 - steep);
+      d = land_detail(place.xz / m.z, i, dx / m.z, dy / m.z, spread) * (1.0 - steep);
+      again = textureSampleGrad(colors, repeated, place.xz.yx / m.z * 0.13, i, dx.yx / m.z * 0.13, dy.yx / m.z * 0.13).rgb * (1.0 - steep);
       bump += (d.xy * 2.0 - (1.0 - steep)) * much[i];
     }
     if (steep > 0.0) {
-      c += textureSampleGrad(colors, repeated, wall / m.z, i, wall_x / m.z, wall_y / m.z) * steep;
-      let on_wall = textureSampleGrad(details, repeated, wall / m.z, i, wall_x / m.z, wall_y / m.z) * steep;
+      c += land_color(wall / m.z, i, wall_x / m.z, wall_y / m.z, spread) * steep;
+      let on_wall = land_detail(wall / m.z, i, wall_x / m.z, wall_y / m.z, spread) * steep;
+      again += textureSampleGrad(colors, repeated, wall.yx / m.z * 0.13, i, wall_x.yx / m.z * 0.13, wall_y.yx / m.z * 0.13).rgb * steep;
       wall_bump += (on_wall.xy * 2.0 - steep) * much[i];
       d += on_wall;
     }
     // The same picture much larger hides that it repeats far away.
-    let again = textureSampleGrad(colors, repeated, place.xz.yx / m.z * 0.13, i, dx.yx / m.z * 0.13, dy.yx / m.z * 0.13).rgb;
     let mean = textureSampleLevel(colors, repeated, vec2f(0.5), i, 11.0).rgb;
     color += mix(c.rgb, c.rgb * again / max(mean, vec3f(0.02)), 0.2 + 0.4 * smoothstep(20.0, 150.0, far)) * materials[i * 2 + 1].rgb * much[i];
     rough += d.z * much[i];

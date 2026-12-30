@@ -52,7 +52,13 @@ function add_stone(inout out: gltf.Part, corners: List<space.P>, own: I64) -> Un
 }
 
 /// `add_stone` for edges with a given radius.
-function add_rounded(inout out: gltf.Part, corners: List<space.P>, own: I64, round: F64) -> Unit {
+function add_rounded(inout out: gltf.Part, corners: List<space.P>, own: I64, round: F64) -> Unit { add_piece(inout out, corners, own, round, true) }
+
+/// A piece with straight faces, as a saw or a plane leaves them.
+function add_sawn(inout out: gltf.Part, corners: List<space.P>, own: I64, round: F64) -> Unit { add_piece(inout out, corners, own, round, false) }
+
+/// A piece with eight corners. The faces of a worn one are rough, and it has lost some chips.
+function add_piece(inout out: gltf.Part, corners: List<space.P>, own: I64, round: F64, is_worn: Bool) -> Unit {
   const long = fn(a: I64, b: I64) -> F64 { return space.long(space.minus(corners[b], corners[a])) * 0.5 }
   const half = [f64_max(long(0, 1), long(2, 3)), f64_max(long(0, 2), long(1, 3)), long(0, 4)]
   const inner = list_map(half, fn(h: F64) -> F64 { return f64_max(h - round, 0.0) })
@@ -64,22 +70,30 @@ function add_rounded(inout out: gltf.Part, corners: List<space.P>, own: I64, rou
     const other = (axis + 1) % 3
     const third = (axis + 2) % 3
     const way = if side % 2 == 0 { -1.0 } else { 1.0 }
-    const across = int_min(int_max(int_of_f64(half[other] / 0.05), 3), 14)
-    const down = int_min(int_max(int_of_f64(half[third] / 0.05), 3), 14)
+    // The rows of corners along a side. A sawn piece has them only where its edges start.
+    const rows = fn(k: I64) -> List<F64> {
+      if !is_worn { return [-1.0, 0.0 - inner[k] / half[k], inner[k] / half[k], 1.0] }
+      const count = int_min(int_max(int_of_f64(half[k] / 0.05), 3), 14)
+      // More corners near the edges, where the stone is round.
+      return list_map(list_range(0, count + 1), fn(i: I64) -> F64 {
+        const x = f64_of_int(i) / f64_of_int(count) * 2.0 - 1.0
+        return x * (1.5 - 0.5 * x * x)
+      })
+    }
+    const over = rows(other)
+    const under = rows(third)
+    const across = list_length(over) - 1
+    const down = list_length(under) - 1
     const first = list_length(out.points) / 3
     for j in list_range(0, down + 1) {
       for i in list_range(0, across + 1) {
-        const s = f64_of_int(i) / f64_of_int(across) * 2.0 - 1.0
-        const t = f64_of_int(j) / f64_of_int(down) * 2.0 - 1.0
-        // More corners near the edges, where the stone is round.
-        const ease = fn(x: F64) -> F64 { return x * (1.5 - 0.5 * x * x) }
-        const flat = list_map([0, 1, 2], fn(k: I64) -> F64 { return half[k] * if k == axis { way } else if k == other { ease(s) } else { ease(t) } })
+        const flat = list_map([0, 1, 2], fn(k: I64) -> F64 { return half[k] * if k == axis { way } else if k == other { over[i] } else { under[j] } })
         const core = list_map([0, 1, 2], fn(k: I64) -> F64 { return f64_min(f64_max(flat[k], 0.0 - inner[k]), inner[k]) })
         const edge = space.unit(space.p(flat[0] - core[0], flat[1] - core[1], flat[2] - core[2]))
         const plain = space.plus(space.p(core[0], core[1], core[2]), space.times(edge, round))
         const about = inside(corners, plain.x / half[0], plain.y / half[1], plain.z / half[2])
-        const worn = noise.rough(about.x * 5.0 + about.y * 3.1 + f64_of_int(own % 97), about.z * 5.0 - about.y * 4.3, 3, 17) * 0.05
-        const chipped = f64_max(noise.smooth(about.x * 2.3 + f64_of_int(own % 89) * 3.0, about.y * 2.3 + about.z * 1.9, 5) - 0.72, 0.0) * 0.12
+        const worn = if !is_worn { 0.0 } else { noise.rough(about.x * 5.0 + about.y * 3.1 + f64_of_int(own % 97), about.z * 5.0 - about.y * 4.3, 3, 17) * 0.05 }
+        const chipped = if !is_worn { 0.0 } else { f64_max(noise.smooth(about.x * 2.3 + f64_of_int(own % 89) * 3.0, about.y * 2.3 + about.z * 1.9, 5) - 0.72, 0.0) * 0.12 }
         const place = inside(corners, plain.x / half[0] * (1.0 - (chipped - worn) / half[0]), plain.y / half[1] * (1.0 - (chipped - worn) / half[1]), plain.z / half[2] * (1.0 - (chipped - worn) / half[2]))
         out = gltf.Part {
           ..out,

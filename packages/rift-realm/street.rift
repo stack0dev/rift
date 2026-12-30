@@ -1,0 +1,298 @@
+module street
+
+import city
+import leaves
+import models
+import noise
+import render
+import space
+import terrain
+import town
+
+// A street of a rich town at dusk: an arch with stars, steps to a sphere of rings, tall houses, and mountains with snow. The
+// street goes along -z.
+
+function side() -> F64 => 2560.0
+
+function pixels() -> I64 => 2048
+
+/// A shape at a place, which looks along (sin turn, cos turn) in x and z.
+type Stand = record {
+  name: Text
+  x: F64
+  z: F64
+  turn: F64
+}
+
+function stand(name: Text, x: F64, z: F64, turn: F64) -> Stand => Stand { name: name, x: x, z: z, turn: turn }
+
+/// The cells on a side of the land that water cuts.
+function coarse() -> I64 => 512
+
+/// Where the steps start, and where the square above them does.
+function steps_at() -> F64 => -36.0
+
+function square_at() -> F64 => steps_at() - city.step_long() * f64_of_int(city.step_count())
+
+function square_high() -> F64 => city.step_high() * f64_of_int(city.step_count())
+
+/// How far a place is from the ground that the town stands on.
+function from_town(x: F64, z: F64) -> F64 {
+  const dx = f64_max(f64_abs(x) - 46.0, 0.0)
+  const dz = f64_max(f64_max(z - 60.0, -96.0 - z), 0.0)
+  return f64_sqrt(dx * dx + dz * dz)
+}
+
+/// The land as the water leaves it: a valley around the town, and mountains around the valley.
+function mountains() -> terrain.Grid {
+  const n = coarse()
+  const cell = side() / f64_of_int(n - 1)
+  const at = fn(i: I64) -> F64 { return f64_of_int(i) * cell - side() * 0.5 }
+  const grid = fn(one: fn(F64, F64) -> F64) -> List<F64> { return terrain.rows(n, fn(j: I64) -> List<F64> { return list_map(list_range(0, n), fn(i: I64) -> F64 { return one(at(i), at(j)) }) }) }
+  const rise = grid(fn(x: F64, z: F64) -> F64 {
+    const away = from_town(x, z) + noise.rough(x / 160.0, z / 160.0, 3, 21) * 160.0
+    // The rivers of the valley run around the town.
+    if away > 60.0 && away < 85.0 { return -1.0 }
+    return (0.03 + 0.95 * noise.ramp(260.0, 700.0, away)) * (0.35 + 1.3 * noise.smooth(x / 340.0, z / 340.0, 11)) * (0.7 + 0.6 * noise.smooth(x / 60.0, z / 60.0, 12))
+  })
+  const start = grid(fn(x: F64, z: F64) -> F64 { return from_town(x, z) * 0.05 + noise.rough(x / 130.0, z / 130.0, 4, 17) * 9.0 })
+  return terrain.cut(terrain.Grid { side: n, high: start }, rise, terrain.Cut { cell: cell, rounds: 160, water: 0.03, creep: 0.05, steep: 0.85 })
+}
+
+/// The height of the ground of the town at a place.
+function town_high(z: F64) -> F64 => square_high() * noise.ramp(0.0 - steps_at() + 1.0, 0.0 - square_at(), 0.0 - z)
+
+/// The height of the land at a place. `m` is from `mountains`. The town stands on a hill above the valley.
+function shaped(m: terrain.Grid, x: F64, z: F64) -> F64 {
+  const away = from_town(x, z)
+  if away <= 0.0 { return town_high(z) }
+  const cell = side() / f64_of_int(m.side - 1)
+  const valley = -30.0
+  const wild = noise.rough(x / 46.0, z / 46.0, 5, 23) * 13.0 + f64_abs(noise.rough(x / 21.0, z / 21.0, 3, 29)) * 7.0
+  const high = terrain.smooth_at(m, (x + side() * 0.5) / cell, (z + side() * 0.5) / cell) + valley + wild * noise.ramp(10.0, 120.0, away)
+  return town_high(z) + (high - town_high(z)) * noise.ramp(3.0, 80.0, away)
+}
+
+/// How much there is of each material at a pixel: small stones, grass, rock, snow, and the floor of a wood.
+function cover_at(high: List<F64>, i: I64, j: I64) -> List<F64> {
+  const n = pixels()
+  const step = side() / f64_of_int(n - 1)
+  const x = f64_of_int(i) * step - side() * 0.5
+  const z = f64_of_int(j) * step - side() * 0.5
+  if from_town(x, z) <= 0.0 { return [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+  const here = high[j * n + i]
+  /// How steep the land is between two places that are `by` pixels from here.
+  const steep_over = fn(by: I64) -> F64 {
+    const dx = high[j * n + int_min(i + by, n - 1)] - high[j * n + int_max(i - by, 0)]
+    const dz = high[int_min(j + by, n - 1) * n + i] - high[int_max(j - by, 0) * n + i]
+    return f64_sqrt(dx * dx + dz * dz) / (2.0 * step * f64_of_int(by))
+  }
+  const steep = steep_over(1)
+  const rough = noise.rough(x * 0.05, z * 0.05, 4, 81)
+  const snow = noise.ramp(0.0, 50.0, here + rough * 70.0) * (1.0 - noise.ramp(0.8, 1.0, steep_over(8) * 0.7 + steep * 0.3 + rough * 0.7))
+  const rock = noise.ramp(0.55, 0.8, steep + rough * 0.6) * (1.0 - snow)
+  const rest = (1.0 - snow) * (1.0 - rock)
+  return [0.0, rest * 0.5, rock, snow, rest * 0.5, 0.0, 0.0, 0.0]
+}
+
+/// Writes the land. With a second file it also draws the land from above.
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const args = program_args()
+  const m = mountains()
+  const n = pixels()
+  const step = side() / f64_of_int(n - 1)
+  const high = terrain.rows(n, fn(j: I64) -> List<F64> { return list_map(list_range(0, n), fn(i: I64) -> F64 { return shaped(m, f64_of_int(i) * step - side() * 0.5, f64_of_int(j) * step - side() * 0.5) }) })
+  print(f"highest {list_fold(high, 0.0, f64_max)}")
+  if list_length(args) > 1 { leaves.write_picture(args[1], n, terrain.relief(terrain.Grid { side: n, high: high }, step, -100.0))? }
+  return terrain.write_land(args[0], n, high, fn(i: I64, j: I64) -> List<F64> { return cover_at(high, i, j) })
+}
+
+function read(solid: Text) -> Result<terrain.Land, Text>
+effects { fs }
+{
+  return terrain.read_land(solid + "/street.land", pixels(), side())
+}
+
+function mood() -> render.Mood {
+  return render.Mood {
+    turn: 3.75, height: 0.075, sun: [20.0, 20.0, 21.5], sky: 1.0, settles: 0, fog: 0.0018, fog_high: 55.0, fog_low: -10.0, fog_color: [0.8, 0.95, 1.2], fog_forward: 0.7, fog_far: 260.0,
+    wind: [0.7, 0.7, 0.45], exposure: 0.5, shades: [9.0, 34.0, 110.0, 460.0], clouds: render.Clouds { cover: 0.8, low: 1300.0, high: 3000.0, thick: 0.03 },
+  }
+}
+
+function scene(solid: Text, assets: Text, land: terrain.Land) -> Result<render.Scene, Text>
+effects { fs, io }
+{
+  var loaded = models.nothing(8)
+  for name in ["city", "castle", "crown", "leaves", "periwinkle_plant", "wooden_lantern_01", "spinning_wheel_01", "wooden_barrels_01", "wine_barrel_01", "wicker_basket_01", "wooden_crate_01", "painted_wooden_bench", "fir_sapling_medium"] {
+    loaded = models.add(loaded, name, f"{solid}/{name}.solid")?
+  }
+  const all = loaded.models
+  const first = fn(name: Text) -> I64 { return match map_get(all, name) {
+    Some(m) => m.first
+    None => 0
+  } }
+  var parts: Map<Text, I64> = map_empty()
+  for name in city.names() { parts = map_set(parts, name, first("city") + map_size(parts)) }
+  const known = parts
+  const floor = fn(z: F64) -> F64 { return if z < steps_at() - 1.0 { square_high() } else { 0.0 } }
+  /// A shape that looks along (sin turn, cos turn) in x and z.
+  const put = fn(shape: I64, x: F64, y: F64, z: F64, turn: F64, size: F64, bend: F64) -> List<F64> {
+    return render.thing(shape, space.p(x, y, z), 1.57079632679 - turn, 0.0, 0.0, size, int_of_f64(f64_abs(x * 31.0 + z * 17.0 + y * 5.0)), bend, 0.0)
+  }
+  const built = fn(name: Text, x: F64, y: F64, z: F64, turn: F64) -> List<F64> { return put(map_get_or(known, name, 0), x, y, z, turn, 1.0, 0.0) }
+  const quarter = 1.57079632679
+
+  var things: List<F64> = []
+  var lamps: List<render.Lamp> = []
+  // The street, the arch, the steps, and the sphere.
+  for i in list_range(0, 8) { for part in ["paving", "inlay"] { things = list_concat(things, built(part, 0.0, 0.0, 28.0 - 8.0 * f64_of_int(i), 0.0)) } }
+  for i in list_range(0, 5) { for part in ["paving", "inlay"] { things = list_concat(things, built(part, 0.0, square_high(), square_at() - 8.0 * f64_of_int(i), 0.0)) } }
+  things = list_concat(things, list_concat(built("arch", 0.0, 0.0, -24.0, 0.0), list_concat(built("steps", 0.0, 0.0, steps_at(), 0.0), built("sphere", 0.0, square_high(), -62.0, 0.0))))
+  lamps = list_push(lamps, render.Lamp { at: space.p(0.0, square_high() + 9.2, -62.0), reach: 40.0, light: [120.0, 84.0, 40.0], size: 2.0, flicker: 0.05 })
+
+  // The houses.
+  const left = fn(name: Text, z: F64) -> Stand { return stand(name, -10.6, z, quarter) }
+  const right = fn(name: Text, z: F64) -> Stand { return stand(name, 10.6, z, 0.0 - quarter) }
+  const homes = [
+    left("gallery", -2.0), left("bay", -14.0), left("row_brick", -22.55), left("villa", -31.0), left("row_stone", -40.5), left("row_brick", -49.0), left("bay", -58.0), left("row_stone", -67.0), left("hall", -80.0), left("row_brick", 9.5), left("villa", 18.5), left("gallery", 31.0),
+    right("villa", 1.5), right("hall", -11.5), right("row_stone", -23.45), right("row_brick", -31.4), right("bay", -40.0), right("row_stone", -49.0), right("villa", -58.0), right("gallery", -70.0), right("bay", 11.0), right("row_stone", 20.0), right("hall", 32.5),
+  ]
+  for h in homes { things = list_concat(things, built(h.name, h.x, floor(h.z), h.z, h.turn)) }
+  things = list_concat(things, list_concat(built("tower", 24.0, 0.0, -33.0, 0.0 - quarter), built("tower", -27.0, square_high(), -74.0, quarter)))
+  // Roofs of the streets behind.
+  for i in list_range(0, 10) {
+    for on_left in [true, false] {
+      const z = 26.0 - 12.0 * f64_of_int(i)
+      const x = 27.0 + 6.0 * noise.chance(i * 2 + if on_left { 1 } else { 0 })
+      if !on_left && z < -20.0 && z > -46.0 { continue }
+      things = list_concat(things, built(if noise.chance(i + 40) > 0.5 { "row_stone" } else { "bay" }, if on_left { 0.0 - x } else { x }, floor(z) + 1.5, z, if on_left { quarter } else { 0.0 - quarter }))
+    }
+  }
+
+  // The low walls at both sides, lamps, and boxes with flowers.
+  for s in [-1.0, 1.0] {
+    const look = 0.0 - quarter * s
+    for i in list_range(0, 12) {
+      const z = 14.5 - 3.0 * f64_of_int(i)
+      if z < -20.0 || i % 6 == 3 { continue }
+      things = list_concat(things, built("balustrade", 6.9 * s, 0.0, z, look))
+    }
+    for z in [6.0, -8.0, -19.0, -33.5] {
+      things = list_concat(things, built("lamp", 6.15 * s, 0.0, z, 0.0))
+      lamps = list_push(lamps, render.Lamp { at: space.p(6.15 * s, city.lamp_high(), z), reach: 13.0, light: [9.0, 5.8, 2.3], size: 0.42, flicker: 0.12 })
+    }
+    for k in list_range(0, 4) {
+      const z = square_at() - 2.0 - 9.0 * f64_of_int(k)
+      things = list_concat(things, built("lamp", 6.6 * s, square_high(), z, 0.0))
+      lamps = list_push(lamps, render.Lamp { at: space.p(6.6 * s, square_high() + city.lamp_high(), z), reach: 11.0, light: [7.0, 4.4, 1.7], size: 0.42, flicker: 0.12 })
+    }
+  }
+  const grow = fn(name: Text, shape: I64, x: F64, y: F64, z: F64, turn: F64, size: F64) -> List<F64> { return put(first(name) + shape, x, y, z, turn, size, 0.6) }
+  const boxes = [[-6.05, -11.5], [-6.05, -16.0], [6.05, -12.0], [6.05, -16.0], [-6.05, -30.0], [6.05, -30.0]]
+  for i in list_range(0, list_length(boxes)) {
+    const b = boxes[i]
+    things = list_concat(things, built("planter", b[0], 0.0, b[1], quarter))
+    for k in list_range(0, 4) { things = list_concat(things, grow("leaves", 15 + k % 2, b[0] + 0.1 * noise.chance(i * 9 + k), 0.5, b[1] - 0.52 + 0.35 * f64_of_int(k), f64_of_int(k * 7 + i), 1.1)) }
+    for k in list_range(0, 3) { things = list_concat(things, grow("periwinkle_plant", k % 3, b[0], 0.56, b[1] - 0.4 + 0.4 * f64_of_int(k), f64_of_int(k * 5 + i), 1.6)) }
+  }
+
+  // An orange tree in a pot, with its fruits near the outside of the crown.
+  const orange_tree = fn(x: F64, z: F64, size: F64, own: I64) -> List<F64> {
+    var out = list_concat(built("pot", x, 0.0, z, f64_of_int(own)), grow("crown", 7, x, 0.85, z, f64_of_int(own), size))
+    for i in list_range(0, 26) {
+      const up = 1.0 - 1.7 * (f64_of_int(i) + 0.5) / 26.0
+      const a = f64_of_int(i) * 2.39996
+      const r = f64_sqrt(1.0 - up * up) * 1.08 * size
+      out = list_concat(out, built("orange", x + f64_cos(a) * r, 0.85 + size * (1.95 + 0.8 * up), z + f64_sin(a) * r, 0.0))
+    }
+    return out
+  }
+  things = list_concat(things, list_concat(orange_tree(-4.7, -1.6, 1.12, 1), list_concat(orange_tree(5.6, -27.5, 1.1, 2), orange_tree(-5.6, 11.0, 1.0, 3))))
+  for c in [[-5.2, -34.4], [5.2, -34.4], [-5.3, -20.5], [5.3, 12.0]] { things = list_concat(things, list_concat(built("pot", c[0], 0.0, c[1], c[1]), grow("crown", 8, c[0], 0.75, c[1], c[1], 0.95))) }
+  for k in list_range(0, 5) { for s in [-1.0, 1.0] {
+    const z = square_at() - 5.0 - 7.0 * f64_of_int(k)
+    things = list_concat(things, list_concat(built("pot", 5.6 * s, square_high(), z, z), grow("crown", 8, 5.6 * s, square_high() + 0.75, z, z, 1.05)))
+  } }
+
+  // The cart, the pot with flowers before it, and the table.
+  things = list_concat(things, built("cart", 4.75, 0.0, 0.0, 0.0 - quarter + 0.12))
+  lamps = list_push(lamps, render.Lamp { at: space.p(3.85, 1.72, 0.5), reach: 7.0, light: [2.6, 1.6, 0.6], size: 0.24, flicker: 0.2 })
+  things = list_concat(things, built("pot", 3.35, 0.0, 4.1, 0.4))
+  for k in list_range(0, 9) {
+    const a = f64_of_int(k) * 2.39996
+    const r = 0.18 * f64_sqrt(f64_of_int(k))
+    things = list_concat(things, grow("leaves", 15 + k % 2, 3.35 + f64_cos(a) * r, 0.82, 4.1 + f64_sin(a) * r, a, 1.25))
+    things = list_concat(things, grow("periwinkle_plant", k % 3, 3.35 + f64_cos(a) * (r + 0.12), 0.88, 4.1 + f64_sin(a) * (r + 0.12), a, 1.7))
+  }
+  things = list_concat(things, built("table", -4.35, 0.0, 3.3, quarter - 0.12))
+
+  // Cloths, plants, and lanterns on the houses.
+  things = list_concat(things, list_concat(built("wash", -8.3, 7.1, 0.2, quarter), built("wash", -8.4, 7.1, -5.6, quarter)))
+  things = list_concat(things, list_concat(built("awning", -10.55, 4.3, -4.0, quarter), list_concat(built("awning", -10.55, 4.3, -16.5, quarter), built("awning", 10.55, 4.4, -8.4, 0.0 - quarter))))
+  for s in [-1.0, 1.0] { things = list_concat(things, built("drape", 7.15 * s, 9.7, -22.15, 0.0)) }
+  // Banners, as [x, height, z, the turn of the wall, the number of the part in castle.names].
+  for i in list_range(0, 4) {
+    const spot = [[-10.35, 9.0, -9.25, quarter, 7.0], [10.3, 9.4, -3.2, 0.0 - quarter, 8.0], [10.3, 9.0, -19.5, 0.0 - quarter, 7.0], [-10.35, 9.0, -18.75, quarter, 7.0]][i]
+    things = list_concat(things, put(first("castle") + int_of_f64(spot[4]), spot[0], spot[1], spot[2], spot[3], 1.1, 0.0))
+  }
+  // Ivy, as [x, z, the turn of the wall, size, height].
+  const vines = [[-8.4, -22.4, 0.0, 2.1, 0.0], [-6.2, -22.45, 0.0, 1.8, 0.0], [8.3, -22.4, 0.0, 2.2, 0.0], [6.3, -22.45, 0.0, 1.9, 0.0], [-10.5, -9.2, quarter, 2.0, 0.0], [10.5, -3.2, 0.0 - quarter, 2.3, 0.0], [10.5, -19.3, 0.0 - quarter, 2.2, 0.0], [-10.5, -18.4, quarter, 2.4, 0.0], [10.5, 5.8, 0.0 - quarter, 2.0, 0.0]]
+  for i in list_range(0, list_length(vines)) {
+    const v = vines[i]
+    things = list_concat(things, put(first("leaves") + 12 + i % 3, v[0], v[4], v[1], v[2], v[3], 0.12))
+  }
+  // Flowers that hang from the galleries and balconies.
+  const hung = [[-8.75, 5.7, 2.5], [-8.75, 5.7, -1.4], [-8.75, 5.7, -7.6], [9.25, 6.1, 4.0], [9.25, 6.1, 1.4], [9.6, 10.9, 1.4], [-10.2, 5.3, -10.6], [9.9, 5.2, -6.0], [9.9, 5.2, -13.9]]
+  for i in list_range(0, list_length(hung)) {
+    const h = hung[i]
+    for k in list_range(0, 5) {
+      const z = h[2] - 0.6 + 0.3 * f64_of_int(k)
+      things = list_concat(things, list_concat(grow("periwinkle_plant", k % 3, h[0], h[1], z, f64_of_int(i * 5 + k), 2.2), grow("leaves", 15 + k % 2, h[0], h[1] - 0.25, z, f64_of_int(i + k), 0.95)))
+    }
+  }
+  const under = [[-12.0, 2.95, 3.2], [-12.0, 2.95, -4.0], [-12.0, 2.95, -14.0], [12.0, 2.95, 3.6], [12.0, 2.95, -5.2], [12.0, 2.95, -11.5], [12.0, 2.95, -17.6], [-12.0, 2.95, -28.8]]
+  for i in list_range(0, list_length(under)) {
+    const u = under[i]
+    things = list_concat(things, put(first("wooden_lantern_01"), u[0], u[1], u[2], 0.3, 1.9, 0.0))
+    lamps = list_push(lamps, render.Lamp { at: space.p(u[0], u[1] + 0.3, u[2]), reach: 9.0, light: [5.0, 3.0, 1.1], size: 0.26, flicker: 0.25 })
+  }
+  // What stands in the walk below the arches.
+  const props = [stand("spinning_wheel_01", -11.6, 2.2, 1.2), stand("wooden_barrels_01", -11.8, -6.6, 0.5), stand("wicker_basket_01", -11.3, -1.2, 0.2), stand("wooden_crate_01", -11.6, -0.2, 0.7), stand("wine_barrel_01", -11.5, -12.2, 0.0), stand("painted_wooden_bench", -11.7, -15.8, 1.57), stand("wooden_barrels_01", 11.7, -7.6, 2.0), stand("wooden_crate_01", 11.4, -13.8, 0.4), stand("wine_barrel_01", 11.6, -0.4, 0.9)]
+  for q in props { things = list_concat(things, put(first(q.name), q.x, 0.06, q.z, q.turn, 1.0, 0.0)) }
+  // Firs on the hills behind the town.
+  for j in list_range(-28, 14) {
+    for i in list_range(-28, 28) {
+      const x = (f64_of_int(i) + noise.at(i, j, 1) * 0.9) * 15.0
+      const z = (f64_of_int(j) + noise.at(i, j, 2) * 0.9) * 15.0
+      const here = terrain.height_of(land, x, z)
+      if from_town(x, z) < 45.0 || here > 30.0 || noise.at(i, j, 3) > 0.75 { continue }
+      things = list_concat(things, render.thing(first("fir_sapling_medium") + int_of_f64(noise.at(i, j, 6) * 2.99), space.p(x, here - 0.3, z), noise.at(i, j, 7) * 6.28, 0.0, 0.0, 3.0 + 1.8 * noise.at(i, j, 4), i * 71 + j, 1.0, 0.0))
+    }
+  }
+
+  const leaf = render.Look { ..render.plain_look(), leaf: true, differ: 0.5 }
+  const cloth = render.Look { ..render.plain_look(), rough: 1.2 }
+  var looks: Map<Text, render.Look> = map_empty()
+  for i in list_range(0, list_length(town.folders())) { looks = map_set(looks, f"city/{i}", city.look(i)) }
+  looks = map_set(looks, "castle/6", render.Look { ..cloth, tint: [1.7, 0.85, 0.12] })
+  looks = map_set(looks, "castle/7", render.Look { ..cloth, tint: [0.75, 0.05, 0.03] })
+  looks = map_set(looks, "castle/8", render.Look { ..cloth, tint: [0.06, 0.2, 0.26] })
+  for name in ["leaves/0", "crown/0", "periwinkle_plant"] { looks = map_set(looks, name, leaf) }
+  looks = map_set(looks, "leaves/3", render.Look { ..leaf, tint: [0.95, 0.3, 0.62] })
+  looks = map_set(looks, "fir_sapling_medium/1", render.Look { ..leaf, tint: [0.45, 0.58, 0.55] })
+  const ground = fn(name: Text, wide: F64, high: F64, tint: List<F64>) -> Result<render.Ground, Text> effects { fs } {
+    return Ok(render.Ground { ..render.scanned(assets, name, wide, high)?, tint: tint })
+  }
+  const grounds = [
+    ground("cobblestone_floor_08", 2.6, 0.03, [0.5, 0.46, 0.42])?, ground("leafy_grass", 3.0, 0.06, [0.5, 0.52, 0.38])?, ground("rock_boulder_dry", 9.0, 0.3, [0.36, 0.38, 0.42])?, ground("snow_02", 4.0, 0.1, [2.2, 2.25, 2.3])?,
+    ground("forest_ground_04", 3.4, 0.12, [0.5, 0.5, 0.4])?, ground("rocky_trail", 3.0, 0.08, [0.75, 0.72, 0.66])?, ground("leafy_grass", 6.0, 0.06, [0.5, 0.52, 0.38])?, ground("rock_boulder_dry", 5.0, 0.3, [0.5, 0.48, 0.45])?,
+  ]
+  print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
+  return Ok(render.Scene {
+    loaded: loaded, looks: looks, things: things, kinds: [], lamps: lamps, water: render.no_water(), falls: [], grounds: grounds,
+    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers },
+  })
+}

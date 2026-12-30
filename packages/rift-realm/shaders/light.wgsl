@@ -16,6 +16,9 @@
 @group(1) @binding(13) var clouds: texture_2d<f32>;
 @group(1) @binding(14) var cloud_shades: texture_2d<f32>;
 
+// Surfaces that are less rough than this send a ray for what they mirror. Leaves are too small to show it.
+const MIRROR = 0.42;
+
 // The light from all sides on a surface, divided by pi.
 fn around(n: vec3f) -> vec3f {
   let e = light[0].rgb * 0.282095 + light[1].rgb * 0.488603 * n.y + light[2].rgb * 0.488603 * n.z + light[3].rgb * 0.488603 * n.x
@@ -43,6 +46,16 @@ fn mirror_part(f0: vec3f, rough: f32, nv: f32) -> vec3f {
   let a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
   let ab = vec2f(-1.04, 1.04) * a + r.zw;
   return f0 * ab.x + ab.y;
+}
+
+// How much a lamp gives to a place when nothing stands between them, or 0.
+fn lamp_weight(lamp: Lamp, place: vec3f, p: Pixel) -> f32 {
+  let to = lamp.place - place;
+  let far = length(to);
+  if (far >= lamp.reach) { return 0.0; }
+  // Light that goes through a leaf comes from its other side.
+  if (dot(p.flat_normal, to) <= 0.0 && p.through <= 0.0) { return 0.0; }
+  return luminance(lamp.light) * lamp_part(lamp, far) * (abs(dot(p.normal, to / far)) + 0.1);
 }
 
 fn sky_seen(d: vec3f) -> vec3f {
@@ -89,7 +102,9 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     let gap = textureSampleLevel(gaps, smooth_edge, uv, 0.0);
     let open_way = normalize(gap.xyz * 2.0 - 1.0);
     let open = min(gap.a, p.gaps);
-    let f0 = vec3f(0.04);
+    // What metal does not throw back like a mirror it takes.
+    let f0 = select(vec3f(0.04), p.color, p.metal);
+    let own_color = select(p.color, vec3f(0.0), p.metal);
     let nl = dot(p.normal, l);
     let facing = dot(p.flat_normal, l);
     var lit = 0.0;
@@ -97,33 +112,51 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     let crown = p.through > 0.1 && p.through < 0.5;
     if (facing > 0.0 || p.through > 0.0) { lit = shade_soft(maps, compare, place + select(vec3f(0.0), l * 3.0, crown), select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
     let sun = light[9].rgb * lit * cloud_shade(place);
-    color = sun * max(nl, 0.0) * select(0.0, 1.0, facing > 0.0) * (p.color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
-    if (crown) { color = sun * (max(nl * 0.6 + 0.4, 0.0) * 0.65 + 0.1) * p.color / PI; }
+    color = sun * max(nl, 0.0) * select(0.0, 1.0, facing > 0.0) * (own_color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
+    if (crown) { color = sun * (max(nl * 0.6 + 0.4, 0.0) * 0.65 + 0.1) * own_color / PI; }
     // A leaf is bright from behind, with more of its own colour.
     let behind = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 0.8 + 0.4;
-    color += sun * p.through * max(-nl, 0.0) * behind * p.color * (p.color * 1.6 + 0.35) / PI;
+    color += sun * p.through * max(-nl, 0.0) * behind * own_color * (own_color * 1.6 + 0.35) / PI;
+    // Two rays look for lamps. Each goes to a lamp by chance, and the brighter a lamp is here the more often it is the one
+    // (Talbot and others 2005). With one or two lamps in reach the rays go to those.
+    var all_lamps = 0.0;
+    var reached = 0u;
     for (var i = 0u; i < lamp_count(); i++) {
+      let part = lamp_weight(lamp_of(i), place, p);
+      all_lamps += part;
+      reached += select(0u, 1u, part > 0.0);
+    }
+    // Over the frames each pixel takes steps that fill the range evenly, so the mean of a few frames is smooth already.
+    let turn = fract(frame.sun.w * vec4f(0.618034, 0.754878, 0.569840, 0.430160));
+    let pick = fract(dither(vec2f(id.xy) + 23.0, 0.0) + turn.x);
+    var passed = 0.0;
+    for (var i = 0u; i < lamp_count() && all_lamps > 0.0; i++) {
       let lamp = lamp_of(i);
+      let part = lamp_weight(lamp, place, p);
+      if (part <= 0.0) { continue; }
+      let from = passed / all_lamps * 2.0;
+      passed += part;
+      let until = passed / all_lamps * 2.0;
+      let hits = select(0.0, 1.0, pick >= from && pick < until) + select(0.0, 1.0, pick + 1.0 >= from && pick + 1.0 < until);
+      let times = select(hits * all_lamps / (2.0 * part), 1.0, reached <= 2u);
+      if (times <= 0.0) { continue; }
       let to = lamp.place - place;
       let far = length(to);
-      if (far >= lamp.reach) { continue; }
       let side = dot(p.normal, to / far);
-      // Light that goes through a leaf comes from its other side.
       let front = dot(p.flat_normal, to) > 0.0;
-      if (!front && p.through <= 0.0) { continue; }
-      let own = id.x + id.y * 8191u + u32(frame.sun.w) * 131071u + i * 7u;
-      let more = vec3f(chance(own), chance(own + 1u), chance(own + 2u)) * 2.0 - 1.0;
+      let spot = vec2f(id.xy) + f32(i) * vec2f(5.3, 11.7);
+      let more = fract(vec3f(dither(spot, 0.0), dither(spot.yx + 31.0, 0.0), dither(spot + 67.0, 0.0)) + turn.yzw) * 2.0 - 1.0;
       if (!lamp_seen(solids, lamp, place + select(-p.flat_normal, p.flat_normal, front) * (0.004 + far * 0.001), more)) { continue; }
-      let much = lamp.light * lamp_part(lamp, far);
-      color += much * max(side, 0.0) * (p.color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, to / far, max(p.rough, 0.12), f0));
-      color += much * p.through * max(-side, 0.0) * p.color * (p.color * 1.6 + 0.35) * 0.5 / PI;
+      let much = lamp.light * lamp_part(lamp, far) * times;
+      color += much * max(side, 0.0) * (own_color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, to / far, max(p.rough, 0.12), f0));
+      color += much * p.through * max(-side, 0.0) * own_color * (own_color * 1.6 + 0.35) * 0.5 / PI;
     }
     let near = bounced_at(place, p.flat_normal);
     let open_side = normalize(p.normal + open_way * 0.7);
     let from = mix(around(open_side) * frame.sky.x, bounced_on(near, open_side), near.sure);
     // Light that bounces in a gap takes the colour of its walls (Jimenez and others).
-    let bounced = max(vec3f(open), ((open * (2.0404 * p.color - 0.3324) + (-4.7951 * p.color + 0.6417)) * open + (2.7552 * p.color + 0.6903)) * open);
-    color += from * bounced * p.color * 0.9;
+    let bounced = max(vec3f(open), ((open * (2.0404 * own_color - 0.3324) + (-4.7951 * own_color + 0.6417)) * open + (2.7552 * own_color + 0.6903)) * open);
+    color += from * bounced * own_color * 0.9;
     let r = reflect(-v, p.normal);
     let nv = max(dot(p.normal, v), 0.0);
     let hidden = clamp(pow(nv + open, exp2(-16.0 * p.rough - 1.0)) - 1.0 + open, 0.0, 1.0);
@@ -131,7 +164,20 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     let near_side = mix(far_side, bounced_on(near, r), near.sure);
     // What stands around hides the sky from a mirror as much as from a rough surface.
     let sky_part = min(luminance(near_side) / max(luminance(far_side), 1.0e-4), 1.0);
-    let mirrored = mix(sky_seen(vec3f(r.x, abs(r.y), r.z)) * frame.sky.x * sky_part, near_side, smoothstep(0.1, 0.7, p.rough));
+    var mirrored: vec3f;
+    if (p.rough < MIRROR && p.through <= 0.0) {
+      // A smooth surface shows what stands around it: one ray in a frame, and over many frames all that its roughness spreads.
+      let own = id.x + id.y * 8191u + u32(frame.sun.w) * 131071u + 977u;
+      let spread = (vec3f(chance(own), chance(own + 1u), chance(own + 2u)) * 2.0 - 1.0) * p.rough * p.rough * 1.4;
+      var way_out = normalize(r + spread);
+      way_out += p.flat_normal * max(0.02 - dot(way_out, p.flat_normal), 0.0);
+      let met = mirrored_by(place + p.flat_normal * (0.004 + away * 0.001), way_out, sky_seen(vec3f(way_out.x, abs(way_out.y), way_out.z)) * frame.sky.x);
+      // A single bright place that a rough surface meets would leave a spot.
+      let most = luminance(near_side) * 6.0 + 0.02;
+      mirrored = mix(met * min(1.0, most / max(luminance(met), 1.0e-6)), near_side, smoothstep(MIRROR - 0.12, MIRROR, p.rough));
+    } else {
+      mirrored = mix(sky_seen(vec3f(r.x, abs(r.y), r.z)) * frame.sky.x * sky_part, near_side, smoothstep(0.1, 0.7, p.rough));
+    }
     color += mirrored * mirror_part(f0, p.rough, nv) * hidden;
     color += p.color * p.glow;
   }

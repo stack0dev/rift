@@ -54,7 +54,7 @@ struct Frame {
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var<storage, read> shapes: array<vec4f>;
+@group(0) @binding(1) var<storage, read> shapes: array<vec4u>;
 @group(0) @binding(2) var<storage, read> forms: array<vec4f>;
 @group(0) @binding(3) var<storage, read> clusters: array<vec4f>;
 @group(0) @binding(4) var<storage, read> corners: array<f32>;
@@ -74,6 +74,8 @@ const PI = 3.14159265359;
 // The part of the sun that drops of mist send on to each other, which lights the mist in a shadow too.
 const AGAIN = 0.035;
 const LAND = 0x80000000u;
+// Which of the flags of a material says that it is metal: `Look` in render.rift.
+const METAL = 0x200000u;
 
 // --- Chance and noise ---
 
@@ -200,7 +202,7 @@ struct Thing {
 fn shape_of(i: u32) -> Shape {
   let b = shapes[i * 3u + 1u];
   let c = shapes[i * 3u + 2u];
-  return Shape(shapes[i * 3u], u32(b.x), u32(b.y), u32(b.z), u32(b.w), u32(c.x), u32(c.y), c.z, u32(c.w));
+  return Shape(bitcast<vec4f>(shapes[i * 3u]), b.x, b.y, b.z, b.w, c.x, c.y, bitcast<f32>(c.z), c.w);
 }
 
 fn cluster_of(shape: Shape, i: u32) -> Cluster {

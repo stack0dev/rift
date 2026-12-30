@@ -253,6 +253,9 @@ effects { env, fs, io }
     tree(osier),
     tree(Shape { ..osier, name: "osier_tall", stem: 1.1, stems: 3, high: 8.0, wide: 2.3, lobes: 13, points: 11000, own: 23 }),
     tree(Shape { ..osier, name: "osier_low", stem: 0.35, stems: 7, high: 2.9, wide: 1.7, lobes: 9, points: 5000, step: 0.115, own: 24 }),
+    // Trees for pots: one with a dense round crown, and one that is a narrow point.
+    tree(Shape { ..wide, name: "potted", stem: 0.95, high: 2.0, wide: 1.25, lobes: 10, points: 3400, step: 0.1, leaf_size: 0.1, leaves: 13, own: 31 }),
+    tree(Shape { ..wide, name: "cypress", stem: 0.3, high: 4.4, wide: 0.72, lobes: 12, points: 6000, step: 0.09, leaf_size: 0.05, leaves: 22, own: 33 }),
   ]
   const drawn = leaves.materials("../leaves")
   return bake.write(args[0], gltf.Model { meshes: meshes, materials: list_concat(list_take(drawn, 2), [gltf.materials_in(args[0])?[0], gltf.Material { ..drawn[0], name: "long leaves" }]), pieced: false }, args[1], 500000)

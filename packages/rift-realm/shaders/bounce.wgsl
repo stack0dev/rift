@@ -58,8 +58,9 @@ fn bounced_at(place: vec3f, n: vec3f) -> Bounced {
   }
   if (all <= 0.0) { return out; }
   for (var j = 0; j < 4; j++) { out.parts[j] /= all; }
-  // Above the highest layer there are only the tops of trees.
-  out.sure = edge;
+  // Above the highest layer there are only the tops of trees. Where all probes around stand inside things, such as under a
+  // dome, they say nothing about its outer side.
+  out.sure = edge * clamp(all * 25.0, 0.0, 1.0);
   return out;
 }
 
