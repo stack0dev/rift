@@ -1,7 +1,7 @@
 common ground levels cull
 common ground grow
 common ground draw
-common ground resolve
+common ground room resolve
 common air heaven sky
 common air heaven cloudy clouds
 common levels far

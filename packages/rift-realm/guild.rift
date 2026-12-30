@@ -49,7 +49,7 @@ function look(material: I64) -> render.Look {
   if material == green() { return render.Look { ..pieces, tint: [0.24, 0.42, 0.33] } }
   if material == slate() { return render.Look { ..pieces, tint: [0.17, 0.17, 0.19], rough: 0.85 } }
   if material == iron() { return render.Look { ..plain, tint: [0.16, 0.17, 0.18], rough: 0.7 } }
-  if material == panes() { return render.Look { ..plain, tint: [0.1, 0.11, 0.1], rough: 0.12, bumpy: 0.5 } }
+  if material == panes() { return render.Look { ..plain, tint: [0.8, 0.86, 0.78], bumpy: 0.3, glass: true, lit: 0.75 } }
   if material == bronze() { return render.Look { ..plain, metal: true, tint: [1.15, 0.88, 0.52], rough: 0.8 } }
   if material == copper() { return render.Look { ..pieces, tint: [0.4, 0.72, 2.0], rough: 0.95, bumpy: 1.6 } }
   if material == enamel() { return render.Look { ..plain, tint: [0.1, 0.18, 0.85], rough: 0.9, bumpy: 1.6 } }
@@ -86,7 +86,7 @@ function pipe_x() -> F64 => 1.12
 
 /// One sheet that fills an opening with a flat top.
 function glass(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, o: mason.Open, d: F64) -> Unit {
-  mason.panel(inout out, at, [[o.x - o.wide, o.low], [o.x + o.wide, o.low], [o.x + o.wide, o.spring], [o.x - o.wide, o.spring]], d)
+  mason.glazed(inout out, at, [[o.x - o.wide, o.low], [o.x + o.wide, o.low], [o.x + o.wide, o.spring], [o.x - o.wide, o.spring]], d, o)
 }
 
 /// Bars of lead that cross each other and leave panes of `size` metres that stand on a corner.

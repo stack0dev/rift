@@ -4,6 +4,7 @@
 @group(1) @binding(1) var depths: texture_depth_2d;
 @group(1) @binding(2) var<storage, read> seen: array<vec2u>;
 @group(1) @binding(3) var pixels: texture_storage_2d<rgba32uint, write>;
+@group(1) @binding(4) var<storage, read> light: array<vec4f, 16>;
 
 struct Inside {
   at: vec3f,
@@ -46,7 +47,8 @@ struct Seen {
   // show.
   round_normal: vec3f,
   rough: f32,
-  // How much light goes through, from 0 to 1, or 2 when the surface glows, and `rough` then says how much, or 3 for metal.
+  // How much light goes through, from 0 to 1, or 2 when the surface glows, and `rough` then says how much, 3 for metal,
+  // or 4 for glass, whose `color` and `rough` are the light of the room behind it.
   through: f32,
   motion: vec2f,
 }
@@ -56,9 +58,9 @@ fn pack(s: Seen) -> vec4u {
   let n = vec2u((to_octahedral(s.normal) * 0.5 + 0.5) * 65535.0 + 0.5);
   let g = vec2u((to_octahedral(s.flat_normal) * 0.5 + 0.5) * 1023.0 + 0.5);
   let r = u32(clamp(s.rough, 0.0, 1.0) * 255.0 + 0.5);
-  // The last two steps say that the surface is metal or glows: see pixel.wgsl.
-  var t = u32(clamp(s.through, 0.0, 1.0) * 13.0 + 0.5);
-  if (s.through > 1.0) { t = select(15u, 14u, s.through > 2.0); }
+  // The last three steps say that the surface is glass or metal, or glows: see pixel.wgsl.
+  var t = u32(clamp(s.through, 0.0, 1.0) * 12.0 + 0.5);
+  if (s.through > 1.0) { t = 17u - u32(s.through); }
   return vec4u(c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u), n.x | (n.y << 16u), g.x | (g.y << 10u) | (r << 20u) | (t << 28u), pack2x16float(s.motion * 64.0));
 }
 
@@ -384,6 +386,23 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     if (share > 0.0) { skin *= autumn(thing.own, now[0].xz, share); }
     return canopy(Seen(skin, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, rounded, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing, tint.a);
   }
+  if ((flags & GLASS) != 0u) {
+    let at = on_glass(a.uv) * i.at.x + on_glass(b.uv) * i.at.y + on_glass(c.uv) * i.at.z;
+    let way = -eye_way;
+    // The light of the sky from all sides, as around() in light.wgsl has it.
+    let day = light[0].rgb * 0.282095 * frame.sky.x / PI;
+    let room = room_seen(window_of(a.uv), thing.own, at, vec3f(dot(way, along), dot(way, up), max(dot(way, -face), 1.0e-4)), day, m.z);
+    // What one sees moves as the place in the room does.
+    let behind = now * i.at + way * room.far * size_of(thing);
+    let inner = on_screen(behind, frame.still) - on_screen(behind, frame.before);
+    // How bright it is has few steps, which `pack` keeps exactly, so the finer steps of the colour make no bands.
+    let bright = max(room.light.r, max(room.light.g, room.light.b));
+    let step = clamp(ceil(log2(bright + 1.0) * 1.5), 1.0, 15.0) / 15.0;
+    // Each pane sits a little askew.
+    let pane = vec2u(floor((at + 8.0) / vec2f(0.17, 0.24)));
+    let askew = vec2f(chance(pane.x * 71u + pane.y * 977u + thing.own), chance(pane.x * 311u + pane.y * 53u + thing.own)) - 0.5;
+    return Seen(room.light / (exp2(step * 10.0) - 1.0) * tint.rgb, 1.0, normalize(n + (along * askew.x + up * askew.y) * 0.035), face, rounded, step, 4.0, inner);
+  }
   if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, rounded, log2(m.z + 1.0) * 0.1, 2.0, motion); }
   let whole = Seen(shade, detail.w, n, face, rounded, max(detail.z * m.z, 0.04), select(select(0.0, 0.8, (flags & 2u) != 0u), 3.0, (flags & METAL) != 0u), motion);
   if (thing.bend >= 0.0 || (flags & 2u) != 0u) { return whole; }
@@ -394,7 +413,7 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
 fn thing_at(number: u32, p: vec2f, eye_way: vec3f, place: vec3f) -> Seen {
   let bare = bare_at(number, p, eye_way);
   // What glows melts it.
-  if (frame.sky.z <= 0.0 || bare.through == 2.0) { return bare; }
+  if (frame.sky.z <= 0.0 || bare.through == 2.0 || bare.through == 4.0) { return bare; }
   let one = seen[number >> 7u];
   if ((u32(materials[cluster_of(shape_of(thing_of(one.x).shape), one.y).material * 2u].y) & CLEAN) != 0u) { return bare; }
   return snowed(bare, place, distance(place, frame.eye.xyz) / frame.how.w, bare.through > 0.0 && bare.through <= 1.0);

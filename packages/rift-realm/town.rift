@@ -314,7 +314,8 @@ function bay() -> gltf.Mesh {
   mason.circle(inout out, at, 0.0, 15.7, 0.62, 0.9, -0.1, 0.12, 490)
   for i in list_range(0, 6) { shaped.band(inout out, at, f64_cos(num(i) * 1.0472) * 0.34, 15.7 + f64_sin(num(i) * 1.0472) * 0.34, 0.2, 0.26, -0.02, 0.07, 0.0, 6.2832, 495 + i) }
   shaped.paint(inout cuts, out, lit())
-  shaped.star(inout out, at, 0.0, 15.7, 0.02, 12, 0.64, 0.64, 0.005, 0.0, 498)
+  const round = list_map(list_range(0, 24), fn(i: I64) -> List<F64> { return [f64_cos(num(i) * 0.261799) * 0.64, 15.7 + f64_sin(num(i) * 0.261799) * 0.64] })
+  mason.glazed(inout out, at, round, 0.02, mason.Open { x: 0.0, low: 15.06, wide: 0.64, spring: 16.34, arc: 0.0 })
   for end in [-1.0, 1.0] {
     shaped.paint(inout cuts, out, stones())
     mason.beam_on(inout out, at, [4.75 * end, top - 0.1], [0.0, peak + 0.1], 0.24, 0.4, 500 + int_of_f64(end))
@@ -393,7 +394,7 @@ function hall() -> gltf.Mesh {
     shaped.turned(inout out, room(opens[i].x + around / num(arches), 0.0, 0.2), [[0.26, 12.6], [0.26, 13.0], [0.16, 13.15], [0.15, 16.2], [0.28, 16.6]], 10, 0, 820 + i)
     var panes = gltf.no_part(0)
     var lead = gltf.no_part(0)
-    mason.glass(inout panes, inout lead, room, opens[i], -0.3, 830 + i * 100)
+    mason.glass(inout panes, inout lead, room, opens[i], opens[i], -0.3, 830 + i * 100)
     shaped.paint(inout cuts, out, if i % 4 == 2 { lit() } else { dark() })
     shaped.join(inout out, panes)
     shaped.paint(inout cuts, out, iron())

@@ -249,8 +249,25 @@ function sheer(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64
   }
 }
 
-/// Panes with bars of lead, inside an opening.
-function glass(inout panes: gltf.Part, inout lead: gltf.Part, at: fn(F64, F64, F64) -> space.P, o: Open, d: F64, seed: I64) -> Unit {
+/// The glass of a window, for a look that is `glass`: a flat part with corners along a wall. The places on its picture say which
+/// window it is, how large it is, and where the corner is in it, as room.wgsl reads them. `room` is the opening from whose middle
+/// the room goes: that of the window, or one around some windows of the same room. It is less than 14 metres high.
+function glazed(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, corners: List<List<F64>>, d: F64, room: Open) -> Unit {
+  const first = list_length(out.points) / 3
+  panel(inout out, at, corners, d)
+  const own = int_abs(int_of_f64(room.x * 37.0) + int_of_f64(room.low * 101.0)) % 32
+  const column = f64_of_int(own + 32 * int_max(int_of_f64(room.wide * 20.0 + 0.5), 1)) * 16.0 + 8.0
+  const row = f64_of_int(int_of_f64((point_of(room) - room.low) * 4.0 + 0.5)) * 16.0 + 15.0
+  var places = out.places
+  for i in list_range(0, list_length(corners)) {
+    places = list_set(places, (first + i) * 2, column + corners[i][0] - room.x)
+    places = list_set(places, (first + i) * 2 + 1, row - corners[i][1] + room.low)
+  }
+  out = gltf.Part { ..out, places: places }
+}
+
+/// Panes with bars of lead, inside an opening. `room` is as `glazed` takes it.
+function glass(inout panes: gltf.Part, inout lead: gltf.Part, at: fn(F64, F64, F64) -> space.P, o: Open, room: Open, d: F64, seed: I64) -> Unit {
   const top = point_of(o)
   var right: List<List<F64>> = [[o.x + o.wide, o.low], [o.x + o.wide, o.spring]]
   var left: List<List<F64>> = [[o.x - o.wide, o.low], [o.x - o.wide, o.spring]]
@@ -261,7 +278,7 @@ function glass(inout panes: gltf.Part, inout lead: gltf.Part, at: fn(F64, F64, F
     right = list_push(right, [o.x + half, y])
     left = list_push(left, [o.x - half, y])
   }
-  panel(inout panes, at, list_concat(list_push(right, [o.x, top]), list_reverse(left)), d)
+  glazed(inout panes, at, list_concat(list_push(right, [o.x, top]), list_reverse(left)), d, room)
   const rows = int_max(int_of_f64((top - o.low) / 0.24), 2)
   for i in list_range(1, rows) {
     const y = o.low + (top - o.low) * f64_of_int(i) / f64_of_int(rows)
@@ -280,7 +297,7 @@ function window(inout out: gltf.Part, inout panes: gltf.Part, inout lead: gltf.P
   ring(inout out, at, o, 0.0, 0.17, -0.42, 0.04, seed)
   ring(inout out, at, Open { ..o, low: o.spring - 0.12 }, 0.175, 0.32, -0.15, 0.13, seed + 1)
   ledge(inout out, at, o.x - o.wide - 0.36, o.x + o.wide + 0.36, o.low - 0.2, o.low, 0.2, seed + 2)
-  glass(inout panes, inout lead, at, o, -0.34, seed * 100)
+  glass(inout panes, inout lead, at, o, o, -0.34, seed * 100)
   if o.wide < 0.42 { return () }
   const half = o.wide * 0.5
   for side in [-1.0, 1.0] { ring(inout out, at, Open { x: o.x + half * side, low: o.low, wide: half - 0.055, spring: o.spring, arc: half * 1.15 }, 0.0, 0.055, -0.32, -0.14, seed + 3 + int_of_f64(side)) }

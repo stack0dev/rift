@@ -109,7 +109,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     let open = min(gap.a, p.gaps);
     // What metal does not throw back like a mirror it takes.
     let f0 = select(vec3f(0.04), p.color, p.metal);
-    let own_color = select(p.color, vec3f(0.0), p.metal);
+    let own_color = select(p.color, vec3f(0.0), p.metal || p.glass);
     let nl = dot(p.normal, l);
     let facing = dot(p.flat_normal, l);
     var lit = 0.0;
