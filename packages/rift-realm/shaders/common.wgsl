@@ -85,6 +85,8 @@ const LAND = 0x80000000u;
 const METAL = 0x200000u;
 // And that no snow lies on it.
 const CLEAN = 0x400000u;
+// And that it is the glass of a window, with a room behind it.
+const GLASS = 0x800000u;
 
 // --- Chance and noise ---
 

@@ -38,8 +38,8 @@ function look(material: I64) -> render.Look {
   if material == town.gold() { return render.Look { ..metal, tint: [2.7, 2.4, 1.25], rough: 0.45 } }
   if material == town.iron() { return render.Look { ..plain, tint: [0.16, 0.18, 0.2], rough: 0.7 } }
   if material == town.navy() { return render.Look { ..pieces, tint: [0.12, 0.17, 0.3], rough: 0.5 } }
-  if material == town.lit() { return render.Look { ..plain, tint: [2.6, 1.75, 0.6], glow: 0.4, bumpy: 0.3 } }
-  if material == town.dark() { return render.Look { ..plain, tint: [0.05, 0.16, 0.24], rough: 0.2, bumpy: 0.6 } }
+  if material == town.lit() { return render.Look { ..plain, tint: [1.0, 0.88, 0.62], bumpy: 0.3, glass: true, lit: 1.0 } }
+  if material == town.dark() { return render.Look { ..plain, tint: [0.7, 0.85, 0.85], bumpy: 0.4, glass: true } }
   if material == town.starlight() { return render.Look { ..plain, tint: [0.5, 1.2, 1.7], glow: 5.0 } }
   if material == town.flame() { return render.Look { ..plain, tint: [2.8, 1.8, 0.75], glow: 3.0, bumpy: 0.3 } }
   if material == town.red() { return render.Look { ..cloth, tint: [0.62, 0.07, 0.045] } }

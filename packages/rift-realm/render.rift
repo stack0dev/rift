@@ -180,9 +180,13 @@ type Look = record {
   metal: Bool
   /// Whether no snow lies on it, such as on a leaf that fell on the snow.
   clean: Bool
+  /// Whether it is the glass of a window that `glazed` in mason.rift made, with a room behind it, and how many of the rooms
+  /// have a lamp, from 0 to 1. The tint is that of the glass.
+  glass: Bool
+  lit: F64
 }
 
-function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0, by_place: 0.0, pieces: false, autumn: 0.0, metal: false, clean: false }
+function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0, by_place: 0.0, pieces: false, autumn: 0.0, metal: false, clean: false, glass: false, lit: 0.0 }
 
 /// The light and the air.
 type Mood = record {
@@ -452,7 +456,7 @@ effects { ffi }
     cull: gpu.layout([numbers, shared, shared, shared, shared, shared, shared]),
     far: gpu.layout([deep, shared, numbers]),
     draw: gpu.layout([numbers, read]),
-    resolve: gpu.layout([pixels, deep, read, gpu.Slot.Stored("rgba32uint", "2d")]),
+    resolve: gpu.layout([pixels, deep, read, gpu.Slot.Stored("rgba32uint", "2d"), read]),
     gaps: gpu.layout([pixels, deep, gpu.Slot.Stored("rgba8unorm", "2d"), floats]),
     sky: gpu.layout([out, out, out, floats, floats, floats, shared]),
     clouds: gpu.layout([out, out, gpu.Slot.Stored("rgba16float", "3d"), room, floats, floats, floats, read]),
@@ -542,8 +546,8 @@ effects { ffi, fs }
       const m = model.materials[i]
       const look = map_get_or(scene.looks, f"{name}/{i}", map_get_or(scene.looks, name, plain_look()))
       mac.material(colors, details, layer, m)
-      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 }) + (if look.pieces { 16 } else { 0 }) + (if look.by_place > 0.0 { 8 + 32 * int_min(int_of_f64(look.by_place * 16.0), 2047) } else { 0 }) + 65536 * int_of_f64(look.autumn * 31.0) + (if look.metal { 2097152 } else { 0 }) + if look.clean { 4194304 } else { 0 }
-      about = list_concat(about, list_concat([f64_of_int(layer), f64_of_int(flags), if look.glow > 0.0 { look.glow } else { look.rough }, look.bumpy], list_push(look.tint, look.differ)))
+      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 }) + (if look.pieces { 16 } else { 0 }) + (if look.by_place > 0.0 { 8 + 32 * int_min(int_of_f64(look.by_place * 16.0), 2047) } else { 0 }) + 65536 * int_of_f64(look.autumn * 31.0) + (if look.metal { 2097152 } else { 0 }) + (if look.clean { 4194304 } else { 0 }) + if look.glass { 8388608 } else { 0 }
+      about = list_concat(about, list_concat([f64_of_int(layer), f64_of_int(flags), if look.glass { look.lit } else if look.glow > 0.0 { look.glow } else { look.rough }, look.bumpy], list_push(look.tint, look.differ)))
       layer += 1
     }
   }
@@ -700,7 +704,7 @@ effects { ffi }
   const draw = gpu.pass_to([gpu.Drawn { view: numbers, clear: Some([0.0, 0.0, 0.0, 0.0]) }], Some(gpu.Deep { view: depth, clear: Some(0.0), keep: true }))
   const draw_again = gpu.pass_to([gpu.Drawn { view: numbers, clear: None }], Some(gpu.Deep { view: depth, clear: None, keep: true }))
   const far = list_map(s.levels, fn(level: gpu.Item) -> I64 effects { ffi } { return gpu.group(l.far, [depth, s.hidden, level]) })
-  const resolve = gpu.group(l.resolve, [numbers, depth, gpu.Item.Buffer(s.seen), pixels])
+  const resolve = gpu.group(l.resolve, [numbers, depth, gpu.Item.Buffer(s.seen), pixels, s.sun_light])
   const find_gaps = gpu.group(l.gaps, [pixels, depth, gaps[0], gaps[1]])
   const blur_gaps = gpu.group(l.gaps, [pixels, depth, gaps[1], gaps[0]])
   const scatter = list_map(s.cloud_shades, fn(cover: gpu.Item) -> List<I64> effects { ffi } { return list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[1 - i], s.fog[i], s.probes[i], cover) }) })

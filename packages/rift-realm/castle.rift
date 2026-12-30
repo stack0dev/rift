@@ -73,7 +73,7 @@ function gatehouse() -> gltf.Mesh {
   for i in [0, 1] {
     mason.ring(inout rock, at, slits[i], 0.0, 0.2, -0.45, 0.05, 40 + i)
     mason.ledge(inout rock, at, slits[i].x - 0.4, slits[i].x + 0.4, 6.8, 7.0, 0.14, 42 + i)
-    mason.panel(inout glass, at, [[slits[i].x - 0.2, 7.0], [slits[i].x + 0.2, 7.0], [slits[i].x + 0.2, 8.4], [slits[i].x - 0.2, 8.4]], -0.44)
+    mason.glazed(inout glass, at, [[slits[i].x - 0.2, 7.0], [slits[i].x + 0.2, 7.0], [slits[i].x + 0.2, 8.4], [slits[i].x - 0.2, 8.4]], -0.44, mason.Open { x: slits[i].x, low: 7.0, wide: 0.2, spring: 8.4, arc: 0.0 })
   }
   mason.buttress(inout rock, at, -4.45, 0.5, deep(), 9.6, 0.85, 45)
   mason.buttress(inout rock, at, 4.45, 0.5, deep(), 9.6, 0.85, 47)
@@ -123,7 +123,7 @@ function house() -> gltf.Mesh {
   mason.panel(inout white, bay, [[-1.55, 6.3], [1.55, 6.3], [1.55, 8.9], [-1.55, 8.9]], -0.06)
   for i in list_range(0, 3) {
     const x = -0.95 + 0.95 * f64_of_int(i)
-    mason.glass(inout glass, inout lead, bay, mason.Open { x: x, low: 7.05, wide: 0.42, spring: 8.55, arc: 0.0 }, -0.02, 900 + i * 100)
+    mason.glass(inout glass, inout lead, bay, mason.Open { x: x, low: 7.05, wide: 0.42, spring: 8.55, arc: 0.0 }, mason.Open { x: 0.0, low: 7.05, wide: 1.4, spring: 8.55, arc: 0.0 }, -0.02, 900 + i * 100)
   }
   for x in [-1.5, -0.475, 0.475, 1.5] { mason.beam_on(inout beams, bay, [x, 6.2], [x, 9.0], 0.08, 0.15, 1200 + int_of_f64(x * 10.0)) }
   for y in [6.28, 7.0, 8.62, 8.98] { mason.beam_on(inout beams, bay, [-1.62, y], [1.62, y], 0.1, 0.15, 1300 + int_of_f64(y * 10.0)) }

@@ -39,7 +39,7 @@ function look(material: I64) -> render.Look {
     1 => render.Look { ..plain, tint: [0.8, 0.62, 0.46] }
     2 => render.Look { ..plain, tint: [1.0, 0.9, 0.72], pieces: false }
     3 => render.Look { ..plain, tint: [0.9, 0.5, 0.36] }
-    4 => render.Look { ..plain, tint: [0.05, 0.06, 0.07], rough: 0.25, pieces: false }
+    4 => render.Look { ..plain, tint: [0.8, 0.86, 0.8], bumpy: 0.2, pieces: false, glass: true, lit: 0.35 }
     _ => render.Look { ..plain, tint: [2.6, 1.9, 0.95], rough: 1.3, pieces: false }
   }
 }
@@ -108,7 +108,7 @@ function tiled(inout p: Parts, at: fn(F64, F64, F64) -> space.P, from: F64, to: 
 function light(inout p: Parts, at: fn(F64, F64, F64) -> space.P, x: F64, low: F64, high: F64, half: F64, shutters: Bool, own: I64) -> Unit {
   var beams = p.beams
   var glass = p.glass
-  mason.panel(inout glass, at, [[x - half, low], [x + half, low], [x + half, high], [x - half, high]], 0.0)
+  mason.glazed(inout glass, at, [[x - half, low], [x + half, low], [x + half, high], [x - half, high]], 0.0, mason.Open { x: x, low: low, wide: half, spring: high, arc: 0.0 })
   for i in [-1.0, 1.0] { mason.beam_on(inout beams, at, [x + (half + 0.05) * i, low - 0.1], [x + (half + 0.05) * i, high + 0.1], 0.09, 0.11, own + int_of_f64(i)) }
   for y in [low - 0.05, high + 0.05] { mason.beam_on(inout beams, at, [x - half - 0.14, y], [x + half + 0.14, y], 0.11, 0.11, own + 3 + int_of_f64(y * 7.0)) }
   mason.beam_on(inout beams, at, [x, low], [x, high], 0.03, 0.04, own + 20)

@@ -149,7 +149,7 @@ effects { fs, io }
   looks = map_set(looks, "castle/2", render.Look { ..render.plain_look(), tint: [1.0, 0.92, 0.78] })
   looks = map_set(looks, "castle/3", render.Look { ..render.plain_look(), tint: [0.17, 0.19, 0.24], rough: 0.8, pieces: true })
   looks = map_set(looks, "castle/4", render.Look { ..render.plain_look(), tint: [0.16, 0.2, 0.28], rough: 0.7 })
-  looks = map_set(looks, "castle/5", render.Look { ..render.plain_look(), tint: [0.06, 0.09, 0.12], rough: 0.25 })
+  looks = map_set(looks, "castle/5", render.Look { ..render.plain_look(), tint: [0.75, 0.85, 0.8], bumpy: 0.3, glass: true, lit: 0.3 })
   looks = map_set(looks, "castle/6", render.Look { ..cloth, tint: [1.7, 0.85, 0.12] })
   looks = map_set(looks, "castle/7", render.Look { ..cloth, tint: [0.75, 0.05, 0.03] })
   looks = map_set(looks, "castle/8", render.Look { ..cloth, tint: [0.1, 0.17, 0.3] })
