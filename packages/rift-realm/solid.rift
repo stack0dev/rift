@@ -75,6 +75,34 @@ function normals_of(points: List<F64>, triangles: List<I64>) -> List<F64> {
   return list_map(list_range(0, list_length(points)), fn(i: I64) -> F64 { return all[places[i / 3] * 3 + i % 3] })
 }
 
+/// How much the surface bends at each corner, in one over the unit of the points: above 0 where it bends out, as at the edge of
+/// a stone, and below 0 where it bends in. It is the mean over the edges at a place of how fast the normal turns along them.
+function bends_of(points: List<F64>, normals: List<F64>, triangles: List<I64>) -> List<F64> {
+  const places = places_of(points)
+  var sums = filled(list_length(places), 0.0)
+  var counts = filled(list_length(places), 0.0)
+  for i in list_range(0, list_length(triangles)) {
+    const a = triangles[i]
+    const b = triangles[if i % 3 == 2 { i - 2 } else { i + 1 }]
+    const along = [points[b * 3] - points[a * 3], points[b * 3 + 1] - points[a * 3 + 1], points[b * 3 + 2] - points[a * 3 + 2]]
+    const square = along[0] * along[0] + along[1] * along[1] + along[2] * along[2]
+    const n = length_at(normals, a)
+    const m = length_at(normals, b)
+    if square < 0.0000000000010 || n == 0.0 || m == 0.0 { continue }
+    var turn = 0.0
+    for k in list_range(0, 3) { turn += (normals[b * 3 + k] / m - normals[a * 3 + k] / n) * along[k] }
+    for v in [places[a], places[b]] {
+      sums = list_set(sums, v, sums[v] + turn / square)
+      counts = list_set(counts, v, counts[v] + 1.0)
+    }
+  }
+  const all = sums
+  const of = counts
+  return list_map(places, fn(v: I64) -> F64 { return all[v] / f64_max(of[v], 1.0) })
+}
+
+function length_at(points: List<F64>, v: I64) -> F64 => f64_sqrt(points[v * 3] * points[v * 3] + points[v * 3 + 1] * points[v * 3 + 1] + points[v * 3 + 2] * points[v * 3 + 2])
+
 // --- Simpler forms ---
 //
 // An edge collapses when one of its corners goes to the other. The cost is the distance to the planes that lay around both

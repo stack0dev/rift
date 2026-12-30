@@ -31,7 +31,7 @@ struct Frame {
   shade: array<mat4x4f, 4>,
   shade_pixel: vec4f,
   shade_far: vec4f,
-  // The probes that bounce.wgsl describes, and the most parts of a shape.
+  // The probes that bounce.wgsl describes, how old all that people built looks, and the most parts of a shape.
   probe: vec4f,
   probes: vec4f,
   // How many things the scene has placed, the metres to the near side of the view, the metres of the smallest cell of the
@@ -179,6 +179,8 @@ struct Corner {
   place: vec3f,
   normal: vec3f,
   uv: vec2f,
+  // How much the surface bends out, in one over the unit of the shape.
+  bend: f32,
 }
 
 struct Shape {
@@ -229,9 +231,11 @@ fn cluster_of(shape: Shape, i: u32) -> Cluster {
 
 fn corner_of(i: u32) -> Corner {
   let k = i * 6u;
-  let n = u32(corners[k + 3u]);
+  // `facing` in bake.rift.
+  let bits = bitcast<u32>(corners[k + 3u]);
+  let n = ((bits >> 31u) << 23u) | (bits & 8388607u);
   let v = vec2f(f32(n >> 12u), f32(n & 4095u)) / 4095.0 * 2.0 - 1.0;
-  return Corner(vec3f(corners[k], corners[k + 1u], corners[k + 2u]), octahedral(v), vec2f(corners[k + 4u], corners[k + 5u]));
+  return Corner(vec3f(corners[k], corners[k + 1u], corners[k + 2u]), octahedral(v), vec2f(corners[k + 4u], corners[k + 5u]), f32((bits >> 23u) & 255u) - 128.0);
 }
 
 fn thing_of(i: u32) -> Thing {

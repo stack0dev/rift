@@ -17,7 +17,7 @@ import solid
 //                  most detailed one first, and a view picks one for each part
 //   clusters    8: ball, first corner, first triangle, corners * 256 + triangles, material, with 65536
 //                  more for a skin of canopy.rift
-//   corners     6: x, y, z, normal, u, v
+//   corners     6: x, y, z, normal and bend (`facing`), u, v
 //   triangles   1: three places in the corners of the cluster, 8 bits each
 //
 // The numbers of a shape count from the start of the file, and those of a form and a cluster from the ones of the shape.
@@ -32,6 +32,8 @@ type Piece = record {
   part: gltf.Part
   form: solid.Form
   canopy: Bool
+  /// Whether it is a form for far away, which has points of its own.
+  far: Bool
 }
 
 type Out = record {
@@ -54,6 +56,15 @@ function direction(x: F64, y: F64, z: F64) -> F64 {
   return whole(ox) * 4096.0 + whole(oy)
 }
 
+/// A direction and how much the surface bends there, in one float of 32 bits. The sign and the 23 low bits are the 24 bits of the
+/// direction, and the 8 bits between them are 128 more than the bend as a whole number, from -120 to 120.
+function facing(direction: F64, bend: F64) -> F64 {
+  const half = 8388608.0
+  const sign = if direction >= half { -1.0 } else { 1.0 }
+  const low = if direction >= half { direction - half } else { direction }
+  return sign * (1.0 + low / half) * f64_pow(2.0, f64_round(f64_max(-120.0, f64_min(bend, 120.0))) + 1.0)
+}
+
 /// Whether a part is made of leaves. `pieced` is as in `gltf.Model`.
 function is_plant(leaves: solid.Leaves, triangles: I64, cutout: Bool, pieced: Bool) -> Bool => cutout || !pieced && leaves.count > 60 && triangles / leaves.count < 200
 
@@ -74,7 +85,7 @@ function pieces(part: gltf.Part, cutout: Bool, pieced: Bool, share: F64) -> List
       const now = list_length(plain.triangles) / 3
       const next = solid.simpler(part.points, places, plain, int_max(int_of_f64(f64_of_int(now) * step()), bent))
       if list_length(next.triangles) >= list_length(plain.triangles) * 9 / 10 { break }
-      all = list_push(all, Piece { part: part, form: plain, canopy: false })
+      all = list_push(all, Piece { part: part, form: plain, canopy: false, far: false })
       plain = next
     }
     const left = list_length(plain.triangles) / 3
@@ -85,14 +96,14 @@ function pieces(part: gltf.Part, cutout: Bool, pieced: Bool, share: F64) -> List
       if list_length(form.triangles) == 0 { break }
       if list_length(all) == 0 { first = form.error }
       const error = plain.error + form.error - first
-      all = list_push(all, Piece { part: gltf.Part { ..part, points: form.points }, form: solid.Form { triangles: form.triangles, error: if list_length(all) == 0 { 0.0 } else { error } }, canopy: false })
+      all = list_push(all, Piece { part: gltf.Part { ..part, points: form.points }, form: solid.Form { triangles: form.triangles, error: if list_length(all) == 0 { 0.0 } else { error } }, canopy: false, far: false })
       if list_length(form.triangles) / 3 < 16 { break }
       keep = keep * step()
     }
     return all
   }
   for form in solid.forms_of(part.points, part.triangles, int_of_f64(f64_of_int(count) * share), most_forms()) {
-    all = list_push(all, Piece { part: part, form: form, canopy: false })
+    all = list_push(all, Piece { part: part, form: form, canopy: false, far: false })
   }
   return all
 }
@@ -125,10 +136,10 @@ function all_pieces(part: gltf.Part, far: List<gltf.Far>, cutout: Bool, pieced: 
   // A few large leaves look worse than a skin with more triangles, so the form before them stays longer.
   const least = list_length(far[0].part.triangles)
   const kept = list_filter(near, fn(p: Piece) -> Bool { return p.form.error < first && list_length(p.form.triangles) >= least })
-  return list_concat(kept, list_map(far, fn(f: gltf.Far) -> Piece { return Piece { part: f.part, form: solid.Form { triangles: f.part.triangles, error: f.error }, canopy: f.canopy } }))
+  return list_concat(kept, list_map(far, fn(f: gltf.Far) -> Piece { return Piece { part: f.part, form: solid.Form { triangles: f.part.triangles, error: f.error }, canopy: f.canopy, far: true } }))
 }
 
-function add_cluster(inout out: Out, part: gltf.Part, normals: List<F64>, c: solid.Cluster, skin: Bool, first_corner: I64, first_triangle: I64) -> Unit {
+function add_cluster(inout out: Out, part: gltf.Part, normals: List<F64>, bends: List<F64>, c: solid.Cluster, skin: Bool, first_corner: I64, first_triangle: I64) -> Unit {
   const at = list_length(out.corners) / 6 - first_corner
   const from = bytes_length(out.triangles) / 4 - first_triangle
   const each = list_length(c.triangles) / 3
@@ -137,7 +148,7 @@ function add_cluster(inout out: Out, part: gltf.Part, normals: List<F64>, c: sol
   var words = bytes_empty()
   for v in c.corners {
     for k in list_range(0, 3) { corners = list_push(corners, part.points[v * 3 + k]) }
-    corners = list_push(corners, direction(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]))
+    corners = list_push(corners, facing(direction(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]), if list_length(bends) > 0 { bends[v] } else { 0.0 }))
     for k in list_range(0, 2) { corners = list_push(corners, if list_length(part.places) > 0 { part.places[v * 2 + k] } else { 0.0 }) }
   }
   for t in list_range(0, each) { words = bytes_push_u32_le(words, u32_wrap(c.triangles[t * 3] | (c.triangles[t * 3 + 1] << 8) | (c.triangles[t * 3 + 2] << 16))) }
@@ -172,13 +183,14 @@ function add_shape(inout out: Out, mesh: gltf.Mesh, cutouts: List<Bool>, pieced:
   for i in full {
     const all = mesh.parts[i]
     const full_normals = if list_length(all.normals) > 0 { all.normals } else { solid.normals_of(all.points, all.triangles) }
+    const full_bends = solid.bends_of(all.points, full_normals, all.triangles)
     var about: List<F64> = []
     said = said + "\n  "
     for piece in parts[i] {
       const start = list_length(out.clusters) / 8 - first_cluster
       const triangles = list_length(piece.form.triangles) / 3
       const normals = if list_length(piece.part.normals) > 0 { piece.part.normals } else { full_normals }
-      for c in solid.clusters_of(piece.part.points, piece.form) { add_cluster(inout out, piece.part, normals, c, piece.canopy, first_corner, first_triangle) }
+      for c in solid.clusters_of(piece.part.points, piece.form) { add_cluster(inout out, piece.part, normals, if piece.far { [] } else { full_bends }, c, piece.canopy, first_corner, first_triangle) }
       about = [f64_of_int(start), f64_of_int(list_length(out.clusters) / 8 - first_cluster - start), piece.form.error, f64_of_int(triangles)]
       out = Out { ..out, forms: list_concat(out.forms, about) }
       said = f"{said} {triangles} ({f64_round(piece.form.error * 10000.0) / 10.0} mm)"
@@ -222,7 +234,7 @@ effects { io, fs }
   var text = bytes_of_text(about)
   while bytes_length(text) % 4 != 0 { text = bytes_push(text, b' ') }
   var head = bytes_empty()
-  for n in [1145852754, 2, bytes_length(text), list_length(out.shapes) / 12, list_length(out.forms) / 4, list_length(out.clusters) / 8, list_length(out.corners) / 6, bytes_length(out.triangles) / 4, list_length(model.materials)] {
+  for n in [1145852754, 3, bytes_length(text), list_length(out.shapes) / 12, list_length(out.forms) / 4, list_length(out.clusters) / 8, list_length(out.corners) / 6, bytes_length(out.triangles) / 4, list_length(model.materials)] {
     head = bytes_push_u32_le(head, u32_wrap(n))
   }
   file_write_bytes(path, bytes_concat(head, text))?

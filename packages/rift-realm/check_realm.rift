@@ -136,6 +136,20 @@ function directions() -> Bool {
   return true
 }
 
+/// A float holds a packed direction with its bend, and a ball with a radius of 1 bends by 1 at all of its corners.
+function bends() -> Bool {
+  for d in [0, 1, 8388607, 8388608, 16777215] {
+    for bend in [-300, -120, -1, 0, 7, 120, 300] {
+      const bits = int_of_u32(bytes_u32_le(bytes_pack_f32_le([bake.facing(f64_of_int(d), f64_of_int(bend))]), 0))
+      if ((bits >> 31) << 23) | (bits & 8388607) != d || ((bits >> 23) & 255) - 128 != int_clamp(bend, -120, 120) { return false }
+    }
+  }
+  const points = ball_points(12)
+  const out = solid.bends_of(points, points, ball(12).triangles)
+  const inner = solid.bends_of(points, list_map(points, fn(v: F64) -> F64 { return -v }), ball(12).triangles)
+  return list_all(out, fn(b: F64) -> Bool { return near(b, 1.0, 0.000001) }) && list_all(inner, fn(b: F64) -> Bool { return near(b, -1.0, 0.000001) })
+}
+
 /// A thing keeps its shape: its three directions stand on each other and are as long as its size.
 function things() -> Bool {
   const t = render.thing(3, space.p(1.0, 2.0, 3.0), 1.1, 0.2, -0.1, 2.5, 70000, 1.0, 40.0)
@@ -212,7 +226,7 @@ effects { env, fs, io }
   const all = [
     f"{inverses()} a matrix times its inverse changes nothing", f"{forms()} the forms of a ball stay close to it", f"{clusters()} clusters have each triangle once",
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
-    f"{directions()} a packed direction comes back", f"{things()} a thing is turned and not bent",
+    f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
     f"{shaders(args[0])?} the shaders turn into Metal",
   ]
