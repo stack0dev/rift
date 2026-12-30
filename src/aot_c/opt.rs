@@ -7,6 +7,7 @@ mod bounded;
 mod buffers;
 mod exit;
 mod fusion;
+mod lent;
 mod lists;
 mod maps;
 mod pushes;
@@ -18,7 +19,7 @@ mod split;
 mod stream;
 mod trees;
 pub(super) use bounded::Bounded;
-pub(super) use returns::{Shape, Shapes, find as returned_in_parts, name as parts_name};
+pub(super) use returns::{Calls, Shape, name as parts_name};
 
 /// Code for a jump from one block to another, before and after its moves.
 #[derive(Default)]
@@ -80,7 +81,7 @@ impl Plan {
         f: &Func,
         owner: SymbolId,
         funcs: &BTreeMap<SymbolId, &Func>,
-        shapes: &Shapes,
+        calls: &Calls,
         returns: Option<&Shape>,
         audit: bool,
     ) -> Self {
@@ -90,7 +91,7 @@ impl Plan {
             ..Self::default()
         };
         plan.splits_and_numbers(f, &facts);
-        plan.parts(f, &facts, shapes);
+        plan.parts(f, &facts, calls);
         plan.private_values(f, &facts);
         plan.ranges(f, &facts);
         plan.read_only_json(f);

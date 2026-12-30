@@ -788,18 +788,25 @@ static inline int64_t rift_case_open(RiftVal v, RiftVal *values, int64_t n) {
   return v.vtag;
 }
 
-/* Makes a case from its parts. `counts` has the number of values of each case. */
+/* Makes a case in `memory`, which has room for `n` values, from its parts. `counts` has the
+   number of values of each case, at most `n`. */
+static inline RiftVal rift_case_in(void *memory, int64_t tag, const RiftVal *values, int64_t n, const uint8_t *counts) {
+  RiftVariant *r = (RiftVariant *)memory;
+  RiftVal v = rift_val_variant_unit((uint16_t)tag);
+  r->rc = 1;
+  r->len = counts[tag];
+  for (int64_t i = 0; i < n; i++) r->fields[i] = values[i];
+  if (r->len > 0) v.data.p = r;
+  return v;
+}
+
+/* Makes a case from its parts. */
 static inline RiftVal rift_case_close(int64_t tag, const RiftVal *values, const uint8_t *counts) {
   int64_t n = counts[tag];
-  RiftVal v = rift_val_variant_unit((uint16_t)tag);
-  if (n == 0) return v;
-  RiftVariant *r = (RiftVariant *)malloc(sizeof(RiftVariant) + (size_t)n * sizeof(RiftVal));
-  if (!r) rift_trap("out of memory");
-  r->rc = 1;
-  r->len = n;
-  for (int64_t i = 0; i < n; i++) r->fields[i] = values[i];
-  v.data.p = r;
-  return v;
+  if (n == 0) return rift_val_variant_unit((uint16_t)tag);
+  void *memory = malloc(sizeof(RiftVariant) + (size_t)n * sizeof(RiftVal));
+  if (!memory) rift_trap("out of memory");
+  return rift_case_in(memory, tag, values, n, counts);
 }
 
 /* Takes a record of `n` fields apart. */
@@ -811,9 +818,9 @@ static inline void rift_record_open(RiftVal v, RiftVal *fields, int64_t n) {
   else rift_drop(v);
 }
 
-static inline RiftVal rift_record_close(const RiftVal *fields, int64_t n) {
-  RiftRecord *r = (RiftRecord *)malloc(sizeof(RiftRecord) + (size_t)n * sizeof(RiftVal));
-  if (!r) rift_trap("out of memory");
+/* Makes a record of `n` fields in `memory`. */
+static inline RiftVal rift_record_in(void *memory, const RiftVal *fields, int64_t n) {
+  RiftRecord *r = (RiftRecord *)memory;
   r->rc = 1;
   r->len = n;
   for (int64_t i = 0; i < n; i++) r->fields[i] = fields[i];
@@ -823,6 +830,17 @@ static inline RiftVal rift_record_close(const RiftVal *fields, int64_t n) {
   v.data.p = r;
   return v;
 }
+
+static inline RiftVal rift_record_close(const RiftVal *fields, int64_t n) {
+  void *memory = malloc(sizeof(RiftRecord) + (size_t)n * sizeof(RiftVal));
+  if (!memory) rift_trap("out of memory");
+  return rift_record_in(memory, fields, n);
+}
+
+/* The memory of a record or a case of `n` parts that a call only reads, on the C stack of
+   its caller (src/aot_c/opt/lent.rs). */
+#define RIFT_LENT(name, n) \
+  union { RiftRecord record; RiftVariant variant; char bytes[sizeof(RiftRecord) + (n) * sizeof(RiftVal)]; } name
 
 static inline RiftVal rift_call_value(RiftVal fv, RiftVal *args, int64_t n_args) {
   RiftFunc *fn = (RiftFunc *)fv.data.p;
@@ -8842,12 +8860,12 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     }
 
     // Forward declarations for all functions, lambdas, and boxed trampolines.
-    let shapes = if can_cancel {
-        opt::Shapes::new()
+    let calls = if can_cancel {
+        opt::Calls::default()
     } else {
-        opt::returned_in_parts(ws, &funcs)
+        opt::Calls::of(ws, &funcs)
     };
-    let structs: BTreeSet<usize> = shapes.values().map(opt::Shape::values).collect();
+    let structs: BTreeSet<usize> = calls.shapes.values().map(opt::Shape::values).collect();
     for n in structs {
         let _ = writeln!(
             out,
@@ -8856,7 +8874,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     }
     for (&id, f) in &funcs {
         emit_func_sig(&mut out, &fn_cname(id), f);
-        if let Some(shape) = shapes.get(&id) {
+        if let Some(shape) = calls.shapes.get(&id) {
             let _ = write!(
                 out,
                 "static {} {}(bool",
@@ -8925,8 +8943,8 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         let mut f = sums.as_ref().unwrap_or(f);
         let audit = ws.audits_proofs();
         // A function value has no type of its own to return in parts.
-        let returns = shapes.get(&id).filter(|_| name == fn_cname(id));
-        let new_plan = |f: &Func| opt::Plan::new(f, id, &funcs, &shapes, returns, audit);
+        let returns = calls.shapes.get(&id).filter(|_| name == fn_cname(id));
+        let new_plan = |f: &Func| opt::Plan::new(f, id, &funcs, &calls, returns, audit);
         let mut plan = (!can_cancel).then(|| new_plan(f));
         // A plan with rows or trees of its own has no records to change in place.
         let (moves, inline, cases, elements);

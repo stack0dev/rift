@@ -2,10 +2,11 @@
 //! A family is every value that can hold one such record or case: those made here, those
 //! that a call returns in parts (`returns.rs`), their copies and updates, and the block
 //! parameters they reach. Each value of a family has locals of its own, so a jump moves
-//! the parts as it moves any other value. A use that needs the value itself (an argument, a
+//! the parts as it moves any other value. A call that only reads the value gets it from this
+//! function's stack (`lent.rs`). A use that needs the value itself (any other argument, a
 //! store in another value) keeps the whole family on the heap.
 use super::lists::Flow;
-use super::returns::{Counts, Fields, Shape, Shapes, most};
+use super::returns::{Calls, Counts, Fields, Shape, most};
 use super::*;
 
 /// The most fields of one record, and the most locals of one family.
@@ -87,11 +88,33 @@ pub(super) struct Layout {
     /// Each record in locals. A field that is itself a case in locals has the number of
     /// values of each of its cases.
     pub(super) records: BTreeMap<Val, Fields>,
-    /// Each case in locals, with the most values it has.
-    cases: BTreeMap<Val, usize>,
+    /// Each case in locals.
+    cases: BTreeMap<Val, Values>,
     /// The reads of a field or a case's value after which its holder is given up. Such a
     /// read moves the part and adds no reference.
     last_reads: BTreeSet<Val>,
+}
+
+/// The values of a case in locals.
+#[derive(Clone, Default)]
+struct Values {
+    /// How many values of each case are made. A case that nothing makes has none.
+    counts: Vec<u8>,
+    /// The number of locals: the most values that one case has or a read asks for.
+    locals: usize,
+}
+
+impl Values {
+    /// Adds the cases that `counts` has.
+    fn add(&mut self, counts: &[u8]) {
+        if self.counts.len() < counts.len() {
+            self.counts.resize(counts.len(), 0);
+        }
+        for (to, &n) in self.counts.iter_mut().zip(counts) {
+            *to = (*to).max(n);
+            self.locals = self.locals.max(usize::from(n));
+        }
+    }
 }
 
 /// The values that a value of a family comes from and goes to.
@@ -99,7 +122,7 @@ struct Family<'a> {
     f: &'a Func,
     facts: &'a Facts<'a>,
     graph: &'a [Flow<'a>],
-    shapes: &'a Shapes,
+    calls: &'a Calls,
     /// How the function returns its result, when it returns it in parts.
     own: Option<&'a Shape>,
 }
@@ -109,13 +132,26 @@ impl Family<'_> {
         self.f.params.contains(&v)
     }
 
+    /// Whether the instruction, a use of `v`, only reads the value while it runs, so that
+    /// `v` can be on the stack of this function.
+    fn lends(&self, v: Val, inst: &Inst) -> bool {
+        match &inst.op {
+            Op::CompareValue { .. } => true,
+            Op::Call { func, args, .. } => {
+                let mut places = (0..args.len()).filter(|&i| args[i] == v);
+                inst.dst.is_some() && places.all(|i| self.calls.lent.contains(&(*func, i)))
+            }
+            _ => false,
+        }
+    }
+
     /// The family of the record `root` of `len` fields, and what each field holds.
     fn record(&self, root: Val, len: usize) -> Option<(BTreeSet<Val>, Fields)> {
         let mut seen = BTreeSet::new();
         let mut todo = vec![root];
         // How the calls that give the record, and this function's returns, hold it.
         let mut shapes = Vec::new();
-        let (mut updated, mut borrowed) = (false, BTreeSet::new());
+        let (mut updated, mut lent, mut borrowed) = (false, false, BTreeSet::new());
         while let Some(v) = todo.pop() {
             if !seen.insert(v) {
                 continue;
@@ -130,7 +166,7 @@ impl Family<'_> {
             match self.facts.def(v) {
                 Some(Op::MakeRecord { fields }) if fields.len() == len => {}
                 Some(Op::UpdateRecord { base: a, .. } | Op::Dup { a }) => todo.push(*a),
-                Some(Op::Call { func, .. }) => shapes.push(self.shapes.get(func)?),
+                Some(Op::Call { func, .. }) => shapes.push(self.calls.shapes.get(func)?),
                 None if !self.is_param(v) => todo.extend(&node.from),
                 _ => return None,
             }
@@ -152,6 +188,7 @@ impl Family<'_> {
                         updated = true;
                         todo.push(inst.dst?)
                     }
+                    _ if len <= lent::MAX_PARTS && self.lends(v, inst) => lent = true,
                     _ => return None,
                 }
             }
@@ -167,19 +204,19 @@ impl Family<'_> {
         }
         // A case in a field has no value to lend, and no update writes one.
         let cases = || (0..len).filter(|&i| fields[i].is_some());
-        if cases().any(|i| updated || borrowed.contains(&i)) {
+        if cases().any(|i| updated || lent || borrowed.contains(&i)) {
             return None;
         }
         Some((seen, fields))
     }
 
-    /// The family of the case `root`, and the most values one of its cases has. None when
-    /// no case of it has a value: such a family allocates nothing.
-    fn case(&self, root: Val, records: &BTreeMap<Val, Fields>) -> Option<(BTreeSet<Val>, usize)> {
+    /// The family of the case `root`, and its values. None when no case of it has a value:
+    /// such a family allocates nothing.
+    fn case(&self, root: Val, records: &BTreeMap<Val, Fields>) -> Option<(BTreeSet<Val>, Values)> {
         let held = |record: &Val, index: u16| records.get(record)?[usize::from(index)].as_ref();
         let mut seen = BTreeSet::new();
         let mut todo = vec![root];
-        let mut values = 0;
+        let (mut values, mut lent) = (Values::default(), false);
         while let Some(v) = todo.pop() {
             if !seen.insert(v) {
                 continue;
@@ -189,19 +226,23 @@ impl Family<'_> {
                 let Some(Shape::Case(counts)) = self.own else {
                     return None;
                 };
-                values = values.max(most(counts));
+                values.add(counts);
             }
             match self.facts.def(v) {
-                Some(Op::MakeVariant { values: made, .. }) => values = values.max(made.len()),
+                Some(Op::MakeVariant { tag, values: made }) => {
+                    let mut counts = vec![0; usize::from(*tag) + 1];
+                    counts[usize::from(*tag)] = u8::try_from(made.len()).ok()?;
+                    values.add(&counts);
+                }
                 Some(Op::Dup { a }) => todo.push(*a),
                 Some(Op::Call { func, .. }) => {
-                    let Some(Shape::Case(counts)) = self.shapes.get(func) else {
+                    let Some(Shape::Case(counts)) = self.calls.shapes.get(func) else {
                         return None;
                     };
-                    values = values.max(most(counts));
+                    values.add(counts);
                 }
                 Some(Op::Field { record, index } | Op::TakeField { record, index }) => {
-                    values = values.max(most(held(record, *index)?));
+                    values.add(held(record, *index)?);
                 }
                 None if !self.is_param(v) => todo.extend(&node.from),
                 _ => return None,
@@ -218,7 +259,7 @@ impl Family<'_> {
                     | Op::Borrow {
                         part: Part::Payload(index),
                         ..
-                    } => values = values.max(usize::from(*index) + 1),
+                    } => values.locals = values.locals.max(usize::from(*index) + 1),
                     Op::Dup { .. } => todo.push(inst.dst?),
                     Op::MakeRecord { fields } => {
                         let record = records.get(&inst.dst?)?;
@@ -226,14 +267,16 @@ impl Family<'_> {
                             return None;
                         }
                     }
+                    _ if self.lends(v, inst) => lent = true,
                     _ => return None,
                 }
             }
-            if values > MAX_FIELDS || seen.len() * (values + 1) > MAX_LOCALS {
+            let most = if lent { lent::MAX_PARTS } else { MAX_FIELDS };
+            if values.locals > most || seen.len() * (values.locals + 1) > MAX_LOCALS {
                 return None;
             }
         }
-        (values > 0).then_some((seen, values))
+        (values.locals > 0).then_some((seen, values))
     }
 }
 
@@ -242,7 +285,7 @@ impl Layout {
         f: &Func,
         facts: &Facts,
         graph: &[Flow],
-        shapes: &Shapes,
+        calls: &Calls,
         own: Option<&Shape>,
     ) -> Self {
         let mut layout = Self::default();
@@ -250,7 +293,7 @@ impl Layout {
             f,
             facts,
             graph,
-            shapes,
+            calls,
             own,
         };
         let insts = || f.blocks.iter().flat_map(|b| &b.insts);
@@ -258,7 +301,7 @@ impl Layout {
             let Some(d) = inst.dst else { continue };
             let len = match &inst.op {
                 Op::MakeRecord { fields } => fields.len(),
-                Op::Call { func, .. } => match shapes.get(func) {
+                Op::Call { func, .. } => match calls.shapes.get(func) {
                     Some(Shape::Record(fields)) => fields.len(),
                     _ => continue,
                 },
@@ -279,9 +322,9 @@ impl Layout {
             );
             if starts
                 && !layout.cases.contains_key(&d)
-                && let Some((values, most)) = family.case(d, &layout.records)
+                && let Some((family, values)) = family.case(d, &layout.records)
             {
-                layout.cases.extend(values.into_iter().map(|v| (v, most)));
+                (layout.cases).extend(family.into_iter().map(|v| (v, values.clone())));
             }
         }
         if !layout.is_empty() {
@@ -341,10 +384,9 @@ impl Layout {
 
     /// The case that `v` is, in locals.
     fn case(&self, v: Val) -> Option<CaseAt> {
-        let &values = self.cases.get(&v)?;
         Some(CaseAt {
             base: format!("_case_{v}"),
-            values,
+            values: self.cases.get(&v)?.locals,
         })
     }
 
@@ -389,15 +431,67 @@ impl Layout {
         out
     }
 
-    /// The code of an instruction that makes, copies, or reads a value in locals.
-    pub(super) fn code(&self, f: &Func, inst: &Inst, shapes: &Shapes) -> Option<String> {
+    /// The code of an instruction that makes, copies, reads, or lends a value in locals.
+    pub(super) fn code(&self, f: &Func, inst: &Inst, calls: &Calls) -> Option<String> {
         let d = inst.dst?;
-        self.define(f, d, &inst.op, shapes)
+        self.define(f, d, &inst.op, calls)
             .or_else(|| self.read(f, d, &inst.op))
+            .or_else(|| self.lend(d, &inst.op))
+    }
+
+    /// The code of a call or a comparison with an operand in locals, whose result is not.
+    fn lend(&self, d: Val, op: &Op) -> Option<String> {
+        let mut code = String::from("{ ");
+        match op {
+            Op::Call {
+                func, args, proved, ..
+            } if args.iter().any(|&v| self.has(v)) => {
+                let args = self.operands(&mut code, args);
+                let _ = write!(code, "{d} = {}({proved}{args}); }}", fn_cname(*func));
+            }
+            Op::CompareValue { rel, a, b } if self.has(*a) || self.has(*b) => {
+                let not = if matches!(rel, Rel::Ne) { "!" } else { "" };
+                let (a, b) = (
+                    self.operand(&mut code, 0, *a),
+                    self.operand(&mut code, 1, *b),
+                );
+                let _ = write!(code, "{d} = {not}rift_val_eq({a}, {b}); }}");
+            }
+            _ => return None,
+        }
+        Some(code)
+    }
+
+    /// The arguments of a call, each after a comma.
+    fn operands(&self, code: &mut String, args: &[Val]) -> String {
+        (args.iter().enumerate())
+            .map(|(i, &v)| format!(", {}", self.operand(code, i, v)))
+            .collect()
+    }
+
+    /// The operand `v` at position `at`. One in locals is first given memory on the stack,
+    /// in `code`.
+    fn operand(&self, code: &mut String, at: usize, v: Val) -> String {
+        let Some(parts) = self.parts(v) else {
+            return vname(v);
+        };
+        let values: Vec<_> = (parts.iter().filter(|p| !p.tag))
+            .map(|p| p.name.as_str())
+            .collect();
+        let n = values.len();
+        let values = format!("(const RiftVal[]){{ {} }}", values.join(", "));
+        let _ = write!(code, "RIFT_LENT(_lent_{at}, {n}); ");
+        match self.cases.get(&v) {
+            Some(Values { counts, .. }) => {
+                let (tag, counts) = (&parts[0].name, returns::counts_text(counts));
+                format!("rift_case_in(&_lent_{at}, {tag}, {values}, {n}, {counts})")
+            }
+            None => format!("rift_record_in(&_lent_{at}, {values}, {n})"),
+        }
     }
 
     /// The code that makes the record or the case `d` from other values.
-    fn define(&self, f: &Func, d: Val, op: &Op, shapes: &Shapes) -> Option<String> {
+    fn define(&self, f: &Func, d: Val, op: &Op, calls: &Calls) -> Option<String> {
         let mut code = String::new();
         match op {
             Op::MakeRecord { fields } if self.records.contains_key(&d) => {
@@ -450,17 +544,15 @@ impl Layout {
                 func, args, proved, ..
             } => {
                 let parts = self.parts(d)?;
-                let shape = shapes.get(func)?;
+                let shape = calls.shapes.get(func)?;
+                code.push_str("{ ");
+                let args = self.operands(&mut code, args);
                 let _ = write!(
                     code,
-                    "{{ {} _parts = {}({proved}",
+                    "{} _parts = {}({proved}{args}); ",
                     shape.c_type(),
                     returns::name(&fn_cname(*func))
                 );
-                for arg in args {
-                    let _ = write!(code, ", {arg}");
-                }
-                code.push_str("); ");
                 for (name, place) in in_struct(parts) {
                     let _ = write!(code, "{name} = {place}; ");
                 }
@@ -622,19 +714,19 @@ impl Layout {
 
 impl Plan {
     /// Keeps the private records and cases of the function in locals.
-    pub(super) fn parts(&mut self, f: &Func, facts: &Facts, shapes: &Shapes) {
+    pub(super) fn parts(&mut self, f: &Func, facts: &Facts, calls: &Calls) {
         let may_have = |inst: &Inst| {
             matches!(inst.op, Op::MakeRecord { .. } | Op::MakeVariant { .. })
-                || matches!(&inst.op, Op::Call { func, .. } if shapes.contains_key(func))
+                || matches!(&inst.op, Op::Call { func, .. } if calls.shapes.contains_key(func))
         };
         if !f.blocks.iter().flat_map(|b| &b.insts).any(may_have) {
             return;
         }
         let graph = super::lists::flow(f);
-        self.layout = Layout::of(f, facts, &graph, shapes, self.returns.as_ref());
+        self.layout = Layout::of(f, facts, &graph, calls, self.returns.as_ref());
         self.declarations.push_str(&self.layout.declarations());
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            if let Some(code) = self.layout.code(f, inst, shapes) {
+            if let Some(code) = self.layout.code(f, inst, calls) {
                 self.code.insert(inst.dst.unwrap(), code);
             }
         }

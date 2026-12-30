@@ -40,7 +40,16 @@ pub(in crate::aot_c) enum Shape {
     Case(Counts),
 }
 
-pub(in crate::aot_c) type Shapes = BTreeMap<SymbolId, Shape>;
+pub(super) type Shapes = BTreeMap<SymbolId, Shape>;
+
+/// What the calls of a program pass and return without an allocation.
+#[derive(Default)]
+pub(in crate::aot_c) struct Calls {
+    /// How each function that returns its result in parts does.
+    pub(in crate::aot_c) shapes: Shapes,
+    /// The parameters that take a value from the stack of the caller.
+    pub(super) lent: lent::Lent,
+}
 
 /// The most values that a case has.
 pub(super) fn most(counts: &Counts) -> usize {
@@ -54,11 +63,13 @@ pub(in crate::aot_c) fn name(cname: &str) -> String {
 
 /// The C expression that makes the case with `tag` from the first of `values`.
 pub(super) fn close_case(tag: &str, values: &str, counts: &Counts) -> String {
+    format!("rift_case_close({tag}, {values}, {})", counts_text(counts))
+}
+
+/// The C array with the number of values of each case.
+pub(super) fn counts_text(counts: &[u8]) -> String {
     let counts: Vec<String> = counts.iter().map(u8::to_string).collect();
-    format!(
-        "rift_case_close({tag}, {values}, (const uint8_t[]){{{}}})",
-        counts.join(", ")
-    )
+    format!("(const uint8_t[]){{{}}}", counts.join(", "))
 }
 
 impl Shape {
@@ -159,50 +170,61 @@ fn record_fields(ws: &Workspace, ty: &Ty) -> Option<usize> {
     }
 }
 
-/// How each function that returns its result in parts does.
-///
-/// Every function whose type has a shape is taken at first. One is left out when it makes
-/// no result of its own that is returned in locals, or when no call keeps its result in
-/// locals. Each leaves fewer functions for the others to call, so this is done again until
-/// none is left out.
-pub(in crate::aot_c) fn find(ws: &Workspace, funcs: &BTreeMap<SymbolId, &Func>) -> Shapes {
-    let mut shapes: Shapes = (funcs.iter())
-        .filter(|(_, f)| f.ret == Kind::Value && !builder(f))
-        .filter_map(|(&id, _)| Some((id, Shape::of(ws, id)?)))
-        .collect();
-    let bodies: Vec<_> = (funcs.iter())
-        .flat_map(|(&id, f)| {
-            let lambdas = f.lambdas.iter().filter(|l| l.has_code());
-            std::iter::once((Some(id), *f)).chain(lambdas.map(|l| (None, l)))
-        })
-        .map(|(id, f)| (id, f, Facts::collect(f), lists::flow(f)))
-        .collect();
-    for _ in 0..ROUNDS {
-        let mut read = BTreeSet::new();
-        let mut made = BTreeSet::new();
-        for (id, f, facts, graph) in &bodies {
-            let own = id.and_then(|id| shapes.get(&id));
-            let layout = Layout::of(f, facts, graph, &shapes, own);
-            for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-                if let Op::Call { func, .. } = &inst.op
-                    && inst.dst.is_some_and(|d| layout.has(d))
+impl Calls {
+    pub(in crate::aot_c) fn of(ws: &Workspace, funcs: &BTreeMap<SymbolId, &Func>) -> Self {
+        let mut calls = Self {
+            shapes: Shapes::new(),
+            lent: lent::find(funcs),
+        };
+        calls.find_shapes(ws, funcs);
+        calls
+    }
+
+    /// Finds the functions that return their result in parts.
+    ///
+    /// Every function whose type has a shape is taken at first. One is left out when it makes
+    /// no result of its own that is returned in locals, or when no call keeps its result in
+    /// locals. Each leaves fewer functions for the others to call, so this is done again until
+    /// none is left out.
+    fn find_shapes(&mut self, ws: &Workspace, funcs: &BTreeMap<SymbolId, &Func>) {
+        self.shapes = (funcs.iter())
+            .filter(|(_, f)| f.ret == Kind::Value && !builder(f))
+            .filter_map(|(&id, _)| Some((id, Shape::of(ws, id)?)))
+            .collect();
+        let bodies: Vec<_> = (funcs.iter())
+            .flat_map(|(&id, f)| {
+                let lambdas = f.lambdas.iter().filter(|l| l.has_code());
+                std::iter::once((Some(id), *f)).chain(lambdas.map(|l| (None, l)))
+            })
+            .map(|(id, f)| (id, f, Facts::collect(f), lists::flow(f)))
+            .collect();
+        for _ in 0..ROUNDS {
+            let mut read = BTreeSet::new();
+            let mut made = BTreeSet::new();
+            for (id, f, facts, graph) in &bodies {
+                let own = id.and_then(|id| self.shapes.get(&id));
+                let layout = Layout::of(f, facts, graph, self, own);
+                for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+                    if let Op::Call { func, .. } = &inst.op
+                        && inst.dst.is_some_and(|d| layout.has(d))
+                    {
+                        read.insert(*func);
+                    }
+                }
+                if let Some(own) = own
+                    && returns_locals(f, &layout, own)
                 {
-                    read.insert(*func);
+                    made.extend(*id);
                 }
             }
-            if let Some(own) = own
-                && returns_locals(f, &layout, own)
-            {
-                made.extend(*id);
+            let before = self.shapes.len();
+            self.shapes
+                .retain(|id, _| read.contains(id) && made.contains(id));
+            if self.shapes.len() == before {
+                break;
             }
         }
-        let before = shapes.len();
-        shapes.retain(|id, _| read.contains(id) && made.contains(id));
-        if shapes.len() == before {
-            break;
-        }
     }
-    shapes
 }
 
 /// Whether the function returns a value in locals: every one that it returns for a record,

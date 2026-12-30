@@ -511,8 +511,9 @@ function round() -> Unit effects { io } {
 }
 "#,
     );
-    // `half` and `down`. Every caller of `twice` and `tree` needs the value itself.
-    assert_eq!(in_parts(&code), 2, "{code}");
+    // `half`, `twice` and `down`. Every caller of `tree` needs the value itself: `leaves`
+    // reads a tree, whose parts are on the heap, and `tree` stores one.
+    assert_eq!(in_parts(&code), 3, "{code}");
 }
 
 /// Reads of one part twice, updates of a record in parts, and a value that a list still
@@ -581,4 +582,134 @@ function round() -> Unit effects { io } {
 "#,
     );
     assert_eq!(in_parts(&code), 2, "{code}");
+}
+
+/// The number of values that the code of the C function with `mark` in it lends to a call.
+fn lent(code: &str, mark: &str) -> usize {
+    let body = code.split("\n}\n").find(|f| f.contains(mark));
+    let body = body.unwrap_or_else(|| panic!("no function has {mark}\n{code}"));
+    body.matches("RIFT_LENT(_lent").count()
+}
+
+/// Values in locals given to functions that only read them, and to ones that keep them.
+#[test]
+fn a_value_is_lent_from_the_stack_only_to_a_call_that_keeps_no_reference_to_it() {
+    if !has_cc() {
+        return;
+    }
+    let code = check(
+        "returned_parts_lent",
+        r#"
+type Shape = union { Empty, Size(I64), Named(Text, List<I64>, I64) }
+type Point = record { name: Text, xs: List<I64>, n: I64 }
+
+function shape(n: I64) -> Shape {
+  for i in list_range(0, 3) { if n % 4 == i && i == 2 { return Shape.Empty } }
+  if n % 4 == 1 { return Shape.Size(n) }
+  return Shape.Named("shape " + text_of_int(n) + " with a long name", [n, n + 1], n)
+}
+function point(n: I64) -> Point {
+  var name = "point"
+  for i in list_range(0, n) { name = name + text_of_int(i) }
+  return Point { name: name, xs: [n], n: n }
+}
+
+/// Reads its parameter at each depth, and lends it on.
+function deep(s: Shape, p: Point, depth: I64) -> I64 {
+  const here = match s {
+    Shape.Empty => 1
+    Shape.Size(n) => n
+    Shape.Named(t, xs, n) => text_length(t) + xs[1] + n
+  }
+  if depth == 0 { return here + p.n }
+  return here + deep(s, p, depth - 1) + list_length(p.xs)
+}
+/// The part that it returns outlives the call.
+function part(s: Shape, p: Point) -> Text {
+  for i in list_range(0, 3) { if p.n == i { return p.name } }
+  return match s { Shape.Named(t, _, _) => t _ => p.name }
+}
+/// Gives a part to a task.
+function told(p: Point) -> I64 {
+  const task = spawn length(p.name)
+  return wait(task)
+}
+function length(t: Text) -> I64 { return text_length(t) }
+function same(a: Point, b: Point) -> Bool {
+  for i in list_range(0, 2) { if a.n + i == b.n + 1 && i == 0 { return false } }
+  return a == b && a.name == b.name
+}
+
+/// Gives its parameter to a built-in, so its caller makes a value on the heap.
+function found(all: List<Point>, p: Point) -> Bool {
+  for i in list_range(0, 2) { if p.n == i + 100 { return false } }
+  return list_contains(all, p)
+}
+/// Gives its parameter to a function that gives it to a built-in.
+function also_found(all: List<Point>, p: Point) -> Bool {
+  for i in list_range(0, 2) { if p.n == i + 200 { return false } }
+  return found(all, p)
+}
+/// Only reads the first, and gives the second to a built-in.
+function both(a: Point, all: List<Point>, b: Point) -> Bool {
+  for i in list_range(0, 2) { if a.n == i + 300 { return false } }
+  return list_contains(all, b)
+}
+function whole(p: Point) -> Text {
+  for i in list_range(0, 2) { if p.n == i { return "low" + p.name } }
+  return p.name
+}
+
+function reads(n: I64) -> Unit effects { io } {
+  const s = shape(n)
+  const p = point(n)
+  print("reads " + text_of_int(deep(s, p, 3)) + part(s, p))
+  print(text_of_int(told(p)))
+  if same(p, p) { print("same") }
+  if s == shape(n) && p != point(n + 1) { print("equal") }
+}
+
+function heap(all: List<Point>, n: I64) -> Unit effects { io } {
+  const p = point(n)
+  if also_found(all, p) { print("heap") }
+  const q = point(n + 1)
+  if both(q, all, q) { print("both") }
+  const r = point(n + 2)
+  const task = spawn whole(r)
+  print(wait(task))
+}
+
+/// Keeps the name before the call that reads it again.
+function read_before(n: I64) -> List<Text> {
+  const p = point(n)
+  return ["read before", p.name, whole(p)]
+}
+
+/// Compares a case on the stack with the same case on the heap.
+function compared(kept: List<Shape>, n: I64) -> Text {
+  const s = shape(n)
+  return if kept[n] == s { "stack is heap" } else { "different" }
+}
+
+function round() -> Unit effects { io } {
+  var points: List<Point> = []
+  var shapes: List<Shape> = []
+  for n in list_range(0, 12) {
+    reads(n)
+    print(text_join(read_before(n), " "))
+    heap(points, n)
+    if n % 3 == 0 { points = list_push(points, point(n)) }
+    shapes = list_push(shapes, shape(n))
+    print(compared(shapes, n))
+  }
+  for s in shapes { print(text_of_int(deep(s, point(1), 1))) }
+}
+"#,
+    );
+    // Both arguments of `deep`, `part` and `same`, the one of `told`, and both operands of
+    // `==` and `!=`.
+    assert_eq!(lent(&code, "\"reads \""), 11, "{code}");
+    assert_eq!(lent(&code, "\"read before\""), 1, "{code}");
+    assert_eq!(lent(&code, "\"heap\""), 0, "{code}");
+    assert_eq!(lent(&code, "\"stack is heap\""), 1, "{code}");
 }
