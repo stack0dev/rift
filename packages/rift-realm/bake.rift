@@ -64,14 +64,18 @@ function pieces(part: gltf.Part, cutout: Bool, pieced: Bool, share: F64) -> List
   const plant = is_plant(leaves, count, cutout, pieced)
   var all: List<Piece> = []
   if plant {
-    // A leaf first loses the triangles that only bend it, down to about five. After that a form has fewer leaves.
+    // A leaf first loses the triangles that only bend it, a step at a time, down to about five. After that a form has fewer leaves.
     const full = solid.Form { triangles: part.triangles, error: 0.0 }
     const places = solid.places_of(part.points)
     const most = int_of_f64(f64_of_int(count) * share)
-    const plain = if count > leaves.count * 8 { solid.simpler(part.points, places, full, leaves.count * 5) } else { full }
-    const start = if count <= most { full } else { solid.simpler(part.points, places, full, int_max(most, leaves.count * 5)) }
-    if list_length(start.triangles) > list_length(plain.triangles) * 3 / 2 && list_length(start.triangles) / 3 <= most * 5 / 4 {
-      all = list_push(all, Piece { part: part, form: start, canopy: false })
+    const bent = leaves.count * 5
+    var plain = if count <= most { full } else { solid.simpler(part.points, places, full, int_max(most, bent)) }
+    while list_length(plain.triangles) / 3 > leaves.count * 8 {
+      const now = list_length(plain.triangles) / 3
+      const next = solid.simpler(part.points, places, plain, int_max(int_of_f64(f64_of_int(now) * step()), bent))
+      if list_length(next.triangles) >= list_length(plain.triangles) * 9 / 10 { break }
+      all = list_push(all, Piece { part: part, form: plain, canopy: false })
+      plain = next
     }
     const left = list_length(plain.triangles) / 3
     var keep = f64_min(1.0, f64_of_int(most) / f64_of_int(left))
