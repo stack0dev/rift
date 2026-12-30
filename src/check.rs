@@ -2414,6 +2414,9 @@ struct BodyCk<'a> {
     /// Checking a `requires`, `ensures`, or `example` condition, outside any function
     /// value.
     in_contract: bool,
+    /// The locals that an earlier argument of a call being checked passed as `inout`. The
+    /// call writes them when it returns, so a later argument must not change them.
+    lent: Vec<usize>,
     /// Checking an `example`, inside function values too.
     in_example: bool,
     /// Checking a law, inside function values too.
@@ -2499,6 +2502,7 @@ pub fn check_body<'a>(
         lambdas: Vec::new(),
         match_budget: DefBudget::default(),
         in_contract: false,
+        lent: Vec::new(),
         in_example: false,
         in_law: matches!(def.kind, DefKind::Law(_)),
         id,
@@ -4584,6 +4588,25 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// Reports a change of a local that an earlier argument of the same call passed as
+    /// `inout`: the call would write its own value over the change.
+    fn reject_lent_change(&mut self, index: usize, name: &Ident) {
+        if !self.lent.contains(&index) {
+            return;
+        }
+        self.err(
+            Diag::error(
+                "SYS006",
+                format!(
+                    "`{}` cannot change here, because an earlier argument of the same call passes it as `inout`",
+                    name.text
+                ),
+                name.span,
+            )
+            .note("put the value of this argument in a `const` before the call"),
+        );
+    }
+
     fn reject_inout_args(&mut self, inout_args: &[u16], args: &[ExprId], what: &str) {
         for &i in inout_args {
             let span = args
@@ -4875,7 +4898,7 @@ impl<'a> BodyCk<'a> {
                             }
                         }
                     }
-                    let mut seen_inout: Vec<usize> = Vec::new();
+                    let lent_before = self.lent.len();
                     let mut inout_linear: Vec<(usize, Span)> = Vec::new();
                     let lambda_base = self.lambdas.last().map_or(0, |f| f.base);
                     for (i, (a, (pname, pt))) in args.iter().zip(&sig.params).enumerate() {
@@ -4949,7 +4972,7 @@ impl<'a> BodyCk<'a> {
                                             .note("declare it with `var` to pass it as `inout`"),
                                         );
                                     }
-                                    if seen_inout.contains(&idx) {
+                                    if self.lent[lent_before..].contains(&idx) {
                                         self.err(
                                             Diag::error(
                                                 "SYS006",
@@ -4962,7 +4985,8 @@ impl<'a> BodyCk<'a> {
                                             .note("`inout` references must be exclusive (no aliasing)"),
                                         );
                                     } else {
-                                        seen_inout.push(idx);
+                                        self.reject_lent_change(idx, an);
+                                        self.lent.push(idx);
                                     }
                                     if self.locals[idx].linear
                                         && self.locals[idx].consumed.is_some()
@@ -5049,6 +5073,7 @@ impl<'a> BodyCk<'a> {
                         };
                         arg_results[i] = Some((found, checked));
                     }
+                    self.lent.truncate(lent_before);
                     for (idx, aspan) in inout_linear {
                         if self.locals[idx].consumed.is_some() {
                             let lname = self.locals[idx].name;
@@ -5893,6 +5918,7 @@ impl<'a> BodyCk<'a> {
                 }
                 let (ty, mutable, kw) = (local.ty.clone(), local.mutable, local.const_kw);
                 self.locals[index].assigned = true;
+                self.reject_lent_change(index, target);
                 if !mutable {
                     let msg = format!(
                         "`{}` is a constant; declare it with `var` to change it",

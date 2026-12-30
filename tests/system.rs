@@ -1125,3 +1125,31 @@ int main(void) {{
         "fs-contracts-ok"
     );
 }
+
+#[test]
+fn a_later_argument_cannot_change_a_variable_the_call_has_as_inout() {
+    let head = "module t\n\nfunction next(inout x: I64) -> I64 {\n  x += 1\n  return x * 10\n}\n\nfunction put(inout x: I64, v: I64) -> Unit { x += v }\n\nfunction both(v: I64, inout x: I64) -> Unit { x += v }\n\nfunction id(v: I64) -> I64 => v\n\n";
+    let codes = |body: &str| {
+        let src = format!(
+            "{head}function main() -> I64 {{\n  var a = 1\n  var b = 2\n  {body}\n  return a + b\n}}\n"
+        );
+        check_codes(vec![("t.rift", &src)])
+    };
+    for body in [
+        "put(inout a, next(inout a))",
+        "put(inout a, id(1 + next(inout a)))",
+        "put(inout a, if b > 1 { a = 5; 1 } else { 2 })",
+    ] {
+        assert_eq!(codes(body), ["SYS006"], "{body}");
+    }
+    // The change is made before the call reads the variable, or it is of another variable.
+    for body in [
+        "both(next(inout a), inout a)",
+        "put(inout a, next(inout b))",
+        "put(inout a, a)",
+        "put(inout a, id(a))\n  a = next(inout a)",
+        "const n = next(inout a)\n  put(inout a, n)",
+    ] {
+        assert_eq!(codes(body), [""; 0], "{body}");
+    }
+}

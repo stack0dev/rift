@@ -538,8 +538,9 @@ import pricing
 - A function parameter declared with `inout` (`function bump(inout x: I64) -> Unit`) is a
   second-class exclusive mutable reference passed as `bump(inout v)` (`SYS006`): `v` must be
   a mutable `var` or `inout` parameter, cannot alias another `inout` argument in the same
-  call, and functions with `inout` parameters cannot be used as function values or passed to
-  `spawn`. Passing a `linear` value as `inout` mutably borrows it without consuming it, and
+  call, and a later argument of that call cannot change it (`put(inout r, next(inout r))`
+  is an error: write `const n = next(inout r)` before the call). Functions with `inout`
+  parameters cannot be used as function values or passed to `spawn`. Passing a `linear` value as `inout` mutably borrows it without consuming it, and
   `--freestanding` compiles `inout` parameters to zero-copy C pointers (`T *`).
 - Several files can declare the same module.
 - Use an item from another module as `pricing.total(...)` or `pricing.Price`.
@@ -3424,7 +3425,7 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | SYS003 | `profile system` forbids `spawn`, `select`, and runtime-managed effects (only `effects { ffi }` is allowed) |
 | SYS004 | Invalid `repr(C)` record (type parameters, zero fields, non-C-ABI field type, or recursive cycle) |
 | SYS005 | Linear resource violation (unconsumed linear value, double use, branch mismatch, loop consumption, closure capture, or `consume` outside the defining module) |
-| SYS006 | Invalid `inout` reference (missing/extra `inout`, immutable or non-local argument, aliasing two `inout` args, first-class function value or `spawn`, `extern` function, or consumed `inout` linear parameter) |
+| SYS006 | Invalid `inout` reference (missing/extra `inout`, immutable or non-local argument, aliasing two `inout` args, a change of an `inout` argument in a later argument of the call, first-class function value or `spawn`, `extern` function, or consumed `inout` linear parameter) |
 
 ## C FFI
 
