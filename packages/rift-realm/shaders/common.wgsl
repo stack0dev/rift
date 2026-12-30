@@ -36,7 +36,8 @@ struct Frame {
   // How many things the scene has placed, the metres to the near side of the view, the metres of the smallest cell of the
   // land, and the pixels of a metre at one metre from the camera.
   how: vec4f,
-  // How much of the light of the sky counts, and the material of the land that settles on things: moss, or snow.
+  // How much of the light of the sky counts, the material of the land that settles on things: moss, or snow, how much snow
+  // lies on all things from 0 to 1, and how much of it falls.
   sky: vec4f,
   // The height of the water, or far below the land, how high its waves are, how many metres one sees into it, and its foam.
   water: vec4f,
@@ -51,6 +52,10 @@ struct Frame {
   clouds_move: vec4f,
   // Two falls, as falls.wgsl reads them. One that is 0 metres wide is not there.
   falls: array<vec4f, 4>,
+  // The corner of the marks in the land with the smallest x and z, their size in metres, or 0, and the deepest one in metres.
+  marks: vec4f,
+  // The material of the land that shows in them.
+  marks_below: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -69,6 +74,8 @@ struct Frame {
 @group(0) @binding(12) var land_height: texture_2d<f32>;
 @group(0) @binding(13) var land_cover: texture_2d_array<f32>;
 @group(0) @binding(14) var bumps: texture_2d_array<f32>;
+// What pressed the land down: how deep, and how much of what is below shows.
+@group(0) @binding(16) var land_marks: texture_2d<f32>;
 
 const PI = 3.14159265359;
 // The part of the sun that drops of mist send on to each other, which lights the mist in a shadow too.
@@ -76,6 +83,8 @@ const AGAIN = 0.035;
 const LAND = 0x80000000u;
 // Which of the flags of a material says that it is metal: `Look` in render.rift.
 const METAL = 0x200000u;
+// And that no snow lies on it.
+const CLEAN = 0x400000u;
 
 // --- Chance and noise ---
 
