@@ -5,6 +5,7 @@ import falls
 import forest
 import mac
 import render
+import snow
 import space
 import street
 import terrain
@@ -12,13 +13,16 @@ import valley
 import village
 import yard
 
-// Flies through a scene in a window on a Mac, or writes a picture of it:
+// Flies through a scene in a window on a Mac, or writes a picture or the pictures of a film of it:
 //
 //   realm.main SOLID ASSETS SCENE
 //   realm.main SOLID ASSETS SCENE FILE X HEIGHT Z TURN TILT
+//   realm.main SOLID ASSETS SCENE FOLDER SECONDS PLACES
 //
-// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, `falls`, `castle`, `village`, `street`, or
-// `yard:` and the names of models with commas between them. HEIGHT is above the land.
+// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, `falls`,
+// `castle`, `village`, `street`, `snow`, or `yard:` and the names of models with commas between them. HEIGHT is above the land.
+// The camera of a film goes through PLACES, each as X,HEIGHT,Z,TURN,TILT with a space between two of them, and takes the same
+// time from each to the next. FOLDER gets 30 pictures for each second, named 00000.png and so on.
 
 type Place = record {
   scene: render.Scene
@@ -31,6 +35,7 @@ effects { fs, io }
 {
   if name == "forest" { return Ok(Place { scene: forest.scene(solid, assets)?, mood: forest.mood(), height: forest.height }) }
   if name == "castle" { return Ok(Place { scene: bailey.scene(solid, assets)?, mood: bailey.mood(), height: bailey.height }) }
+  if name == "snow" { return Ok(Place { scene: snow.scene(solid, assets)?, mood: snow.mood(), height: snow.height }) }
   if name == "falls" { return Ok(Place { scene: falls.scene(solid, assets)?, mood: falls.mood(), height: falls.height }) }
   if name == "valley" {
     const land = valley.read(solid)?
@@ -85,12 +90,72 @@ effects { clock, ffi, fs, io }
   return Ok(())
 }
 
+/// The numbers of the places of a film.
+function places(text: Text) -> Result<List<List<F64>>, Text> {
+  var out: List<List<F64>> = []
+  for one in text_split(text, " ") {
+    var numbers: List<F64> = []
+    for part in text_split(one, ",") {
+      match f64_of_text(part) {
+        Some(n) => { numbers = list_push(numbers, n) }
+        None => { return Err(f"{part} is not a number") }
+      }
+    }
+    if list_length(numbers) != 5 { return Err(f"{one} needs x, height, z, turn, and tilt") }
+    out = list_push(out, numbers)
+  }
+  return if list_length(out) < 2 { Err("a film needs two places or more") } else { Ok(out) }
+}
+
+/// A place on the smooth line through all of `through`, for `part` from 0 to 1 (Catmull and Rom).
+function between(through: List<List<F64>>, part: F64) -> List<F64> {
+  const last = list_length(through) - 1
+  const at = f64_min(f64_max(part, 0.0), 1.0) * f64_of_int(last)
+  const i = int_min(int_of_f64(at), last - 1)
+  const t = at - f64_of_int(i)
+  return list_map(list_range(0, 5), fn(k: I64) -> F64 {
+    const b = through[i][k]
+    const c = through[i + 1][k]
+    const a = if i > 0 { through[i - 1][k] } else { b }
+    const d = if i + 2 <= last { through[i + 2][k] } else { c }
+    return b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+  })
+}
+
+function film(p: Place, folder: Text, seconds: F64, through: List<List<F64>>) -> Result<Unit, Text>
+effects { ffi, fs }
+{
+  const wide = 1920
+  const high = 1080
+  mac.picture(wide, high)?
+  var r = render.start(shaders(), p.scene, wide, high)?
+  const count = int_of_f64(seconds * 30.0)
+  // The first frames find the light. Then each second picture that is drawn goes into the film.
+  const before = 64
+  for i in list_range(0, before + count * 2) {
+    const part = f64_of_int(int_max(i - before, 0)) / f64_of_int(count * 2)
+    // The camera starts and ends slowly.
+    const n = between(through, part + (part * part * (3.0 - 2.0 * part) - part) * 0.5)
+    r = render.draw(r, camera(p, n[0], n[1], n[2], n[3], n[4]), p.mood, 3.0 + f64_of_int(i) / 60.0, wide, high)?
+    if i >= before && i % 2 == 1 {
+      const name = text_of_int((i - before) / 2)
+      mac.shot(f"{folder}/{text_slice("00000", 0, int_max(5 - text_length(name), 0))}{name}.png")?
+    }
+  }
+  return Ok(())
+}
+
 function main() -> Result<Unit, Text>
 effects { clock, env, ffi, fs, io }
 {
   const args = program_args()
-  if list_length(args) != 3 && list_length(args) != 9 { return Err("give the folder of the models, the folder of the pictures, and the scene, and for a picture its file, x, height, z, turn, and tilt") }
+  if !list_contains([3, 6, 9], list_length(args)) { return Err("give the folder of the models, the folder of the pictures, and the scene. For a picture, add its file, x, height, z, turn, and tilt. For a film, add its folder, its seconds, and its places") }
   const p = place(args[0], args[1], args[2])?
+  if list_length(args) == 6 {
+    const seconds = option_unwrap_or(f64_of_text(args[4]), 0.0)
+    if seconds <= 0.0 || seconds > 600.0 { return Err("a film needs from 0 to 600 seconds") }
+    return film(p, args[3], seconds, places(args[5])?)
+  }
   if list_length(args) == 9 {
     const number = fn(i: I64) -> F64 { return option_unwrap_or(f64_of_text(args[i]), 0.0) }
     return picture(p, args[3], camera(p, number(4), number(5), number(6), number(7), number(8)))

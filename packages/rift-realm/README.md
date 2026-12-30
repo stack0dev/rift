@@ -8,13 +8,15 @@ sh packages/rift-realm/bake.sh ASSETS SOLID 300000 NAME...
 sh packages/rift-realm/build.sh ASSETS SOLID
 sh packages/rift-realm/mac.sh SOLID ASSETS forest
 sh packages/rift-realm/mac.sh SOLID ASSETS forest picture.png 0 1.7 8 0 0
+sh packages/rift-realm/mac.sh SOLID ASSETS street FOLDER 10 "0,19,34,0,-0.15 0,9,21,0,-0.07 0,2,10,0,0.06"
 ```
 
 `fetch.py` loads models and materials of [Poly Haven](https://polyhaven.com), which are CC0. `bake.sh`
 makes the simpler forms of each model and writes a file that goes to the GPU as it is. `build.sh` does
 the same for the models that are made in code. The fourth line
-opens a window: W, A, S, and D fly, the mouse turns, and Shift is faster. The last line writes a picture
-from a place: x, the height above the land, z, the turn, and the tilt. The scene `yard:NAME,NAME` shows
+opens a window: W, A, S, and D fly, the mouse turns, and Shift is faster. The fifth line writes a picture
+from a place: x, the height above the land, z, the turn, and the tilt. The last line writes the pictures of a film
+of 10 seconds, 30 for each second, into a folder that exists. The camera goes smoothly through the places. The scene `yard:NAME,NAME` shows
 the shapes of models in a row.
 
 | File | What it has |
@@ -36,11 +38,12 @@ the shapes of models in a row.
 | `shaped.rift` | smooth things: what a lathe turns, bent bars, rings, stars, and cloth |
 | `city.rift` | builds what stands in the street of a rich town: paving, an arch, a sphere of rings, lamps, pots, a cart, and cloths |
 | `town.rift` | builds the houses of that street |
+| `winter.rift` | builds birches without leaves, spruces, bushes with berries, and dry grass, and draws a picture of snow |
 | `castle.rift` | builds the parts of a castle with them: a gatehouse, a house, a keep, a round tower, a wall, and what hangs on them |
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `rays.rift` | what rays meet: a simple form of each thing, and the land |
 | `render.rift` | the types of a scene and the passes of a frame |
-| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `street.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift`, `village.rift`, and `street.rift` also make their land |
+| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `street.rift`, `snow.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift`, `village.rift`, and `street.rift` also make their land |
 | `realm.rift` | the window and the pictures |
 | `shaders/` | the shaders. Each line of `parts.txt` has the files of one shader |
 
@@ -53,7 +56,7 @@ the shapes of models in a row.
    then draws the others that this picture does not hide. Triangles that are solid fill the buffer from
    its start, and those of pictures with holes from its end. When it gets full, the forms get coarser.
 3. The camera draws the number of a triangle into each pixel (`draw.wgsl`). The land is 12 square rings of
-   cells around the camera, moved by the height maps of its materials.
+   cells around the camera, moved by the height maps of its materials and by the marks of wheels and feet (`Land.marks`).
 4. Four shadow maps are drawn in the same way. The first is new in each frame, and the others take turns.
 5. 32,768 probes around the camera send 8 rays each and keep a mean of the light that they find
    (`probe.wgsl`). Light bounces from one thing to the next through them.
@@ -61,6 +64,7 @@ the shapes of models in a row.
    or snow on things. Large rocks can take their pictures by the place of each point (`Look.by_place`), so
    that pieces of a cliff meet without seams. Each stone of a wall can have a tone of its own, and the wall marks
    of rain (`Look.pieces`). A part of the trees can have the colours of autumn (`Look.autumn`).
+   Snow can lie on all things and as frost on leaves (`Mood.snow`), but not on a thing whose look is `clean`.
    A surface can be metal (`Look.metal`) or glow (`Look.glow`). The pictures of land far away do not show that they repeat.
 7. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The
@@ -70,14 +74,15 @@ the shapes of models in a row.
    last whole one is shown (`clouds.wgsl`). They also shade the land and the fog. A waterfall
    is five curved sheets that a ray meets where an equation says, with spray in the fog (`falls.wgsl`).
 8. Many frames go into one picture, bright things glow, the exposure follows the picture, and the
-   colours get the curve of a film (`after.wgsl`, `film.wgsl`).
+   colours get the curve of a film (`after.wgsl`, `film.wgsl`). Falling snow (`Mood.snowfall`) is found on the ray of each pixel.
 
 The forest has 10,700 placed things and grows 157,000 more. The valley has 441,000 trees on 4 by 4 km of
 land and grows 171,000 smaller things. The waterfall has cliffs of 60 m around a lake and grows 235,000
 plants and stones. The castle grows 174,000. The village has 323,000 trees
-around a lake and grows 261,000 plants and stones. The street has 26 lamps under mountains that water cut. A frame of 1920
+around a lake and grows 261,000 plants and stones. The street has 26 lamps under mountains that water cut.
+The wood in snow has 2,600 placed things and grows 84,000. A frame of 1920
 by 1080 took 21 ms in the forest, 19 ms in the valley, 20 ms at the waterfall and the castle, 20 to 22 ms in the village,
-and 16 to 19 ms in the street, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-29).
+16 to 19 ms in the street, and 21 to 23 ms in the snow, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-29).
 
 ## Checks
 

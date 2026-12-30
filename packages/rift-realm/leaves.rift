@@ -108,7 +108,9 @@ effects { fs }
   return Ok(())
 }
 
-function draw_pictures(folder: Text) -> Result<Unit, Text>
+/// Draws the colour, the bumps, and the roughness of a material as three files that start with `name`. `drawn_at` gives the red,
+/// green, and blue, the height, and the roughness of a point.
+function draw_pictures(folder: Text, name: Text, drawn_at: fn(F64, F64) -> List<F64>) -> Result<Unit, Text>
 effects { fs }
 {
   const n = pixels()
@@ -119,7 +121,7 @@ effects { fs }
   // Rows go up in the file.
   for row in list_range(0, n) {
     for i in list_range(0, n) {
-      const d = drawn((f64_of_int(i) + 0.5) / f64_of_int(n), (f64_of_int(n - 1 - row) + 0.5) / f64_of_int(n))
+      const d = drawn_at((f64_of_int(i) + 0.5) / f64_of_int(n), (f64_of_int(n - 1 - row) + 0.5) / f64_of_int(n))
       for k in [2, 1, 0] { colors = bytes_push(colors, byte(f64_pow(d[k], 0.4545))) }
       // Blue is the metal, green the roughness, and red the light in gaps.
       for v in [0.0, d[4], 0.75 + 0.25 * d[3]] { roughs = bytes_push(roughs, byte(v)) }
@@ -135,9 +137,9 @@ effects { fs }
       for v in [way.z, way.y, way.x] { normals = bytes_push(normals, byte(v * 0.5 + 0.5)) }
     }
   }
-  write_picture(f"{folder}/leaves_diff.bmp", n, colors)?
-  write_picture(f"{folder}/leaves_arm.bmp", n, roughs)?
-  return write_picture(f"{folder}/leaves_nor.bmp", n, normals)
+  write_picture(f"{folder}/{name}_diff.bmp", n, colors)?
+  write_picture(f"{folder}/{name}_arm.bmp", n, roughs)?
+  return write_picture(f"{folder}/{name}_nor.bmp", n, normals)
 }
 
 // --- Leaves and wood ---
@@ -477,7 +479,7 @@ effects { io, fs, env }
   const args = program_args()
   if list_length(args) != 2 { return Err("give the folder for the pictures and the file to write") }
   if !file_exists(args[0]) { dir_create(args[0])? }
-  draw_pictures(args[0])?
+  draw_pictures(args[0], "leaves", drawn)?
   const oval = Habit { leaf: 1, size: 0.085, apart: 0.036, rise: 0.05, bent: 0.16, forks: 5, levels: 3, flowers: 0.0 }
   const light = Habit { leaf: 2, size: 0.14, apart: 0.04, rise: 0.08, bent: 0.12, forks: 4, levels: 2, flowers: 0.45 }
   const low = Habit { leaf: 1, size: 0.05, apart: 0.026, rise: 0.02, bent: 0.24, forks: 5, levels: 3, flowers: 0.0 }

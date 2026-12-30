@@ -185,7 +185,7 @@ effects { fs, io }
 
 function mood() -> render.Mood {
   return render.Mood {
-    turn: 0.0 - 2.35, height: 0.75, sun: [22.0, 21.0, 19.5], sky: 1.0, settles: 4, fog: 0.0017, fog_high: 60.0, fog_low: 0.0, fog_color: [0.78, 0.9, 1.06], fog_forward: 0.6, fog_far: 500.0,
+    turn: 0.0 - 2.35, height: 0.75, sun: [22.0, 21.0, 19.5], sky: 1.0, settles: 4, snow: 0.0, snowfall: 0.0, fog: 0.0017, fog_high: 60.0, fog_low: 0.0, fog_color: [0.78, 0.9, 1.06], fog_forward: 0.6, fog_far: 500.0,
     wind: [0.8, 0.6, 0.8], exposure: 1.1, shades: [9.0, 36.0, 130.0, 520.0], clouds: render.Clouds { cover: 0.45, low: 1300.0, high: 3400.0, thick: 0.045 },
   }
 }

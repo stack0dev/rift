@@ -1,0 +1,224 @@
+module snow
+
+import mac
+import models
+import noise
+import render
+import space
+
+// A path with the marks of wheels and feet through a wood in snow, below a mountain. The path goes along -z.
+
+function side() -> F64 => 1024.0
+
+function pixels() -> I64 => 1024
+
+/// Where the middle of the path is at `z`.
+function path_x(z: F64) -> F64 => f64_sin(z * 0.05) * 1.6 + f64_sin(z * 0.021 + 0.6) * 5.0 - f64_sin(0.6) * 5.0
+
+/// How far a place is to the right of the path.
+function beside(x: F64, z: F64) -> F64 {
+  const slope = f64_cos(z * 0.05) * 0.08 + f64_cos(z * 0.021 + 0.6) * 0.105
+  return (x - path_x(z)) / f64_sqrt(1.0 + slope * slope)
+}
+
+/// Sharp ridges with smaller ridges on their sides, from 0 to about 1.
+function crags(x: F64, z: F64) -> F64 {
+  var out = 0.0
+  var part = 0.5
+  var size = 1.0
+  var on = 1.0
+  for i in list_range(0, 7) {
+    const v = 1.0 - f64_abs(noise.smooth(x * size + f64_of_int(i) * 7.3, z * size, 70 + i) * 2.0 - 1.0)
+    const ridge = v * v * on
+    out = out + ridge * part
+    on = f64_min(f64_max(ridge * 1.8, 0.0), 1.0)
+    part = part * 0.52
+    size = size * 2.07
+  }
+  return out
+}
+
+function height(x: F64, z: F64) -> F64 {
+  const off = beside(x, z)
+  const away = f64_abs(off)
+  const bank = noise.ramp(1.15, 3.7, away) * (0.75 + 1.3 * noise.smooth(x * 0.09, z * 0.09, 9))
+  const slope = f64_max(away - 4.0, 0.0) * (if off > 0.0 { 0.34 } else { 0.2 }) * (0.6 + 0.8 * noise.smooth(x * 0.012, z * 0.012, 5))
+  const hills = f64_min(slope, 70.0 + 40.0 * noise.smooth(x * 0.006, z * 0.006, 6))
+  const humps = noise.rough(x * 0.14, z * 0.14, 3, 21) * 1.3 * noise.ramp(1.5, 7.0, away)
+  // The mountains at the end of the valley.
+  const mx = (x + 20.0) / 300.0
+  const mz = (z + 480.0) / 200.0
+  const near = f64_max(1.0 - f64_sqrt(mx * mx + mz * mz), 0.0)
+  const mountain = if near > 0.0 { f64_min(near * 1.9, 1.0) * (60.0 + 190.0 * crags(x * 0.0125 + 9.0, z * 0.0125 + 2.0) * f64_pow(near, 0.4)) } else { 0.0 }
+  return bank + hills + humps + mountain + noise.rough(x * 0.05, z * 0.05, 3, 33) * 0.5
+}
+
+/// How much there is of each material: smooth snow, snow between plants, rock, and the floor of the wood.
+function cover(x: F64, z: F64) -> List<F64> {
+  const away = f64_abs(beside(x, z)) + noise.rough(x * 0.7, z * 0.7, 2, 51) * 0.8
+  const path = 1.0 - noise.ramp(1.1, 1.7, away)
+  const dx = height(x + 1.0, z) - height(x - 1.0, z)
+  const dz = height(x, z + 1.0) - height(x, z - 1.0)
+  const steep = noise.ramp(1.0, 1.35, f64_sqrt(dx * dx + dz * dz) * 0.5 + noise.rough(x * 0.13, z * 0.13, 4, 53) * 1.3)
+  const bare = noise.ramp(0.8, 0.9, noise.smooth(x * 0.5, z * 0.5, 55)) * 0.7 * (1.0 - path)
+  const wild = (1.0 - path) * (1.0 - steep)
+  return [path * (1.0 - steep), wild * (1.0 - bare), steep, wild * bare, 0.0, 0.0, 0.0, 0.0]
+}
+
+/// The marks of wheels and feet around the camera.
+function marks() -> render.Marks {
+  const n = 2048
+  const wide = 64.0
+  const step = wide / f64_of_int(n)
+  const from_x = -32.0
+  const from_z = -54.0
+  var out = bytes_empty()
+  const byte = fn(v: F64) -> U8 { return u8_wrap(int_of_f64(f64_min(f64_max(v, 0.0), 1.0) * 255.0)) }
+  for j in list_range(0, n) {
+    const z = from_z + (f64_of_int(j) + 0.5) * step
+    // Far down the path new snow has filled them.
+    const left = noise.ramp(from_z + 2.0, from_z + 16.0, z + noise.rough(z * 0.6, 3.0, 2, 69) * 6.0)
+    for i in list_range(0, n) {
+      const x = from_x + (f64_of_int(i) + 0.5) * step
+      const off = beside(x, z)
+      if f64_abs(off) > 1.4 {
+        out = bytes_push_u32_le(out, 0)
+        continue
+      }
+      const shake = noise.smooth(z * 0.8, x * 0.2, 61) * 0.16 - 0.08
+      const rut = 1.0 - noise.ramp(0.04, 0.27, f64_abs(f64_abs(off + shake) - 0.74) + noise.rough(x * 6.0, z * 6.0, 2, 63) * 0.07)
+      // One foot in each step of 0.68 metres, by turns at the left and at the right.
+      const at = z / 0.68
+      const foot = int_of_f64(f64_floor(at))
+      const hand = if foot % 2 == 0 { 1.0 } else { -1.0 }
+      const fx = off + 0.05 - hand * 0.13 - (noise.chance(foot + 7000) - 0.5) * 0.12
+      const fz = (at - f64_floor(at) - 0.5 - (noise.chance(foot + 7100) - 0.5) * 0.3) * 0.68
+      const sole = f64_min(f64_sqrt(fx * fx * 420.0 + (fz + 0.055) * (fz + 0.055) * 120.0), f64_sqrt(fx * fx * 620.0 + (fz - 0.085) * (fz - 0.085) * 330.0))
+      const step_in = 1.0 - noise.ramp(0.45, 1.35, sole)
+      const deep = f64_max(rut * (0.75 + 0.25 * noise.smooth(x * 9.0, z * 9.0, 65)), step_in * 0.8)
+      const shows = f64_max(rut * (0.4 + 0.45 * noise.smooth(x * 1.7, z * 1.1, 67)), step_in * (0.45 + 0.35 * noise.chance(foot + 7200)))
+      out = bytes_push(bytes_push(bytes_push(bytes_push(out, byte(deep * left)), byte(shows * left)), 0), 0)
+    }
+  }
+  return render.Marks { x: from_x, z: from_z, wide: wide, pixels: n, deep: 0.06, below: 4, bytes: out }
+}
+
+function scene(solid: Text, assets: Text) -> Result<render.Scene, Text>
+effects { fs, io }
+{
+  var loaded = models.nothing(8)
+  for name in ["winter", "fir_tree_01", "rock_moss_set_01", "rock_moss_set_02", "boulder_01", "dry_branches_medium_01", "bark_debris_01"] {
+    loaded = models.add(loaded, name, f"{solid}/{name}.solid")?
+  }
+  const all = loaded.models
+  const first = fn(name: Text) -> I64 { return match map_get(all, name) {
+    Some(m) => m.first
+    None => 0
+  } }
+  const count = fn(name: Text) -> I64 { return match map_get(all, name) {
+    Some(m) => list_length(m.shapes)
+    None => 0
+  } }
+  // The shapes of winter.rift.
+  const birches = first("winter")
+  const berries = birches + 3
+  const bare = birches + 5
+  const straw = birches + 7
+  const spruces = birches + 11
+  const small_spruces = birches + 13
+  const put = fn(shape: I64, x: F64, z: F64, down: F64, turn: F64, size: F64, bend: F64) -> List<F64> {
+    return render.thing(shape, space.p(x, height(x, z) - down, z), turn, 0.0, 0.0, size, int_of_f64(f64_abs(x * 31.0 + z * 17.0)), bend, 0.0)
+  }
+
+  var things: List<F64> = []
+  // Trees near the camera, as [how far to the right of the path, z, turn, size]: birches, and firs with bare stems.
+  for t in [[-3.7, -9.5, 0.4, 1.15], [5.4, -7.0, 2.0, 1.25], [-5.2, -16.0, 3.1, 1.0], [6.4, -21.0, 4.0, 1.1]] {
+    things = list_concat(things, put(birches + int_of_f64(t[2]) % 2, path_x(t[1]) + t[0], t[1], 0.1, t[2], t[3], 0.6))
+  }
+  for t in [[4.1, -13.5, 1.0, 1.0], [6.6, -9.0, 2.6, 1.15], [-4.6, -21.0, 3.0, 1.05], [-8.5, -12.0, 5.0, 1.1], [3.7, -24.0, 0.3, 0.9]] {
+    things = list_concat(things, put(first("fir_tree_01") + int_of_f64(t[2]) % 3, path_x(t[1]) + t[0], t[1], 0.2, t[2], t[3], 0.6))
+  }
+  // Spruces whose boughs hang over the path.
+  for t in [[-4.6, -8.2, 0.6, 0.95], [-6.6, -5.5, 2.0, 0.9], [3.9, -19.0, 1.2, 1.1], [-3.9, -19.5, 2.2, 1.1], [3.4, -28.0, 4.0, 1.2], [-3.5, -31.0, 5.0, 1.2]] {
+    things = list_concat(things, put(spruces + int_of_f64(t[2]) % 2, path_x(t[1]) + t[0], t[1], 0.1, t[2], t[3], 0.8))
+  }
+  things = list_concat(things, put(small_spruces, path_x(-0.6) + 2.55, -0.6, 0.05, 1.0, 0.95, 0.8))
+  // Rocks, as [how far to the right of the path, z, turn, size, how deep, the model].
+  for t in [[-3.3, 0.4, 0.6, 1.0, 0.35, 0.0], [2.6, -2.9, 2.4, 1.1, 0.12, 1.0], [2.3, -4.7, 0.9, 0.95, 0.1, 2.0], [3.6, -5.4, 4.0, 1.3, 0.2, 1.0], [3.7, -2.0, 1.2, 1.2, 0.1, 2.0], [-2.3, -4.6, 3.0, 0.8, 0.1, 1.0], [-3.2, -6.8, 1.9, 0.55, 0.12, 2.0], [-2.7, -8.0, 5.2, 0.4, 0.1, 1.0], [2.6, -11.0, 3.3, 0.6, 0.2, 2.0], [6.4, -14.0, 1.0, 1.2, 0.3, 1.0]] {
+    const model = ["boulder_01", "rock_moss_set_01", "rock_moss_set_02"][int_of_f64(t[5])]
+    things = list_concat(things, put(first(model) + int_of_f64(t[2] * 3.0) % count(model), path_x(t[1]) + t[0], t[1], t[4], t[2], t[3], 0.0))
+  }
+  // The wood, one tree at most in each square, with larger squares far away.
+  for far in [false, true] {
+    const cell = if far { 8.0 } else { 4.4 }
+    const half = if far { 36 } else { 18 }
+    for j in list_range(0 - half, half) {
+      for i in list_range(0 - half, half) {
+        const own = if far { 40 } else { 0 }
+        const x = (f64_of_int(i) + noise.at(i, j, own + 1) * 0.9) * cell
+        const z = (f64_of_int(j) + noise.at(i, j, own + 2) * 0.9) * cell - 40.0
+        const away = f64_abs(beside(x, z))
+        const inside = f64_abs(x) < 79.0 && f64_abs(z + 40.0) < 79.0
+        if far == inside || away < (if far { 9.0 } else { 6.0 }) || z > -6.0 && away < 9.0 || noise.at(i, j, own + 3) > 0.62 || height(x, z) > 50.0 { continue }
+        const kind = noise.at(i, j, own + 4)
+        const turn = noise.at(i, j, own + 5) * 6.28
+        const some = noise.at(i, j, own + 6)
+        const tree = if kind < 0.42 {
+          put(first("fir_tree_01") + int_of_f64(some * 2.99), x, z, 0.3, turn, 0.75 + 0.4 * some, 0.6)
+        } else if kind < 0.8 {
+          put(spruces + int_of_f64(some * 1.99), x, z, 0.1, turn, 0.7 + 1.0 * noise.at(i, j, own + 7), 0.8)
+        } else {
+          put(birches + int_of_f64(some * 2.99), x, z, 0.1, turn, 0.85 + 0.35 * some, 0.6)
+        }
+        things = list_concat(things, tree)
+      }
+    }
+  }
+
+  const kind = fn(shape: I64, shapes: I64, cell: F64, far: F64, least: F64, most: F64, path: F64, wild: F64) -> render.Kind {
+    return render.Kind { first: shape, count: shapes, cell: cell, far: far, least: least, most: most, bend: 1.0, steep: 0.6, on: [path, wild, 0.0, wild, 0.0, 0.0, 0.0, 0.0], clump: 2.0, clumped: 0.75, lean: 0.3, sink: 0.01 }
+  }
+  const kinds = [
+    kind(straw, 4, 0.29, 60.0, 0.7, 1.75, 0.008, 0.9),
+    render.Kind { ..kind(straw + 2, 2, 0.34, 40.0, 0.4, 0.9, 0.02, 0.6), clump: 1.1 },
+    render.Kind { ..kind(berries, 2, 1.7, 70.0, 0.7, 1.2, 0.0, 0.3), clump: 5.0 },
+    render.Kind { ..kind(bare, 2, 0.8, 60.0, 0.6, 1.2, 0.0, 0.55), clump: 3.5 },
+    render.Kind { ..kind(small_spruces, 2, 3.2, 80.0, 0.6, 1.3, 0.0, 0.28), clump: 9.0, clumped: 0.6 },
+    render.Kind { ..kind(first("rock_moss_set_01"), count("rock_moss_set_01"), 2.2, 60.0, 0.12, 0.4, 0.0, 0.2), bend: 0.0, clumped: 0.4, lean: 1.0, sink: 0.12 },
+    render.Kind { ..kind(first("bark_debris_01"), count("bark_debris_01"), 0.42, 22.0, 0.1, 0.34, 0.6, 0.25), bend: 0.0, clumped: 0.2, lean: 1.0, sink: 0.0 },
+    render.Kind { ..kind(first("dry_branches_medium_01"), count("dry_branches_medium_01"), 2.0, 35.0, 0.4, 0.9, 0.16, 0.2), bend: 0.0, clumped: 0.2, lean: 1.0, sink: 0.0 },
+  ]
+
+  const leaf = render.Look { ..render.plain_look(), leaf: true, differ: 0.5 }
+  var looks: Map<Text, render.Look> = map_empty()
+  for name in ["fir_tree_01/2", "winter/5"] { looks = map_set(looks, name, render.Look { ..leaf, tint: [0.6, 0.78, 0.8] }) }
+  for name in ["fir_tree_01/1", "fir_tree_01/4", "fir_tree_01/5"] { looks = map_set(looks, name, render.Look { ..render.plain_look(), tint: [0.85, 0.78, 0.72] }) }
+  looks = map_set(looks, "winter/1", render.Look { ..render.plain_look(), tint: [0.75, 0.55, 0.5], differ: 0.5 })
+  looks = map_set(looks, "winter/3", render.Look { ..leaf, tint: [1.2, 1.2, 1.2] })
+  looks = map_set(looks, "winter/4", render.Look { ..render.plain_look(), tint: [0.42, 0.03, 0.03], rough: 0.5, clean: true })
+  for name in ["bark_debris_01", "dry_branches_medium_01"] { looks = map_set(looks, name, render.Look { ..render.plain_look(), tint: [0.6, 0.55, 0.5], clean: true }) }
+  const ground = fn(name: Text, wide: F64, high: F64, tint: List<F64>) -> Result<render.Ground, Text> effects { fs } {
+    return Ok(render.Ground { ..render.scanned(assets, name, wide, high)?, tint: tint })
+  }
+  const drawn = f"{assets}/winter/snow"
+  // The light in the gaps of the picture goes with its height.
+  const fallen = fn(wide: F64, high: F64) -> render.Ground {
+    return render.Ground { from: mac.Material { color: drawn + "_diff.bmp", alpha: "", normal: drawn + "_nor.bmp", rough: drawn + "_arm.bmp" }, bumps: drawn + "_arm.bmp", wide: wide, high: high, tint: [1.0, 1.0, 1.0] }
+  }
+  const grounds = [
+    fallen(2.3, 0.12), fallen(3.1, 0.3), ground("rock_boulder_dry", 11.0, 0.3, [0.6, 0.66, 0.76])?, ground("forest_leaves_02", 2.6, 0.08, [0.42, 0.45, 0.5])?,
+    ground("mud_forest", 2.2, 0.05, [1.9, 1.95, 2.1])?,
+  ]
+  const land = render.land_from(side(), pixels(), height, cover)
+  print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
+  return Ok(render.Scene {
+    loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [], water: render.no_water(), falls: [], grounds: grounds, land: render.Land { ..land, marks: marks() },
+  })
+}
+
+function mood() -> render.Mood {
+  return render.Mood {
+    turn: 0.75, height: 0.5, sun: [15.0, 14.6, 14.4], sky: 1.0, settles: 0, snow: 1.0, snowfall: 0.2, fog: 0.0035, fog_high: 40.0, fog_low: 0.0, fog_color: [0.95, 1.0, 1.08], fog_forward: 0.6, fog_far: 260.0,
+    wind: [0.8, 0.4, 0.6], exposure: 1.55, shades: [9.0, 32.0, 110.0, 460.0], clouds: render.Clouds { cover: 1.1, low: 1100.0, high: 2600.0, thick: 0.03 },
+  }
+}

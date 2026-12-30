@@ -99,6 +99,40 @@ fn settled(s: Seen, place: vec3f, much: f32, uv_wide: f32) -> Seen {
   return out;
 }
 
+// The snow that lies on a thing. On a solid it lies where the surface looks up, with an edge that frays, and it hides the
+// shape below. A leaf has some on its upper side, and rime on all of it, more of it far from the land.
+fn snowed(s: Seen, place: vec3f, uv_wide: f32, leafy: bool) -> Seen {
+  let k = u32(frame.sky.y);
+  let m = materials[k * 2u];
+  let white = materials[k * 2u + 1u].rgb;
+  let wide = vec2f(uv_wide / m.z, 0.0);
+  let color = textureSampleGrad(colors, repeated, place.xz / m.z, k, wide, wide.yx).rgb * white;
+  let detail = textureSampleGrad(details, repeated, place.xz / m.z, k, wide, wide.yx);
+  var out = s;
+  if (leafy) {
+    let bits = noise2(vec2f(place.x + place.y * 0.7, place.z - place.y * 0.5) * 23.0);
+    let lies = smoothstep(0.75, 1.15, abs(s.flat_normal.y) * 0.75 + bits * 0.75) * smoothstep(-0.1, 0.25, s.normal.y);
+    let rime = 0.72 * smoothstep(0.0, 0.4, place.y - land_at(place.xz)) * (0.72 + 0.28 * noise2(place.xz * 1.3 + 5.0));
+    let part = max(lies * 0.92, rime) * frame.sky.z;
+    out.color = mix(s.color, color * mix(vec3f(0.82, 0.9, 1.0), vec3f(1.0), lies), part);
+    out.rough = mix(s.rough, 0.9, part);
+    out.through = select(s.through, s.through * (1.0 - part * 0.9), s.through <= 1.0);
+    return out;
+  }
+  let frays = fbm2(place.xz * 5.0 + place.y * 3.1, 4) - 0.47;
+  let heaps = fbm2(place.xz * 0.9 + place.y * 0.6, 3) - 0.47;
+  let up = s.flat_normal.y * 0.7 + s.normal.y * 0.3;
+  let part = smoothstep(0.0, 0.16, up + frays * 0.5 + heaps * 0.7 - 1.0 + frame.sky.z * 0.62);
+  if (part <= 0.0) { return s; }
+  out.color = mix(s.color, color, part);
+  out.rough = mix(s.rough, max(detail.z, 0.75), part);
+  out.gaps = mix(s.gaps, 0.6 + 0.4 * detail.w, part * 0.8);
+  let soft = normalize(s.flat_normal + vec3f(detail.x - 0.5, 0.35, 0.5 - detail.y));
+  out.normal = normalize(mix(s.normal, soft, part * 0.85));
+  out.through = select(s.through, 0.0, part > 0.5);
+  return out;
+}
+
 // The colour that autumn gives to the leaves of a thing: `share` of the things turn yellow, orange, or red, more of them in
 // some parts of the land than in others.
 fn autumn(own: u32, place: vec2f, share: f32) -> vec3f {
@@ -219,7 +253,7 @@ fn stain(p: vec3f) -> vec3f {
   return mix(vec3f(0.5, 0.5, 0.49), vec3f(1.12, 1.1, 1.07), lines * 0.6 + patches * 0.4);
 }
 
-fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
+fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let one = seen[number >> 7u];
   let thing = thing_of(one.x);
   let shape = shape_of(thing.shape);
@@ -304,6 +338,15 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   return settled(whole, place, -thing.bend, distance(place, frame.eye.xyz) / frame.how.w);
 }
 
+fn thing_at(number: u32, p: vec2f, eye_way: vec3f, place: vec3f) -> Seen {
+  let bare = bare_at(number, p, eye_way);
+  // What glows melts it.
+  if (frame.sky.z <= 0.0 || bare.through == 2.0) { return bare; }
+  let one = seen[number >> 7u];
+  if ((u32(materials[cluster_of(shape_of(thing_of(one.x).shape), one.y).material * 2u].y) & CLEAN) != 0u) { return bare; }
+  return snowed(bare, place, distance(place, frame.eye.xyz) / frame.how.w, bare.through > 0.0 && bare.through <= 1.0);
+}
+
 // Two moves of a picture, and how much there is of the second one. They change from place to place, so far away the picture
 // does not show that it repeats (Quilez, "texture repetition").
 struct Spread {
@@ -384,6 +427,16 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
     rough += d.z * much[i];
     gaps += d.w * much[i];
   }
+  let mark = mark_at(place.xz);
+  if (mark.y > 0.0) {
+    let i = u32(frame.marks_below.x);
+    let m = materials[i * 2u];
+    let c = textureSampleGrad(colors, repeated, place.xz / m.z, i, dx / m.z, dy / m.z).rgb * materials[i * 2u + 1u].rgb;
+    // Some snow stays in it.
+    let part = 0.82 * smoothstep(0.25, 0.6, mark.y + (fbm2(place.xz * 14.0, 4) - 0.47) * 0.8);
+    color = mix(color, c, part);
+    rough = mix(rough, 0.7, part);
+  }
   // Large patches, so that the pictures do not show that they repeat.
   color *= 0.7 + 0.6 * fbm2(place.xz * 0.23, 3);
   // Far away the plants on the land are not drawn: their tufts and the patches of other kinds are tones of the land.
@@ -398,7 +451,13 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
   // The two ways of a picture on the land and on a wall, each on the slope. v goes along z and down, and the green of a normal
   // goes the other way.
   let tilt = vec3f(bump.x, wall_bump.y, -bump.y) + wall_bump.x * vec3f(side.x, 0.0, side.y);
-  let n = normalize(tilt - base * dot(tilt, base) + base * sqrt(max(1.0 - dot(tilt, tilt), 0.04)));
+  var n = normalize(tilt - base * dot(tilt, base) + base * sqrt(max(1.0 - dot(tilt, tilt), 0.04)));
+  if (frame.marks.z > 0.0) {
+    let by = max(0.03, far / frame.how.w);
+    let slope = vec2f(mark_at(place.xz + vec2f(by, 0.0)).x - mark_at(place.xz - vec2f(by, 0.0)).x, mark_at(place.xz + vec2f(0.0, by)).x - mark_at(place.xz - vec2f(0.0, by)).x) / (2.0 * by);
+    n = normalize(n + vec3f(slope.x, 0.0, slope.y));
+    gaps *= 1.0 - 0.45 * clamp(mark.x / max(frame.marks.w, 0.001), 0.0, 1.0);
+  }
   // Earth and small stones throw light back less like a mirror than their pictures say when one looks along them.
   return Seen(color, gaps, n, base, mix(rough, 1.0, 0.6), 0.0, on_screen(place, frame.still) - on_screen(place, frame.before));
 }
@@ -424,5 +483,5 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let eye_way = normalize(frame.eye.xyz - place);
   let number = textureLoad(numbers, id.xy, 0).x;
   if ((number & LAND) != 0u) { textureStore(pixels, id.xy, pack(land_seen(place, p, eye_way))); }
-  else { textureStore(pixels, id.xy, pack(thing_at(number, p, eye_way))); }
+  else { textureStore(pixels, id.xy, pack(thing_at(number, p, eye_way, place))); }
 }
