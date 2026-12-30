@@ -116,6 +116,8 @@ Print it with `rift guide`. It always matches the installed compiler.
   typed interpreter). `tir` runs every function in the
   typed interpreter. `off` runs the program in the bytecode interpreter. The results
   are the same. The environment variable `RIFT_NATIVE` sets the default.
+  Without the variable, a check runs each example and law as bytecode first, and
+  runs one again in the `typed` mode when it fails or takes many steps.
 - `rift run --audit-proofs` runs with every check kept and reports a check that fails
   at a proved site (see "Proved sites").
 - `rift run PATH -- ARG...` passes the ARGs to the program; `program_args()` returns

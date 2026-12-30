@@ -96,7 +96,7 @@ fn fifty_callers() -> String {
 
 fn checked(src: &str) -> Workspace {
     let mut ws = workspace(&[("t.rift", src)]);
-    ws.examples_native = Native::Typed;
+    ws.examples_native = Some(Native::Typed);
     ws.run_examples();
     ws
 }
@@ -169,7 +169,7 @@ fn an_edit_generates_the_edited_function_and_its_callers_again_and_nothing_else(
 #[test]
 fn the_typed_interpreter_translates_each_function_once_and_again_after_an_edit() {
     let mut ws = workspace(&[("t.rift", &fifty_callers())]);
-    ws.examples_native = Native::Tir;
+    ws.examples_native = Some(Native::Tir);
     ws.run_examples();
     assert_eq!(ws.example_counts(), (50, 0));
     // `helper` and the fifty callers, whose lines call them.
