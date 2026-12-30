@@ -1704,6 +1704,15 @@ struct StepRun {
     whole: bool,
 }
 
+/// What a call returns that ends before the function makes a frame
+/// (`FnGen::early_return`).
+#[derive(Clone, Copy, Debug)]
+enum Leaf {
+    Parameter(Val),
+    Constant(Const),
+    EmptyCase(u16),
+}
+
 /// The code generator of one function.
 struct FnGen<'g> {
     a: &'g mut Asm,
@@ -1719,6 +1728,9 @@ struct FnGen<'g> {
     frame: &'g Frame,
     blocks: Vec<Label>,
     epilogue: Label,
+    /// By `Val`, where the caller put each parameter, while the code before the prologue
+    /// is written (`early_return`).
+    at_entry: Option<Vec<Option<Loc>>>,
     /// The code that drops the frame's owned slots and returns with the stop flag set,
     /// made the first time a runtime function can stop.
     stopped: Option<Label>,
@@ -2178,6 +2190,7 @@ impl<'g> FnGen<'g> {
             frame,
             blocks,
             epilogue,
+            at_entry: None,
             stopped: None,
             overflow: None,
             cold: Vec::new(),
@@ -2541,8 +2554,12 @@ impl<'g> FnGen<'g> {
         self.a.blr(TARGET);
     }
 
+    /// Where value `v` lives, or before the prologue where the caller put it.
     fn loc(&self, v: Val) -> Option<Loc> {
-        self.asg.locs[v.0 as usize]
+        match &self.at_entry {
+            Some(places) => places[v.0 as usize],
+            None => self.asg.locs[v.0 as usize],
+        }
     }
 
     /// The register that holds integer or `Bool` value `v`: its own register, or
@@ -2678,91 +2695,165 @@ impl<'g> FnGen<'g> {
         l
     }
 
-    /// Return a constant before making a frame for a scalar or borrowed
-    /// argument. Neither path can have a step, a check or an owned argument
-    /// to drop. No jump targets block zero. The caller still counts the call. The same
-    /// for any comparison and for a parameter returned made `fib` run 14% fewer
-    /// instructions and take 6% to 14% more cycles on an M3 Ultra, in each of three
-    /// layouts, so only these two tests are written here.
-    fn constant_case(&mut self) -> Option<Label> {
-        let entry = &self.f.blocks[0];
-        let [param] = self.f.params.as_slice() else {
+    /// Writes the return of a call that ends at the function's first test, before the
+    /// frame is made: block 0 holds only a comparison of the parameters, and one side of
+    /// its branch only returns a parameter, a constant, or a case without values. Such
+    /// code has no step, no check, and no owned value to drop, so nothing in it can stop,
+    /// and it changes only the registers of a call's result. No jump goes to block 0. The
+    /// caller counts the call as any other. Returns the block where the code goes on after
+    /// the prologue, or writes nothing when the function has no such side.
+    fn early_return(&mut self) -> Option<usize> {
+        let End::Branch { cond, then, els } = &self.f.blocks[0].end else {
             return None;
         };
-        let End::Branch { cond, then, els } = &entry.end else {
-            return None;
-        };
-        if !self.fused[cond.0 as usize] || !then.args.is_empty() || !els.args.is_empty() {
+        if !then.args.is_empty() || !els.args.is_empty() {
             return None;
         }
-        let arm = &self.f.blocks[then.block.0 as usize];
-        let [
-            Inst {
-                dst: Some(v), op, ..
+        self.at_entry = Some(self.entry_places());
+        // What is returned, the other side, and whether the test holds there.
+        let found = if self.tests_parameters(*cond) {
+            (self.leaf(then).map(|leaf| (leaf, els, false)))
+                .or_else(|| self.leaf(els).map(|leaf| (leaf, then, true)))
+        } else {
+            None
+        };
+        let next = found.map(|(leaf, other, when)| {
+            let body = self.a.label();
+            let test = self.entry_test(*cond);
+            self.jump_if(test, when, body);
+            self.write_leaf(leaf);
+            self.a.ret();
+            self.a.bind(body);
+            other.block.0 as usize
+        });
+        self.at_entry = None;
+        next
+    }
+
+    /// By `Val`, where the caller put each parameter: its register, or its word at `sp`,
+    /// which is the caller's until the prologue runs.
+    fn entry_places(&self) -> Vec<Option<Loc>> {
+        let kinds: Vec<Kind> = self.f.params.iter().map(|&p| self.f.kind(p)).collect();
+        let mut at = vec![None; self.f.kinds.len()];
+        for (&p, place) in self.f.params.iter().zip(args::places(&kinds)) {
+            at[p.0 as usize] = arg_loc(place);
+        }
+        at
+    }
+
+    /// Whether block 0 computes only its condition `cond`, from parameters and from
+    /// constants that the comparison takes as an immediate.
+    fn tests_parameters(&self, cond: Val) -> bool {
+        let passed = |v: Val| self.loc(v).is_some();
+        let Some((last, before)) = self.f.blocks[0].insts.split_last() else {
+            return passed(cond);
+        };
+        let unwritten = |i: &Inst| {
+            matches!(i.op, Op::Const(_)) && i.dst.is_some_and(|d| !self.written[d.0 as usize])
+        };
+        self.fused[cond.0 as usize]
+            && before.iter().all(unwritten)
+            && match &last.op {
+                Op::Compare { a, b, .. } => {
+                    passed(*a) && passed(*b)
+                        || matches!(
+                            immediate(&self.ints, &last.op),
+                            Some(Immediate::Compare { reg, .. }) if passed(reg)
+                        )
+                }
+                Op::Not { a } => passed(*a),
+                Op::TagIs { a, .. } => {
+                    self.f.borrowed_params().any(|p| p == *a)
+                        && matches!(self.loc(*a), Some(Loc::X(_)))
+                }
+                _ => false,
+            }
+    }
+
+    /// What the branch of block 0 tests, read where the caller put the parameters.
+    fn entry_test(&mut self, cond: Val) -> Test {
+        if let Some(Inst {
+            op: Op::TagIs { a, tag },
+            ..
+        }) = self.f.blocks[0].insts.last()
+            && let Some(Loc::X(address)) = self.loc(*a)
+        {
+            self.a.ldrh(T0, X(address), layout::VARIANT_TAG as u32);
+            return self.compare_tag(T0, *tag);
+        }
+        self.test(0, cond)
+    }
+
+    /// What the block that `side` goes to returns, when it does nothing else.
+    fn leaf(&self, side: &Target) -> Option<Leaf> {
+        let block = &self.f.blocks[side.block.0 as usize];
+        let End::Return(v) = block.end else {
+            return None;
+        };
+        match block.insts.as_slice() {
+            [] => {
+                let readable = match self.f.kind(v) {
+                    Kind::Unit => true,
+                    // An owned parameter is taken from the caller's slot, whose address
+                    // must be in a register.
+                    Kind::Value => matches!(self.loc(v), Some(Loc::X(_))),
+                    _ => self.loc(v).is_some(),
+                };
+                readable.then_some(Leaf::Parameter(v))
+            }
+            [Inst { dst, op, .. }] if *dst == Some(v) => match op {
+                Op::Const(c) => Some(Leaf::Constant(*c)),
+                Op::MakeVariant { tag, values } if values.is_empty() => Some(Leaf::EmptyCase(*tag)),
+                _ => None,
             },
-        ] = arm.insts.as_slice()
-        else {
-            return None;
-        };
-        if arm.end != End::Return(*v) {
-            return None;
+            _ => None,
         }
-        enum Return {
-            Word(u64),
-            EmptyCase(u16),
-        }
-        let result = match op {
-            Op::Const(Const::Int(n)) => Return::Word(*n as u64),
-            Op::Const(Const::Bool(b)) => Return::Word(u64::from(*b)),
-            Op::MakeVariant { tag, values } if values.is_empty() => Return::EmptyCase(*tag),
-            _ => return None,
-        };
-        let body;
-        match entry.insts.as_slice() {
-            [
-                Inst {
-                    op: Op::TagIs { a, tag },
-                    ..
-                },
-            ] if a == param && self.f.borrows.has(0) => {
-                body = self.a.label();
-                self.a.ldrh(T0, X(0), layout::VARIANT_TAG as u32);
-                let is = self.compare_tag(T0, *tag);
-                self.jump_if(is, false, body);
+    }
+
+    /// Puts what `leaf` returns where a call returns it.
+    fn write_leaf(&mut self, leaf: Leaf) {
+        match leaf {
+            Leaf::Parameter(v) => match self.f.kind(v) {
+                Kind::Value => {
+                    let Some(Loc::X(from)) = self.loc(v) else {
+                        unreachable!("tested in `leaf`");
+                    };
+                    self.take_value((X(from), 0), (RESULT, 0));
+                }
+                _ => self.return_number(v),
+            },
+            Leaf::Constant(Const::Int(n)) => self.a.mov_imm(X(0), n as u64),
+            Leaf::Constant(Const::Bool(b)) => self.a.mov_imm(X(0), u64::from(b)),
+            Leaf::Constant(Const::F64(x)) => {
+                self.a.mov_imm(T0, x.to_bits());
+                self.a.fmov_from_x(D(0), T0);
             }
-            [
-                Inst {
-                    dst: Some(z),
-                    op: Op::Const(Const::Int(0)),
-                    ..
-                },
-                Inst {
-                    op:
-                        Op::Compare {
-                            a,
-                            b,
-                            rel: Rel::Eq,
-                            kind: Kind::Int(_),
-                        },
-                    ..
-                },
-            ] if a == param && b == z && !self.written[z.0 as usize] => {
-                body = self.a.label();
-                self.a.cbnz(X(0), body);
-            }
-            _ => return None,
-        }
-        match result {
-            Return::Word(bits) => self.a.mov_imm(X(0), bits),
-            Return::EmptyCase(tag) => {
+            Leaf::Constant(Const::Unit) => {}
+            Leaf::EmptyCase(tag) => {
                 self.a.mov_imm(T0, variant_word(tag));
                 self.a.str_x(T0, RESULT, TAG_WORD);
                 self.a.str_x(XZR, RESULT, PAYLOAD_WORD);
             }
         }
-        self.a.ret();
-        self.a.bind(body);
-        Some(self.blocks[els.block.0 as usize])
+    }
+
+    /// Puts `v`, which is no owned value, in the register that returns it.
+    fn return_number(&mut self, v: Val) {
+        match self.f.kind(v) {
+            Kind::Unit => {}
+            Kind::F64 => {
+                let r = self.read_d(v, D(0));
+                if r != D(0) {
+                    self.a.fmov(D(0), r);
+                }
+            }
+            _ => {
+                let r = self.read_x(v, X(0));
+                if r != X(0) {
+                    self.a.mov(X(0), r);
+                }
+            }
+        }
     }
 
     /// Writes the function's code: the prologue, the blocks, the start for proved calls,
@@ -2770,10 +2861,10 @@ impl<'g> FnGen<'g> {
     /// has one, and the epilogue. Returns where the cold code of the first copy starts
     /// and ends, and where the second copy does.
     fn emit(mut self) -> ((usize, usize), Option<(usize, usize)>) {
-        let fallthrough = self.constant_case();
+        let start = self.early_return();
         self.prologue();
         self.with_facts = true;
-        self.emit_blocks(None, fallthrough);
+        self.emit_blocks(None, start);
         self.with_facts = false;
         // Where a proved call enters (plan 097): the prologue again, the first block's
         // instructions again, which are drops of parameters no side reads (`verify`),
@@ -2884,20 +2975,33 @@ impl<'g> FnGen<'g> {
     }
 
     /// Writes the blocks of the function in order, each at its label: all of them, or
-    /// those of `only`.
-    fn emit_blocks(&mut self, only: Option<&[bool]>, fallthrough: Option<Label>) {
-        let written = |bi: usize| only.is_none_or(|o| o[bi]);
+    /// those of `only`. With `start`, the code before the frame wrote block 0
+    /// (`early_return`), and block 0 only goes on to block `start`: the block that
+    /// returned there is left out when nothing else goes to it.
+    fn emit_blocks(&mut self, only: Option<&[bool]>, start: Option<usize>) {
+        let returned = start.and_then(|start| {
+            let sides = self.f.blocks[0]
+                .end
+                .each_target()
+                .map(|t| t.block.0 as usize);
+            let side = sides.into_iter().find(|&b| b != start)?;
+            let edges = (self.f.blocks.iter()).flat_map(|b| b.end.each_target());
+            (edges.filter(|t| t.block.0 as usize == side).count() == 1).then_some(side)
+        });
+        let written = |bi: usize| only.is_none_or(|o| o[bi]) && returned != Some(bi);
         let count = self.f.blocks.len();
         for bi in (0..count).filter(|&bi| written(bi)) {
-            let start = match self.second_starts.get(&bi) {
+            let at = match self.second_starts.get(&bi) {
                 Some(&l) if self.second => l,
                 _ => self.blocks[bi],
             };
-            self.a.bind(start);
+            self.a.bind(at);
             if bi == 0
-                && let Some(next) = fallthrough
+                && let Some(start) = start
             {
-                self.a.b(next);
+                if (1..start).any(written) {
+                    self.a.b(self.blocks[start]);
+                }
                 continue;
             }
             let block = &self.f.blocks[bi];
@@ -3054,10 +3158,18 @@ impl<'g> FnGen<'g> {
         }
     }
 
-    /// Restores what the prologue saved and returns.
+    /// Writes the epilogue that the function's stops jump to.
     fn epilogue(&mut self) {
         self.a.bind(self.epilogue);
-        self.a.sub_imm(SP, FP, self.frame.saved);
+        self.leave();
+    }
+
+    /// Restores what the prologue saved and returns. Each `End::Return` has its own, so a
+    /// call that returns takes no jump to the end of the function.
+    fn leave(&mut self) {
+        if self.frame.room != 0 {
+            self.a.sub_imm(SP, FP, self.frame.saved);
+        }
         for pair in self.asg.saved_d.chunks(2).rev() {
             self.a.pop_d(D(pair[0]), D(pair[1]));
         }
@@ -7302,21 +7414,9 @@ impl<'g> FnGen<'g> {
                         self.a.ldr_x(T1, SP, at / 8);
                         self.take_value((SP, from), (T1, 0));
                     }
-                    Kind::F64 => {
-                        let r = self.read_d(*v, D(0));
-                        if r != D(0) {
-                            self.a.fmov(D(0), r);
-                        }
-                    }
-                    Kind::Unit => {}
-                    _ => {
-                        let r = self.read_x(*v, X(0));
-                        if r != X(0) {
-                            self.a.mov(X(0), r);
-                        }
-                    }
+                    _ => self.return_number(*v),
                 }
-                self.a.b(self.epilogue);
+                self.leave();
             }
             End::Stop { message, span } => {
                 // As a failed `Check`: the stop drops the frame's slots and returns.
