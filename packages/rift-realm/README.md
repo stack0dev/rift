@@ -31,11 +31,13 @@ the shapes of models in a row.
 | `crown.rift` | builds trees with leaves |
 | `cliff.rift` | builds pieces of a high cliff and the blocks that fell from it |
 | `mason.rift` | walls, arches, windows, battlements, beams, and roofs from single stones, planks, and slates |
+| `crag.rift` | builds the layered rocks of a hill |
+| `cottage.rift` | builds the houses, the barn, the fences, and the haystack of a village |
 | `castle.rift` | builds the parts of a castle with them: a gatehouse, a house, a keep, a round tower, a wall, and what hangs on them |
-| `terrain.rift` | land that water cuts, and its height at a place |
+| `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `rays.rift` | what rays meet: a simple form of each thing, and the land |
 | `render.rift` | the types of a scene and the passes of a frame |
-| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift` also makes the land of the valley |
+| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift` and `village.rift` also make their land |
 | `realm.rift` | the window and the pictures |
 | `shaders/` | the shaders. Each line of `parts.txt` has the files of one shader |
 
@@ -45,8 +47,8 @@ the shapes of models in a row.
 2. The GPU finds the things that the camera sees, picks a form for each part of them by its error in
    pixels, and puts the triangles of the clusters in view into one index buffer (`cull.wgsl`). It draws
    the clusters that nothing hid one frame before, makes a picture of what hides things (`far.wgsl`), and
-   then draws the others that this picture does not hide. When the buffers get full, the forms get
-   coarser.
+   then draws the others that this picture does not hide. Triangles that are solid fill the buffer from
+   its start, and those of pictures with holes from its end. When it gets full, the forms get coarser.
 3. The camera draws the number of a triangle into each pixel (`draw.wgsl`). The land is 12 square rings of
    cells around the camera, moved by the height maps of its materials.
 4. Four shadow maps are drawn in the same way. The first is new in each frame, and the others take turns.
@@ -55,7 +57,7 @@ the shapes of models in a row.
 6. `resolve.wgsl` works out the material, the normal, and the movement of each pixel once. It also puts moss
    or snow on things. Large rocks can take their pictures by the place of each point (`Look.by_place`), so
    that pieces of a cliff meet without seams. Each stone of a wall can have a tone of its own, and the wall marks
-   of rain (`Look.pieces`).
+   of rain (`Look.pieces`). A part of the trees can have the colours of autumn (`Look.autumn`).
 7. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The
    shadows of the 64 nearest lamps are traced with rays (`lamps.wgsl`). The sky comes from the air
@@ -67,8 +69,9 @@ the shapes of models in a row.
 
 The forest has 10,700 placed things and grows 157,000 more. The valley has 441,000 trees on 4 by 4 km of
 land and grows 171,000 smaller things. The waterfall has cliffs of 60 m around a lake and grows 235,000
-plants and stones. The castle grows 174,000. A frame of 1920 by 1080 took 22 ms in the forest, 16 ms in
-the valley and at the waterfall, and 14 to 17 ms at the castle, on an M3 Ultra with 60 GPU cores that other
+plants and stones. The castle grows 174,000. The village has 323,000 trees
+around a lake and grows 261,000 plants and stones. A frame of 1920 by 1080 took 23 ms in the forest, 19 ms
+in the valley and at the waterfall, 17 ms at the castle, and 18 to 23 ms in the village, on an M3 Ultra with 60 GPU cores that other
 programs used too (measured 2026-12-29).
 
 ## Checks

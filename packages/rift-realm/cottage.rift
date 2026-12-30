@@ -1,0 +1,322 @@
+module cottage
+
+import bake
+import gltf
+import mason
+import noise
+import render
+import sculpt
+import space
+import stone
+
+// Builds the parts of a village: houses of stone, beams, and plaster with roofs of tiles, a barn, a fence, and a haystack.
+// `names` lists them in the order of the file. Each stands on the height 0, and its front looks along z.
+//
+//   rift run --entry cottage.main packages/rift-realm packages/rift-gpu -- ASSETS OUT
+//
+// ASSETS is the folder of the materials that fetch.py loaded.
+
+function names() -> List<Text> => ["long_house", "small_house", "high_house", "barn", "fence", "gap", "haystack"]
+
+/// The materials, by their numbers in the parts.
+function stones() -> I64 => 0
+
+function wood() -> I64 => 1
+
+function plaster() -> I64 => 2
+
+function tiles() -> I64 => 3
+
+function panes() -> I64 => 4
+
+function straw() -> I64 => 5
+
+/// How a material looks in a scene.
+function look(material: I64) -> render.Look {
+  const plain = render.Look { ..render.plain_look(), pieces: true }
+  return match material {
+    0 => render.Look { ..plain, tint: [0.62, 0.6, 0.55], bumpy: 1.4 }
+    1 => render.Look { ..plain, tint: [0.8, 0.62, 0.46] }
+    2 => render.Look { ..plain, tint: [1.0, 0.9, 0.72], pieces: false }
+    3 => render.Look { ..plain, tint: [0.9, 0.5, 0.36] }
+    4 => render.Look { ..plain, tint: [0.05, 0.06, 0.07], rough: 0.25, pieces: false }
+    _ => render.Look { ..plain, tint: [2.6, 1.9, 0.95], rough: 1.3, pieces: false }
+  }
+}
+
+/// How far the walls go below the ground.
+function deep() -> F64 => -1.4
+
+type Parts = record {
+  rock: gltf.Part
+  beams: gltf.Part
+  white: gltf.Part
+  roof: gltf.Part
+  glass: gltf.Part
+}
+
+function no_parts() -> Parts => Parts { rock: gltf.no_part(stones()), beams: gltf.no_part(wood()), white: gltf.no_part(plaster()), roof: gltf.no_part(tiles()), glass: gltf.no_part(panes()) }
+
+function mesh(name: Text, p: Parts) -> gltf.Mesh => gltf.Mesh { name: name, parts: list_filter([p.rock, p.beams, p.white, p.roof, p.glass], fn(q: gltf.Part) -> Bool { return list_length(q.triangles) > 0 }), far: [] }
+
+/// A house whose ridge goes along x.
+type House = record {
+  name: Text
+  /// Half of its length and of its depth, without the roof that stands out.
+  long: F64
+  half: F64
+  /// The heights of the stone foot, of the walls, and of the ridge.
+  foot: F64
+  eaves: F64
+  top: F64
+  /// The middles along x of the windows and the door in the front, and of the small roofs with a window.
+  windows: List<F64>
+  door: F64
+  dormers: List<F64>
+  /// Where the chimney stands along x, or a place outside the house for none.
+  chimney: F64
+  /// Whether the walls above the foot are boards.
+  boards: Bool
+  own: I64
+}
+
+/// How far a roof stands out.
+function over() -> F64 => 0.5
+
+/// The height of the roof `z` metres from the ridge.
+function roof_at(h: House, z: F64) -> F64 => h.top - f64_abs(z) * (h.top - h.eaves) / h.half
+
+/// A sloping plane that goes up from (`from`, `low`) to (`to`, `high`), given as metres across the ridge and heights. `at` turns
+/// a place along the ridge, a height, and the metres across it into a place in the room.
+function plane(at: fn(F64, F64, F64) -> space.P, from: F64, low: F64, to: F64, high: F64) -> fn(F64, F64, F64) -> space.P {
+  const long = f64_sqrt((to - from) * (to - from) + (high - low) * (high - low))
+  const c = (to - from) / long
+  const s = (high - low) / long
+  return fn(u: F64, v: F64, d: F64) -> space.P { return at(u, low + v * s + d * f64_abs(c), from + v * c - d * s * if c < 0.0 { -1.0 } else { 1.0 }) }
+}
+
+/// Rows of tiles on a plane, with boards below them.
+function tiled(inout p: Parts, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, long: F64, own: I64) -> Unit {
+  var roof = p.roof
+  var beams = p.beams
+  mason.slates(inout roof, at, long, fn(_: F64) -> F64 { return from }, fn(_: F64) -> F64 { return to }, fn(_: F64) -> F64 { return 0.23 }, own)
+  stone.add_rounded(inout beams, mason.box(at, from + 0.04, to - 0.04, 0.03, long, -0.11, -0.03), own * 31, 0.01)
+  p = Parts { ..p, roof: roof, beams: beams }
+}
+
+/// A window with bars, a frame, and, when there is room, shutters.
+function light(inout p: Parts, at: fn(F64, F64, F64) -> space.P, x: F64, low: F64, high: F64, half: F64, shutters: Bool, own: I64) -> Unit {
+  var beams = p.beams
+  var glass = p.glass
+  mason.panel(inout glass, at, [[x - half, low], [x + half, low], [x + half, high], [x - half, high]], 0.0)
+  for i in [-1.0, 1.0] { mason.beam_on(inout beams, at, [x + (half + 0.05) * i, low - 0.1], [x + (half + 0.05) * i, high + 0.1], 0.09, 0.11, own + int_of_f64(i)) }
+  for y in [low - 0.05, high + 0.05] { mason.beam_on(inout beams, at, [x - half - 0.14, y], [x + half + 0.14, y], 0.11, 0.11, own + 3 + int_of_f64(y * 7.0)) }
+  mason.beam_on(inout beams, at, [x, low], [x, high], 0.03, 0.04, own + 20)
+  mason.beam_on(inout beams, at, [x - half, (low + high) * 0.5], [x + half, (low + high) * 0.5], 0.03, 0.04, own + 21)
+  if shutters {
+    for side in [-1.0, 1.0] {
+      for i in list_range(0, 3) {
+        const u = x + side * (half + 0.2 + 0.14 * f64_of_int(i))
+        mason.beam_on(inout beams, at, [u, low - 0.06], [u, high + 0.06], 0.1, 0.135, own + 30 + i + 4 * int_of_f64(side))
+      }
+      mason.beam_on(inout beams, at, [x + side * (half + 0.14), low + 0.15], [x + side * (half + 0.54), low + 0.15], 0.13, 0.08, own + 40 + int_of_f64(side))
+    }
+  }
+  p = Parts { ..p, beams: beams, glass: glass }
+}
+
+/// Boards that stand beside each other on a wall, up to the height `top(x)`.
+function boards(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, low: F64, top: fn(F64) -> F64, own: I64) -> Unit {
+  var x = from
+  var k = own
+  while x < to - 0.02 {
+    k += 1
+    const next = f64_min(x + 0.17 + 0.09 * noise.chance(k), to)
+    const high = f64_min(top(x), top(next))
+    if high > low + 0.05 { mason.beam_on(inout out, at, [(x + next) * 0.5, low - 0.04 * noise.chance(k + 5)], [(x + next) * 0.5, high], 0.03 + 0.02 * noise.chance(k + 9), next - x - 0.006, k) }
+    x = next
+  }
+}
+
+/// A small roof with a window, on the front of a house.
+function dormer(inout p: Parts, h: House, x: F64, own: I64) -> Unit {
+  const half = 0.62
+  const z = h.half * 0.8
+  const low = roof_at(h, z)
+  const high = low + 0.95
+  const top = high + 0.75
+  const front = mason.flat(x, z, 0.0)
+  const back = (h.top - top) / (h.top - h.eaves) * h.half - 0.3
+  var beams = p.beams
+  var white = p.white
+  mason.panel(inout white, front, [[0.0 - half, low - 0.4], [half, low - 0.4], [half, high], [0.0, top], [0.0 - half, high]], -0.02)
+  for side in [-1.0, 1.0] {
+    mason.beam_on(inout beams, front, [half * side, low - 0.3], [half * side, high + 0.05], 0.06, 0.14, own + int_of_f64(side))
+    mason.beam_on(inout beams, front, [(half + 0.3) * side, high - 0.32], [0.0, top + 0.06], 0.3, 0.13, own + 5 + int_of_f64(side))
+    const cheek = mason.flat(x + half * side, (z + back) * 0.5, 1.57079632679 * side)
+    boards(inout beams, cheek, (back - z) * 0.5, (z - back) * 0.5, low - 0.6, fn(_: F64) -> F64 { return high + 0.02 }, own + 50 + 40 * int_of_f64(side))
+  }
+  p = Parts { ..p, beams: beams, white: white }
+  light(inout p, front, 0.0, low + 0.12, low + 0.86, 0.34, false, own + 200)
+  const reach = half + 0.28
+  const down = top - reach * 0.75 / half
+  for side in [-1.0, 1.0] {
+    const at = plane(fn(u: F64, y: F64, across: F64) -> space.P { return space.p(x + across * side, y, 0.0 - u * side) }, reach, down, 0.0, top)
+    const from = if side > 0.0 { 0.0 - z - 0.28 } else { back }
+    const to = if side > 0.0 { 0.0 - back } else { z + 0.28 }
+    tiled(inout p, at, from, to, f64_sqrt(reach * reach + (top - down) * (top - down)), own + 300 + int_of_f64(side))
+  }
+  var ridge = p.beams
+  mason.beam(inout ridge, space.p(x, top + 0.02, z + 0.3), space.p(x, top + 0.02, back), space.p(0.0, 1.0, 0.0), 0.16, 0.1, own + 400)
+  p = Parts { ..p, beams: ridge }
+}
+
+function chimney(inout rock: gltf.Part, h: House) -> Unit {
+  const z = -0.55
+  const low = roof_at(h, z) - 0.7
+  const high = h.top + 0.95
+  const across = [0.48, 0.38, 0.48, 0.38]
+  const out = [0.38, 0.48, 0.38, 0.48]
+  for f in list_range(0, 4) {
+    const turn = 1.57079632679 * f64_of_int(f)
+    const at = mason.flat(h.chimney + f64_sin(turn) * out[f], z + f64_cos(turn) * out[f], turn)
+    mason.courses(inout rock, at, 0.0 - across[f], across[f], low, high, [], 0.0, 0.25, h.own + 700 + f)
+    mason.ledge(inout rock, at, 0.0 - across[f] - 0.06, across[f] + 0.06, high, high + 0.16, 0.09, h.own + 720 + f)
+  }
+}
+
+function house(h: House) -> gltf.Mesh {
+  var p = no_parts()
+  const front = mason.flat(0.0, h.half, 0.0)
+  const own = h.own * 1000
+  var rock = p.rock
+  var beams = p.beams
+  var white = p.white
+  const way = mason.Open { x: h.door, low: deep(), wide: 0.62, spring: 2.1, arc: 0.0 }
+  const walls = [front, mason.flat(h.long, 0.0, 1.57079632679), mason.flat(0.0, 0.0 - h.half, 3.14159265359), mason.flat(0.0 - h.long, 0.0, -1.57079632679)]
+  for i in list_range(0, 4) {
+    const at = walls[i]
+    const reach = if i % 2 == 0 { h.long } else { h.half }
+    const flat = fn(_: F64) -> F64 { return h.eaves + 0.02 }
+    const gable = fn(u: F64) -> F64 { return roof_at(h, u) - 0.1 }
+    mason.courses(inout rock, at, 0.0 - reach, reach, deep(), h.foot, if i == 0 { [way] } else { [] }, 0.0, 0.4, h.own * 10 + i)
+    if h.boards { boards(inout beams, at, 0.0 - reach, reach, h.foot, if i % 2 == 0 { flat } else { gable }, own + 100 * i) } else {
+      mason.panel(inout white, at, [[0.0 - reach, h.foot - 0.02], [reach, h.foot - 0.02], [reach, h.eaves + 0.05], [0.0 - reach, h.eaves + 0.05]], -0.04)
+      if i % 2 == 1 { boards(inout beams, at, 0.0 - reach, reach, h.eaves, gable, own + 100 * i) }
+      // Posts, with a stay beside each one at an end.
+      const count = int_max(int_of_f64(reach * 2.0 / 1.35), 2)
+      for k in list_range(0, count + 1) {
+        const x = 0.0 - reach + 0.1 + (reach - 0.1) * 2.0 * f64_of_int(k) / f64_of_int(count)
+        if i == 0 && f64_abs(x - h.door) < 0.7 { continue }
+        mason.beam_on(inout beams, at, [x, h.foot], [x, h.eaves], 0.04, 0.17, own + 400 + i * 20 + k)
+      }
+      for side in [-1.0, 1.0] { mason.beam_on(inout beams, at, [(reach - 0.15) * side, h.foot + 0.1], [(reach - 1.2) * side, h.eaves - 0.15], 0.02, 0.15, own + 500 + i * 4 + int_of_f64(side)) }
+    }
+    if i == 0 {
+      for side in [[0.0 - reach - 0.08, h.door - 0.7], [h.door + 0.7, reach + 0.08]] { mason.beam_on(inout beams, at, [side[0], h.foot + 0.06], [side[1], h.foot + 0.06], 0.08, 0.19, own + 520 + int_of_f64(side[0])) }
+    } else { mason.beam_on(inout beams, at, [0.0 - reach - 0.08, h.foot + 0.06], [reach + 0.08, h.foot + 0.06], 0.08, 0.19, own + 530 + i) }
+    mason.beam_on(inout beams, at, [0.0 - reach - 0.08, h.eaves - 0.24], [reach + 0.08, h.eaves - 0.24], 0.08, 0.2, own + 540 + i)
+  }
+  // The door of boards, in its frame, with a step of stone.
+  for i in list_range(0, 5) { mason.beam_on(inout beams, front, [h.door - 0.48 + 0.24 * f64_of_int(i), 0.08], [h.door - 0.48 + 0.24 * f64_of_int(i), 2.1], 0.02, 0.235, own + 560 + i) }
+  for y in [0.5, 1.7] { mason.beam_on(inout beams, front, [h.door - 0.55, y], [h.door + 0.55, y], 0.06, 0.12, own + 570 + int_of_f64(y * 4.0)) }
+  for side in [-1.0, 1.0] { mason.beam_on(inout beams, front, [h.door + 0.68 * side, 0.0], [h.door + 0.68 * side, 2.2], 0.1, 0.16, own + 580 + int_of_f64(side)) }
+  mason.beam_on(inout beams, front, [h.door - 0.85, 2.2], [h.door + 0.85, 2.2], 0.12, 0.18, own + 585)
+  stone.add_rounded(inout rock, mason.box(front, h.door - 0.8, h.door + 0.8, -0.5, 0.07, -0.3, 0.55), own + 590, 0.05)
+  if f64_abs(h.chimney) < h.long { chimney(inout rock, h) }
+  p = Parts { ..p, rock: rock, beams: beams, white: white }
+  const sill = f64_max(h.foot + 0.3, 1.05)
+  const lintel = f64_min(sill + 0.95, h.eaves - 0.25)
+  for i in list_range(0, list_length(h.windows)) { light(inout p, front, h.windows[i], sill, lintel, 0.42, true, own + 600 + i * 50) }
+  for side in [1, 3] {
+    if h.half > 2.4 { for x in [-1.1, 1.1] { light(inout p, walls[side], x, sill, lintel, 0.36, false, own + 750 + side * 50 + int_of_f64(x)) } }
+    // The room below the roof has a window in the gable.
+    const y = h.eaves + (h.top - h.eaves) * 0.28
+    light(inout p, walls[side], 0.0, y, y + 0.8, 0.34, false, own + 770 + side * 50)
+  }
+  light(inout p, walls[2], h.long * 0.4, sill, lintel, 0.4, false, own + 950)
+
+  // The roof.
+  const steep = (h.top - h.eaves) / h.half
+  const reach = h.half + over()
+  const long = f64_sqrt(reach * reach + reach * steep * reach * steep)
+  for side in [-1.0, 1.0] {
+    const at = plane(fn(u: F64, y: F64, across: F64) -> space.P { return space.p(u * side, y, across * side) }, reach, h.top - reach * steep, 0.0, h.top)
+    tiled(inout p, at, 0.0 - h.long - over(), h.long + over(), long, own / 10 + int_of_f64(side))
+  }
+  var frame = p.beams
+  mason.beam(inout frame, space.p(0.0 - h.long - over() - 0.04, h.top + 0.05, 0.0), space.p(h.long + over() + 0.04, h.top + 0.05, 0.0), space.p(0.0, 1.0, 0.0), 0.24, 0.14, own + 800)
+  for side in [1, 3] {
+    for way_out in [-1.0, 1.0] { mason.beam_on(inout frame, walls[side], [(reach + 0.03) * way_out, h.top - (reach + 0.03) * steep - 0.05], [0.0, h.top + 0.03], over() + 0.03, 0.22, own + 810 + side + 5 * int_of_f64(way_out)) }
+  }
+  // The ends of the rafters below the eaves.
+  const count = int_of_f64(h.long * 2.0 / 0.6)
+  for i in list_range(0, count + 1) {
+    const x = 0.0 - h.long + 2.0 * h.long * f64_of_int(i) / f64_of_int(count)
+    for side in [-1.0, 1.0] { mason.beam(inout frame, space.p(x, roof_at(h, h.half - 0.1) - 0.2, (h.half - 0.1) * side), space.p(x, h.top - (reach - 0.06) * steep - 0.2, (reach - 0.06) * side), space.p(1.0, 0.0, 0.0), 0.12, 0.1, own + 820 + i) }
+  }
+  p = Parts { ..p, beams: frame }
+  for i in list_range(0, list_length(h.dormers)) { dormer(inout p, h, h.dormers[i], own + 2000 + i * 500) }
+  return mesh(h.name, p)
+}
+
+/// Three metres of a fence of split wood, from x = 0. With `gap`, one of its rails is gone and another one fell down.
+function fence(name: Text, gap: Bool, own: I64) -> gltf.Mesh {
+  var out = gltf.no_part(wood())
+  const face = space.p(0.0, 0.0, 1.0)
+  for i in [0, 1] {
+    const x = 1.5 * f64_of_int(i)
+    const lean = (noise.chance(own + i) - 0.5) * 0.16
+    mason.beam(inout out, space.p(x, -0.5, 0.0), space.p(x + lean, 1.12 + 0.14 * noise.chance(own + i + 3), lean * 0.6), face, 0.12, 0.11, own + i)
+  }
+  for i in list_range(0, 3) {
+    const y = 0.32 + 0.33 * f64_of_int(i)
+    const from = y + (noise.chance(own + 10 + i) - 0.5) * 0.12
+    const to = if gap && i == 2 { 0.05 } else { y + (noise.chance(own + 20 + i) - 0.5) * 0.12 }
+    if gap && i == 1 { continue }
+    mason.beam(inout out, space.p(-0.12, from, 0.08), space.p(3.12, to, 0.08), face, 0.1, 0.045, own + 30 + i)
+  }
+  return gltf.Mesh { name: name, parts: [out], far: [] }
+}
+
+/// A stack of hay around a pole, 2.6 m high.
+function haystack() -> gltf.Mesh {
+  const far = fn(p: space.P) -> F64 {
+    const t = p.y / 2.45
+    // It is widest above its foot and comes together at the pole.
+    const wide = if t < 0.0 { 1.2 } else { 1.2 * f64_sqrt(f64_max(1.0 - f64_pow(f64_min(t, 1.0), 2.4), 0.0)) + 0.12 * f64_sin(f64_min(t, 1.0) * 5.0) }
+    const r = f64_sqrt(p.x * p.x + p.z * p.z)
+    const turn = f64_atan2(p.z, p.x)
+    const locks = noise.rough_in(f64_cos(turn) * 6.0, p.y * 1.3, f64_sin(turn) * 6.0, 4, 71) * 0.16
+    return f64_max((r - wide) * 0.75, p.y - 2.45) + locks
+  }
+  const skin = sculpt.skin(space.p(-1.6, -0.4, -1.6), 0.035, 92, 88, 92, 0.2, far)
+  const places = list_flat_map(list_range(0, list_length(skin.points) / 3), fn(i: I64) -> List<F64> { return [f64_atan2(skin.points[i * 3 + 2], skin.points[i * 3]) * 0.6, 0.0 - skin.points[i * 3 + 1] / 1.6] })
+  var pole = gltf.no_part(wood())
+  mason.beam(inout pole, space.p(0.0, 2.0, 0.0), space.p(0.04, 3.0, 0.02), space.p(0.0, 0.0, 1.0), 0.08, 0.08, 3)
+  return gltf.Mesh { name: "haystack", parts: [gltf.Part { ..gltf.no_part(straw()), points: skin.points, places: places, triangles: skin.triangles }, pole], far: [] }
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 2 { return Err("give the folder of the materials and the file to write") }
+  const from = args[0]
+  const first = "rock_boulder_dry"
+  const take = fn(folder: Text, name: Text) -> Result<gltf.Material, Text> effects { fs } {
+    const m = gltf.materials_in(f"{from}/{folder}")?[0]
+    return Ok(gltf.Material { name: name, color: f"../{folder}/{m.color}", normal: f"../{folder}/{m.normal}", rough: f"../{folder}/{m.rough}" })
+  }
+  const materials = [take(first, "stones")?, take("weathered_brown_planks", "wood")?, take("beige_wall_001", "plaster")?, take("rock_surface", "tiles")?, take("beige_wall_001", "panes")?, take("thatch_roof_angled", "straw")?]
+  const n = names()
+  const large = House { name: n[0], long: 5.6, half: 2.9, foot: 0.8, eaves: 2.75, top: 6.7, windows: [-3.9, -1.7, 3.9], door: 1.1, dormers: [-3.0, 0.0, 3.0], chimney: 4.3, boards: false, own: 1 }
+  const meshes = [
+    house(large),
+    house(House { ..large, name: n[1], long: 3.7, half: 2.5, eaves: 2.5, top: 5.6, windows: [-1.9, 2.3], door: 0.2, dormers: [-1.0], chimney: -2.6, own: 2 }),
+    house(House { ..large, name: n[2], long: 4.4, half: 3.1, foot: 2.4, eaves: 4.9, top: 9.2, windows: [-2.9, 0.0, 2.9], door: -1.2, dormers: [-2.0, 2.0], chimney: 3.2, own: 3 }),
+    house(House { ..large, name: n[3], long: 5.0, half: 3.2, foot: 0.5, eaves: 3.0, top: 6.9, windows: [], door: 0.0, dormers: [], chimney: 99.0, boards: true, own: 4 }),
+    fence(n[4], false, 11), fence(n[5], true, 23), haystack(),
+  ]
+  return bake.write(f"{from}/{first}", gltf.Model { meshes: meshes, materials: materials, pieced: true }, args[1], 1200000)
+}

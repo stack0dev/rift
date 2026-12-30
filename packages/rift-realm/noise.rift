@@ -45,3 +45,25 @@ function ramp(low: F64, high: F64, x: F64) -> F64 {
   const t = f64_min(f64_max((x - low) / (high - low), 0.0), 1.0)
   return t * t * (3.0 - 2.0 * t)
 }
+
+/// Smooth noise from 0 to 1 in a room.
+function smooth_in(x: F64, y: F64, z: F64, own: I64) -> F64 {
+  const iy = int_of_f64(f64_floor(y))
+  const f = y - f64_floor(y)
+  const t = f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
+  return smooth(x, z, own + iy * 7919) * (1.0 - t) + smooth(x, z, own + (iy + 1) * 7919) * t
+}
+
+/// `rough` in a room.
+function rough_in(x: F64, y: F64, z: F64, steps: I64, own: I64) -> F64 {
+  var sum = 0.0
+  var much = 0.5
+  var wide = 1.0
+  for i in list_range(0, steps) {
+    const by = f64_of_int(i) * 5.3
+    sum += (smooth_in((x * 0.8 - z * 0.6) * wide + by, y * wide + by, (x * 0.6 + z * 0.8) * wide - by, own + i) - 0.5) * much
+    much = much * 0.48
+    wide = wide * 2.03
+  }
+  return sum
+}

@@ -1,0 +1,397 @@
+module village
+
+import cottage
+import crag
+import leaves
+import models
+import noise
+import render
+import space
+import terrain
+
+// A village on the shore of a lake, seen from a hill with large rocks. Behind the lake is a mountain with a wood, fields at
+// its foot, and more houses. `main` makes the land, which takes some seconds, and writes it to a file:
+//
+//   rift run --entry village.main packages/rift-realm packages/rift-gpu -- OUT [PICTURE.bmp]
+//
+// The scene reads it from `village.land` in the folder of the models.
+
+function side() -> F64 => 4096.0
+
+function pixels() -> I64 => 4096
+
+/// The grid on which water cuts the land.
+function coarse() -> I64 => 512
+
+/// The height of the land where the camera stands. The lake stands at the height 0.
+function hill() -> F64 => 19.0
+
+// --- The shores, as metres into the land, below 0 in the lake ---
+
+function wild(x: F64, z: F64) -> F64 => noise.rough(x / 85.0, z / 85.0, 4, 3) * 60.0
+
+/// The land with the hill and the village.
+function near_shore(x: F64, z: F64) -> F64 => z + 172.0 + 16.0 * f64_sin(x / 74.0 + 0.6) + wild(x, z) * 0.35
+
+/// The land with the mountain, which ends in a point on the right side.
+function far_shore(x: F64, z: F64) -> F64 {
+  const bays = noise.rough(x / 260.0, z / 260.0, 2, 7) * 260.0 * noise.ramp(220.0, 420.0, f64_sqrt((x - 100.0) * (x - 100.0) + (z + 470.0) * (z + 470.0)))
+  const point = 292.0 - 0.3 * f64_max(-560.0 - z, 0.0)
+  return f64_min(-418.0 - 0.06 * x - z, (point - x) * 0.8) + wild(x, z) * 0.7 + bays
+}
+
+/// The mountains at the end of the lake, and its right side.
+function end_shore(x: F64, z: F64) -> F64 => f64_max(-1820.0 - z + 0.12 * x, (x - 1050.0 + 0.1 * (z + 900.0)) * 0.9) + wild(x, z) * 1.5 + noise.rough(x / 260.0, z / 260.0, 2, 8) * 300.0
+
+function from_lake(x: F64, z: F64) -> F64 => f64_max(near_shore(x, z), f64_max(far_shore(x, z), end_shore(x, z)))
+
+/// How much the land rises near the tops of some mountains: x, z, how wide, and how much.
+function tops(x: F64, z: F64) -> F64 {
+  return list_fold([[-70.0, -960.0, 310.0, 3.0], [-760.0, -1150.0, 420.0, 1.9], [-1300.0, -800.0, 400.0, 0.9], [560.0, -2150.0, 330.0, 2.6], [1250.0, -1750.0, 360.0, 2.8], [-250.0, -2100.0, 420.0, 2.4], [300.0, 1200.0, 600.0, 0.9]], 0.0, fn(sum: F64, t: List<F64>) -> F64 {
+    const dx = (x - t[0]) / t[2]
+    const dz = (z - t[1]) / t[2]
+    return sum + t[3] * f64_exp(0.0 - dx * dx - dz * dz)
+  })
+}
+
+/// The land as the water leaves it.
+function mountains() -> terrain.Grid {
+  const n = coarse()
+  const cell = side() / f64_of_int(n - 1)
+  const at = fn(i: I64) -> F64 { return f64_of_int(i) * cell - side() * 0.5 }
+  const grid = fn(one: fn(F64, F64) -> F64) -> List<F64> { return terrain.rows(n, fn(j: I64) -> List<F64> { return list_map(list_range(0, n), fn(i: I64) -> F64 { return one(at(i), at(j)) }) }) }
+  const rise = grid(fn(x: F64, z: F64) -> F64 {
+    const away = from_lake(x, z)
+    if away < 0.0 { return -1.0 }
+    return (0.03 + 1.25 * noise.ramp(20.0, 420.0, away) * (0.25 + tops(x, z))) * (0.6 + 0.8 * noise.smooth(x / 300.0, z / 300.0, 11)) * (0.7 + 0.6 * noise.smooth(x / 60.0, z / 60.0, 12))
+  })
+  const start = grid(fn(x: F64, z: F64) -> F64 {
+    const away = f64_max(from_lake(x, z), 0.0)
+    return away * 0.05 + noise.rough(x / 130.0, z / 130.0, 4, 17) * 9.0 * noise.ramp(0.0, 200.0, away)
+  })
+  return terrain.cut(terrain.Grid { side: n, high: start }, rise, terrain.Cut { cell: cell, rounds: 160, water: 0.03, creep: 0.06, steep: 0.88 })
+}
+
+/// 0 below 0 and `x` far above it, with a round bend that is `wide`.
+function bent(x: F64, wide: F64) -> F64 => (x + f64_sqrt(x * x + wide * wide)) * 0.5
+
+/// The hill in front of the camera, which goes down to the flat land with the village.
+function slope(x: F64, z: F64) -> F64 {
+  const ahead = 0.0 - z
+  const down = hill() - bent(ahead - 5.0 + 0.05 * x, 6.0) * 0.32 + bent(0.0 - x - 2.0, 2.0) * 0.17 * noise.ramp(-60.0, -8.0, z) - bent(x - 2.0, 4.0) * 0.07
+  const flat = f64_max(near_shore(x, z), 0.0) * 0.04 + 0.4
+  // Behind the camera the hill goes on.
+  const high = f64_min(down, hill() + 6.0) + bent(z - 6.0, 6.0) * 0.3
+  const rough = noise.rough(x * 0.05, z * 0.05, 3, 71) * 2.4 * noise.ramp(8.0, 30.0, f64_sqrt(x * x + z * z)) + noise.rough(x * 0.35, z * 0.35, 3, 72) * 0.45
+  return flat + bent(high - flat, 3.0) + rough * noise.ramp(0.0, 5.0, high - flat)
+}
+
+/// The field at a place: its number, the metres across its rows, and the metres to its edge.
+type Field = record {
+  own: I64
+  row: F64
+  edge: F64
+}
+
+/// The land at the shores is split into fields with bent edges.
+function field_at(x: F64, z: F64) -> Field {
+  const turn = if z < -300.0 { 0.35 } else { -0.22 }
+  const bend = noise.rough(x / 60.0, z / 60.0, 2, 81) * 26.0
+  const u = (x * f64_cos(turn) + z * f64_sin(turn) + bend) / 54.0
+  const v = (z * f64_cos(turn) - x * f64_sin(turn) + bend * 0.6) / 33.0
+  const i = f64_floor(u)
+  const j = f64_floor(v)
+  const near = f64_min(f64_min(u - i, i + 1.0 - u) * 54.0, f64_min(v - j, j + 1.0 - v) * 33.0)
+  return Field { own: int_of_f64(i) * 131 + int_of_f64(j) * 17 + 4000, row: (v - j) * 33.0, edge: near }
+}
+
+/// How much of a place is farm land.
+function farmed(x: F64, z: F64) -> F64 {
+  const far = noise.ramp(9.0, 16.0, far_shore(x, z)) * (1.0 - noise.ramp(110.0, 150.0, far_shore(x, z) + wild(x, z) * 0.5)) * noise.ramp(-190.0, -120.0, x + wild(z, x))
+  const near = noise.ramp(12.0, 18.0, near_shore(x, z)) * noise.ramp(100.0, 108.0, 0.0 - z) * noise.ramp(8.0, 30.0, x) * (1.0 - noise.ramp(260.0, 320.0, x))
+  return f64_max(far, near)
+}
+
+/// The height of the land at a place. `m` is from `mountains`.
+function shaped(m: terrain.Grid, x: F64, z: F64) -> F64 {
+  const cell = side() / f64_of_int(m.side - 1)
+  const away = from_lake(x, z)
+  var high = terrain.smooth_at(m, (x + side() * 0.5) / cell, (z + side() * 0.5) / cell)
+  high = high + (noise.rough(x / 46.0, z / 46.0, 5, 23) * 13.0 + f64_abs(noise.rough(x / 21.0, z / 21.0, 3, 29)) * 7.0) * noise.ramp(10.0, 120.0, away)
+  const bank = away + noise.rough(x / 25.0, z / 25.0, 3, 31) * 12.0
+  high = if bank < 0.0 { f64_max(bank * 0.14, -9.0) } else { f64_min(high, bank * 0.09 + 0.0022 * bank * bank) }
+  // Fields lie on low steps.
+  const much = farmed(x, z)
+  if much > 0.0 && z < -300.0 {
+    const low = f64_max(far_shore(x, z), 0.0)
+    const plain = 0.6 + low * 0.075 + 0.0011 * low * low + noise.rough(x / 70.0, z / 70.0, 2, 37) * 3.0
+    const step = 2.3
+    const count = plain / step
+    const part = count - f64_floor(count)
+    high = high + (step * (f64_floor(count) + part * 0.35 + 0.65 * noise.ramp(0.72, 1.0, part)) - high) * much
+  }
+  const hills = 1.0 - noise.ramp(240.0, 420.0, f64_sqrt(x * x + (z + 40.0) * (z + 40.0)))
+  if hills == 0.0 || near_shore(x, z) < -30.0 { return high }
+  const on_land = noise.ramp(0.0, 10.0, bank)
+  return high + (slope(x, z) - high) * hills * on_land
+}
+
+/// The way through the village, as metres from its middle.
+function from_way(x: F64, z: F64) -> F64 => f64_abs(z + 121.0 + 5.0 * f64_sin(x / 23.0)) + f64_max(12.0 - x, 0.0) * 0.4
+
+/// The houses near the hill: x, z, the turn of the front, and the number of the house.
+function houses() -> List<List<F64>> => [
+  [38.0, -112.0, 0.35, 1.0], [52.0, -131.0, 2.9, 2.0], [70.0, -110.0, -0.35, 0.0], [87.0, -112.0, 0.15, 3.0], [92.0, -133.0, 3.3, 1.0], [112.0, -110.0, 0.1, 2.0], [128.0, -134.0, 2.8, 0.0], [150.0, -112.0, -0.2, 1.0],
+]
+
+/// The houses on the other side of the lake.
+function far_houses() -> List<List<F64>> => [
+  [96.0, -452.0, 0.2, 0.0], [118.0, -461.0, -0.5, 1.0], [150.0, -450.0, 0.3, 2.0], [173.0, -466.0, 0.0, 1.0], [205.0, -462.0, -0.3, 0.0], [222.0, -484.0, 0.6, 3.0], [32.0, -447.0, 0.1, 1.0], [-46.0, -444.0, -0.2, 0.0], [128.0, -512.0, 0.2, 1.0],
+]
+
+function from_house(x: F64, z: F64) -> F64 => list_fold(list_concat(houses(), far_houses()), 1000.0, fn(d: F64, h: List<F64>) -> F64 { return f64_min(d, f64_sqrt((x - h[0]) * (x - h[0]) + (z - h[1]) * (z - h[1]))) })
+
+/// How many trees there are at a place, from 0 to 1.
+function wood(x: F64, z: F64, high: F64) -> F64 {
+  const away = from_lake(x, z)
+  const farm = farmed(x, z)
+  const patches = noise.smooth(x / 120.0, z / 120.0, 41) * 0.55 + noise.smooth(x / 44.0, z / 44.0, 42) * 0.45
+  // The mountain has some clearings, and the shores have rows of trees between the fields.
+  const many = noise.ramp(0.2, 0.3, patches)
+  const f = field_at(x, z)
+  const rows = if f.edge < 3.2 { 0.5 } else { 0.012 }
+  const trees = many * (1.0 - farm) + rows * farm
+  const near = if near_shore(x, z) > -5.0 && f64_sqrt(x * x + (z + 40.0) * (z + 40.0)) < 230.0 { 0.0 } else { 1.0 }
+  return trees * noise.ramp(3.0, 9.0, away) * near * noise.ramp(9.0, 13.0, from_house(x, z)) * noise.ramp(0.6, 1.4, high)
+}
+
+/// How many bushes there are on the hill and near the village.
+function bushes(x: F64, z: F64) -> F64 {
+  const ahead = 0.0 - z
+  const patches = noise.smooth(x / 21.0, z / 21.0, 45)
+  const band = noise.ramp(20.0, 34.0, ahead + 0.12 * x) * (1.0 - noise.ramp(88.0, 100.0, ahead - 0.25 * f64_min(x, 0.0))) * noise.ramp(0.18, 0.4, patches) * (0.75 - 0.35 * noise.ramp(10.0, 40.0, x))
+  const f = field_at(x, z)
+  const edges = if farmed(x, z) > 0.5 && f.edge < 2.5 { 0.3 } else { 0.0 }
+  const shore = 0.45 * noise.ramp(2.0, 5.0, near_shore(x, z)) * (1.0 - noise.ramp(12.0, 22.0, near_shore(x, z))) * noise.ramp(0.42, 0.55, patches)
+  const left = 0.6 * noise.ramp(70.0, 90.0, ahead) * (1.0 - noise.ramp(-20.0, 20.0, x)) * noise.ramp(0.25, 0.5, patches)
+  return f64_max(f64_max(band, left), f64_max(edges, shore)) * noise.ramp(8.0, 11.0, from_house(x, z)) * noise.ramp(2.5, 5.0, from_way(x, z)) * noise.ramp(2.0, 5.0, near_shore(x, z))
+}
+
+/// Writes the heights, then the two covers.
+function main() -> Result<Unit, Text>
+effects { clock, env, fs, io }
+{
+  const args = program_args()
+  const start = now_ms()
+  const m = mountains()
+  print(f"{now_ms() - start} ms, highest {list_fold(m.high, 0.0, f64_max)}")
+  const n = pixels()
+  const step = side() / f64_of_int(n - 1)
+  const high = terrain.rows(n, fn(j: I64) -> List<F64> { return list_map(list_range(0, n), fn(i: I64) -> F64 { return shaped(m, f64_of_int(i) * step - side() * 0.5, f64_of_int(j) * step - side() * 0.5) }) })
+  if list_length(args) > 1 {
+    const small = list_flat_map(list_range(0, 1024), fn(j: I64) -> List<F64> { return list_map(list_range(0, 1024), fn(i: I64) -> F64 { return high[j * 4 * n + i * 4] }) })
+    leaves.write_picture(args[1], 1024, terrain.relief(terrain.Grid { side: 1024, high: small }, step * 4.0, 0.0))?
+  }
+  terrain.write_land(args[0], n, high, fn(i: I64, j: I64) -> List<F64> { return cover_at(high, i, j) })?
+  print(f"all after {now_ms() - start} ms")
+  return Ok(())
+}
+
+/// How much there is of each material at a pixel. The materials are grass, dry grass, earth, straw, the floor of the wood,
+/// sand, the meadow, and rock.
+function cover_at(high: List<F64>, i: I64, j: I64) -> List<F64> {
+  const n = pixels()
+  const step = side() / f64_of_int(n - 1)
+  const x = f64_of_int(i) * step - side() * 0.5
+  const z = f64_of_int(j) * step - side() * 0.5
+  const here = high[j * n + i]
+  const dx = high[j * n + int_min(i + 1, n - 1)] - high[j * n + int_max(i - 1, 0)]
+  const dz = high[int_min(j + 1, n - 1) * n + i] - high[int_max(j - 1, 0) * n + i]
+  const steep = f64_sqrt(dx * dx + dz * dz) / (2.0 * step)
+  const rough = noise.rough(x * 0.11, z * 0.11, 3, 51)
+  const rock = noise.ramp(1.15, 1.45, steep + rough * 0.7)
+  const sand = (1.0 - noise.ramp(0.35, 0.95, here + rough * 1.2)) * (1.0 - rock)
+  const bare = (1.0 - rock) * (1.0 - sand)
+  const farm = noise.ramp(0.35, 0.65, farmed(x, z)) * bare * (1.0 - noise.ramp(0.45, 0.75, steep))
+  const f = field_at(x, z)
+  const kind = noise.chance(f.own)
+  const inside = noise.ramp(0.8, 2.2, f.edge + rough * 2.0)
+  const rows = 0.5 + 0.5 * f64_sin(f.row * 6.28318530718 / 4.4 + rough * 2.0)
+  const straw = farm * inside * (if kind < 0.42 { 0.85 } else if kind < 0.75 { rows * 0.75 } else { 0.1 })
+  const ploughed = farm * inside * (if kind < 0.42 { 0.15 } else if kind < 0.75 { 1.0 - rows * 0.75 } else { 0.0 })
+  const near = f64_sqrt(x * x + (z + 60.0) * (z + 60.0)) < 330.0
+  const way = if near { (1.0 - noise.ramp(1.3, 2.6, from_way(x, z) + rough * 2.0)) * bare } else { 0.0 }
+  const yard = (1.0 - noise.ramp(6.0, 11.0, from_house(x, z) + rough * 6.0)) * bare
+  const worn = f64_max(way, yard * 0.85)
+  const rest = f64_max(bare - straw - ploughed, 0.0)
+  const trees = noise.ramp(0.2, 0.6, f64_max(wood(x, z, here), if near { bushes(x, z) } else { 0.0 })) * rest
+  // On the mountain the clearings are dry.
+  const open = rest - trees
+  const dry = f64_max(0.6 * noise.ramp(0.55, 0.75, noise.smooth(x / 13.0, z / 13.0, 61) + rough * 0.4), noise.ramp(24.0, 40.0, here) * 0.9)
+  const keep = 1.0 - worn
+  return [open * (1.0 - dry) * keep, open * dry * keep, ploughed * keep + worn, straw * keep, trees * keep, sand, 0.0, rock]
+}
+
+// --- The scene ---
+
+function read(solid: Text) -> Result<terrain.Land, Text>
+effects { fs }
+{
+  return terrain.read_land(solid + "/village.land", pixels(), side())
+}
+
+function scene(solid: Text, assets: Text, land: terrain.Land) -> Result<render.Scene, Text>
+effects { fs, io }
+{
+  var loaded = models.nothing(8)
+  for name in ["cottage", "crag", "crown", "leaves", "fir_sapling_medium", "grass_medium_01", "celandine_01", "dandelion_01", "shrub_sorrel_01", "fern_02", "rock_moss_set_01"] {
+    loaded = models.add(loaded, name, f"{solid}/{name}.solid")?
+  }
+  const all = loaded.models
+  const first = fn(name: Text) -> I64 { return match map_get(all, name) {
+    Some(m) => m.first
+    None => 0
+  } }
+  const count = fn(name: Text) -> I64 { return match map_get(all, name) {
+    Some(m) => list_length(m.shapes)
+    None => 0
+  } }
+  const high_at = fn(x: F64, z: F64) -> F64 { return terrain.height_of(land, x, z) }
+  /// A thing that leans with the land by `lean`, whose front looks along (sin turn, cos turn).
+  const put = fn(shape: I64, x: F64, z: F64, up: F64, turn: F64, lean: F64, size: F64, own: I64, moss: F64) -> List<F64> {
+    const lean_x = (high_at(x - 0.8, z) - high_at(x + 0.8, z)) / 1.6 * lean
+    const lean_z = (high_at(x, z - 0.8) - high_at(x, z + 0.8)) / 1.6 * lean
+    return render.thing(shape, space.p(x, high_at(x, z) + up, z), 1.57079632679 - turn, lean_x, lean_z, size, own, moss, 0.0)
+  }
+
+  var things: List<F64> = []
+  // The wood. Behind its edge the land goes on as in a mirror.
+  const apart = 7.4
+  const cells = int_of_f64(side() * 0.5 / apart) - 1
+  const tree = fn(i: I64, j: I64, x: F64, z: F64, high: F64, size: F64) -> List<F64> {
+    const fir = noise.smooth(x / 160.0, z / 160.0, 46) > 0.78
+    const shape = if fir { first("fir_sapling_medium") + int_of_f64(noise.at(i, j, 6) * 2.99) } else { first("crown") + int_of_f64(noise.at(i, j, 6) * 2.99) }
+    return render.thing(shape, space.p(x, high - 0.2, z), noise.at(i, j, 7) * 6.28, (noise.at(i, j, 8) - 0.5) * 0.12, (noise.at(i, j, 10) - 0.5) * 0.12, size * if fir { 2.4 } else { 1.0 }, i * 71 + j, 1.0, 0.0)
+  }
+  for j in list_range(0 - cells, cells) {
+    for i in list_range(0 - cells, cells) {
+      const x = (f64_of_int(i) + noise.at(i, j, 1) * 0.9) * apart
+      const z = (f64_of_int(j) + noise.at(i, j, 2) * 0.9) * apart
+      if from_lake(x, z) < 2.0 { continue }
+      const high = high_at(x, z)
+      if noise.at(i, j, 3) > wood(x, z, high) { continue }
+      if f64_max(f64_abs(high_at(x + 3.0, z) - high), f64_abs(high_at(x, z + 3.0) - high)) / 3.0 > 1.3 { continue }
+      things = list_concat(things, tree(i, j, x, z, high, (0.8 + 0.7 * noise.at(i, j, 4)) * if farmed(x, z) > 0.5 { 0.62 } else { 1.0 }))
+    }
+  }
+  const far_cells = int_of_f64(side() * 0.85 / 18.0)
+  for j in list_range(0 - far_cells, far_cells) {
+    for i in list_range(0 - far_cells, far_cells) {
+      const x = (f64_of_int(i) + noise.at(i, j, 1) * 0.9) * 18.0
+      const z = (f64_of_int(j) + noise.at(i, j, 2) * 0.9) * 18.0
+      if f64_max(f64_abs(x), f64_abs(z)) < side() * 0.5 { continue }
+      const mx = terrain.mirrored(x, side())
+      const mz = terrain.mirrored(z, side())
+      const high = high_at(mx, mz)
+      if noise.at(i, j, 3) > wood(mx, mz, high) { continue }
+      things = list_concat(things, tree(i, j, x, z, high - 1.0, 2.1 + noise.at(i, j, 4)))
+    }
+  }
+  const trees = list_length(things) / 16
+
+  // The bushes between the hill and the village.
+  for j in list_range(-66, 4) {
+    for i in list_range(-90, 110) {
+      const x = (f64_of_int(i) + noise.at(i, j, 21) * 0.95) * 2.9
+      const z = (f64_of_int(j) + noise.at(i, j, 22) * 0.95) * 2.9
+      if noise.at(i, j, 23) > bushes(x, z) { continue }
+      const own = noise.at(i, j, 24)
+      const shape = if own < 0.42 { first("crown") + 4 } else if own < 0.56 { first("crown") + 5 } else { first("crown") + 6 }
+      const size = (0.7 + 0.5 * noise.at(i, j, 26)) * (1.0 - 0.3 * noise.ramp(4.0, 24.0, x))
+      things = list_concat(things, put(shape, x, z, -0.12, noise.at(i, j, 27) * 6.28, 0.1, size, i * 71 + j, 1.0))
+    }
+  }
+  // The tall bushes beside the rocks.
+  for t in [[-6.4, -15.0, 5.0, 0.72], [-7.9, -14.4, 4.0, 0.95], [-9.2, -15.8, 4.0, 0.8], [-4.4, -16.8, 6.0, 0.9], [-12.6, -17.0, 6.0, 0.85], [-2.2, -19.5, 4.0, 0.6], [5.4, -26.0, 4.0, 0.8]] {
+    things = list_concat(things, put(first("crown") + int_of_f64(t[2]), t[0], t[1], -0.1, t[0] * 2.3, 0.0, t[3], int_of_f64(t[0] * -13.0) + 500, 1.0))
+  }
+
+  // The village.
+  for h in list_concat(houses(), far_houses()) { things = list_concat(things, put(first("cottage") + int_of_f64(h[3]), h[0], h[1], 0.12, h[2], 0.0, 1.0, 3, 0.0)) }
+  for s in [[60.0, -119.0, 1.0], [63.5, -116.5, 0.85], [57.0, -113.5, 0.9], [101.0, -120.0, 1.1], [30.0, -124.0, 0.95], [139.0, -119.0, 1.0], [24.0, -116.0, 0.8], [112.0, -470.0, 1.1], [160.0, -462.0, 1.0], [190.0, -472.0, 1.1], [84.0, -458.0, 1.0]] {
+    things = list_concat(things, put(first("cottage") + 6, s[0], s[1], 0.0, s[0], 0.3, s[2], int_of_f64(s[0]), 0.0))
+  }
+  // Fences, as lines from one place to the next.
+  for line in [[27.0, -103.0, 66.0, -100.0], [66.0, -100.0, 108.0, -101.0], [108.0, -101.0, 160.0, -103.0], [27.0, -103.0, 23.0, -128.0], [44.0, -119.0, 62.0, -122.0], [78.0, -119.0, 80.0, -101.0], [100.0, -124.0, 126.0, -123.0], [80.0, -447.0, 140.0, -443.0], [140.0, -474.0, 200.0, -476.0], [100.0, -474.0, 104.0, -500.0]] {
+    const long = f64_sqrt((line[2] - line[0]) * (line[2] - line[0]) + (line[3] - line[1]) * (line[3] - line[1]))
+    const pieces = int_of_f64(long / 3.0)
+    const dx = (line[2] - line[0]) / long
+    const dz = (line[3] - line[1]) / long
+    for i in list_range(0, pieces) {
+      const own = int_of_f64(line[0] + line[1]) * 7 + i
+      const x = line[0] + dx * 3.0 * f64_of_int(i)
+      const z = line[1] + dz * 3.0 * f64_of_int(i)
+      things = list_concat(things, put(first("cottage") + if noise.chance(own) > 0.82 { 5 } else { 4 }, x, z, 0.0, f64_atan2(0.0 - dz, dx), 1.0, 1.0, own, 0.0))
+    }
+  }
+
+  // The rocks in front, as [shape, x, z, up, turn, how much it leans with the land, size].
+  for r in [
+    [0.0, -0.9, -4.0, -0.35, 0.25, 0.4, 0.8], [2.0, -4.3, -3.7, 0.0, -0.45, 1.0, 1.1], [5.0, 0.7, -4.3, -0.4, 0.9, 0.5, 0.9], [2.0, 1.75, -4.6, -0.45, 0.3, 1.0, 0.8], [6.0, -2.3, -4.6, -0.1, 2.0, 0.5, 1.0],
+    [3.0, -3.8, -8.4, 0.05, 0.2, 1.0, 1.0], [4.0, -6.8, -8.8, 0.0, 1.2, 0.6, 0.9], [1.0, 5.6, -9.5, -0.45, -0.4, 0.5, 0.9], [5.0, 3.7, -9.0, -0.15, 2.4, 0.6, 0.85], [3.0, 7.4, -7.8, -0.05, 0.5, 1.0, 1.1],
+    [3.0, 2.4, -9.6, 0.0, -0.5, 1.0, 0.6], [4.0, 9.8, -9.0, -0.1, 0.3, 0.6, 1.1], [6.0, 4.9, -7.2, 0.0, 4.0, 0.8, 0.5], [0.0, 13.5, -14.0, -0.5, 0.8, 0.4, 1.0], [5.0, -14.0, -11.0, -0.2, 0.7, 0.5, 1.4], [6.0, 11.4, -6.0, 0.0, 1.1, 0.7, 0.9],
+  ] {
+    things = list_concat(things, put(first("crag") + int_of_f64(r[0]), r[1], r[2], r[3], r[4], r[5], r[6], int_of_f64(r[1] * 10.0) + 300, -0.35))
+  }
+
+  const kind = fn(name: Text, cell: F64, far: F64, least: F64, most: F64, on: List<F64>) -> render.Kind {
+    return render.Kind { first: first(name), count: count(name), cell: cell, far: far, least: least, most: most, bend: 1.0, steep: 0.6, on: on, clump: 3.0, clumped: 1.0, lean: 0.5, sink: 0.01 }
+  }
+  const tuft = fn(shape: I64, shapes: I64, cell: F64, far: F64, least: F64, most: F64, on: List<F64>) -> render.Kind {
+    return render.Kind { ..kind("leaves", cell, far, least, most, on), first: first("leaves") + 7 + shape, count: shapes, clump: 7.0, clumped: 0.2 }
+  }
+  const kinds = [
+    tuft(0, 3, 0.2, 30.0, 0.7, 1.5, [1.0, 0.9, 0.05, 0.03, 0.3, 0.0, 1.0, 0.1]),
+    tuft(3, 2, 0.5, 150.0, 0.7, 1.5, [1.0, 0.9, 0.03, 0.06, 0.35, 0.0, 1.0, 0.12]),
+    kind("grass_medium_01", 0.35, 50.0, 0.9, 1.9, [0.4, 0.6, 0.05, 0.05, 0.2, 0.0, 0.4, 0.05]),
+    render.Kind { ..kind("leaves", 1.6, 150.0, 0.7, 1.5, [0.1, 0.12, 0.0, 0.0, 0.5, 0.0, 0.05, 0.05]), count: 5, clump: 8.0, lean: 0.25, sink: 0.02 },
+    render.Kind { ..kind("leaves", 0.7, 70.0, 0.7, 1.4, [0.3, 0.12, 0.0, 0.0, 0.2, 0.0, 0.2, 0.02]), first: first("leaves") + 15, count: 2, clump: 3.5, lean: 0.25, sink: 0.02 },
+    render.Kind { ..kind("celandine_01", 0.35, 30.0, 0.8, 1.4, [0.5, 0.1, 0.02, 0.0, 0.1, 0.0, 0.4, 0.0]), clump: 2.5 },
+    render.Kind { ..kind("dandelion_01", 0.4, 35.0, 0.8, 1.4, [0.5, 0.2, 0.03, 0.0, 0.0, 0.0, 0.4, 0.0]), clump: 3.5 },
+    render.Kind { ..kind("shrub_sorrel_01", 0.7, 40.0, 0.8, 1.6, [0.4, 0.3, 0.02, 0.0, 0.1, 0.0, 0.3, 0.0]), clump: 4.5 },
+    render.Kind { ..kind("fern_02", 1.6, 60.0, 0.6, 1.1, [0.06, 0.1, 0.0, 0.0, 0.3, 0.0, 0.0, 0.1]), clump: 6.0 },
+    render.Kind { ..kind("rock_moss_set_01", 0.9, 60.0, 0.04, 0.25, [0.08, 0.15, 0.4, 0.05, 0.1, 0.6, 0.02, 0.6]), bend: 0.0, clumped: 0.5, lean: 1.0, sink: 0.08 },
+    render.Kind { ..kind("crag", 5.0, 120.0, 0.15, 0.5, [0.07, 0.12, 0.0, 0.0, 0.05, 0.2, 0.0, 0.3]), first: first("crag") + 3, count: 4, bend: 0.0, clumped: 0.8, clump: 9.0, lean: 0.8, sink: 0.12 },
+  ]
+
+  const leaf = render.Look { ..render.plain_look(), leaf: true, differ: 0.6 }
+  var looks: Map<Text, render.Look> = map_empty()
+  for i in list_range(0, 6) { looks = map_set(looks, f"cottage/{i}", cottage.look(i)) }
+  looks = map_set(looks, "crag", crag.look())
+  looks = map_set(looks, "leaves/0", render.Look { ..leaf, differ: 0.3 })
+  looks = map_set(looks, "leaves/2", render.Look { ..leaf, differ: 0.4, rough: 1.5, tint: [0.85, 0.88, 0.55] })
+  looks = map_set(looks, "leaves/3", render.Look { ..leaf, tint: [1.05, 0.36, 0.42] })
+  looks = map_set(looks, "crown/0", render.Look { ..leaf, differ: 0.8, autumn: 0.3, tint: [0.8, 0.85, 0.95] })
+  looks = map_set(looks, "crown/3", render.Look { ..leaf, differ: 0.6, tint: [0.78, 0.92, 0.8] })
+  looks = map_set(looks, "fir_sapling_medium/1", render.Look { ..leaf, tint: [0.5, 0.62, 0.52] })
+  for name in ["grass_medium_01", "celandine_01", "dandelion_01", "shrub_sorrel_01", "fern_02"] { looks = map_set(looks, name, leaf) }
+  const ground = fn(name: Text, wide: F64, high: F64, tint: List<F64>) -> Result<render.Ground, Text> effects { fs } {
+    return Ok(render.Ground { ..render.scanned(assets, name, wide, high)?, tint: tint })
+  }
+  const grounds = [
+    ground("forrest_ground_01", 2.4, 0.08, [0.6, 0.82, 0.38])?, ground("leafy_grass", 2.6, 0.06, [0.85, 0.85, 0.5])?, ground("farm_soil", 2.6, 0.08, [1.5, 1.6, 1.7])?, ground("leafy_grass", 3.0, 0.05, [1.15, 1.08, 0.86])?,
+    ground("forest_ground_04", 3.4, 0.12, [0.6, 0.7, 0.42])?, ground("rocky_trail", 4.0, 0.06, [1.35, 1.3, 1.2])?, ground("leafy_grass", 6.0, 0.06, [0.6, 0.85, 0.36])?, ground("rock_boulder_dry", 5.0, 0.5, [0.72, 0.69, 0.62])?,
+  ]
+  print(f"{trees} trees, {list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
+  return Ok(render.Scene {
+    loaded: loaded, looks: looks, things: things, kinds: kinds, falls: [], lamps: [], water: render.Water { high: 0.0, waves: 0.05, clear: 3.0, foam: 0.2, color: [0.06, 0.12, 0.12] }, grounds: grounds,
+    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers },
+  })
+}
+
+function mood() -> render.Mood {
+  return render.Mood {
+    turn: 0.0 - 1.1, height: 0.42, sun: [24.0, 22.6, 20.6], sky: 1.0, settles: 0, fog: 0.003, fog_high: 17.0, fog_low: 0.0, fog_color: [1.3, 1.44, 1.6], fog_forward: 0.7, fog_far: 900.0,
+    wind: [0.8, 0.6, 0.6], exposure: 1.9, shades: [9.0, 40.0, 200.0, 1100.0], clouds: render.Clouds { cover: 1.2, low: 1100.0, high: 2100.0, thick: 0.0024 },
+  }
+}

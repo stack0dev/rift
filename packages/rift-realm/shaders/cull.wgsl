@@ -19,14 +19,16 @@ struct View {
 @group(1) @binding(2) var<storage, read_write> seen: array<vec2u>;
 @group(1) @binding(3) var<storage, read_write> index: array<u32>;
 // 0 to 4 draw what is solid, 5 to 9 what has holes, 10 to 12 start the search for clusters, then the number of the clusters
-// to try and of those that are seen. 16 to 25 draw the second step. 30 is how much coarser the forms are than they should be.
+// to try and of those that are seen. 16 to 25 draw the second step. 30 is how much coarser the forms are than they should be,
+// and 31 the corners that all the draws asked for.
 @group(1) @binding(4) var<storage, read_write> counts: array<atomic<u32>, 32>;
 @group(1) @binding(5) var<storage, read_write> made: array<atomic<u32>, 4>;
 @group(1) @binding(6) var<storage, read_write> hidden: array<f32>;
 
 const MOST_TRIED = 1048576u;
 const MOST_SEEN = 393216u;
-const HALF = 25165824u;
+// The corners of triangles that fit. Those of what is solid fill the room from its start, and those of what has holes from its end.
+const MOST_CORNERS = 50331648u;
 const DONE = 0xffffffffu;
 
 fn in_view(ball: vec4f) -> bool {
@@ -77,7 +79,9 @@ fn is_hidden(ball: vec4f, clip: mat4x4f) -> bool {
 @compute @workgroup_size(1)
 fn start() {
   // When the buffers get full, the forms get coarser step by step, before clusters are lost.
-  let most = f32(max(atomicLoad(&counts[0]) + atomicLoad(&counts[16]), atomicLoad(&counts[5]) + atomicLoad(&counts[21]))) / f32(HALF);
+  // A triangle with holes takes longer to draw, so it counts for more.
+  let holed = atomicLoad(&counts[5]) + atomicLoad(&counts[21]);
+  let most = (f32(atomicLoad(&counts[31])) + f32(holed) * 0.8) / f32(MOST_CORNERS);
   let clusters_most = max(f32(atomicLoad(&counts[13])) / f32(MOST_TRIED), f32(atomicLoad(&counts[14])) / f32(MOST_SEEN));
   let full = max(most, clusters_most);
   var coarser = max(bitcast<f32>(atomicLoad(&counts[30])), 1.0);
@@ -86,7 +90,7 @@ fn start() {
   for (var i = 0; i < 30; i++) { atomicStore(&counts[i], 0u); }
   atomicStore(&counts[1], 1u);
   atomicStore(&counts[6], 1u);
-  atomicStore(&counts[7], HALF);
+  atomicStore(&counts[31], 0u);
 }
 
 @compute @workgroup_size(64)
@@ -142,22 +146,20 @@ fn cull_clusters(@builtin(global_invocation_id) id: vec3u) {
   add(one, cluster, ball, 0u);
 }
 
-// Ends the draws at the limits of the index buffer, because `add` also counts what had no room.
+// Says where the draws of what has holes start, which is known when all their triangles are there.
 @compute @workgroup_size(1)
 fn end_draws() {
-  for (var i = 0u; i < 2u; i++) {
-    atomicMin(&counts[i * 5u], HALF);
-    atomicMin(&counts[16u + i * 5u], HALF - min(atomicLoad(&counts[i * 5u]), HALF));
-  }
+  let first = MOST_CORNERS - atomicLoad(&counts[5]);
+  atomicStore(&counts[7], first);
+  atomicStore(&counts[23], first - atomicLoad(&counts[21]));
 }
 
-// The draws of the second step start where those of the first end.
+// The draw of the second step of what is solid starts where that of the first ends.
 @compute @workgroup_size(1)
 fn ready_again() {
   atomicStore(&counts[17], 1u);
   atomicStore(&counts[18], atomicLoad(&counts[0]));
   atomicStore(&counts[22], 1u);
-  atomicStore(&counts[23], HALF + atomicLoad(&counts[5]));
 }
 
 @compute @workgroup_size(64)
@@ -181,15 +183,12 @@ fn add(one: vec2u, cluster: Cluster, ball: vec4f, draws: u32) {
   let pixel = select(view.how.z, ((view.clip * vec4f(ball.xyz, 1.0)).w - ball.w) / view.eye.w, view.how.z <= 0.0);
   let holes = select(u32(materials[cluster.material * 2u].y) & 1u, select(0u, 1u, pixel < SKIN_HOLES), cluster.canopy);
   let count = cluster.triangles * 3u;
-  let first = atomicLoad(&counts[draws + holes * 5u + 2u]) - holes * HALF;
-  let at = first + atomicAdd(&counts[draws + holes * 5u], count);
-  if (at + count > HALF) {
-    // The draw ends at the limit, so what is left before it gets triangles with no area.
-    for (var i = at; i < HALF; i++) { index[i + holes * HALF] = 0u; }
-    return;
-  }
+  // A cluster gets its place only when there is room for it, so the two ends never meet.
+  if (atomicAdd(&counts[31], count) + count > MOST_CORNERS) { return; }
+  let before = select(0u, atomicLoad(&counts[holes * 5u]), draws > 0u);
+  let at = before + atomicAdd(&counts[draws + holes * 5u], count);
   seen[number] = one;
-  var to = at + holes * HALF;
+  var to = select(at, MOST_CORNERS - at - count, holes == 1u);
   for (var t = 0u; t < cluster.triangles; t++) {
     let three = triangles[cluster.first_triangle + t];
     index[to] = (number << 8u) | (three & 255u);

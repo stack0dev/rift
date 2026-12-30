@@ -134,22 +134,12 @@ effects { clock, env, fs, io }
     return row
   })
   print(f"heights after {now_ms() - start} ms")
-  file_write_bytes(args[0], bytes_pack_f32_le(high))?
-  const cover = terrain.rows(n, fn(j: I64) -> List<F64> {
-    var row: List<F64> = []
-    for i in list_range(0, n) { row = list_concat(row, cover_at(high, i, j)) }
-    return row
-  })
-  for part in [0, 1] {
-    var out = bytes_empty()
-    for k in list_range(0, n * n) { out = bytes_push_u32_le(out, u32_wrap(int_of_f64(cover[k * 2 + part]))) }
-    file_append_bytes(args[0], out)?
-  }
+  terrain.write_land(args[0], n, high, fn(i: I64, j: I64) -> List<F64> { return cover_at(high, i, j) })?
   print(f"all after {now_ms() - start} ms")
   return Ok(())
 }
 
-/// The covers of a pixel as two numbers of 32 bits. The materials are grass, dry grass, the earth of the path, small stones,
+/// How much there is of each material at a pixel. The materials are grass, dry grass, the earth of the path, small stones,
 /// the floor of the wood, sand, the meadow, and rock.
 function cover_at(high: List<F64>, i: I64, j: I64) -> List<F64> {
   const n = pixels()
@@ -170,46 +160,22 @@ function cover_at(high: List<F64>, i: I64, j: I64) -> List<F64> {
   const open = (1.0 - rock) * (1.0 - sand) * (1.0 - trees) * (1.0 - path)
   const dry = 0.7 * noise.ramp(0.55, 0.75, noise.smooth(x / 23.0, z / 23.0, 61) + rough * 0.4)
   const meadow = (1.0 - noise.ramp(20.0, 60.0, here)) * noise.ramp(0.4, 0.5, noise.smooth(x / 75.0, z / 75.0, 62))
-  const parts = [open * (1.0 - meadow) * (1.0 - dry), open * (1.0 - meadow) * dry, path * 0.35, path * 0.65 * near, trees, sand, open * meadow, rock]
-  const word = fn(from: I64) -> F64 {
-    var sum = 0.0
-    for q in list_range(0, 4) { sum = sum * 256.0 + f64_floor(f64_min(f64_max(parts[from + 3 - q], 0.0), 1.0) * 255.0) }
-    return sum
-  }
-  return [word(0), word(4)]
+  return [open * (1.0 - meadow) * (1.0 - dry), open * (1.0 - meadow) * dry, path * 0.35, path * 0.65 * near, trees, sand, open * meadow, rock]
 }
 
 // --- The scene ---
-
-/// A place behind the edge of the land has the height of this one inside.
-function mirrored(x: F64) -> F64 => if f64_abs(x) <= side() * 0.5 { x } else { (side() - f64_abs(x)) * if x < 0.0 { -1.0 } else { 1.0 } }
 
 function is_fir(x: F64, z: F64, high: F64) -> Bool => noise.smooth(x / 210.0, z / 210.0, 45) + (high - 190.0) * 0.0022 > 0.66
 
 function kind_at(crown: I64, fir: I64, x: F64, z: F64, high: F64, own: F64) -> I64 => if is_fir(x, z, high) { fir + int_of_f64(own * 2.99) } else { crown + int_of_f64(own * 2.99) }
 
-type Land = record {
-  grid: terrain.Grid
-  heights: Bytes
-  covers: List<Bytes>
-}
-
-function read(solid: Text) -> Result<Land, Text>
+function read(solid: Text) -> Result<terrain.Land, Text>
 effects { fs }
 {
-  const all = file_read_bytes(solid + "/valley.land")?
-  const size = pixels() * pixels() * 4
-  if bytes_length(all) != size * 3 { return Err("valley.land has another size: make it again") }
-  const heights = bytes_slice(all, 0, size)
-  return Ok(Land { grid: terrain.Grid { side: pixels(), high: option_unwrap_or(bytes_unpack_f32_le(heights), []) }, heights: heights, covers: [bytes_slice(all, size, size * 2), bytes_slice(all, size * 2, size * 3)] })
+  return terrain.read_land(solid + "/valley.land", pixels(), side())
 }
 
-function height(land: Land, x: F64, z: F64) -> F64 {
-  const step = side() / f64_of_int(pixels() - 1)
-  return terrain.flat_at(land.grid, (x + side() * 0.5) / step, (z + side() * 0.5) / step)
-}
-
-function scene(solid: Text, assets: Text, land: Land) -> Result<render.Scene, Text>
+function scene(solid: Text, assets: Text, land: terrain.Land) -> Result<render.Scene, Text>
 effects { fs, io }
 {
   var loaded = models.nothing(8)
@@ -225,7 +191,7 @@ effects { fs, io }
     Some(m) => list_length(m.shapes)
     None => 0
   } }
-  const at = fn(x: F64, z: F64, up: F64) -> space.P { return space.p(x, height(land, x, z) + up, z) }
+  const at = fn(x: F64, z: F64, up: F64) -> space.P { return space.p(x, terrain.height_of(land, x, z) + up, z) }
 
   var things: List<F64> = []
   const apart = 7.6
@@ -238,9 +204,9 @@ effects { fs, io }
       const x = (f64_of_int(i) + noise.at(i, j, 1) * 0.9) * far_apart
       const z = (f64_of_int(j) + noise.at(i, j, 2) * 0.9) * far_apart
       if f64_max(f64_abs(x), f64_abs(z)) < side() * 0.5 { continue }
-      const mx = mirrored(x)
-      const mz = mirrored(z)
-      const high = height(land, mx, mz)
+      const mx = terrain.mirrored(x, side())
+      const mz = terrain.mirrored(z, side())
+      const high = terrain.height_of(land, mx, mz)
       if high < 1.2 || noise.at(i, j, 3) > wood(mx, mz, high) { continue }
       things = list_concat(things, render.thing(kind_at(first("crown"), first("fir_sapling_medium"), mx, mz, high, noise.at(i, j, 6)), space.p(x, high - 1.0, z), noise.at(i, j, 7) * 6.28, 0.0, 0.0, (2.1 + noise.at(i, j, 4)) * if is_fir(mx, mz, high) { 2.6 } else { 1.0 }, i * 71 + j, 1.0, 0.0))
     }
@@ -249,9 +215,9 @@ effects { fs, io }
     for i in list_range(0 - cells, cells) {
       const x = (f64_of_int(i) + noise.at(i, j, 1) * 0.9) * apart
       const z = (f64_of_int(j) + noise.at(i, j, 2) * 0.9) * apart
-      const high = height(land, x, z)
+      const high = terrain.height_of(land, x, z)
       if high < 1.2 || noise.at(i, j, 3) > wood(x, z, high) { continue }
-      const steep = f64_max(f64_abs(height(land, x + 3.0, z) - high), f64_abs(height(land, x, z + 3.0) - high)) / 3.0
+      const steep = f64_max(f64_abs(terrain.height_of(land, x + 3.0, z) - high), f64_abs(terrain.height_of(land, x, z + 3.0) - high)) / 3.0
       if steep > 1.15 { continue }
       const fir = is_fir(x, z, high - noise.at(i, j, 9) * 110.0)
       const size = 0.95 + 0.75 * noise.at(i, j, 4)
@@ -271,7 +237,7 @@ effects { fs, io }
   for i in list_range(0, 5) {
     const x = wall[i][0]
     const z = wall[i][1]
-    const rise = (height(land, x + 0.6, z + 0.41) - height(land, x - 0.6, z - 0.41)) / 1.45
+    const rise = (terrain.height_of(land, x + 0.6, z + 0.41) - terrain.height_of(land, x - 0.6, z - 0.41)) / 1.45
     things = list_concat(things, render.thing(first("gate") + 5 + (if i == 4 { 3 } else { i % 3 }), at(x, z, -0.05), if i == 4 { 5.32 } else { 2.178 }, 0.0 - rise * 0.82, 0.0 - rise * 0.56, 1.0, i, 0.0, 0.0))
   }
   const lamp = at(3.5, -4.32, 0.76)

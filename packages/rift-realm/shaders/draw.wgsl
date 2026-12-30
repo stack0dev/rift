@@ -52,7 +52,7 @@ fn is_hole(in: Holed, least: f32) -> bool {
   if (in.layer != SKIN) { return cover < least; }
   let much = clamp((SKIN_HOLES - in.own.w) * 6.0, 0.0, 1.0);
   if (much <= 0.0) { return false; }
-  let n = noise3(in.own.xyz * 1.9) * 0.55 + noise3(in.own.xyz * 5.3) * 0.45;
+  let n = noise3(in.own.xyz * 1.9) * 0.48 + noise3(in.own.xyz * 5.3) * 0.32 + noise3(in.own.xyz * 13.0) * 0.2;
   return n > mix(1.0, 0.57, much);
 }
 

@@ -6,7 +6,9 @@ import forest
 import mac
 import render
 import space
+import terrain
 import valley
+import village
 import yard
 
 // Flies through a scene in a window on a Mac, or writes a picture of it:
@@ -14,7 +16,7 @@ import yard
 //   realm.main SOLID ASSETS SCENE
 //   realm.main SOLID ASSETS SCENE FILE X HEIGHT Z TURN TILT
 //
-// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, `falls`, `castle`, or `yard:`
+// SOLID is the folder of the files that bake.sh wrote, and ASSETS the folder of the pictures. SCENE is `forest`, `valley`, `falls`, `castle`, `village`, or `yard:`
 // and the names of models with commas between them. HEIGHT is above the land.
 
 type Place = record {
@@ -31,7 +33,11 @@ effects { fs, io }
   if name == "falls" { return Ok(Place { scene: falls.scene(solid, assets)?, mood: falls.mood(), height: falls.height }) }
   if name == "valley" {
     const land = valley.read(solid)?
-    return Ok(Place { scene: valley.scene(solid, assets, land)?, mood: valley.mood(), height: fn(x: F64, z: F64) -> F64 { return valley.height(land, x, z) } })
+    return Ok(Place { scene: valley.scene(solid, assets, land)?, mood: valley.mood(), height: fn(x: F64, z: F64) -> F64 { return terrain.height_of(land, x, z) } })
+  }
+  if name == "village" {
+    const land = village.read(solid)?
+    return Ok(Place { scene: village.scene(solid, assets, land)?, mood: village.mood(), height: fn(x: F64, z: F64) -> F64 { return terrain.height_of(land, x, z) } })
   }
   if text_starts_with(name, "yard:") { return Ok(Place { scene: yard.scene(solid, assets, text_split(text_slice(name, 5, text_length(name)), ","))?, mood: yard.mood(), height: yard.height }) }
   return Err(f"There is no scene {name}")
@@ -66,7 +72,9 @@ effects { clock, ffi, fs, io }
   mac.shot(file)?
   for i in list_range(0, 5) {
     const n = mac.numbers(r.founds[i].counts, 32)?
-    print(f"view {i}: {n[0] / 3} + {n[5] / 3} triangles, then {n[16] / 3} + {n[21] / 3}, {n[14]} of {n[13]} clusters")
+    // The shader keeps an F32 in a room of whole numbers.
+    const coarser = option_unwrap_or(bytes_unpack_f32_le(bytes_push_u32_le(bytes_empty(), u32_wrap(n[30]))), [1.0])[0]
+    print(f"view {i}, forms {text_of_f64_fixed(coarser, 2)} times as coarse: {n[0] / 3} + {n[5] / 3} triangles, then {n[16] / 3} + {n[21] / 3}, {n[14]} of {n[13]} clusters")
   }
   for t in mac.times()? { print(f"{t.name} {text_of_f64_fixed(t.ms, 2)} ms") }
   return Ok(())

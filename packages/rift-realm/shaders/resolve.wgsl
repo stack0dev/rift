@@ -98,6 +98,37 @@ fn settled(s: Seen, place: vec3f, much: f32, uv_wide: f32) -> Seen {
   return out;
 }
 
+// The colour that autumn gives to the leaves of a thing: `share` of the things turn yellow, orange, or red, more of them in
+// some parts of the land than in others.
+fn autumn(own: u32, place: vec2f, share: f32) -> vec3f {
+  let here = share * 2.0 * smoothstep(0.25, 0.75, noise2(place * 0.012 + 3.0));
+  let turned = smoothstep(0.0, 0.18, here - chance(own + 79u));
+  let kind = chance(own + 80u);
+  let hue = mix(mix(vec3f(2.1, 1.05, 0.6), vec3f(2.3, 0.72, 0.5), smoothstep(0.3, 0.6, kind)), vec3f(1.8, 0.42, 0.45), smoothstep(0.7, 0.95, kind));
+  return mix(vec3f(1.0), hue, turned * (0.55 + 0.45 * chance(own + 81u)));
+}
+
+// The bunch of leaves at a place, in cells of about 1: the way it looks, and how near the place is to the next bunch, from 0
+// to 1.
+fn bunch(p: vec3f) -> vec4f {
+  let from = vec3i(floor(p - 0.5));
+  var near = 9.0;
+  var next = 9.0;
+  var own = 0u;
+  for (var k = 0; k < 8; k++) {
+    let c = from + vec3i(k & 1, (k >> 1u) & 1, k >> 2u);
+    let h = hash1(u32(c.x) + hash1(u32(c.y) + hash1(u32(c.z))));
+    let to = vec3f(c) + 0.15 + 0.7 * vec3f(chance(h), chance(h + 1u), chance(h + 2u)) - p;
+    let d = dot(to, to);
+    if (d < near) {
+      next = near;
+      near = d;
+      own = h;
+    } else { next = min(next, d); }
+  }
+  return vec4f(vec3f(chance(own + 3u), chance(own + 4u), chance(own + 5u)) * 2.0 - 1.0, 1.0 - clamp((sqrt(next) - sqrt(near)) * 3.0, 0.0, 1.0));
+}
+
 // The leaves of a tree from far away, on a closed skin. `s.gaps` is how open the place lies, and `pixel` the metres of a pixel.
 fn canopy(s: Seen, place: vec3f, pixel: f32, thing: Thing, differ: f32) -> Seen {
   let own = thing.own;
@@ -115,7 +146,18 @@ fn canopy(s: Seen, place: vec3f, pixel: f32, thing: Thing, differ: f32) -> Seen 
     tone += (here - 0.5) * much;
     wide *= 0.45;
   }
-  out.normal = normalize(s.normal - turned(thing, bump) / size_of(thing) * 2.2);
+  // Bunches of leaves, and the leaves in them, each look another way.
+  var ways = vec3f(0.0);
+  wide = 0.42;
+  for (var k = 0; k < 2; k++) {
+    let much = clamp(wide / pixel * 0.5 - 0.5, 0.0, 1.0);
+    if (much <= 0.0) { break; }
+    let b = bunch(place / wide + f32(own & 255u) * 1.9);
+    ways += b.xyz * much;
+    tone += (b.x * 0.35 - b.w * b.w * 0.45 + 0.12) * much;
+    wide *= 0.4;
+  }
+  out.normal = normalize(s.normal - turned(thing, bump) / size_of(thing) * 2.2 + ways * 1.1);
   // Between two bunches of leaves one looks into the dark of the crown.
   let open = smoothstep(-0.6, 0.6, tone * 1.5 + (s.gaps - 0.5) * 0.6);
   out.gaps = mix(0.25, 1.0, open);
@@ -227,6 +269,8 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let motion = on_screen(now * i.at, frame.still) - on_screen(before * i.at, frame.before);
   let own = 0.86 + 0.28 * chance(thing.own + 77u);
   var shade = color.rgb * tint.rgb * mix(1.0, own, tint.a);
+  let share = f32(flags >> 16u) / 31.0;
+  if (share > 0.0) { shade *= autumn(thing.own, now[0].xz, share); }
   // The plants of leaves.rift have a tone for each leaf in the whole part of u.
   if ((flags & 2u) != 0u && uv.x >= 1.0) { shade *= mix(vec3f(0.62, 0.7, 0.75), vec3f(1.65, 1.3, 0.8), clamp(floor(uv.x) / 7.0, 0.0, 1.0)); }
   // The pieces of stone.rift have theirs in each 16 of u.
@@ -235,7 +279,7 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     let size = size_of(thing);
     let at = mat3x3f(a.place, b.place, c.place) * size;
     let own_n = normalize(a.normal * i.at.x + b.normal * i.at.y + c.normal * i.at.z);
-    let l = laid(at * i.at + f32(thing.own & 63u) * 5.3, at * i.x, at * i.y, own_n, i32(layer), f32(flags >> 5u) / 16.0, m.w);
+    let l = laid(at * i.at + f32(thing.own & 63u) * 5.3, at * i.x, at * i.y, own_n, i32(layer), f32((flags >> 5u) & 2047u) / 16.0, m.w);
     var out_n = normalize(turned(thing, l.normal));
     let d2 = dot(out_n, eye_way);
     if (d2 < 0.05) { out_n = normalize(out_n + eye_way * (0.05 - d2)); }
@@ -248,7 +292,9 @@ fn thing_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     let own_place = a.place * i.at.x + b.place * i.at.y + c.place * i.at.z;
     let leaf = textureSampleLevel(colors, repeated, a.uv, layer, 5.0);
     let pixel = distance(now * i.at, frame.eye.xyz) / frame.how.w;
-    return canopy(Seen(leaf.rgb / clamp(leaf.a, 0.1, 1.0) * tint.rgb, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing, tint.a);
+    var skin = leaf.rgb / clamp(leaf.a, 0.1, 1.0) * tint.rgb;
+    if (share > 0.0) { skin *= autumn(thing.own, now[0].xz, share); }
+    return canopy(Seen(skin, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing, tint.a);
   }
   if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, log2(m.z + 1.0) * 0.1, 2.0, motion); }
   let whole = Seen(shade, detail.w, n, face, max(detail.z * m.z, 0.04), select(0.0, 0.8, (flags & 2u) != 0u), motion);

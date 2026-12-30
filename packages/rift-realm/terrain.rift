@@ -207,6 +207,63 @@ function rows(count: I64, row: fn(I64) -> List<F64>) -> List<F64> {
   return all
 }
 
+// --- A file with land ---
+
+/// Land that was made before: `pixels` heights on a side of `wide` metres around the place 0, and how much there is of each of
+/// the eight materials.
+type Land = record {
+  wide: F64
+  grid: Grid
+  heights: Bytes
+  covers: List<Bytes>
+}
+
+/// The height of land at a place. Behind its edge it goes on as in a mirror.
+function height_of(land: Land, x: F64, z: F64) -> F64 {
+  const step = land.wide / f64_of_int(land.grid.side - 1)
+  return flat_at(land.grid, (x + land.wide * 0.5) / step, (z + land.wide * 0.5) / step)
+}
+
+/// Where the place is inside that land behind its edge looks like.
+function mirrored(x: F64, wide: F64) -> F64 => if f64_abs(x) <= wide * 0.5 { x } else { (wide - f64_abs(x)) * if x < 0.0 { -1.0 } else { 1.0 } }
+
+/// Writes the heights, and then the covers of the first four materials and of the next four. `cover` gives how much there is
+/// of each at a pixel along x and z, from 0 to 1.
+function write_land(path: Text, side: I64, high: List<F64>, cover: fn(I64, I64) -> List<F64>) -> Result<Unit, Text>
+effects { fs }
+{
+  file_write_bytes(path, bytes_pack_f32_le(high))?
+  const word = fn(parts: List<F64>, from: I64) -> F64 {
+    var sum = 0.0
+    for q in list_range(0, 4) { sum = sum * 256.0 + f64_floor(f64_min(f64_max(parts[from + 3 - q], 0.0), 1.0) * 255.0) }
+    return sum
+  }
+  const words = rows(side, fn(j: I64) -> List<F64> {
+    var row: List<F64> = []
+    for i in list_range(0, side) {
+      const parts = cover(i, j)
+      row = list_push(list_push(row, word(parts, 0)), word(parts, 4))
+    }
+    return row
+  })
+  for part in [0, 1] {
+    var out = bytes_empty()
+    for k in list_range(0, side * side) { out = bytes_push_u32_le(out, u32_wrap(int_of_f64(words[k * 2 + part]))) }
+    file_append_bytes(path, out)?
+  }
+  return Ok(())
+}
+
+function read_land(path: Text, side: I64, wide: F64) -> Result<Land, Text>
+effects { fs }
+{
+  const all = file_read_bytes(path)?
+  const size = side * side * 4
+  if bytes_length(all) != size * 3 { return Err(f"{path} has another size: make it again") }
+  const heights = bytes_slice(all, 0, size)
+  return Ok(Land { wide: wide, grid: Grid { side: side, high: option_unwrap_or(bytes_unpack_f32_le(heights), []) }, heights: heights, covers: [bytes_slice(all, size, size * 2), bytes_slice(all, size * 2, size * 3)] })
+}
+
 /// A picture of the land from above with light from one side, as the bytes of a BMP: see `leaves.write_picture`.
 function relief(g: Grid, cell: F64, water: F64) -> Bytes {
   var out = bytes_empty()
