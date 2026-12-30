@@ -30,7 +30,7 @@ fn mirrored_by(place: vec3f, r: vec3f, above: vec3f) -> vec3f {
     rayQueryInitialize(&query, solids, RayDesc(1u, 255u, from, 4000.0, place, r));
     rayQueryProceed(&query);
     let hit = rayQueryGetCommittedIntersection(&query);
-    if (hit.kind == 0u) { return above; }
+    if (hit.kind == 0u) { return far_fog(above, place, r, 0.0, 1.0e5); }
     long = hit.t;
     at = place + r * long;
     if ((hit.instance_custom_data & LAND) != 0u) { met = land_met(at); } else { met = thing_met(hit); }
@@ -48,6 +48,64 @@ fn mirrored_by(place: vec3f, r: vec3f, above: vec3f) -> vec3f {
   let color = met.color * (light[9].rgb * sun / PI + mix(around(met.normal) * frame.sky.x * 0.6, bounced_on(near, met.normal), near.sure)) + met.glow;
   return far_fog(color, place, r, 0.0, long);
 }
+
+// The steps of a ray over the picture, and those that find the place between the last two.
+const SEEN_STEPS = 40;
+const SEEN_FINER = 6;
+
+// What a ray meets that the camera sees too, as it was in the frame before, and 1, or 0 when the picture does not show it.
+// The picture has every leaf, and the forms that `mirrored_by` meets are simple.
+fn mirrored_on_screen(place: vec3f, r: vec3f, noise: f32) -> vec4f {
+  if (frame.sun.w < 1.0) { return vec4f(0.0); }
+  let near = frame.how.y;
+  let a = frame.clip * vec4f(place, 1.0);
+  // The ray ends before it comes behind the camera.
+  let toward = (frame.clip * vec4f(r, 0.0)).w;
+  let long = select(4000.0, min((a.w - near) / max(-toward, 1.0e-6) * 0.95, 4000.0), toward < 0.0);
+  let b = frame.clip * vec4f(place + r * long, 1.0);
+  // The place on the picture and the depth both go evenly along the ray.
+  let start = on_picture(a);
+  let whole = on_picture(b) - start;
+  let edge = (select(vec2f(0.0), vec2f(1.0), whole.xy > vec2f(0.0)) - start.xy) / select(vec2f(1.0e-9), whole.xy, abs(whole.xy) > vec2f(1.0e-9));
+  let part = clamp(min(edge.x, edge.y), 0.0, 1.0);
+  let step = whole * part / f32(SEEN_STEPS);
+  var before = start;
+  for (var i = 0; i < SEEN_STEPS; i++) {
+    let at = start + step * (f32(i) + 0.3 + noise * 0.7);
+    if (hides(at)) {
+      var front = before;
+      var behind = at;
+      for (var k = 0; k < SEEN_FINER; k++) {
+        let middle = (front + behind) * 0.5;
+        if (hides(middle)) { behind = middle; } else { front = middle; }
+      }
+      let depth = depth_seen(behind.xy);
+      let far = near / max(depth, 1.0e-6);
+      // A ray that is far behind what the picture shows went on behind it, where the camera does not see.
+      if (near / max(behind.z, 1.0e-6) - far < 0.02 + far * 0.015) {
+        let met = world_at(behind.xy, depth);
+        let uv = on_picture(frame.before * vec4f(met, 1.0)).xy;
+        // The picture ends in steps by chance, which the mean of the frames makes smooth.
+        let inside = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+        if (met.y < frame.water.x || inside < 0.06 * noise) { return vec4f(0.0); }
+        let color = textureSampleLevel(last, smooth_edge, uv, 0.0);
+        return vec4f(color.rgb, select(0.0, 1.0, color.a > 0.0));
+      }
+    }
+    before = at;
+  }
+  return vec4f(0.0);
+}
+
+// Where a point is on the picture, from 0 to 1, and its depth.
+fn on_picture(p: vec4f) -> vec3f { return vec3f(p.xy / p.w * vec2f(0.5, -0.5) + 0.5, p.z / p.w); }
+
+fn depth_seen(uv: vec2f) -> f32 {
+  return textureLoad(depths, clamp(vec2i(uv * frame.size.xy), vec2i(0), vec2i(frame.size.xy) - 1), 0);
+}
+
+// Whether something in the picture is before a place on it.
+fn hides(at: vec3f) -> bool { return depth_seen(at.xy) > at.z; }
 
 // `below` is the light of the ground under the water, `long` metres behind the surface.
 fn water_seen(place: vec3f, way: vec3f, below: vec3f, long: f32, wide: f32, noise: f32) -> vec3f {
@@ -76,8 +134,11 @@ fn water_seen(place: vec3f, way: vec3f, below: vec3f, long: f32, wide: f32, nois
     let churn = fbm2(place.xz * 1.7 - normalize(place.xz - fall_end(fall).xz + 1.0e-4) * time * 1.6, 4);
     white = max(white, smoothstep(0.25, 0.75, churn + 0.95 - d * 0.55) * smoothstep(3.2, 0.8, d));
   }
-  let above = sky_seen(r) * frame.sky.x;
-  color = mix(color, mirrored_by(place + vec3f(0.0, 0.02, 0.0), r, above), mirror);
+  let from = place + vec3f(0.0, 0.02, 0.0);
+  let seen = mirrored_on_screen(from, r, noise);
+  var mirrored = seen.rgb;
+  if (seen.a <= 0.0) { mirrored = mirrored_by(from, r, sky_seen(r) * frame.sky.x); }
+  color = mix(color, mirrored, mirror);
   let rough = clamp(0.06 + 0.25 * smoothstep(0.02, 1.2, wide), 0.06, 0.3);
   color += sun * shine(n, -way, frame.sun.xyz, rough, vec3f(0.02)) * max(frame.sun.y, 0.0);
   return mix(color, vec3f(0.75) * (sun * max(frame.sun.y, 0.0) / PI + around(vec3f(0.0, 1.0, 0.0)) * frame.sky.x), max(foam, white * 0.9));

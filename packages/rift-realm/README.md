@@ -45,7 +45,7 @@ the shapes of models in a row.
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `rays.rift` | what rays meet: a simple form of each thing, and the land |
 | `render.rift` | the types of a scene and the passes of a frame |
-| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `street.rift`, `snow.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift`, `village.rift`, and `street.rift` also make their land |
+| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `street.rift`, `snow.rift`, `lake.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift`, `village.rift`, and `street.rift` also make their land |
 | `realm.rift` | the window and the pictures |
 | `shaders/` | the shaders. Each line of `parts.txt` has the files of one shader |
 
@@ -71,7 +71,8 @@ the shapes of models in a row.
 7. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The
    shadows of the 64 nearest lamps are traced with rays (`lamps.wgsl`): two rays for each pixel go to the lamps that
-   are the brightest there. A smooth surface sends a ray for what it mirrors (`water.wgsl`). The sky comes from the air
+   are the brightest there. A smooth surface sends a ray for what it mirrors (`water.wgsl`). Water first looks for it in
+   the picture of the frame before, which has every leaf. The sky comes from the air
    (`sky.wgsl`). The clouds are a picture of the whole sky, made in 64 parts, one in each frame, while the
    last whole one is shown (`clouds.wgsl`). They also shade the land and the fog. A waterfall
    is five curved sheets that a ray meets where an equation says, with spray in the fog (`falls.wgsl`).
@@ -82,9 +83,10 @@ The forest has 10,700 placed things and grows 157,000 more. The valley has 441,0
 land and grows 171,000 smaller things. The waterfall has cliffs of 60 m around a lake and grows 235,000
 plants and stones. The castle grows 174,000. The village has 323,000 trees
 around a lake and grows 261,000 plants and stones. The street has 26 lamps under mountains that water cut.
-The wood in snow has 2,600 placed things and grows 84,000. A frame of 1920
+The wood in snow has 2,600 placed things and grows 84,000. The
+lake path has 4,600 placed things and grows 45,000, with scans of Quixel Megascans. A frame of 1920
 by 1080 took 21 ms in the forest, 19 ms in the valley, 20 ms at the waterfall and the castle, 20 to 22 ms in the village,
-16 to 19 ms in the street, and 21 to 23 ms in the snow, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-29).
+16 to 19 ms in the street, 21 to 23 ms in the snow, and 15 to 17 ms at the lake, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
 
 ## Checks
 
