@@ -70,15 +70,16 @@ function free(from: F64, to: F64, y: F64, next: F64, opens: List<Open>, more: F6
   return spans
 }
 
-/// Courses of stones from `from` to `to` along a wall, around the openings and `more` metres of frame around each.
-function courses(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, low: F64, high: F64, opens: List<Open>, more: F64, deep: F64, seed: I64) -> Unit {
+/// Courses of stones from `from` to `to` along a wall, around the openings and `more` metres of frame around each. A `size` of 1 is for stones
+/// 26 to 46 centimetres high.
+function courses_of(size: F64, inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, low: F64, high: F64, opens: List<Open>, more: F64, deep: F64, seed: I64) -> Unit {
   var own = seed * 100000
   var y = low
   var course = 0
   while y < high - 0.01 {
     course += 1
-    var next = y + 0.26 + 0.2 * noise.chance(seed * 131 + course)
-    if high - next < 0.2 { next = high }
+    var next = y + size * (0.26 + 0.2 * noise.chance(seed * 131 + course))
+    if high - next < 0.2 * size { next = high }
     for s in free(from, to, y, next, opens, more) {
       own += 1
       // What is between the stones, so that no light comes through.
@@ -92,15 +93,20 @@ function courses(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F
       x = s[0]
       while x < s[1] - 0.01 {
         own += 1
-        var end = x + 0.38 + 0.62 * noise.chance(own)
-        if x == s[0] { end = x + if course % 2 == 0 { 0.36 } else { 0.72 } }
-        if s[1] - end < 0.26 { end = s[1] }
+        var end = x + size * (0.38 + 0.62 * noise.chance(own))
+        if x == s[0] { end = x + size * if course % 2 == 0 { 0.36 } else { 0.72 } }
+        if s[1] - end < 0.26 * size { end = s[1] }
         stone.add_stone(inout out, box(at, x + 0.007, end - 0.007, y + 0.007, next - 0.007, -0.3, 0.035 * (noise.chance(own + 7) - 0.4)), own)
         x = end
       }
     }
     y = next
   }
+}
+
+/// Courses of stones of the usual size.
+function courses(inout out: gltf.Part, at: fn(F64, F64, F64) -> space.P, from: F64, to: F64, low: F64, high: F64, opens: List<Open>, more: F64, deep: F64, seed: I64) -> Unit {
+  courses_of(1.0, inout out, at, from, to, low, high, opens, more, deep, seed)
 }
 
 /// Stones around an opening, between `from` and `to` metres outside it, with their faces at `front`.

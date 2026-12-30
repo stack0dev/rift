@@ -42,10 +42,11 @@ the shapes of models in a row.
 | `town.rift` | builds the houses of that street |
 | `winter.rift` | builds birches without leaves, spruces, bushes with berries, and dry grass, and draws a picture of snow |
 | `castle.rift` | builds the parts of a castle with them: a gatehouse, a house, a keep, a round tower, a wall, and what hangs on them |
+| `guild.rift` | builds the house of a guild: a window with shutters and leaded panes, a pointed door with a shield, a copper pipe, and tall windows |
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `rays.rift` | what rays meet: a simple form of each thing, and the land |
 | `render.rift` | the types of a scene and the passes of a frame |
-| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `street.rift`, `snow.rift`, `lake.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift`, `village.rift`, and `street.rift` also make their land |
+| `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `street.rift`, `snow.rift`, `lake.rift`, `square.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift`, `village.rift`, and `street.rift` also make their land |
 | `realm.rift` | the window and the pictures |
 | `shaders/` | the shaders. Each line of `parts.txt` has the files of one shader |
 
@@ -84,9 +85,10 @@ land and grows 171,000 smaller things. The waterfall has cliffs of 60 m around a
 plants and stones. The castle grows 174,000. The village has 323,000 trees
 around a lake and grows 261,000 plants and stones. The street has 26 lamps under mountains that water cut.
 The wood in snow has 2,600 placed things and grows 84,000. The
-lake path has 4,600 placed things and grows 45,000, with scans of Quixel Megascans. A frame of 1920
+lake path has 4,600 placed things and grows 45,000, with scans of Quixel Megascans.
+The square before the house of a guild grows 69,000. A frame of 1920
 by 1080 took 21 ms in the forest, 19 ms in the valley, 20 ms at the waterfall and the castle, 20 to 22 ms in the village,
-16 to 19 ms in the street, 21 to 23 ms in the snow, and 15 to 17 ms at the lake, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
+16 to 19 ms in the street, 21 to 23 ms in the snow, 15 to 17 ms at the lake, and 16 to 18 ms in the square, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
 
 ## Checks
 
