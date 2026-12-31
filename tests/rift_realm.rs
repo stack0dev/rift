@@ -44,5 +44,5 @@ fn the_meshes_and_the_shaders_of_rift_realm_pass_their_checks() {
             "packages/rift-realm/shaders",
         ],
     );
-    assert_eq!(report.matches("true ").count(), 20, "{report}");
+    assert_eq!(report.matches("true ").count(), 21, "{report}");
 }

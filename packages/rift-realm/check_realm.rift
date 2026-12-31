@@ -348,6 +348,28 @@ function unposed() -> Bool {
   return list_any(all, fn(i: I64) -> Bool { return !near(there[i], n.points[i], 0.1) }) && list_all(all, fn(i: I64) -> Bool { return near(back[i], n.points[i], 0.000001) })
 }
 
+/// People on lines side by side do not jump, not where they turn back, and not when others come near or the eye rises over them, and they keep apart.
+function smooth_crowds() -> Bool {
+  const line = fn(x: F64) -> crowd.Way { return crowd.there_and_back(list_map(list_range(0, 4), fn(i: I64) -> space.P { return space.p(x, 0.0, 6.0 * f64_of_int(i)) }), 1.03) }
+  const all = list_flat_map([0, 1, 2], fn(i: I64) -> List<crowd.Goer> {
+    const along = line(2.06 * f64_of_int(i))
+    return list_map(list_range(0, 4), fn(k: I64) -> crowd.Goer { return crowd.Goer { model: "", along: along, from: f64_of_int(k * 9 + i * 2), speed: 1.15 + 0.06 * f64_of_int(i), turn: 0.0 } })
+  })
+  const each = list_range(0, list_length(all))
+  const step = 1.0 / 60.0
+  // It stands between two lines, and rises over people and sinks below them again and again.
+  const steady_for = fn(x: F64) -> Bool { return list_all(list_range(0, 1500), fn(i: I64) -> Bool {
+    const time = f64_of_int(i) * step
+    const eye = fn(t: F64) -> space.P { return space.p(x, 1.4 + 1.9 * f64_sin(t * 0.5), 9.0) }
+    const now = list_map(each, fn(k: I64) -> space.P { return crowd.spot(all, k, time, eye(time)) })
+    return list_all(each, fn(k: I64) -> Bool {
+      const steady = space.long(space.minus(crowd.spot(all, k, time + step, eye(time + step)), now[k])) < 0.06
+      return steady && list_all(list_range(0, k), fn(m: I64) -> Bool { return space.long(space.minus(now[k], now[m])) > 0.7 })
+    })
+  }) }
+  return list_all([0.0 - 0.4, 0.4, 1.6], steady_for)
+}
+
 /// The corners of a body that move are those of each form that a view can choose, once, and no finer ones.
 function asked_for() -> Bool {
   const level = fn(first: I64, corners: I64, error: F64) -> models.Level { return models.Level { first: first, corners: corners, error: error } }
@@ -369,7 +391,7 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{strands()} hair stays above the skin",
+    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{smooth_crowds()} nobody in a crowd jumps", f"{strands()} hair stays above the skin",
     f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{asked_for()} only the forms that are seen move", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {

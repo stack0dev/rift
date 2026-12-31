@@ -316,7 +316,7 @@ effects { fs, io }
     }
   }
 
-  const people = if peopled { crowd.people(goers(solid, loaded)?)? } else {
+  const people = if peopled { crowd.people(goers(solid, loaded)?, fn(x: F64, z: F64) -> F64 { return terrain.height_of(land, x, z) })? } else {
     const none: List<render.Person> = []
     none
   }

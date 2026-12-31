@@ -105,41 +105,69 @@ function ahead(g: Goer, time: F64) -> space.P {
 
 /// How far to the right someone who goes along `go` moves for another, who is at `to` from them and comes nearer by `toward` in a
 /// second. Below 0 it is to the left. `room` is how far apart they pass, and `prefers` is above 0 to go right when both are on one
-/// line.
-function aside(to: space.P, toward: space.P, go: space.P, room: F64, prefers: F64) -> F64 {
+/// line. `ways` is where the other one's way is from their own way. It alone chooses the side: by where they are, two whom the eye
+/// pushes toward each other would change sides as they meet.
+function aside(to: space.P, ways: space.P, toward: space.P, go: space.P, room: F64, prefers: F64) -> F64 {
   const left = space.p(go.z, 0.0, 0.0 - go.x)
   const near = noise.ramp(3.6, 0.5, f64_abs(space.dot(to, go)))
   // How far on the left the other one is when both are beside each other. It stays the same while they come nearer.
   const until = f64_max(f64_min(0.0 - space.dot(to, toward) / f64_max(space.dot(toward, toward), 0.01), 4.0), -4.0)
   const passes = space.dot(space.plus(to, space.times(toward, until)), left)
-  const right = f64_max(f64_min((passes + prefers) / 0.12 + 0.5, 1.0), 0.0)
+  const side = space.dot(space.plus(ways, space.times(toward, until)), left)
+  const right = f64_max(f64_min((side + prefers) / 0.18 + 0.5, 1.0), 0.0)
   return near * (right * f64_max(room - passes, 0.0) - (1.0 - right) * f64_max(room + passes, 0.0))
 }
+
+/// How much someone goes around others: 0 where their way turns back. There, where they go now does not say whom they will pass.
+function goes_on(g: Goer, time: F64) -> F64 {
+  if g.speed == 0.0 { return 1.0 }
+  const far = g.from + time * g.speed
+  const before = space.minus(place(g.along, far), place(g.along, far - 1.2))
+  const after = space.minus(place(g.along, far + 1.2), place(g.along, far))
+  return noise.ramp(0.75, 0.97, space.dot(before, after) / 1.44)
+}
+
+/// Where someone is at a time who goes around nobody but the eye that sees them. The y of `eye` is above the land, as that of a way.
+function past_eye(g: Goer, time: F64, eye: space.P) -> space.P {
+  const at = place(g.along, g.from + time * g.speed)
+  const to = space.minus(eye, at)
+  // An eye that flies over people or lies below them is not in their way.
+  const level = noise.ramp(2.6, 2.1, to.y) * noise.ramp(-0.5, 0.0, to.y)
+  const flat = space.p(to.x, 0.0, to.z)
+  const much = level * noise.ramp(4.0, 3.0, space.long(flat))
+  if g.speed == 0.0 || much == 0.0 { return at }
+  const go = ahead(g, time)
+  return beside(at, go, much * goes_on(g, time) * aside(flat, flat, space.times(go, 0.0 - g.speed), go, 1.0, 0.2))
+}
+
+/// The place `right` metres to the right of `at` for someone who goes along `go`.
+function beside(at: space.P, go: space.P, right: F64) -> space.P => space.plus(at, space.times(space.p(0.0 - go.z, 0.0, go.x), right))
 
 /// Where one of `all` is at a time. People go around each other, around those who stand, and around the eye that sees them.
 function spot(all: List<Goer>, own: I64, time: F64, eye: space.P) -> space.P {
   const me = all[own]
-  const at = place(me.along, me.from + time * me.speed)
+  const at = past_eye(me, time, eye)
   if me.speed == 0.0 { return at }
   const go = ahead(me, time)
   const mine = space.times(go, me.speed)
+  const own_place = place(me.along, me.from + time * me.speed)
   // How far each of the others makes them move to the right.
   var moves: List<F64> = []
   for i in list_range(0, list_length(all)) {
     const other = all[i]
-    const to = space.minus(place(other.along, other.from + time * other.speed), at)
-    if i == own || space.dot(to, to) > 16.0 { continue }
+    const to = space.minus(past_eye(other, time, eye), at)
+    const far = space.long(to)
+    if i == own || far > 4.0 { continue }
     const way = ahead(other, time)
     // Of two who go the same way, one keeps to the left. Two who meet both go to their right.
     const prefers = if space.dot(way, go) > 0.0 && i < own { -0.2 } else { 0.2 }
     const share = if other.speed == 0.0 { 1.0 } else { 0.5 }
-    moves = list_push(moves, share * aside(to, space.minus(space.times(way, other.speed), mine), go, 0.8, prefers))
+    const much = share * noise.ramp(4.0, 3.0, far) * goes_on(other, time)
+    moves = list_push(moves, much * aside(to, space.minus(place(other.along, other.from + time * other.speed), own_place), space.minus(space.times(way, other.speed), mine), go, 0.8, prefers))
   }
-  const to_eye = space.minus(eye, at)
-  if to_eye.y > 0.0 && to_eye.y < 2.5 { moves = list_push(moves, aside(space.p(to_eye.x, 0.0, to_eye.z), space.times(mine, -1.0), go, 1.0, 0.2)) }
   // Room for the one who needs the most is enough for all on that side.
   const right = list_fold(moves, 0.0, f64_max) + list_fold(moves, 0.0, f64_min)
-  return space.plus(at, space.times(space.p(0.0 - go.z, 0.0, go.x), right))
+  return beside(at, go, goes_on(me, time) * right)
 }
 
 /// Whether the files of the people were made. A scene without them has nobody in it.
@@ -191,8 +219,8 @@ function stander(c: Crowd, model: Text, at: space.P, turn: F64) -> Crowd {
   return Crowd { ..c, goers: list_push(c.goers, Goer { model: model, along: Way { points: [at], long: 0.0 }, from: 0.0, speed: 0.0, turn: turn }) }
 }
 
-/// Everyone of a crowd, for a scene.
-function people(c: Crowd) -> Result<List<render.Person>, Text> {
+/// Everyone of a crowd, for a scene whose land is `height` high at each x and z.
+function people(c: Crowd, height: fn(F64, F64) -> F64) -> Result<List<render.Person>, Text> {
   const all = c.goers
   var out: List<render.Person> = []
   for own in list_range(0, list_length(all)) {
@@ -204,7 +232,8 @@ function people(c: Crowd) -> Result<List<render.Person>, Text> {
     const stand = if me.speed == 0.0 {
       fn(time: F64, _: space.P) -> motion.Stand { return motion.Stand { at: me.along.points[0], turn: me.turn, pose: motion.alive(still, bones, time, own) } }
     } else {
-      fn(time: F64, eye: space.P) -> motion.Stand {
+      fn(time: F64, camera: space.P) -> motion.Stand {
+        const eye = space.p(camera.x, camera.y - height(camera.x, camera.z), camera.z)
         const go = space.minus(spot(all, own, time + 0.25, eye), spot(all, own, time - 0.25, eye))
         const pose = motion.at(walk, (me.from + time * me.speed) / walk.far * walk.seconds)
         return motion.Stand { at: spot(all, own, time, eye), turn: f64_atan2(go.x, go.z), pose: pose }
