@@ -180,11 +180,10 @@ function known<T>(all: Map<Text, T>, model: Text) -> Result<T, Text> {
   }
 }
 
-/// Someone who walks along a way for ever. `from` is where on it they start, in metres, and `quick` is 1 for the walk as it was
-/// captured.
-function walker(c: Crowd, model: Text, along: Way, from: F64, quick: F64) -> Result<Crowd, Text> {
-  const walk = known(c.walks, model)?
-  return Ok(Crowd { ..c, goers: list_push(c.goers, Goer { model: model, along: along, from: from, speed: quick * walk.far / walk.seconds, turn: 0.0 }) })
+/// Someone who walks along a way for ever. `from` is where on it they start, in metres, and `speed` is in
+/// metres in a second. Those with one speed on one way never catch up with each other.
+function walker(c: Crowd, model: Text, along: Way, from: F64, speed: F64) -> Crowd {
+  return Crowd { ..c, goers: list_push(c.goers, Goer { model: model, along: along, from: from, speed: speed, turn: 0.0 }) }
 }
 
 /// Someone who stands at a place and looks along (sin turn, cos turn).

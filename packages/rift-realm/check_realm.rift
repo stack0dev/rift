@@ -5,6 +5,7 @@ import crowd
 import drape
 import gltf
 import hair
+import models
 import motion
 import person
 import render
@@ -347,6 +348,15 @@ function unposed() -> Bool {
   return list_any(all, fn(i: I64) -> Bool { return !near(there[i], n.points[i], 0.1) }) && list_all(all, fn(i: I64) -> Bool { return near(back[i], n.points[i], 0.000001) })
 }
 
+/// The corners of a body that move are those of each form that a view can choose, once, and no finer ones.
+function asked_for() -> Bool {
+  const level = fn(first: I64, corners: I64, error: F64) -> models.Level { return models.Level { first: first, corners: corners, error: error } }
+  // The second part has fewer forms, so its last one is there again.
+  const levels = [[level(0, 50, 0.0), level(50, 20, 0.004), level(70, 5, 0.02)], [level(75, 30, 0.0), level(105, 8, 0.01), level(105, 8, 0.01)]]
+  const asked = fn(least: F64) -> List<I64> { return list_flat_map(models.ranges(levels, least), fn(r: models.Range) -> List<I64> { return [r.first, r.corners] }) }
+  return asked(0.0) == [0, 113] && asked(0.004) == [50, 63] && asked(0.015) == [50, 25, 105, 8] && asked(1.0) == [70, 5, 105, 8]
+}
+
 /// The argument is the folder of the shaders.
 function main() -> Result<Unit, Text>
 effects { env, fs, io }
@@ -360,7 +370,7 @@ effects { env, fs, io }
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
     f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{strands()} hair stays above the skin",
-    f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{shaders(args[0])?} the shaders turn into Metal",
+    f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{asked_for()} only the forms that are seen move", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
     print(line)
