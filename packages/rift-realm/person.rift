@@ -2,6 +2,7 @@ module person
 
 import bake
 import gltf
+import hair
 import noise
 import render
 import space
@@ -42,11 +43,12 @@ type Body = record {
   joints: List<Joint>
 }
 
-/// Who a person is. `shapes` are the files that change the body, each with how much of it. `skin`, `hair`, and `eye` name
+/// Who a person is. `shapes` are the files that change the body, each with how much of it. `skin` and `eye` name
 /// pictures.
 type Recipe = record {
   shapes: Map<Text, F64>
-  hair: Text
+  /// The hair of the head and the beard.
+  hair: List<hair.Cut>
   skin: Text
   eye: Text
   /// The colours of the hair, the tunic, the trousers with the band of the neck, the leather, and what is on the head.
@@ -1005,6 +1007,52 @@ function under(n: Net, over: List<Net>) -> Net {
   })
 }
 
+/// The head as hair.rift takes it, with the triangles that join its places.
+type Grows = record {
+  head: hair.Head
+  triangles: List<I64>
+}
+
+function on_skin(b: Body, skin: Net, clothes: Net) -> Grows {
+  const eye = joint(b, "eye.L")
+  const spots = fn(n: Net) -> List<hair.Spot> {
+    const all = normals(n)
+    return list_map(list_range(0, list_length(all)), fn(v: I64) -> hair.Spot { return hair.Spot { at: point(n.points, v), out: all[v] } })
+  }
+  var triangles: List<I64> = []
+  for f in list_range(0, list_length(skin.faces) / 4) {
+    const c = list_slice(skin.faces, f * 4, f * 4 + 4)
+    triangles = list_concat(triangles, [c[0], c[1], c[2], c[0], c[2], c[3]])
+  }
+  return Grows { head: hair.head(space.p(0.0, eye.y, eye.z), spots(skin), spots(finer(clothes))), triangles: triangles }
+}
+
+/// Hair as a part of a mesh. Each place of it goes with the nearest place of the body.
+function strands(b: Body, s: hair.Strips) -> gltf.Part {
+  const low = joint(b, "spine02").y - 0.25
+  const all = group(b, "body")
+  const near = list_filter(map_keys(list_fold(all.faces, map_empty(), fn(to: Map<I64, Bool>, v: I64) -> Map<I64, Bool> { return map_set(to, v, true) })), fn(v: I64) -> Bool {
+    const at = point(all.points, v)
+    return at.y > low && f64_abs(at.x) < 0.16
+  })
+  var skin: List<I64> = []
+  for i in list_range(0, list_length(s.points) / 3) {
+    const at = point(s.points, i)
+    var best = near[0]
+    var least = 1000.0
+    for v in near {
+      const to = space.minus(point(all.points, v), at)
+      const far = space.dot(to, to)
+      if far < least {
+        least = far
+        best = v
+      }
+    }
+    skin = list_concat(skin, packed(all.skin[best], 255))
+  }
+  return gltf.Part { points: s.points, normals: s.normals, places: s.places, triangles: s.triangles, material: 5, skin: skin }
+}
+
 function cloth(b: Body, n: Net, wide: F64, much: F64, own: I64, limbs: Bool) -> Net {
   const full = finer(eased(n, if limbs { 40 } else { 6 }))
   return wrapped(b, hemmed(pushed(full, fn(_: I64, at: space.P, up: space.P) -> space.P { return space.times(up, folds(at, own) * much) }), 0.012), wide, limbs)
@@ -1036,30 +1084,32 @@ function grown(sex: Text, old: F64, heavy: F64, more: List<Text>) -> Map<Text, F
 /// The people that this file makes.
 function names() -> List<Text> => ["man", "woman", "elder", "widow", "farmer"]
 
+function cut(style: hair.Style, long: F64, thick: F64, own: I64) -> hair.Cut => hair.Cut { style: style, long: long, thick: thick, own: own }
+
 function recipe(name: Text) -> Result<Recipe, Text> {
   const linen = [0.62, 0.55, 0.43]
   const brown = [0.3, 0.2, 0.13]
   const leather = [1.0, 1.0, 1.0]
   return match name {
     "man" => Ok(Recipe {
-      shapes: grown("male", 0.1, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.7"]), hair: "short02", skin: "man", eye: "brownlight",
-      tones: [[0.42, 0.28, 0.17], linen, [0.36, 0.3, 0.23], leather, linen], hem: 0.0, head: Head.Bare,
+      shapes: grown("male", 0.1, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.7"]), hair: [cut(hair.Style.Short, 0.06, 0.016, 3)], skin: "man", eye: "brownlight",
+      tones: [[0.065, 0.038, 0.022], linen, [0.36, 0.3, 0.23], leather, linen], hem: 0.0, head: Head.Bare,
     })
     "woman" => Ok(Recipe {
-      shapes: grown("female", 0.0, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-oval 0.5"]), hair: "braid01", skin: "woman", eye: "blue",
-      tones: [[0.62, 0.42, 0.24], [0.2, 0.3, 0.42], linen, brown, [0.8, 0.76, 0.68]], hem: 0.85, head: Head.Bare,
+      shapes: grown("female", 0.0, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-oval 0.5"]), hair: [cut(hair.Style.Braid, 0.3, 0.01, 5)], skin: "woman", eye: "blue",
+      tones: [[0.42, 0.25, 0.115], [0.2, 0.3, 0.42], linen, brown, [0.8, 0.76, 0.68]], hem: 0.85, head: Head.Bare,
     })
     "elder" => Ok(Recipe {
-      shapes: grown("male", 0.75, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.8", "nose/nose-hump-incr 0.5"]), hair: "short04", skin: "elder", eye: "grey",
-      tones: [[2.0, 1.95, 1.88], [0.34, 0.33, 0.3], [0.24, 0.2, 0.16], brown, linen], hem: 0.45, head: Head.Bare,
+      shapes: grown("male", 0.75, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.8", "nose/nose-hump-incr 0.5"]), hair: [cut(hair.Style.Back, 0.11, 0.013, 7), cut(hair.Style.Beard, 0.075, 0.02, 8)], skin: "elder", eye: "grey",
+      tones: [[0.62, 0.6, 0.57], [0.34, 0.33, 0.3], [0.24, 0.2, 0.16], brown, linen], hem: 0.45, head: Head.Bare,
     })
     "widow" => Ok(Recipe {
-      shapes: grown("female", 0.45, 0.35, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-round 0.6"]), hair: "short04", skin: "widow", eye: "brown",
-      tones: [[0.4, 0.3, 0.2], [0.4, 0.17, 0.12], linen, brown, [0.86, 0.82, 0.74]], hem: 0.9, head: Head.Coif,
+      shapes: grown("female", 0.45, 0.35, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-round 0.6"]), hair: [cut(hair.Style.Back, 0.1, 0.004, 11)], skin: "widow", eye: "brown",
+      tones: [[0.09, 0.055, 0.032], [0.4, 0.17, 0.12], linen, brown, [0.86, 0.82, 0.74]], hem: 0.9, head: Head.Coif,
     })
     "farmer" => Ok(Recipe {
-      shapes: grown("male", 0.3, 0.3, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.6", "head/head-square 0.6", "nose/nose-scale-horiz-incr 0.5"]), hair: "short04", skin: "farmer", eye: "green",
-      tones: [[0.5, 0.33, 0.18], [0.36, 0.38, 0.2], [0.42, 0.3, 0.19], leather, [0.85, 0.66, 0.34]], hem: 0.0, head: Head.Straw,
+      shapes: grown("male", 0.3, 0.3, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.6", "head/head-square 0.6", "nose/nose-scale-horiz-incr 0.5"]), hair: [cut(hair.Style.Back, 0.045, 0.004, 13), cut(hair.Style.Beard, 0.02, 0.01, 14)], skin: "farmer", eye: "green",
+      tones: [[0.3, 0.14, 0.055], [0.36, 0.38, 0.2], [0.42, 0.3, 0.19], leather, [0.85, 0.66, 0.34]], hem: 0.0, head: Head.Straw,
     })
     _ => Err(f"there is no person {name}")
   }
@@ -1070,8 +1120,8 @@ function looks(to: Map<Text, render.Look>, name: Text) -> Result<Map<Text, rende
   const r = recipe(name)?
   const plain = render.Look { ..render.plain_look(), clean: true }
   var out = to
-  for i in list_range(0, 5) { out = map_set(out, f"{name}/{i}", render.Look { ..plain, skin: i == 0 }) }
-  for i in list_range(0, 5) { out = map_set(out, f"{name}/{i + 5}", render.Look { ..plain, tint: r.tones[i] }) }
+  for i in list_range(0, 5) { out = map_set(out, f"{name}/{i}", render.Look { ..plain, skin: i == 0, tint: if i == 1 { [0.72, 0.7, 0.68] } else { [1.0, 1.0, 1.0] } }) }
+  for i in list_range(0, 5) { out = map_set(out, f"{name}/{i + 5}", render.Look { ..plain, hair: i == 0, tint: r.tones[i] }) }
   return Ok(out)
 }
 
@@ -1089,24 +1139,18 @@ effects { io, fs, env }
   const low = cloth(b, skirt(b, r.hem), 0.35, 0.05, 23, false)
   // The front of each eye is a clear shell of its own in the file. The renderer draws the eye behind it as wet.
   const eyes = fitted(b, sys + "/eyes", "high-poly")?
-  const eyes_at = joint(b, "eye.L")
-  const bare_head = match r.head {
-    Head.Bare => true
-    _ => false
-  }
   const hats: List<Net> = match r.head {
     Head.Bare => []
     Head.Coif => [wrapped(b, hemmed(coif(b), 0.004), 0.35, false)]
     Head.Straw => [wrapped(b, straw_hat(b), 0.12, false)]
   }
   const on_head = list_map(hats, fn(n: Net) -> gltf.Part { return part(n, 9, false) })
-  // A hat leaves only the hair below it.
-  const all_hair: List<Net> = if r.hair == "" { [] } else { [fitted(b, sys + "/hair", r.hair)?] }
-  const head = finer(under(bare(b), list_concat(all_hair, hats)))
-  const hair = list_map(all_hair, fn(n: Net) -> gltf.Part {
-    return part(if bare_head { n } else { tight(some(n, fn(f: I64) -> Bool { return every(n, f, fn(v: I64) -> Bool { return point(n.points, v).y < eyes_at.y + 0.066 }) })) }, 5, false)
-  })
-  const parts = list_concat(list_concat(hair, on_head), [
+  const head = finer(if list_length(hats) > 0 { under(bare(b), hats) } else { bare(b) })
+  const grows = on_skin(b, finer(bare(b)), plain)
+  const hairs = list_map(r.hair, fn(c: hair.Cut) -> List<gltf.Far> { return list_map(hair.levels(c), fn(l: hair.Level) -> gltf.Far {
+    return gltf.Far { of: 0, part: strands(b, hair.strips(grows.head, c, grows.triangles, l)), canopy: false, error: l.error }
+  }) })
+  const parts = list_concat(list_concat(list_map(hairs, fn(all: List<gltf.Far>) -> gltf.Part { return all[0].part }), on_head), [
     part(head, 0, false),
     part(finer(tight(some(eyes, fn(f: I64) -> Bool { return !every_mark(eyes, f, fn(u: F64, v: F64) -> Bool { return u > 0.87 && v > 0.87 }) }))), 1, false),
     part(fitted(b, sys + "/teeth", "teeth_base")?, 2, false),
@@ -1121,8 +1165,9 @@ effects { io, fs, env }
     part(wrapped(b, belt(b, [top, low], 0.045), 0.3, false), 8, false),
   ])
   const own = fn(name: Text) -> gltf.Material { return gltf.Material { name: name, color: f"look/{name}_diff_2k.png", normal: f"look/{name}_nor_2k.png", rough: f"look/{name}_arm_2k.png" } }
-  const materials = list_map([r.skin, "eye_" + r.eye, "teeth", "lashes", "brows", if r.hair == "" { "short02" } else { r.hair }, "linen", "linen", "leather", "linen"], own)
-  bake.write_body(people, gltf.Model { meshes: [gltf.Mesh { name: args[1], parts: parts, far: [] }], materials: materials, pieced: true }, args[2], 200000, list_map(b.joints, fn(j: Joint) -> bake.Bone { return bake.Bone { name: j.name, above: j.above, at: [j.at.x, j.at.y, j.at.z] } }))?
+  const materials = list_map([r.skin, "eye_" + r.eye, "teeth", "lashes", "brows", "strands", "linen", "linen", "leather", "linen"], own)
+  const far = list_flat_map(list_range(0, list_length(hairs)), fn(i: I64) -> List<gltf.Far> { return list_map(list_slice(hairs[i], 1, list_length(hairs[i])), fn(f: gltf.Far) -> gltf.Far { return gltf.Far { ..f, of: i } }) })
+  bake.write_body(people, gltf.Model { meshes: [gltf.Mesh { name: args[1], parts: parts, far: far }], materials: materials, pieced: true }, args[2], 200000, list_map(b.joints, fn(j: Joint) -> bake.Bone { return bake.Bone { name: j.name, above: j.above, at: [j.at.x, j.at.y, j.at.z] } }))?
   print(f"{args[1]} has {list_length(b.joints)} joints")
   return Ok(())
 }

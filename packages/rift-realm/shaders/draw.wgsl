@@ -27,6 +27,8 @@ struct Holed {
 }
 
 const SKIN = 65535u;
+// Added to the layer of the picture for hair.
+const STRANDS = 4096u;
 
 struct Placed {
   place: vec4f,
@@ -48,7 +50,7 @@ fn placed(i: u32) -> Placed {
 
 // Whether a pixel is a hole: in the picture of a leaf, or between the bunches of leaves of a skin.
 fn is_hole(in: Holed, least: f32) -> bool {
-  let cover = textureSample(colors, repeated, in.uv, min(in.layer, 4095u)).a;
+  let cover = textureSample(colors, repeated, in.uv, in.layer & 4095u).a;
   if (in.layer != SKIN) { return cover < least; }
   let much = clamp((SKIN_HOLES - in.own.w) * 6.0, 0.0, 1.0);
   if (much <= 0.0) { return false; }
@@ -62,7 +64,9 @@ fn solid(@builtin(vertex_index) i: u32) -> Solid { return Solid(placed(i).place,
 @vertex
 fn holed(@builtin(vertex_index) i: u32) -> Holed {
   let p = placed(i);
-  let layer = select(u32(materials[p.cluster.material * 2u].x), SKIN, p.cluster.canopy);
+  let m = materials[p.cluster.material * 2u];
+  let strands = select(0u, STRANDS, (u32(m.y) & HAIR) == HAIR);
+  let layer = select(u32(m.x) + strands, SKIN, p.cluster.canopy);
   let pixel = select(view.how.z, p.place.w / view.eye.w, view.how.z <= 0.0);
   return Holed(p.place, ((i >> 8u) << 7u) | (i & 127u), layer, p.corner.uv, vec4f(p.corner.place * p.size + f32(p.own & 63u), pixel));
 }
@@ -72,7 +76,9 @@ fn number(in: Solid) -> @location(0) vec4u { return vec4u(in.triangle, 0u, 0u, 0
 
 @fragment
 fn number_holed(in: Holed) -> @location(0) vec4u {
-  if (is_hole(in, 0.5)) { discard; }
+  // A strand is thinner than a pixel, so by chance a pixel shows it as often as it covers the pixel. Over many frames that is smooth.
+  let strands = in.layer != SKIN && in.layer >= STRANDS;
+  if (is_hole(in, select(0.5, clamp(dither(in.place.xy, frame.sun.w), 0.05, 0.95), strands))) { discard; }
   return vec4u(in.triangle, 0u, 0u, 0u);
 }
 

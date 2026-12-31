@@ -224,9 +224,11 @@ type Look = record {
   lit: F64
   /// Whether it is skin, into which light goes. Skin has no holes.
   skin: Bool
+  /// Whether it is hair. The light on it goes by the way of its strands, which is that of v in its picture.
+  hair: Bool
 }
 
-function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0, by_place: 0.0, pieces: false, autumn: 0.0, metal: false, clean: false, glass: false, lit: 0.0, skin: false }
+function plain_look() -> Look => Look { rough: 1.0, bumpy: 1.0, tint: [1.0, 1.0, 1.0], differ: 0.0, leaf: false, glow: 0.0, by_place: 0.0, pieces: false, autumn: 0.0, metal: false, clean: false, glass: false, lit: 0.0, skin: false, hair: false }
 
 /// The light and the air.
 type Mood = record {
@@ -737,7 +739,7 @@ effects { ffi, fs }
       const layer = map_get_or(layer_of, picture_name(m), 0)
       if !map_has(there, layer) { mac.material(colors, details, layer, m) }
       there = map_set(there, layer, true)
-      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 }) + (if look.pieces { 16 } else { 0 }) + (if look.by_place > 0.0 { 8 + 32 * int_min(int_of_f64(look.by_place * 16.0), 2047) } else { 0 }) + 65536 * int_of_f64(look.autumn * 31.0) + (if look.metal { 2097152 } else { 0 }) + (if look.clean { 4194304 } else { 0 }) + (if look.glass { 8388608 } else { 0 }) + if look.skin { 16777216 } else { 0 }
+      const flags = (if m.alpha != "" { 1 } else { 0 }) + (if look.leaf { 2 } else { 0 }) + (if look.glow > 0.0 { 4 } else { 0 }) + (if look.pieces { 16 } else { 0 }) + (if look.by_place > 0.0 { 8 + 32 * int_min(int_of_f64(look.by_place * 16.0), 2047) } else { 0 }) + 65536 * int_of_f64(look.autumn * 31.0) + (if look.metal || look.hair { 2097152 } else { 0 }) + (if look.clean { 4194304 } else { 0 }) + (if look.glass || look.hair { 8388608 } else { 0 }) + if look.skin { 16777216 } else { 0 }
       about = list_concat(about, list_concat([f64_of_int(layer), f64_of_int(flags), if look.glass { look.lit } else if look.glow > 0.0 { look.glow } else { look.rough }, look.bumpy], list_push(look.tint, look.differ)))
     }
   }

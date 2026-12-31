@@ -101,6 +101,8 @@ const METAL = 0x200000u;
 const CLEAN = 0x400000u;
 // And that it is the glass of a window, with a room behind it.
 const GLASS = 0x800000u;
+// Hair has both of these flags. Its holes are where a strand is not, and how much of a pixel is one has steps.
+const HAIR = 0xA00000u;
 // And that it is skin, into which light goes. Skin has no holes: with this flag the float of the flags has no room for theirs.
 const SKIN = 0x1000000u;
 

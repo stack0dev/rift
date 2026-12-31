@@ -52,6 +52,7 @@ the shapes of models in a row.
 | `guild.rift` | builds the house of a guild: a window with shutters and leaded panes, a pointed door with a shield, a copper pipe, and tall windows |
 | `birds.rift` | builds a rook, and puts flocks into a scene |
 | `person.rift` | builds people: a body, a face, hair, and clothes, with the bones that move them |
+| `hair.rift` | grows hair, braids, and beards from the skin as strips, and draws the picture of their strands |
 | `motion.rift` | reads a recorded walk, and makes the pose of a body that walks or stands |
 | `crowd.rift` | people who walk along a way or stand at a place |
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
@@ -99,7 +100,10 @@ the shapes of models in a row.
    in the inner corners, earth thrown against the foot of a wall, and soot above flames. `bake.rift` stores how much the
    surface bends at each corner, so files from before that need another build.
    A surface can be metal (`Look.metal`) or glow (`Look.glow`). In skin (`Look.skin`) light
-   goes a little way below the surface, so the edge of a shadow is soft and red. The pictures of land far away do not show that they repeat.
+   goes a little way below the surface, so the edge of a shadow is soft and red.
+   Hair (`Look.hair`) has the way of its strands in place of a normal, and `strand_light` in `light.wgsl` works out what the outside of
+   a strand mirrors, what goes through it, and what its far side mirrors. A strand is thinner than a pixel, so a pixel shows it by
+   chance as often as the strand covers it, and many frames make that smooth. The pictures of land far away do not show that they repeat.
 9. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The
    shadows of the 64 nearest lamps are traced with rays (`lamps.wgsl`): two rays for each pixel go to the lamps that
@@ -123,7 +127,7 @@ The wood in snow has 2,600 placed things and grows 84,000. The
 lake path has 4,600 placed things and grows 45,000, with scans of Quixel Megascans.
 The square before the house of a guild grows 69,000. A frame of 1920
 by 1080 took 14 ms at the castle and the lake, 15 ms at the waterfall and in the square, 16 ms in the valley,
-17 ms in the forest, 19 ms in the snow, 20 ms in the street with 15 people, and 20 to 23 ms in the village with 17, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
+17 ms in the forest, 19 ms in the snow, 21 ms in the street with 15 people, and 20 to 23 ms in the village with 17, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
 
 ## Checks
 

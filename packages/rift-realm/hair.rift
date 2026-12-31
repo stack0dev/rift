@@ -1,0 +1,455 @@
+module hair
+
+import leaves
+import noise
+import space
+
+// Grows hair and beards. A strip of a few millimetres stands for some thirty strands, which a picture draws with holes between
+// them. Each strip starts at a place on the skin, goes the way the hair is combed, and stays above what lies below it. The
+// light on hair needs the way of the strands (`strand_light` in light.wgsl), which is that of v in the picture.
+
+/// A place on the skin or the clothes with the way out of it.
+type Spot = record {
+  at: space.P
+  out: space.P
+}
+
+/// What hair grows on and lies on.
+type Head = record {
+  /// The middle between the eyes. A place on the head is told by how far above and behind it is.
+  eyes: space.P
+  /// The skin of the head and the neck.
+  skin: List<Spot>
+  /// All that hair lies on, by cells of `cell()`.
+  below: Map<I64, List<Spot>>
+}
+
+type Style = union {
+  /// Short, from the crown to all sides, with a fringe.
+  Short
+  /// Combed back over the head.
+  Back
+  /// Parted in the middle and drawn to the nape, and from there a braid down the back.
+  Braid
+  Beard
+}
+
+/// How someone wears the hair: how long it is and how high the upper strands lie, in metres.
+type Cut = record {
+  style: Style
+  long: F64
+  thick: F64
+  own: I64
+}
+
+/// Strips of hair as a mesh. Each of them is two corners wide.
+type Strips = record {
+  points: List<F64>
+  normals: List<F64>
+  places: List<F64>
+  triangles: List<I64>
+}
+
+// --- The picture ---
+//
+// Four columns with strands for strips, and a fifth one without holes, for a braid and for the hair next to the skin. The roots
+// are at the top.
+
+function column() -> F64 => 0.2
+
+/// Colour and cover of a point of the picture. The colour is grey: a person gives it the tone.
+function drawn(x: F64, y: F64) -> List<F64> {
+  const which = int_min(int_of_f64(x / column()), 4)
+  const u = x / column() - f64_of_int(which)
+  if which == 4 {
+    const tone = 0.42 + 0.42 * noise.smooth(u * 60.0, y * 5.0, 61) + 0.16 * noise.smooth(u * 130.0, y * 9.0, 62)
+    return [tone, 1.0]
+  }
+  const strands = 34
+  var cover = 0.0
+  var tone = 0.6
+  var top = -1.0
+  for i in list_range(0, strands) {
+    const own = which * 100 + i
+    const until = 0.5 + 0.5 * f64_sqrt(noise.at(own, 1, 7))
+    // Not all of them come out of the skin in one line.
+    const from = 0.16 * noise.at(own, 6, 7)
+    if y > until || y < from { continue }
+    const home = 0.05 + 0.9 * (f64_of_int(i) + 0.8 * noise.at(own, 2, 7)) / f64_of_int(strands)
+    // Strands lean on each other, more at their ends.
+    const at = home + (noise.smooth(y * 2.2 + 9.0 * noise.at(own, 3, 7), f64_of_int(own), 8) - 0.5) * 0.16 * (0.3 + y)
+    const wide = 0.017 * (1.0 - 0.7 * noise.ramp(until - 0.35, until, y)) * (0.3 + 0.7 * noise.ramp(from, from + 0.12, y))
+    const here = 1.0 - noise.ramp(wide * 0.6, wide * 1.4, f64_abs(u - at))
+    if here <= 0.0 { continue }
+    cover = f64_max(cover, here)
+    const over = noise.at(own, 4, 7) + here * 0.2
+    if over > top {
+      top = over
+      tone = 0.45 + 0.45 * noise.at(own, 5, 7) + 0.1 * here
+    }
+  }
+  return [tone, cover]
+}
+
+/// Writes the colours and the holes as `strands` and `strands_holes`.
+function main() -> Result<Unit, Text>
+effects { fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 1 { return Err("give the folder of the pictures") }
+  leaves.draw_pictures(args[0], "strands", fn(x: F64, y: F64) -> List<F64> {
+    const tone = drawn(x, y)[0]
+    return [tone, tone, tone, 0.5, 0.5]
+  })?
+  return leaves.draw_pictures(args[0], "strands_holes", fn(x: F64, y: F64) -> List<F64> {
+    // The file has a root of each colour, and a hole has none.
+    const cover = f64_pow(drawn(x, y)[1], 2.2)
+    return [cover, cover, cover, 0.5, 0.5]
+  })
+}
+
+// --- The head ---
+
+function cell() -> F64 => 0.02
+
+function cell_of(x: I64, y: I64, z: I64) -> I64 => ((x + 4096) << 26) | ((y + 4096) << 13) | (z + 4096)
+
+function whole(v: F64) -> I64 => int_of_f64(f64_floor(v / cell()))
+
+function head(eyes: space.P, skin: List<Spot>, clothes: List<Spot>) -> Head {
+  var below: Map<I64, List<Spot>> = map_empty()
+  for s in list_concat(skin, clothes) {
+    const k = cell_of(whole(s.at.x), whole(s.at.y), whole(s.at.z))
+    below = map_set(below, k, list_push(map_get_or(below, k, []), s))
+  }
+  return Head { eyes: eyes, skin: skin, below: below }
+}
+
+/// How high a place is above what is below it, and the way out there. Far from everything it is high up.
+type Above = record {
+  high: F64
+  out: space.P
+}
+
+function above(h: Head, at: space.P) -> Above {
+  var sum = 0.0
+  var high = 0.0
+  var out = space.p(0.0, 0.0, 0.0)
+  const x = whole(at.x)
+  const y = whole(at.y)
+  const z = whole(at.z)
+  for i in list_range(x - 1, x + 2) { for j in list_range(y - 1, y + 2) { for k in list_range(z - 1, z + 2) {
+    for s in map_get_or(h.below, cell_of(i, j, k), []) {
+      const to = space.minus(at, s.at)
+      const far = space.dot(to, to)
+      const much = f64_exp(0.0 - far / 0.00008) + 0.000000001
+      sum += much
+      high += space.dot(to, s.out) * much
+      out = space.plus(out, space.times(s.out, much))
+    }
+  } } }
+  if sum == 0.0 { return Above { high: 1.0, out: space.p(0.0, 1.0, 0.0) } }
+  return Above { high: high / sum, out: space.unit(out) }
+}
+
+/// The value at `x` of a line through points of x and y.
+function along(line: List<List<F64>>, x: F64) -> F64 {
+  for i in list_range(1, list_length(line)) {
+    const a = line[i - 1]
+    const b = line[i]
+    if x < b[0] { return a[1] + (b[1] - a[1]) * f64_max(0.0, x - a[0]) / (b[0] - a[0]) }
+  }
+  return line[list_length(line) - 1][1]
+}
+
+/// How far a place on the skin is inside of the hair, in metres: above the forehead, before and behind the ears, and down to
+/// the nape. Outside it is below 0.
+function in_hair(h: Head, at: space.P) -> F64 {
+  const behind = h.eyes.z - at.z
+  const low = along([[-0.02, 0.051], [0.0, 0.054], [0.03, 0.055], [0.05, 0.035], [0.057, -0.004], [0.074, -0.01], [0.08, 0.02], [0.11, 0.018], [0.118, -0.045], [0.15, -0.08]], behind)
+  return at.y - h.eyes.y - low + 0.009 * (noise.smooth(at.x * 90.0 + 50.0, behind * 90.0 + 50.0, 3) - 0.5)
+}
+
+/// The same for a beard: the jaw, the chin, and the lip above the mouth.
+function in_beard(h: Head, at: space.P) -> F64 {
+  const behind = h.eyes.z - at.z
+  const y = at.y - h.eyes.y
+  const side = f64_abs(at.x)
+  // From before the ear down to the corner of the mouth.
+  const top = along([[-0.05, -0.083], [-0.012, -0.08], [0.0, -0.066], [0.03, -0.052], [0.058, -0.02], [0.074, 0.0]], behind)
+  const low = along([[-0.05, -0.135], [0.02, -0.125], [0.06, -0.09], [0.08, -0.06]], behind)
+  const jaw = f64_min(f64_min(top - y, y - low), 0.074 - behind)
+  const lip = f64_min(f64_min(-0.052 - y, y + 0.066), 0.032 - side)
+  return f64_max(jaw, if behind < 0.0 { lip } else { -1.0 })
+}
+
+/// How far a place is inside of what a cut covers.
+function inside(h: Head, cut: Cut, at: space.P) -> F64 => if cut.style == Style.Beard { in_beard(h, at) } else { in_hair(h, at) }
+
+// --- Growing ---
+
+/// From the forehead over the head, and beside it to the nape.
+function back_over(h: Head, at: space.P) -> space.P {
+  const up = at.y - h.eyes.y
+  const behind = h.eyes.z - at.z
+  const down = 0.9 * noise.ramp(0.06, 0.16, behind) + 0.35 * noise.ramp(0.08, 0.0, up)
+  return space.p(0.0 - at.x * 2.0 * noise.ramp(0.1, 0.17, behind), 0.6 * noise.ramp(0.05, -0.01, behind) - down, -1.0)
+}
+
+/// The way that the hair at a place is combed.
+function combed(h: Head, cut: Cut, at: space.P) -> space.P {
+  const behind = h.eyes.z - at.z
+  return match cut.style {
+    Style.Short => {
+      // Away from the crown, around it a little, and to one side at the forehead.
+      const from = space.minus(at, space.plus(h.eyes, space.p(0.012, 0.1, -0.115)))
+      const round = space.p(0.0 - from.z, 0.0, from.x)
+      const side = space.p(0.7, 0.0, 0.0)
+      space.plus(space.plus(space.unit(from), space.times(space.unit(round), 0.3)), space.times(side, noise.ramp(0.09, 0.0, behind)))
+    }
+    Style.Back => back_over(h, at)
+    Style.Braid => {
+      // From a line in the middle to both sides, over the ears, and then to the nape.
+      const side = if at.x < 0.002 { -1.0 } else { 1.0 }
+      const parted = space.p(side * noise.ramp(0.075, 0.03, f64_abs(at.x)) * 1.2, 0.0 - 0.9 * noise.ramp(0.01, 0.05, f64_abs(at.x)), -0.75)
+      mixed(space.unit(parted), space.unit(space.minus(nape(h), at)), noise.ramp(0.05, 0.14, behind))
+    }
+    Style.Beard => space.p(at.x * 3.0, -1.0, 0.45 * noise.ramp(0.05, -0.02, behind))
+  }
+}
+
+/// Where a braid starts.
+function nape(h: Head) -> space.P => space.plus(h.eyes, space.p(0.0, -0.075, -0.155))
+
+function mixed(a: space.P, b: space.P, t: F64) -> space.P => space.plus(space.times(a, 1.0 - t), space.times(b, t))
+
+/// Adds a strip through some places with the way out at each. `u` is its column of the picture.
+function add_strip(inout s: Strips, line: List<Spot>, wide: F64, u: F64, roll: F64) -> Unit {
+  const count = list_length(line)
+  if count < 3 { return }
+  const first = list_length(s.points) / 3
+  for i in list_range(0, count) {
+    const here = line[i]
+    const go = space.unit(space.minus(line[int_min(i + 1, count - 1)].at, line[int_max(i - 1, 0)].at))
+    const side = space.unit(space.cross(go, here.out))
+    const over = space.cross(side, go)
+    const t = f64_of_int(i) / f64_of_int(count - 1)
+    const half = space.times(space.plus(space.times(side, f64_cos(roll)), space.times(over, f64_sin(roll))), wide * 0.5 * (1.0 - 0.45 * t * t))
+    for way in [-1.0, 1.0] {
+      const at = space.plus(here.at, space.times(half, way))
+      // Each side looks out a little to its own side, so a strip looks round.
+      const out = space.unit(space.plus(here.out, space.times(side, way * 0.35)))
+      s = Strips { ..s,
+        points: list_concat(s.points, [at.x, at.y, at.z]), normals: list_concat(s.normals, [out.x, out.y, out.z]),
+        places: list_concat(s.places, [u + column() * (0.5 + 0.48 * way), 0.01 + 0.98 * t]),
+      }
+    }
+    if i > 0 {
+      const a = first + i * 2 - 2
+      s = Strips { ..s, triangles: list_concat(s.triangles, [a, a + 1, a + 3, a, a + 3, a + 2]) }
+    }
+  }
+}
+
+/// The way of one strip from its root. `layer` from 0 to 1 is how far above the skin it lies.
+function grown(h: Head, cut: Cut, root: Spot, layer: F64, steps: I64, own: I64) -> List<Spot> {
+  const chance = fn(k: I64) -> F64 { return noise.at(own, k, cut.own) }
+  // Hair is shorter and lies lower at its edge.
+  const deep = noise.ramp(0.0, 0.03, inside(h, cut, root.at))
+  const behind = h.eyes.z - root.at.z
+  const long = match cut.style {
+    Style.Short => cut.long * (0.4 + 0.6 * noise.ramp(-0.03, 0.05, root.at.y - h.eyes.y)) * (0.75 + 0.5 * chance(1))
+    Style.Back => cut.long * (0.75 + 0.5 * chance(1))
+    Style.Braid => 0.4
+    Style.Beard => cut.long * (0.35 + 0.65 * noise.ramp(0.06, -0.01, behind)) * (0.6 + 0.6 * chance(1)) * if root.at.y - h.eyes.y > -0.068 { 0.4 } else { 1.0 }
+  }
+  const step = long / f64_of_int(steps)
+  const holds = match cut.style {
+    Style.Beard => 0.15
+    Style.Short => 0.6
+    _ => 0.9
+  }
+  const want = 0.002 + layer * cut.thick * (0.35 + 0.65 * deep)
+  const stray = space.p(chance(2) - 0.5, chance(3) - 0.5, chance(4) - 0.5)
+  var at = space.plus(root.at, space.times(root.out, -0.001))
+  var go = space.unit(space.plus(space.times(root.out, 0.5), space.unit(combed(h, cut, root.at))))
+  var line = [Spot { at: at, out: root.out }]
+  var out = root.out
+  for i in list_range(1, steps + 1) {
+    const t = f64_of_int(i) / f64_of_int(steps)
+    const waves = 0.35 * (noise.smooth_in(at.x * 38.0 + 90.0, at.y * 38.0 + 90.0, at.z * 38.0 + 90.0, cut.own) - 0.5)
+    const comb = space.unit(space.plus(space.plus(space.unit(combed(h, cut, at)), space.times(stray, 0.45)), space.times(space.unit(space.cross(out, go)), waves)))
+    const flat = space.minus(comb, space.times(out, space.dot(comb, out)))
+    go = space.unit(space.plus(mixed(go, flat, 0.55), space.p(0.0, -0.25 * t, 0.0)))
+    var next = space.plus(at, space.times(go, step))
+    const now = above(h, next)
+    if now.high < 0.2 {
+      // It comes up to its height within the first centimetre and a half.
+      const high = want * noise.ramp(0.0, 0.015, f64_of_int(i) * step)
+      const lift = high - now.high
+      next = space.plus(next, space.times(now.out, if lift > 0.0 { lift } else { lift * holds }))
+      out = space.unit(mixed(out, now.out, 0.6))
+    }
+    go = space.unit(space.minus(next, at))
+    at = next
+    line = list_push(line, Spot { at: at, out: out })
+    // At the nape the strands go into the braid.
+    if cut.style == Style.Braid && space.long(space.minus(at, nape(h))) < f64_max(0.022, step * 1.6) {
+      return list_push(line, Spot { at: nape(h), out: out })
+    }
+  }
+  // A strand that misses the braid would stand off the head.
+  return if cut.style == Style.Braid { [] } else { line }
+}
+
+/// Places all over the skin where the hair of a cut grows: a net of triangles, of which each gives as many as its size asks for.
+function roots(h: Head, cut: Cut, triangles: List<I64>, count: I64) -> List<Spot> {
+  const grows = fn(at: space.P) -> Bool { return inside(h, cut, at) > 0.0 }
+  const size = fn(t: I64) -> F64 {
+    const a = h.skin[triangles[t * 3]].at
+    return space.long(space.cross(space.minus(h.skin[triangles[t * 3 + 1]].at, a), space.minus(h.skin[triangles[t * 3 + 2]].at, a))) * 0.5
+  }
+  const own = list_filter(list_range(0, list_length(triangles) / 3), fn(t: I64) -> Bool { return grows(h.skin[triangles[t * 3]].at) || grows(h.skin[triangles[t * 3 + 1]].at) || grows(h.skin[triangles[t * 3 + 2]].at) })
+  const total = list_fold(own, 0.0, fn(sum: F64, t: I64) -> F64 { return sum + size(t) })
+  var out: List<Spot> = []
+  var owed = 0.5
+  for t in own {
+    owed += size(t) / total * f64_of_int(count)
+    while owed >= 1.0 {
+      owed -= 1.0
+      const n = list_length(out) + int_of_f64(owed * 1000.0) * 7
+      const r = f64_sqrt(noise.at(n, 21, cut.own))
+      const s = noise.at(n, 22, cut.own)
+      const a = h.skin[triangles[t * 3]]
+      const b = h.skin[triangles[t * 3 + 1]]
+      const c = h.skin[triangles[t * 3 + 2]]
+      const by = fn(x: space.P, y: space.P, z: space.P) -> space.P { return space.plus(space.times(x, 1.0 - r), space.plus(space.times(y, r * (1.0 - s)), space.times(z, r * s))) }
+      const at = by(a.at, b.at, c.at)
+      if grows(at) { out = list_push(out, Spot { at: at, out: space.unit(by(a.out, b.out, c.out)) }) }
+    }
+  }
+  return out
+}
+
+/// A braid from the nape down the back: three thick strands that cross, a band, and a tuft.
+function add_braid(inout s: Strips, h: Head, cut: Cut, steps: I64) -> Unit {
+  // The middle line hangs from the nape and lies on the back.
+  var middle: List<Spot> = []
+  var at = nape(h)
+  for _ in list_range(0, steps + 1) {
+    const now = above(h, at)
+    if now.high < 0.2 { at = space.plus(at, space.times(space.p(0.0, 0.0, now.out.z), 0.018 - now.high)) }
+    middle = list_push(middle, Spot { at: at, out: space.p(0.0, 0.0, -1.0) })
+    at = space.plus(at, space.p(0.0, 0.0 - cut.long / f64_of_int(steps), 0.0))
+  }
+  const line = middle
+  const sides = 8
+  for k in list_range(0, 3) {
+    const first = list_length(s.points) / 3
+    const place = fn(i: I64) -> space.P {
+      const t = f64_of_int(i) / f64_of_int(steps)
+      const turn = (t * cut.long / 0.085 + f64_of_int(k) / 3.0) * 6.283185307179586
+      const wide = 0.016 * (1.0 - 0.45 * t)
+      return space.plus(line[i].at, space.p(f64_sin(turn) * wide, 0.0, 0.0 - f64_sin(turn * 2.0) * wide * 0.5))
+    }
+    for i in list_range(0, steps + 1) {
+      const t = f64_of_int(i) / f64_of_int(steps)
+      const here = place(i)
+      const go = space.unit(space.minus(place(int_min(i + 1, steps)), place(int_max(i - 1, 0))))
+      const x = space.unit(space.cross(go, space.p(0.0, 0.0, 1.0)))
+      const z = space.cross(x, go)
+      for j in list_range(0, sides + 1) {
+        const a = f64_of_int(j) / f64_of_int(sides) * 6.283185307179586
+        const out = space.plus(space.times(x, f64_cos(a)), space.times(z, f64_sin(a)))
+        const q = space.plus(here, space.times(out, 0.0115 * (1.0 - 0.45 * t) * (1.0 - 0.5 * noise.ramp(0.93, 1.0, t))))
+        s = Strips { ..s,
+          points: list_concat(s.points, [q.x, q.y, q.z]), normals: list_concat(s.normals, [out.x, out.y, out.z]),
+          places: list_concat(s.places, [4.0 * column() + column() * (0.05 + 0.3 * f64_of_int(k) + 0.28 * f64_abs(1.0 - 2.0 * f64_of_int(j) / f64_of_int(sides))), t * cut.long / 0.2]),
+        }
+        if i > 0 && j > 0 {
+          const b = first + i * (sides + 1) + j
+          s = Strips { ..s, triangles: list_concat(s.triangles, [b - sides - 2, b - sides - 1, b, b - sides - 2, b, b - 1]) }
+        }
+      }
+    }
+  }
+  const end = line[steps].at
+  for i in list_range(0, 40) {
+    const a = noise.at(i, 1, 91) * 6.283185307179586
+    const wide = 0.003 + 0.011 * noise.at(i, 2, 91)
+    const out = space.p(f64_cos(a), 0.0, f64_sin(a))
+    const long = 0.05 + 0.03 * noise.at(i, 3, 91)
+    const hangs = list_map(list_range(0, 5), fn(n: I64) -> Spot {
+      const t = f64_of_int(n) / 4.0
+      return Spot { at: space.plus(end, space.plus(space.times(out, 0.003 + wide * f64_sin(t * 2.4)), space.p(0.0, 0.004 - long * t, 0.0))), out: out }
+    })
+    add_strip(inout s, hangs, 0.009, f64_of_int(i % 4) * column(), 0.0)
+  }
+}
+
+/// The hair next to the skin, without holes: the skin itself, a little higher where hair grows.
+function add_lining(inout s: Strips, h: Head, cut: Cut, triangles: List<I64>) -> Unit {
+  const deep = fn(v: I64) -> F64 { return in_hair(h, h.skin[v].at) }
+  var known: Map<I64, I64> = map_empty()
+  for t in list_range(0, list_length(triangles) / 3) {
+    const three = list_slice(triangles, t * 3, t * 3 + 3)
+    if !list_all(three, fn(v: I64) -> Bool { return deep(v) > 0.022 }) { continue }
+    for v in three {
+      if !map_has(known, v) {
+        known = map_set(known, v, list_length(s.points) / 3)
+        const spot = h.skin[v]
+        const q = space.plus(spot.at, space.times(spot.out, 0.0025 * noise.ramp(0.022, 0.036, deep(v))))
+        // The lines of the picture go the way of the comb, nearly.
+        const go = space.unit(combed(h, cut, spot.at))
+        const side = space.unit(space.cross(go, spot.out))
+        const across = space.dot(space.minus(spot.at, h.eyes), side)
+        s = Strips { ..s,
+          points: list_concat(s.points, [q.x, q.y, q.z]), normals: list_concat(s.normals, [spot.out.x, spot.out.y, spot.out.z]),
+          places: list_concat(s.places, [4.5 * column() + across * 0.35, space.dot(space.minus(spot.at, h.eyes), go) * 4.0]),
+        }
+      }
+      s = Strips { ..s, triangles: list_push(s.triangles, map_get_or(known, v, 0)) }
+    }
+  }
+}
+
+/// How many strips of a cut there are in its forms, how many parts each has, how much wider it is, and the error of the form in
+/// metres.
+type Level = record {
+  strips: I64
+  steps: I64
+  wide: F64
+  error: F64
+}
+
+function levels(cut: Cut) -> List<Level> {
+  const most = match cut.style {
+    Style.Beard => 1100
+    Style.Braid => 2200
+    _ => 3000
+  }
+  return [
+    Level { strips: most, steps: 8, wide: 1.0, error: 0.0 },
+    Level { strips: most * 2 / 5, steps: 6, wide: 1.7, error: 0.0007 },
+    Level { strips: most / 7, steps: 4, wide: 2.8, error: 0.002 },
+    Level { strips: most / 20, steps: 3, wide: 4.6, error: 0.006 },
+  ]
+}
+
+/// The strips of a cut in one form. `triangles` join the places of `h.skin`.
+function strips(h: Head, cut: Cut, triangles: List<I64>, level: Level) -> Strips {
+  var s = Strips { points: [], normals: [], places: [], triangles: [] }
+  if cut.style != Style.Beard { add_lining(inout s, h, cut, triangles) }
+  // The way to a braid is long.
+  const steps = if cut.style == Style.Braid { level.steps * 3 } else { level.steps }
+  const all = roots(h, cut, triangles, level.strips)
+  for i in list_range(0, list_length(all)) {
+    const chance = fn(k: I64) -> F64 { return noise.at(i, k, cut.own + 40) }
+    const line = grown(h, cut, all[i], chance(1), steps, i)
+    // Fine hair grows at the edge.
+    const fine = 0.65 + 0.35 * noise.ramp(0.0, 0.02, inside(h, cut, all[i].at))
+    add_strip(inout s, line, 0.0085 * fine * level.wide * (0.7 + 0.6 * chance(2)), f64_of_int(i % 4) * column(), (chance(3) - 0.5) * 1.1)
+  }
+  if cut.style == Style.Braid { add_braid(inout s, h, cut, level.steps * 8) }
+  return s
+}
