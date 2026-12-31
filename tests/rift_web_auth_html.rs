@@ -45,13 +45,12 @@ fn package_checks_and_auth_proofs_pass() {
 fn sha256_and_hmac_known_answers() {
     check_examples(
         r#"module vectors
-import web_auth
 
 function digest(input: Bytes) -> Text
 example digest(b"") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 example digest(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 example digest(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-{ return hex_of_bytes(web_auth.sha256(input)) }
+{ return hex_of_bytes(sha256(input)) }
 
 function repeat_byte(byte: U8, n: I64) -> Bytes {
   var out = bytes_empty()
@@ -64,13 +63,13 @@ function mac(key: Bytes, msg: Bytes) -> Text
 example mac(repeat_byte(11, 20), b"Hi There") == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
 example mac(b"Jefe", b"what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
 example mac(repeat_byte(170, 131), b"Test Using Larger Than Block-Size Key - Hash Key First") == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
-{ return hex_of_bytes(web_auth.hmac_sha256(key, msg)) }
+{ return hex_of_bytes(hmac_sha256(key, msg)) }
 "#,
     );
 }
 
 #[test]
-fn base64url_and_byte_comparisons() {
+fn base64url_round_trips_and_refuses_what_is_not_base64url() {
     check_examples(
         r#"module encoding
 import web_auth
@@ -91,10 +90,7 @@ example cases()
   }
   return web_auth.base64url_encode(bytes_of_list([251, 255])) == "-_8" &&
     web_auth.base64url_decode("Zg") == Ok(b"f") &&
-    web_auth.base64url_decode("") == Ok(b"") &&
-    web_auth.ct_eq(b"equal", b"equal") &&
-    !web_auth.ct_eq(b"abc", b"xbc") && !web_auth.ct_eq(b"abc", b"abx") &&
-    !web_auth.ct_eq(b"a", b"a\0")
+    web_auth.base64url_decode("") == Ok(b"")
 }
 "#,
     );
@@ -111,7 +107,7 @@ function rejected(secret: Bytes, token: Text, now: I64) -> Bool {
 }
 
 function signed(payload: Bytes) -> Text {
-  return web_auth.base64url_encode(payload) + "." + web_auth.base64url_encode(web_auth.hmac_sha256(b"key", payload))
+  return web_auth.base64url_encode(payload) + "." + web_auth.base64url_encode(hmac_sha256(b"key", payload))
 }
 
 function session_cases() -> Bool

@@ -83,122 +83,6 @@ requires amount >= 0 && amount <= balance
   return left >= 0 && left <= balance
 }
 
-/// FIPS 180-4, sections 5.1.1 and 6.2.2. The rotations are written in place: each is one
-/// machine instruction, and a call costs several times as much.
-function sha256(data: Bytes) -> Bytes {
-  const rounds: List<U32> = [
-    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
-    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
-    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
-    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
-    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
-    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
-    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
-    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298,
-  ]
-  var state_a: U32 = 1779033703
-  var state_b: U32 = 3144134277
-  var state_c: U32 = 1013904242
-  var state_d: U32 = 2773480762
-  var state_e: U32 = 1359893119
-  var state_f: U32 = 2600822924
-  var state_g: U32 = 528734635
-  var state_h: U32 = 1541459225
-  var padded = bytes_push(data, 128)
-  while bytes_length(padded) % 64 != 56 { padded = bytes_push(padded, 0) }
-  padded = bytes_push_u64_be(padded, u64_bits(bytes_length(data)) << 3)
-  // One list holds the message schedule of each block in turn.
-  var words: List<U32> = []
-  while list_length<U32>(words) < 64 { words = list_push<U32>(words, 0) }
-  var offset = 0
-  while offset <= bytes_length(padded) - 64 {
-    var word = 0
-    while word < 16 && word < list_length<U32>(words) {
-      words = list_set<U32>(words, word, bytes_u32_be(padded, offset + 4 * word))
-      word = word + 1
-    }
-    var i = 16
-    while i < list_length<U32>(words) {
-      const x = words[i - 15]
-      const y = words[i - 2]
-      const small0 = ((x >> 7) | (x << 25)) ^ ((x >> 18) | (x << 14)) ^ (x >> 3)
-      const small1 = ((y >> 17) | (y << 15)) ^ ((y >> 19) | (y << 13)) ^ (y >> 10)
-      words = list_set<U32>(words, i, u32_add_wrapping(u32_add_wrapping(words[i - 16], small0), u32_add_wrapping(words[i - 7], small1)))
-      i = i + 1
-    }
-    var a = state_a
-    var b = state_b
-    var c = state_c
-    var d = state_d
-    var e = state_e
-    var f = state_f
-    var g = state_g
-    var h = state_h
-    var r = 0
-    while r < list_length<U32>(rounds) && r < list_length<U32>(words) {
-      const big1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))
-      const choose = (e & f) ^ ((~e) & g)
-      const t1 = u32_add_wrapping(u32_add_wrapping(h, big1), u32_add_wrapping(choose, u32_add_wrapping(rounds[r], words[r])))
-      const big0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10))
-      const majority = (a & b) ^ (a & c) ^ (b & c)
-      const t2 = u32_add_wrapping(big0, majority)
-      h = g
-      g = f
-      f = e
-      e = u32_add_wrapping(d, t1)
-      d = c
-      c = b
-      b = a
-      a = u32_add_wrapping(t1, t2)
-      r = r + 1
-    }
-    state_a = u32_add_wrapping(state_a, a)
-    state_b = u32_add_wrapping(state_b, b)
-    state_c = u32_add_wrapping(state_c, c)
-    state_d = u32_add_wrapping(state_d, d)
-    state_e = u32_add_wrapping(state_e, e)
-    state_f = u32_add_wrapping(state_f, f)
-    state_g = u32_add_wrapping(state_g, g)
-    state_h = u32_add_wrapping(state_h, h)
-    offset = offset + 64
-  }
-  var digest = bytes_empty()
-  digest = bytes_push_u32_be(digest, state_a)
-  digest = bytes_push_u32_be(digest, state_b)
-  digest = bytes_push_u32_be(digest, state_c)
-  digest = bytes_push_u32_be(digest, state_d)
-  digest = bytes_push_u32_be(digest, state_e)
-  digest = bytes_push_u32_be(digest, state_f)
-  digest = bytes_push_u32_be(digest, state_g)
-  digest = bytes_push_u32_be(digest, state_h)
-  return digest
-}
-
-/// RFC 2104 uses a 64-byte key block for SHA-256.
-function hmac_sha256(key: Bytes, msg: Bytes) -> Bytes {
-  var block = if bytes_length(key) > 64 { sha256(key) } else { key }
-  while bytes_length(block) < 64 { block = bytes_push(block, 0) }
-  var inner = bytes_empty()
-  var outer = bytes_empty()
-  for byte in list_of_bytes(block) {
-    inner = bytes_push(inner, byte ^ 54)
-    outer = bytes_push(outer, byte ^ 92)
-  }
-  return sha256(bytes_concat(outer, sha256(bytes_concat(inner, msg))))
-}
-
-/// Length is public. Read every byte of equal-length inputs.
-function ct_eq(a: Bytes, b: Bytes) -> Bool {
-  if bytes_length(a) != bytes_length(b) { return false }
-  var diff: U8 = 0
-  var i = 0
-  while i < bytes_length(a) && i < bytes_length(b) {
-    diff = diff | (a[i] ^ b[i])
-    i = i + 1
-  }
-  return diff == 0
-}
-
 function base64_digit(value: I64) -> U8 {
   const n = value & 63
   if n < 26 { return u8_wrap(n + 65) }
@@ -273,7 +157,7 @@ function verify_session(secret: Bytes, token: Text, now_ms: I64) -> Result<AuthS
   if list_length<Text>(parts) != 2 { return Err("invalid token") }
   const payload = base64url_decode(parts[0])?
   const mac = base64url_decode(parts[1])?
-  if !ct_eq(mac, hmac_sha256(secret, payload)) { return Err("invalid signature") }
+  if !bytes_eq_const(mac, hmac_sha256(secret, payload)) { return Err("invalid signature") }
   match text_of_bytes(payload) {
     None => return Err("invalid session encoding")
     Some(s) => {

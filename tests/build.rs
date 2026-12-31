@@ -821,6 +821,30 @@ fn float32_bytes_match_in_c_wasm_and_rift() {
 }
 
 #[test]
+fn sha256_and_hmac_sha256_match_in_c_wasm_and_rift() {
+    let source = include_str!("common/sha256.rift");
+    compare_aot_with_bytecode("sha256", source);
+    let dir = common::TestDir::new("build-wasm-sha256");
+    let src = dir.join("sha256.rift");
+    std::fs::write(&src, source).unwrap();
+    // The two digests over every length are those that Python's `hashlib` and `hmac` give.
+    check_wasm_output(
+        &src,
+        concat!(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n",
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1\n",
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0\n",
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7\n",
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843\n",
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54\n",
+            "b5490820784f8d6eff3a6fe80dac693ed5c99dcf2ef3578e33f57acda574cd06\n",
+            "63e4a23b01bd0a5018548884143911c750939b7c7603497f2365dff807adc566\n",
+        ),
+    );
+}
+
+#[test]
 fn byte_literals_and_bytes_map_keys_match_in_c_wasm_and_rift() {
     let source = include_str!("common/byte_literals.rift");
     compare_aot_with_bytecode("byte_literals", source);
