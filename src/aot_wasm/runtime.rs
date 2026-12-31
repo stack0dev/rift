@@ -16,7 +16,7 @@ use super::values::{
     PartsEq, build_drop_at_body, build_drop_body, build_eq_at_body, build_parts_eq_body,
     build_val_eq_body,
 };
-use crate::pkg::Sha256;
+use crate::crypto::own::Sha256;
 
 /// Feature flags determined by scanning the reachable call graph so small programs
 /// (like `fib`) emit tiny `.wasm` binaries without unused runtime helpers.

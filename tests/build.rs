@@ -844,6 +844,49 @@ fn sha256_and_hmac_sha256_match_in_c_wasm_and_rift() {
     );
 }
 
+/// A compiled program hashes with the library of the system, with the one that `RIFT_LIBCRYPTO`
+/// names, and, when it is linked without shared libraries, with its own code on Linux.
+#[cfg(unix)]
+#[test]
+fn a_compiled_program_has_the_same_digests_from_every_library() {
+    let dir = common::TestDir::new("build-sha256-libraries");
+    let src = dir.join("sha256.rift");
+    std::fs::write(&src, include_str!("common/sha256.rift")).unwrap();
+    let c = dir.join("sha256.c");
+    let built = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["build", "--emit-c"])
+        .args([&c, &src])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let digests = |name: &str, flags: &[&str], library: &str| {
+        let program = dir.join(name);
+        let compiled = Command::new("cc")
+            .args(["-O1", "-w", "-o"])
+            .args([&program, &c])
+            .args(["-lm", "-pthread"])
+            .args(if cfg!(target_os = "linux") {
+                &["-ldl"][..]
+            } else {
+                &[]
+            })
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(compiled.status.success(), "{compiled:?}");
+        let ran = Command::new(&program)
+            .env("RIFT_LIBCRYPTO", library)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let system = digests("system", &[], "");
+    assert_eq!(system.lines().count(), 9);
+    assert_eq!(system, digests("libcrypto", &[], "/no/such/library"));
+    assert_eq!(system, digests("own", &["-DRIFT_STATIC"], ""));
+}
+
 #[test]
 fn byte_literals_and_bytes_map_keys_match_in_c_wasm_and_rift() {
     let source = include_str!("common/byte_literals.rift");

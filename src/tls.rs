@@ -13,6 +13,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_long, c_ulong, c_void};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 
+use crate::dl;
 use crate::poller::RawSock;
 use crate::value::Bytes;
 
@@ -107,191 +108,28 @@ fn api() -> Result<&'static OpenSsl, String> {
         .map_err(Clone::clone)
 }
 
-#[cfg(windows)]
-mod win_dl {
-    use std::ffi::c_void;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        pub fn LoadLibraryA(lp_lib_file_name: *const i8) -> *mut c_void;
-        pub fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const i8) -> *mut c_void;
-    }
-}
-
-fn dlopen_first(candidates: &[String]) -> Option<*mut c_void> {
-    for path in candidates {
-        let Ok(c_path) = CString::new(path.as_str()) else {
-            continue;
-        };
-        #[cfg(unix)]
-        let handle = {
-            // SAFETY: `c_path` is a valid NUL-terminated path; RTLD_LAZY | RTLD_LOCAL keeps
-            // symbols isolated and the handle stays open for the lifetime of the process.
-            unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) }
-        };
-        #[cfg(windows)]
-        let handle = {
-            // SAFETY: `c_path` is a valid NUL-terminated path and the handle stays open for
-            // the lifetime of the process.
-            unsafe { win_dl::LoadLibraryA(c_path.as_ptr()) }
-        };
-        if !handle.is_null() {
-            return Some(handle);
-        }
-    }
-    None
-}
-
-/// Resolves a symbol from `primary`, falling back to `secondary` if given.
+/// The function `name` of `library`, or else of `other`.
 ///
 /// # Safety
-/// `T` must be a function pointer type matching the actual C signature of `name` in OpenSSL.
+/// `T` is a function pointer of the type that the C function `name` has.
 unsafe fn sym<T: Copy>(
-    primary: *mut c_void,
-    secondary: Option<*mut c_void>,
+    library: dl::Library,
+    other: Option<dl::Library>,
     name: &str,
 ) -> Result<T, String> {
-    let c_name = CString::new(name).map_err(|_| format!("invalid OpenSSL symbol `{name}`"))?;
-    #[cfg(unix)]
-    let mut ptr = {
-        // SAFETY: `primary` is a valid open `dlopen` handle and `c_name` is NUL-terminated.
-        unsafe { libc::dlsym(primary, c_name.as_ptr()) }
-    };
-    #[cfg(windows)]
-    let mut ptr = {
-        // SAFETY: `primary` is a valid open `HMODULE` and `c_name` is NUL-terminated.
-        unsafe { win_dl::GetProcAddress(primary, c_name.as_ptr()) }
-    };
-    if ptr.is_null()
-        && let Some(sec) = secondary
-    {
-        #[cfg(unix)]
-        {
-            // SAFETY: `sec` is a valid open `dlopen` handle and `c_name` is NUL-terminated.
-            ptr = unsafe { libc::dlsym(sec, c_name.as_ptr()) };
-        }
-        #[cfg(windows)]
-        {
-            // SAFETY: `sec` is a valid open `HMODULE` and `c_name` is NUL-terminated.
-            ptr = unsafe { win_dl::GetProcAddress(sec, c_name.as_ptr()) };
-        }
-    }
-    if ptr.is_null() {
-        return Err(format!("OpenSSL library is missing symbol `{name}`"));
-    }
-    // SAFETY: Caller guarantees `T` matches the function signature of `name`, and
-    // `ptr` is non-null from the dynamic loader.
-    Ok(unsafe { std::mem::transmute_copy(&ptr) })
+    [Some(library), other]
+        .into_iter()
+        .flatten()
+        // SAFETY: the caller promises the type.
+        .find_map(|library| unsafe { library.function(name) })
+        .ok_or_else(|| format!("OpenSSL library is missing symbol `{name}`"))
 }
 
 fn load_openssl() -> Result<OpenSsl, String> {
-    let mut ssl_candidates: Vec<String> = Vec::new();
-    let mut crypto_candidates: Vec<String> = Vec::new();
-
-    if let Ok(env_ssl) = std::env::var("RIFT_LIBSSL")
-        && !env_ssl.is_empty()
-    {
-        ssl_candidates.push(env_ssl);
-    }
-    if let Ok(env_crypto) = std::env::var("RIFT_LIBCRYPTO")
-        && !env_crypto.is_empty()
-    {
-        crypto_candidates.push(env_crypto);
-    }
-
-    // Without the names `libssl.dylib` and `libcrypto.dylib` alone: they find libraries of
-    // macOS that end a program that loads them.
-    #[cfg(target_os = "macos")]
-    {
-        ssl_candidates.extend(
-            [
-                "/opt/homebrew/opt/openssl@4/lib/libssl.4.dylib",
-                "/opt/homebrew/lib/libssl.4.dylib",
-                "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
-                "/opt/homebrew/opt/openssl/lib/libssl.dylib",
-                "/opt/homebrew/lib/libssl.3.dylib",
-                "/opt/homebrew/lib/libssl.dylib",
-                "/usr/local/opt/openssl@4/lib/libssl.4.dylib",
-                "/usr/local/lib/libssl.4.dylib",
-                "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
-                "/usr/local/opt/openssl/lib/libssl.dylib",
-                "/usr/local/lib/libssl.dylib",
-                "libssl.4.dylib",
-                "libssl.3.dylib",
-            ]
-            .into_iter()
-            .map(String::from),
-        );
-        crypto_candidates.extend(
-            [
-                "/opt/homebrew/opt/openssl@4/lib/libcrypto.4.dylib",
-                "/opt/homebrew/lib/libcrypto.4.dylib",
-                "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib",
-                "/opt/homebrew/opt/openssl/lib/libcrypto.dylib",
-                "/opt/homebrew/lib/libcrypto.3.dylib",
-                "/opt/homebrew/lib/libcrypto.dylib",
-                "/usr/local/opt/openssl@4/lib/libcrypto.4.dylib",
-                "/usr/local/lib/libcrypto.4.dylib",
-                "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
-                "/usr/local/opt/openssl/lib/libcrypto.dylib",
-                "/usr/local/lib/libcrypto.dylib",
-                "libcrypto.4.dylib",
-                "libcrypto.3.dylib",
-            ]
-            .into_iter()
-            .map(String::from),
-        );
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        ssl_candidates.extend(
-            ["libssl.so.4", "libssl.so.3", "libssl.so.1.1", "libssl.so"]
-                .into_iter()
-                .map(String::from),
-        );
-        crypto_candidates.extend(
-            [
-                "libcrypto.so.4",
-                "libcrypto.so.3",
-                "libcrypto.so.1.1",
-                "libcrypto.so",
-            ]
-            .into_iter()
-            .map(String::from),
-        );
-    }
-
-    #[cfg(windows)]
-    {
-        ssl_candidates.extend(
-            [
-                "libssl-4-x64.dll",
-                "libssl-3-x64.dll",
-                "libssl-3.dll",
-                "libssl-1_1-x64.dll",
-                "libssl.dll",
-            ]
-            .into_iter()
-            .map(String::from),
-        );
-        crypto_candidates.extend(
-            [
-                "libcrypto-4-x64.dll",
-                "libcrypto-3-x64.dll",
-                "libcrypto-3.dll",
-                "libcrypto-1_1-x64.dll",
-                "libcrypto.dll",
-            ]
-            .into_iter()
-            .map(String::from),
-        );
-    }
-
-    let ssl_h = dlopen_first(&ssl_candidates).ok_or_else(|| {
+    let ssl_h = dl::open("RIFT_LIBSSL", dl::LIBSSL).ok_or_else(|| {
         "TLS requires OpenSSL (libssl); install OpenSSL or set RIFT_LIBSSL".to_string()
     })?;
-    let crypto_h = dlopen_first(&crypto_candidates);
+    let crypto_h = dl::libcrypto();
 
     // SAFETY: Every signature below matches the stable OpenSSL 1.1.1 / 3.x / 4.x C ABI.
     unsafe {

@@ -8,9 +8,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::crypto::{hex_of_digest, own};
 use crate::format;
 use crate::json::{self, Json};
-use crate::pkg::sha256_hex;
 use crate::store::Workspace;
 
 pub const FILE: &str = "laws.json";
@@ -23,7 +23,7 @@ pub const NO_RECORD: &str = "`lock_laws` is on, but the project has no .rift/law
 pub struct LawLock(BTreeMap<String, String>);
 
 fn hash(text: &str) -> String {
-    sha256_hex(format::format_def(text).trim().as_bytes())
+    hex_of_digest(&own::sha256(format::format_def(text).trim().as_bytes()))
 }
 
 impl LawLock {

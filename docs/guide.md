@@ -2205,6 +2205,10 @@ function header(size: U32) -> Bytes {
 - `sha256` computes the 32-byte FIPS 180-4 SHA-256 digest. `hmac_sha256` computes the
   32-byte RFC 2104 HMAC-SHA256 authentication code. `bytes_eq_const` compares equal-length
   byte sequences in constant time without exiting early on the first differing byte.
+  `rift run` and a program from `--aot-c` hash with the library of the system: CommonCrypto
+  on macOS and iOS, CNG on Windows, and libcrypto (OpenSSL) elsewhere. `RIFT_LIBCRYPTO` names
+  another libcrypto on macOS and Linux. Without a library, and with `--wasm`, `--js`, and `--static`, the
+  code of Rift makes the same bytes.
 - `_le` reads or writes the least significant byte first, `_be` the most significant
   byte first. `bytes_u16_le` and `bytes_u16_be` return an `I64` from 0 to 65535, and the
   `bytes_push_u16_` functions take one.

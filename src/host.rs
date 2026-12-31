@@ -1041,7 +1041,7 @@ impl From<&Value> for TraceArg {
         match v {
             Value::Bytes(b) if b.as_slice().len() > MOST_ARGUMENT_BYTES => TraceArg::Digest {
                 length: b.as_slice().len(),
-                sha256: crate::pkg::sha256(b.as_slice()),
+                sha256: crate::crypto::sha256(b.as_slice()),
             },
             _ => TraceArg::Value(detached(v)),
         }
@@ -1063,7 +1063,7 @@ impl TraceArg {
         match (self, v) {
             (TraceArg::Value(recorded), _) => recorded == v,
             (TraceArg::Digest { length, sha256 }, Value::Bytes(b)) => {
-                b.as_slice().len() == *length && crate::pkg::sha256(b.as_slice()) == *sha256
+                b.as_slice().len() == *length && crate::crypto::sha256(b.as_slice()) == *sha256
             }
             (TraceArg::Digest { .. }, _) => false,
         }
@@ -1075,7 +1075,7 @@ impl TraceArg {
             TraceArg::Digest { length, sha256 } => Json::Object(vec![
                 (
                     "bytes_sha256".into(),
-                    Json::Str(crate::pkg::hex_of_digest(sha256)),
+                    Json::Str(crate::crypto::hex_of_digest(sha256)),
                 ),
                 ("length".into(), Json::Num(length.to_string())),
             ]),
@@ -1088,7 +1088,7 @@ impl TraceArg {
             && k == "bytes_sha256"
             && l == "length"
         {
-            let sha256 = crate::pkg::digest_of_hex(hex);
+            let sha256 = crate::crypto::digest_of_hex(hex);
             return match (sha256, length.parse()) {
                 (Some(sha256), Ok(length)) => Ok(TraceArg::Digest { length, sha256 }),
                 _ => Err(format!("bad digest in trace: {j}")),
