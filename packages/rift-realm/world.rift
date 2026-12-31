@@ -1,0 +1,155 @@
+module world
+
+import leaves
+import noise
+import terrain
+
+// The land around the square that a scene made: mountains and water on a square of 32 km. A file has one height for each 16
+// metres. world.wgsl makes the finer land from it, around the camera and while the camera moves, and `height_of` gives the
+// same heights here.
+
+/// The metres of its side, the heights on a side, and the metres of the band at the edge of the scene's land in which the one
+/// goes over into the other.
+function side() -> F64 => 32768.0
+
+function pixels() -> I64 => 2048
+
+function band() -> F64 => 160.0
+
+/// The trees that grow on it. Each kind has a first shape and a number of shapes, and its size.
+type Woods = record {
+  leafy: I64
+  leafies: I64
+  leafy_size: F64
+  fir: I64
+  firs: I64
+  fir_size: F64
+  /// The height from which there are only firs, and the one where no tree grows.
+  cold: F64
+  line: F64
+}
+
+type World = record {
+  wide: F64
+  pixels: I64
+  heights: Bytes
+  grid: terrain.Grid
+  woods: Woods
+  /// Which materials of the land are grass, dry grass, the floor of a wood, sand, a meadow, and rock.
+  grounds: List<I64>
+  /// The height from which snow lies on the land.
+  snow: F64
+  /// How much haze is in the air: far mountains are bluer and paler with more of it.
+  haze: F64
+}
+
+/// No land around: the land of the scene goes on as in a mirror.
+function none() -> World => World {
+  wide: 0.0, pixels: 1, heights: bytes_pack_f32_le([0.0]), grid: terrain.Grid { side: 1, high: [0.0] },
+  woods: Woods { leafy: 0, leafies: 0, leafy_size: 1.0, fir: 0, firs: 0, fir_size: 1.0, cold: 0.0, line: 0.0 }, grounds: [0, 0, 0, 0, 0, 0], snow: 100000.0, haze: 0.0,
+}
+
+/// The metres from a place to the water of the lakes between the mountains, below 0 in the water. They lie where smooth noise
+/// is in the middle, so they are long and bent.
+function from_lakes(x: F64, z: F64) -> F64 {
+  const n = noise.smooth(x / 9000.0 + 3.3, z / 9000.0 + 1.7, 501) * 0.75 + noise.smooth(x / 3300.0, z / 3300.0, 502) * 0.25
+  const wide = 110.0 + 420.0 * noise.ramp(0.45, 0.8, noise.smooth(x / 2600.0, z / 2600.0, 503))
+  return f64_abs(n - 0.5) * 6500.0 - wide
+}
+
+/// The metres to the sea, which is around all of the land.
+function to_sea(x: F64, z: F64) -> F64 => 14900.0 - f64_sqrt(f64_sqrt(x * x * x * x + z * z * z * z)) + noise.rough(x / 2400.0, z / 2400.0, 5, 541) * 3800.0
+
+/// A grid with `n` cells on a side of what `one` gives at each place.
+function grid(n: I64, one: fn(F64, F64) -> F64) -> List<F64> {
+  const cell = side() / f64_of_int(n)
+  const at = fn(i: I64) -> F64 { return f64_of_int(i) * cell - side() * 0.5 }
+  return terrain.rows(n, fn(j: I64) -> List<F64> { return list_map(list_range(0, n), fn(i: I64) -> F64 { return one(at(i), at(j)) }) })
+}
+
+/// A place more than `half` from the middle, as a mirror that stands there shows it.
+function folded(v: F64, half: F64) -> F64 {
+  if f64_abs(v) <= half { return v }
+  const back = f64_max(2.0 * half - f64_abs(v), 0.0)
+  return if v < 0.0 { -back } else { back }
+}
+
+/// Water cuts the mountains first on a coarse grid and then on finer ones, which is much faster than on the finest alone.
+/// `own` gives the metres to the water of the scene, which goes on outside of its land.
+function mountains(land: terrain.Land, own: fn(F64, F64) -> F64) -> terrain.Grid {
+  const half = land.wide * 0.5 - band() * 0.5
+  const outside = fn(x: F64, z: F64) -> F64 { return f64_max(f64_abs(x), f64_abs(z)) - half }
+  const away = fn(x: F64, z: F64) -> F64 {
+    // The water of the scene bends more the farther it is from there.
+    const bend = 1500.0 * noise.ramp(0.0, 2600.0, outside(x, z))
+    const here = own(x + noise.rough(x / 1900.0, z / 1900.0, 4, 551) * bend, z + noise.rough(x / 1900.0, z / 1900.0, 4, 561) * bend)
+    // No lake ends at the edge of the scene's land.
+    return f64_min(f64_min(here, to_sea(x, z)), from_lakes(x, z) + 900.0 * (1.0 - noise.ramp(300.0, 1500.0, outside(x, z))))
+  }
+  // The land stays as it is where the scene has its own, and where there is water.
+  const fixed = fn(x: F64, z: F64) -> F64 { return if outside(x, z) < 0.0 { terrain.height_of(land, x, z) } else { f64_max(away(x, z) * 0.1, -9.0) } }
+  const rise = fn(x: F64, z: F64) -> F64 {
+    const far = away(x, z)
+    if outside(x, z) < 0.0 || far < 0.0 { return -1.0 }
+    const chains = noise.ramp(0.3, 0.75, noise.smooth(x / 5200.0, z / 5200.0, 511) * 0.65 + noise.smooth(x / 1900.0, z / 1900.0, 512) * 0.35)
+    return (0.1 + 7.5 * noise.ramp(60.0, 1900.0, far) * (0.18 + chains)) * (0.4 + 1.2 * noise.smooth(x / 520.0, z / 520.0, 513)) * (0.4 + 1.2 * noise.smooth(x / 130.0, z / 130.0, 514))
+  }
+  var now = terrain.Grid { side: 256, high: grid(256, fn(x: F64, z: F64) -> F64 { return if rise(x, z) < 0.0 { fixed(x, z) } else { f64_max(away(x, z), 0.0) * 0.06 } }) }
+  for step in [[256, 260], [512, 90], [1024, 34], [2048, 12]] {
+    const n = step[0]
+    const before = now
+    const by = f64_of_int(before.side) / side()
+    const start = terrain.Grid { side: n, high: grid(n, fn(x: F64, z: F64) -> F64 { return if rise(x, z) < 0.0 { fixed(x, z) } else {
+      // Small hills that the coarse grid could not have turn the water of the finer one.
+      const high = terrain.smooth_at(before, (x + side() * 0.5) * by, (z + side() * 0.5) * by)
+      high + noise.rough(x * by * 0.45, z * by * 0.45, 3, 521) * f64_min(high * 0.35, 0.5 / by)
+    } }) }
+    now = terrain.cut(start, grid(n, rise), terrain.Cut { cell: side() / f64_of_int(n), rounds: step[1], water: 0.055, creep: 0.04, steep: 0.9, stray: 0.5 })
+  }
+  // The mountains of the scene go on for some way.
+  const all = now
+  return terrain.Grid { side: pixels(), high: grid(pixels(), fn(x: F64, z: F64) -> F64 {
+    const high = terrain.flat_at(all, (x + side() * 0.5) / side() * f64_of_int(all.side), (z + side() * 0.5) / side() * f64_of_int(all.side))
+    const part = (1.0 - noise.ramp(0.0, 1100.0, outside(x, z) + noise.rough(x / 300.0, z / 300.0, 3, 531) * 300.0)) * noise.ramp(0.0, 260.0, away(x, z))
+    const edge = terrain.height_of(land, folded(x, half), folded(z, half))
+    return if outside(x, z) < 0.0 { high } else { high + f64_max(edge - high, 0.0) * part }
+  }) }
+}
+
+/// Makes the mountains around `land` and writes them to a file. `picture` gets the land from above, or is empty.
+function make(path: Text, picture: Text, land: terrain.Land, own: fn(F64, F64) -> F64) -> Result<Unit, Text>
+effects { clock, fs, io }
+{
+  const start = now_ms()
+  const g = mountains(land, own)
+  file_write_bytes(path, bytes_pack_f32_le(g.high))?
+  if picture != "" { leaves.write_picture(picture, g.side, terrain.relief(g, side() / f64_of_int(g.side), 0.3))? }
+  print(f"the land around after {now_ms() - start} ms, highest {list_fold(g.high, 0.0, f64_max)}")
+  return Ok(())
+}
+
+/// The land around from its file, without trees.
+function read(path: Text, grounds: List<I64>, snow: F64) -> Result<World, Text>
+effects { fs }
+{
+  const heights = file_read_bytes(path)?
+  if bytes_length(heights) != pixels() * pixels() * 4 { return Err(f"{path} has another size: make it again") }
+  return Ok(World { wide: side(), pixels: pixels(), heights: heights, grid: terrain.Grid { side: pixels(), high: option_unwrap_or(bytes_unpack_f32_le(heights), []) }, woods: none().woods, grounds: grounds, snow: snow, haze: 5.0 })
+}
+
+/// The height at a place outside of the scene's land: `made_high` in world.wgsl.
+function made(w: World, x: F64, z: F64) -> F64 {
+  const by = f64_of_int(w.pixels) / w.wide
+  const high = terrain.smooth_at(w.grid, (x + w.wide * 0.5) * by, (z + w.wide * 0.5) * by)
+  const wild = noise.ramp(2.0, 34.0, high)
+  const more = 1.0 + 1.6 * noise.ramp(150.0, 900.0, high)
+  return high + (noise.rough(x / 46.0, z / 46.0, 5, 23) * 13.0 + f64_abs(noise.rough(x / 21.0, z / 21.0, 3, 29)) * 7.0) * wild * more + noise.rough(x / 40.0, z / 40.0, 3, 31) * 5.0 * (1.0 - wild)
+}
+
+/// The height of the land of a scene at a place, with the land around it.
+function height_of(w: World, land: terrain.Land, x: F64, z: F64) -> F64 {
+  const part = if w.wide > 0.0 { noise.ramp(0.0, band(), land.wide * 0.5 - f64_max(f64_abs(x), f64_abs(z))) } else { 1.0 }
+  if part >= 1.0 { return terrain.height_of(land, x, z) }
+  if part <= 0.0 { return made(w, x, z) }
+  return terrain.height_of(land, x, z) * part + made(w, x, z) * (1.0 - part)
+}

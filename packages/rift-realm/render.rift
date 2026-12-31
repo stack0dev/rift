@@ -7,6 +7,7 @@ import models
 import rays
 import space
 import terrain
+import world
 
 // The renderer. The GPU finds what can be seen, draws the number of a triangle into each pixel, and then works out the
 // material and the light of each pixel once, so a scene can have many more triangles than pixels.
@@ -56,6 +57,7 @@ type Land = record {
   cover_pixels: I64
   covers: List<Bytes>
   marks: Marks
+  around: world.World
 }
 
 /// What pressed the land down, such as wheels and feet: a square with its corner at (`x`, `z`) and `pixels` on a side. Each
@@ -97,7 +99,7 @@ function land_from(wide: F64, pixels: I64, height: fn(F64, F64) -> F64, cover: f
     }
     return out
   }
-  return Land { x: wide * -0.5, z: wide * -0.5, wide: wide, pixels: pixels, heights: bytes_pack_f32_le(heights), cover_pixels: pixels, covers: [four(0), four(4)], marks: no_marks() }
+  return Land { x: wide * -0.5, z: wide * -0.5, wide: wide, pixels: pixels, heights: bytes_pack_f32_le(heights), cover_pixels: pixels, covers: [four(0), four(4)], marks: no_marks(), around: world.none() }
 }
 
 /// Sixteen numbers for a thing, as in common.wgsl. `bend` is how much the wind moves it, or below 0 how much settles on it, or
@@ -293,6 +295,7 @@ type Layouts = record {
   film: I64
   grow: I64
   press: I64
+  around: I64
   probe: I64
 }
 
@@ -337,6 +340,8 @@ type Pipes = record {
   clear_land: I64
   grow: I64
   press: I64
+  fill: I64
+  plant: I64
   trace: I64
 }
 
@@ -451,6 +456,9 @@ type Renderer = record {
   feet_room: I64
   press: I64
   tracked: Bool
+  /// The land around that of the scene, and the group of the shader that makes it.
+  squares: List<Square>
+  scene_around: I64
   /// How many things have grown.
   made: I64
   /// The groups that fill the probes in the even and the odd frames, and the most parts of a shape.
@@ -473,14 +481,98 @@ type Renderer = record {
   sky_for: List<F64>
 }
 
-function shaders(folder: Text) -> Result<Unit, Text>
+// --- The land around ---
+
+/// A square around the camera that moves with it, of a level of the land or of trees: see world.wgsl.
+type Square = record {
+  /// Its buffer of numbers, and its group.
+  numbers: I64
+  group: I64
+  /// The cells on its side, the metres of a cell, and the cells by which it moves.
+  side: I64
+  cell: F64
+  step: I64
+  /// The size of its trees, the metres from which they stand there and to which, and the first of its things.
+  size: F64
+  far: List<F64>
+  first: I64
+  /// The cell in its middle, and whether it was made before.
+  x: I64
+  z: I64
+  made: Bool
+}
+
+/// The levels, and the cells on the side of one.
+function levels() -> I64 => 7
+
+function level_side() -> I64 => 1024
+
+function trees_side() -> I64 => 512
+
+/// The squares of trees: the metres between two of them, their size, and from where to where they stand. Far away one tree
+/// stands for some.
+function tree_squares() -> List<List<F64>> => [[7.6, 1.0, 0.0, 1500.0], [15.2, 1.5, 1500.0, 3000.0], [30.4, 2.3, 3000.0, 6000.0]]
+
+/// How many things world.wgsl plants.
+function planted(land: Land) -> I64 => if land.around.wide > 0.0 { list_length(tree_squares()) * trees_side() * trees_side() } else { 0 }
+
+/// The squares for a scene whose own things end at `first`.
+function squares(l: Layouts, w: world.World, things: I64, first: I64, heights: I64, covers: I64) -> List<Square>
+effects { ffi }
+{
+  if w.wide <= 0.0 { return [] }
+  const from = gpu.texture(gpu.plain(w.pixels, w.pixels, "r32float", ["sample", "write"]))
+  gpu.fill(from, 0, w.pixels * 4, w.heights)
+  const no_height = whole(painted(1, 1, "r32float"))
+  const no_cover = whole(painted(1, 1, "rgba8unorm"))
+  const no_things = gpu.Item.Buffer(gpu.room("shared", 64))
+  var all: List<Square> = []
+  for i in list_range(0, levels()) {
+    const numbers = gpu.room("uniform", 112)
+    const out = [gpu.Item.Layer(heights, i, 0), gpu.Item.Layer(covers, i * 2, 0), gpu.Item.Layer(covers, i * 2 + 1, 0), no_things]
+    all = list_push(all, Square { numbers: numbers, group: gpu.group(l.around, list_concat([gpu.Item.Buffer(numbers), whole(from)], out)), side: level_side(), cell: f64_of_int(1 << i), step: 32, size: 0.0, far: [0.0, 0.0], first: 0, x: 0, z: 0, made: false })
+  }
+  for i in list_range(0, list_length(tree_squares())) {
+    const t = tree_squares()[i]
+    const numbers = gpu.room("uniform", 112)
+    all = list_push(all, Square { numbers: numbers, group: gpu.group(l.around, [gpu.Item.Buffer(numbers), whole(from), no_height, no_cover, no_cover, gpu.Item.Buffer(things)]), side: trees_side(), cell: t[0], step: 8, size: t[1], far: [t[2], t[3]], first: first + i * trees_side() * trees_side(), x: 0, z: 0, made: false })
+  }
+  return all
+}
+
+/// Where the middle of a square is for a camera, in its cells.
+function middle_of(s: Square, at: F64) -> I64 => int_of_f64(f64_floor(at / (s.cell * f64_of_int(s.step)))) * s.step
+
+function is_there(s: Square, eye: space.P) -> Bool => s.made && middle_of(s, eye.x) == s.x && middle_of(s, eye.z) == s.z
+
+/// Makes the cells that come into a square as the camera moves.
+function follow(inout f: List<F64>, r: Renderer, s: Square, eye: space.P) -> Square
+effects { ffi }
+{
+  if is_there(s, eye) { return s }
+  const w = r.land.around
+  const x = middle_of(s, eye.x)
+  const z = middle_of(s, eye.z)
+  const of = f64_of_int
+  gpu.write(s.numbers, bytes_pack_f32_le(list_concat([
+    of(x), of(z), s.cell, s.size, of(s.x), of(s.z), if s.made { 1.0 } else { 0.0 }, of(s.first), s.far[0], s.far[1], 0.0, 0.0,
+    of(w.woods.leafy), of(w.woods.leafies), of(w.woods.fir), of(w.woods.firs), w.woods.leafy_size, w.woods.fir_size, w.woods.cold, w.woods.line,
+  ], list_concat(list_map(w.grounds, of), [0.0, 0.0]))))
+  gpu.use_pipeline(inout f, if s.size > 0.0 { r.pipes.plant } else { r.pipes.fill })
+  gpu.use_group(inout f, 1, s.group)
+  gpu.dispatch(inout f, s.side / 8, s.side / 8, 1)
+  return Square { ..s, x: x, z: z, made: true }
+}
+
+/// Loads the shaders. `around` says whether the scene has land around its own.
+function shaders(folder: Text, around: Bool) -> Result<Unit, Text>
 effects { ffi, fs }
 {
   for line in text_split(text_trim(file_read(folder + "/parts.txt")?), "\n") {
     const parts = text_split(line, " ")
     var text = ""
     for part in parts { text = text + file_read(f"{folder}/{part}.wgsl")? + "\n" }
-    mac.shader(parts[list_length(parts) - 1], text)?
+    mac.shader(parts[list_length(parts) - 1], if around { text } else { text_replace(text, "const AROUND = true;", "const AROUND = false;") })?
   }
   return Ok(())
 }
@@ -501,7 +593,7 @@ effects { ffi }
   const shared = gpu.Slot.Shared
   const numbers = gpu.Slot.Uniform
   return Layouts {
-    scene: gpu.layout([numbers, read, read, read, read, read, read, read, many, many, smooth, smooth, gpu.Slot.Seen("unfilterable-float", "2d"), many, many, read, floats, read]),
+    scene: gpu.layout([numbers, read, read, read, read, read, read, read, many, many, smooth, smooth, gpu.Slot.Seen("unfilterable-float", "2d"), many, many, read, floats, read, gpu.Slot.Seen("unfilterable-float", "2d-array"), many]),
     cull: gpu.layout([numbers, shared, shared, shared, shared, shared, shared]),
     far: gpu.layout([deep, shared, numbers]),
     draw: gpu.layout([numbers, read]),
@@ -515,6 +607,7 @@ effects { ffi }
     film: gpu.layout([floats, floats, read, deep, read]),
     grow: gpu.layout([numbers, shared, shared]),
     press: gpu.layout([numbers, shared]),
+    around: gpu.layout([numbers, gpu.Slot.Seen("unfilterable-float", "2d"), gpu.Slot.Stored("r32float", "2d"), gpu.Slot.Stored("rgba8unorm", "2d"), gpu.Slot.Stored("rgba8unorm", "2d"), shared]),
     probe: gpu.layout([maps, compare, read, floats, gpu.Slot.Scene, read, read, read, shared, floats]),
   }
 }
@@ -549,6 +642,7 @@ effects { ffi }
     spread: gpu.compute("after", "spread", [l.scene, l.after]), focus: gpu.compute("after", "focus", [l.scene, l.after]), smear: gpu.compute("after", "smear", [l.scene, l.after]),
     film: gpu.pipeline(gpu.Draws { ..gpu.draws("film", "whole", "develop", [l.scene, l.film]), target: "canvas", depth: "", cull: "none", samples: 1 }),
     clear_land: gpu.compute("grow", "clear_land", [l.scene, l.grow]), grow: gpu.compute("grow", "grow", [l.scene, l.grow]), press: gpu.compute("press", "press", [l.scene, l.press]),
+    fill: gpu.compute("world", "fill", [l.scene, l.around]), plant: gpu.compute("world", "plant", [l.scene, l.around]),
     trace: gpu.compute("probe", "trace", [l.scene, l.probe]),
   }
 }
@@ -572,7 +666,8 @@ function whole(texture: I64) -> gpu.Item => gpu.Item.Texture(texture, "2d")
 function start(folder: Text, scene: Scene, wide: I64, high: I64) -> Result<Renderer, Text>
 effects { ffi, fs }
 {
-  shaders(folder)?
+  const some = scene.land.around.wide > 0.0
+  shaders(folder, some)?
   const l = layouts()
   const p = pipes(l)
   const frame = gpu.room("uniform", 1024)
@@ -611,9 +706,15 @@ effects { ffi, fs }
   const marks = gpu.texture(gpu.plain(scene.land.marks.pixels, scene.land.marks.pixels, "rgba8unorm", ["sample", "write"]))
   gpu.fill(marks, 0, scene.land.marks.pixels * 4, scene.land.marks.bytes)
 
-  const placed = list_length(scene.things) / 16
+  // The land around it.
+  const layered = fn(side: I64, format: Text, count: I64) -> I64 effects { ffi } { return gpu.texture(gpu.Texture { ..gpu.plain(side, side, format, ["sample", "store"]), layers: count }) }
+  const level_heights = layered(if some { level_side() } else { 1 }, "r32float", levels())
+  const level_covers = layered(if some { level_side() } else { 1 }, "rgba8unorm", levels() * 2)
+
+  const own_things = list_length(scene.things) / 16
+  const placed = own_things + planted(scene.land)
   const things = gpu.room("shared", (placed + most_grown()) * 64)
-  if placed > 0 { gpu.write_at(things, 0, bytes_pack_f32_le(scene.things)) }
+  if own_things > 0 { gpu.write_at(things, 0, bytes_pack_f32_le(scene.things)) }
   const nothing = gpu.room("storage", 64)
   // Two numbers for each cell of ground.wgsl.
   const tracks = gpu.room("shared", 2048 * 2048 * 8)
@@ -625,11 +726,16 @@ effects { ffi, fs }
     gpu.Item.Buffer(frame), buffer(models.shapes_packed(scene.loaded)), buffer(scene.loaded.forms), buffer(scene.loaded.clusters), gpu.Item.Buffer(corners),
     buffer(scene.loaded.triangles), buffer(bytes_pack_f32_le(about)), gpu.Item.Buffer(things), gpu.Item.Texture(colors, "2d-array"), gpu.Item.Texture(details, "2d-array"),
     gpu.Item.Sampler(gpu.smooth_sampler("repeat", 8)), gpu.Item.Sampler(gpu.smooth_sampler("clamp-to-edge", 1)), whole(heights), gpu.Item.Texture(cover, "2d-array"), gpu.Item.Texture(bumps, "2d-array"),
-    gpu.Item.Buffer(lamps), whole(marks), gpu.Item.Buffer(tracks),
+    gpu.Item.Buffer(lamps), whole(marks), gpu.Item.Buffer(tracks), gpu.Item.Texture(level_heights, "2d-array"), gpu.Item.Texture(level_covers, "2d-array"),
   ]
   const seen_group = gpu.group(l.scene, items)
   // The shaders that write the things or the tracks cannot also read them.
   const growing_group = gpu.group(l.scene, list_set(list_set(items, 7, gpu.Item.Buffer(nothing)), 17, gpu.Item.Buffer(nothing)))
+
+  // The same for the shader that makes the land around.
+  const no_level = gpu.Item.Texture(layered(1, "r32float", 2), "2d-array")
+  const no_covers = gpu.Item.Texture(layered(1, "rgba8unorm", 2), "2d-array")
+  const around_group = gpu.group(l.scene, list_set(list_set(list_set(items, 7, gpu.Item.Buffer(nothing)), 18, no_level), 19, no_covers))
 
   const made = gpu.room("shared", 16)
   // What hid things in the frame before: far.wgsl.
@@ -712,7 +818,7 @@ effects { ffi, fs }
   mac.loaded()?
   return Ok(Renderer {
     layouts: l, pipes: p, frame: frame, scene: seen_group, scene_growing: growing_group, views: views, culls: culls, draws: draws, founds: founds,
-    shade_passes: shade_passes, sky_groups: sky_groups, sky_on: CloudsMade { shown: 0, next: 0, at: space.p(0.0, 0.0, 0.0), time: 0.0, next_at: space.p(0.0, 0.0, 0.0), next_time: 0.0 }, cloud_groups: cloud_groups, grow: grow, grow_sides: sides, feet: [], feet_room: feet_room, press: gpu.group(l.press, [gpu.Item.Buffer(feet_room), gpu.Item.Buffer(tracks)]), tracked: false, made: made,
+    shade_passes: shade_passes, sky_groups: sky_groups, sky_on: CloudsMade { shown: 0, next: 0, at: space.p(0.0, 0.0, 0.0), time: 0.0, next_at: space.p(0.0, 0.0, 0.0), next_time: 0.0 }, cloud_groups: cloud_groups, grow: grow, grow_sides: sides, feet: [], feet_room: feet_room, press: gpu.group(l.press, [gpu.Item.Buffer(feet_room), gpu.Item.Buffer(tracks)]), tracked: false, squares: squares(l, land.around, things, own_things, level_heights, level_covers), scene_around: around_group, made: made,
     probe: probe, parts: met.most, placed: placed, land: land, lamps: scene.lamps, water: scene.water, falls: scene.falls, lamp_room: lamps, shared: shared, sized: sized(l, shared, wide, high), number: 0, shades: [], before: [], eye_before: space.p(0.0, 0.0, 0.0), time_before: 0.0, sky_for: [],
   })
 }
@@ -865,6 +971,7 @@ effects { ffi }
     [mood.clouds.cover, mood.clouds.low, mood.clouds.high, mood.clouds.thick], [sky_on.next_at.x, sky_on.next_at.y, sky_on.next_at.z, sky_on.next_time],
     [moved.x, moved.y, moved.z, if new_sky { -1.0 } else { f64_of_int(sky_on.next) }], fall_numbers(r.falls),
     [r.land.marks.x, r.land.marks.z, r.land.marks.wide, r.land.marks.deep], [f64_of_int(r.land.marks.below), mood.wet, if mood.snowfall > 0.0 { 48.0 / mood.snowfall } else { 600.0 }, if r.tracked || list_length(r.feet) > 0 { 1.0 } else { 0.0 }],
+    [r.land.around.wide, r.land.around.snow, world.band(), r.land.around.haze],
   ] { numbers = list_concat(numbers, more) }
   gpu.write(r.frame, bytes_pack_f32_le(numbers))
   gpu.write(r.lamp_room, bytes_pack_f32_le(lamps_near(r.lamps, camera.at, time)))
@@ -888,6 +995,14 @@ effects { ffi }
     if list_length(r.sky_for) == 0 { step(inout f, r, r.pipes.make_noise, r.cloud_groups.noise, 32, 32, 32) }
   }
   const cloudy = clouds_next(inout f, r, sky_on, has_clouds, new_sky, camera.at, time)
+  if list_any(r.squares, fn(s: Square) -> Bool { return !is_there(s, camera.at) }) {
+    gpu.begin_compute(inout f)
+    gpu.use_group(inout f, 0, r.scene_around)
+    var moved_on: List<Square> = []
+    for one in r.squares { moved_on = list_push(moved_on, follow(inout f, r, one, camera.at)) }
+    r = Renderer { ..r, squares: moved_on }
+    gpu.end(inout f)
+  }
   if list_length(r.grow) > 0 {
     gpu.begin_compute(inout f)
     gpu.use_pipeline(inout f, r.pipes.clear_land)
@@ -975,6 +1090,10 @@ function clouds_next(inout f: List<F64>, r: Renderer, on: CloudsMade, some: Bool
   return CloudsMade { shown: to, next: 0, at: on.next_at, time: on.next_time, next_at: eye, next_time: time }
 }
 
+/// Where the rings of the land end that a view draws. The last one of the camera ends 32 km from it when there is land around, and
+/// else 8 km. No shadow map shows more than that.
+function rings_end(r: Renderer, view: I64) -> I64 => if view == 0 && r.land.around.wide > 0.0 { 14 } else { 12 }
+
 /// The first ring of the land that a view draws. The smallest cells are finer than the pixels of the larger shadow maps.
 function first_ring(view: I64) -> I64 => int_max(view - 1, 0) * 2
 
@@ -1004,7 +1123,7 @@ function view(inout f: List<F64>, r: Renderer, i: I64, pass: I64, pipes: List<I6
   gpu.draw_indexed_from(inout f, found.counts, 0)
   gpu.use_pipeline(inout f, pipes[2])
   const first = first_ring(i)
-  gpu.draw(inout f, 256 * 256 * 6, 12 - first, first)
+  gpu.draw(inout f, 256 * 256 * 6, rings_end(r, i) - first, first)
   gpu.use_pipeline(inout f, pipes[1])
   gpu.draw_indexed_from(inout f, found.counts, 20)
   gpu.end(inout f)

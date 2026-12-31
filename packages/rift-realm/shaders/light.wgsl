@@ -85,6 +85,15 @@ fn far_fog(color: vec3f, at: vec3f, way: vec3f, from: f32, away: f32) -> vec3f {
   return mix(shade, color, exp(-much));
 }
 
+// The air between the eye and a place far away: it takes some of the light, blue most of all, and sends that of the sky at
+// the horizon. `frame.world.w` is how much haze is in it.
+fn far_air(color: vec3f, way: vec3f, away: f32) -> vec3f {
+  let long = min(away, 60000.0) * 0.001;
+  let left = exp(-(RAYLEIGH + MIE_LOST * frame.world.w) * long * exp(-max(frame.eye.y + way.y * away * 0.5, 0.0) / 2500.0));
+  let side = normalize(vec3f(way.x, 0.03, way.z));
+  return mix(clear_sky(sky, side, normalize(frame.sun.xz + vec2f(1.0e-6, 0.0))) * 0.8, color, left);
+}
+
 @compute @workgroup_size(8, 8)
 fn shine_on(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= u32(frame.size.x) || id.y >= u32(frame.size.y)) { return; }
@@ -212,6 +221,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     color = mix(color, shine * vec3f(0.92, 0.97, 1.0), water.a);
     away = mix(away, distance(water.xyz, frame.eye.xyz), water.a);
   }
+  if (AROUND && (depth > 0.0 || away < 1.0e5)) { color = far_air(color, way, away); }
   color = far_fog(color, frame.eye.xyz, way, frame.fog.w, away);
   let slice = log(max(min(away, frame.fog.w), 0.3) / 0.3) / log(frame.fog.w / 0.3);
   let near = textureSampleLevel(fog, smooth_edge, vec3f(uv, slice), 0.0);

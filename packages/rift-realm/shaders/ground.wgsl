@@ -6,11 +6,39 @@ struct Mixed {
   height: f32,
 }
 
+// How much there is of each of the materials at a place.
+struct Cover {
+  a: vec4f,
+  b: vec4f,
+}
+
+fn cover_in(p: vec2f, i: i32) -> Cover {
+  let uv = (p / f32(1u << u32(i)) + 0.5) / f32(LEVEL_SIDE);
+  return Cover(textureSampleLevel(level_covers, repeated, uv, i * 2, 0.0), textureSampleLevel(level_covers, repeated, uv, i * 2 + 1, 0.0));
+}
+
+fn cover_mix(a: Cover, b: Cover, part: f32) -> Cover { return Cover(mix(a.a, b.a, part), mix(a.b, b.b, part)); }
+
+fn cover_at(p: vec2f) -> Cover {
+  let own = own_land(p);
+  var out = Cover(vec4f(0.0), vec4f(0.0));
+  if (own < 1.0) {
+    let q = in_levels(p);
+    let level = level_at(q);
+    out = cover_in(q, level.i);
+    if (level.next > 0.0) { out = cover_mix(out, cover_in(q, level.i + 1), level.next); }
+  }
+  if (own > 0.0) {
+    let uv = land_uv(p);
+    out = cover_mix(out, Cover(textureSampleLevel(land_cover, smooth_edge, uv, 0, 0.0), textureSampleLevel(land_cover, smooth_edge, uv, 1, 0.0)), own);
+  }
+  return out;
+}
+
 fn mix_at(p: vec2f, level: f32) -> Mixed {
-  let uv = land_uv(p);
-  let edge = (vec2f(noise2(p * 2.3), noise2(p * 2.3 + 31.7)) - 0.5) * 0.7 / frame.land.z;
-  let a = textureSampleLevel(land_cover, smooth_edge, uv + edge, 0, 0.0);
-  let b = textureSampleLevel(land_cover, smooth_edge, uv + edge, 1, 0.0);
+  let cover = cover_at(p + (vec2f(noise2(p * 2.3), noise2(p * 2.3 + 31.7)) - 0.5) * 0.7);
+  let a = cover.a;
+  let b = cover.b;
   var much = array<f32, 8>(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w);
   var heights = array<f32, 8>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
   var top = 0.0;

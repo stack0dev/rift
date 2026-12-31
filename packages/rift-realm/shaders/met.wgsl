@@ -18,6 +18,35 @@ fn land_met(place: vec3f) -> Met {
   return Met(color, land_normal(place.xz, 0.7), false, vec3f(0.0));
 }
 
+// The metres from a place to where a ray meets the land around that of the scene, or -1. The solids that rays meet have only
+// the land of the scene.
+fn around_met(from: vec3f, d: vec3f, most: f32) -> f32 {
+  if (!AROUND || (own_land(from.xz) >= 1.0 && own_land(from.xz + d.xz * most) >= 1.0)) { return -1.0; }
+  // A steep ray that starts far from the land goes to the sky.
+  if (d.y > 0.7 && most > 1000.0) { return -1.0; }
+  var last = 0.0;
+  var t = 0.2;
+  for (var i = 0; i < 28 && t < most; i++) {
+    let p = from + d * t;
+    let high = p.y - land_at(p.xz);
+    if (high < 0.0 && own_land(p.xz) < 1.0) {
+      var low = last;
+      var end = t;
+      for (var k = 0; k < 5; k++) {
+        let middle = (low + end) * 0.5;
+        let q = from + d * middle;
+        if (q.y < land_at(q.xz)) { end = middle; } else { low = middle; }
+      }
+      return end;
+    }
+    // No mountain is higher than this.
+    if (d.y > 0.0 && p.y > 1800.0) { return -1.0; }
+    last = t;
+    t += max(high * 0.7, 0.3 + t * 0.12);
+  }
+  return -1.0;
+}
+
 fn thing_met(hit: RayIntersection) -> Met {
   let thing = thing_of(hit.instance_custom_data);
   let shape = shape_of(thing.shape);

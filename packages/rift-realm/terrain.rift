@@ -1,5 +1,7 @@
 module terrain
 
+import noise
+
 // Makes the shape of a land: rivers cut into a land that rises, for as long as mountains take.
 
 /// Heights on a square grid, row after row along x.
@@ -50,6 +52,8 @@ type Cut = record {
   creep: F64
   /// The steepest slope that stands.
   steep: F64
+  /// How far from the steepest way down water can go, from 0 to 1. Without it valleys go along the lines of the grid.
+  stray: F64
 }
 
 /// The heights to which water fills a land that drains to the cells whose rise is below 0. Each cell is a little higher than
@@ -129,7 +133,7 @@ function cut(start: Grid, rise: List<F64>, how: Cut) -> Grid {
           const nz = z + steps[k][1]
           if nx < 0 || nz < 0 || nx >= side || nz >= side { continue }
           const by = if k < 4 { 1.0 } else { 1.41421356 }
-          const slope = (full[i] - full[i + offsets[k]]) / by
+          const slope = (full[i] - full[i + offsets[k]]) / by * if how.stray > 0.0 { 1.0 - how.stray * noise.at(i, k, 7) } else { 1.0 }
           if slope > best {
             best = slope
             to = i + offsets[k]
@@ -223,9 +227,6 @@ function height_of(land: Land, x: F64, z: F64) -> F64 {
   const step = land.wide / f64_of_int(land.grid.side - 1)
   return flat_at(land.grid, (x + land.wide * 0.5) / step, (z + land.wide * 0.5) / step)
 }
-
-/// Where the place is inside that land behind its edge looks like.
-function mirrored(x: F64, wide: F64) -> F64 => if f64_abs(x) <= wide * 0.5 { x } else { (wide - f64_abs(x)) * if x < 0.0 { -1.0 } else { 1.0 } }
 
 /// Writes the heights, and then the covers of the first four materials and of the next four. `cover` gives how much there is
 /// of each at a pixel along x and z, from 0 to 1.

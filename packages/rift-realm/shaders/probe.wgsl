@@ -42,12 +42,13 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     rayQueryProceed(&query);
     let hit = rayQueryGetCommittedIntersection(&query);
     var color: vec3f;
-    if (hit.kind == 0u) {
+    let on_land = around_met(from, d, select(hit.t, 200.0, hit.kind == 0u));
+    if (hit.kind == 0u && on_land < 0.0) {
       color = clear_sky(sky, normalize(vec3f(d.x, max(d.y, 0.01), d.z)), normalize(frame.sun.xz + vec2f(1.0e-6, 0.0))) * frame.sky.x;
     } else {
-      let place = from + d * hit.t;
+      let place = from + d * select(hit.t, on_land, on_land >= 0.0);
       var met: Met;
-      if ((hit.instance_custom_data & LAND) != 0u) { met = land_met(place); } else { met = thing_met(hit); }
+      if (on_land >= 0.0 || (hit.instance_custom_data & LAND) != 0u) { met = land_met(place); } else { met = thing_met(hit); }
       let back = dot(met.normal, d) > 0.0;
       if (back && !met.leaf) { inside += 1.0 / f32(RAYS); }
       if (back) { met.normal = -met.normal; }

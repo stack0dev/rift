@@ -4,6 +4,7 @@ import models
 import noise
 import render
 import space
+import world
 
 // The first scene: a path through an old forest of firs, with rocks and the ruins of a gate.
 
@@ -193,7 +194,7 @@ effects { fs, io }
   return Ok(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [lamp], water: render.no_water(), falls: [],
     grounds: grounds,
-    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: made.heights, cover_pixels: pixels(), covers: made.covers, marks: render.no_marks() },
+    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: made.heights, cover_pixels: pixels(), covers: made.covers, marks: render.no_marks(), around: world.none() },
   })
 }
 

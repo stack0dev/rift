@@ -30,10 +30,11 @@ fn mirrored_by(place: vec3f, r: vec3f, above: vec3f) -> vec3f {
     rayQueryInitialize(&query, solids, RayDesc(1u, 255u, from, 4000.0, place, r));
     rayQueryProceed(&query);
     let hit = rayQueryGetCommittedIntersection(&query);
-    if (hit.kind == 0u) { return far_fog(above, place, r, 0.0, 1.0e5); }
-    long = hit.t;
+    let on_land = around_met(place, r, select(hit.t, 14000.0, hit.kind == 0u));
+    if (hit.kind == 0u && on_land < 0.0) { return far_fog(above, place, r, 0.0, 1.0e5); }
+    long = select(hit.t, on_land, on_land >= 0.0);
     at = place + r * long;
-    if ((hit.instance_custom_data & LAND) != 0u) { met = land_met(at); } else { met = thing_met(hit); }
+    if (on_land >= 0.0 || (hit.instance_custom_data & LAND) != 0u) { met = land_met(at); } else { met = thing_met(hit); }
     // The rays meet a simpler form than the one that is drawn, so a place can lie a little inside its own thing. A ray that
     // leaves a thing through its back right after its start goes on.
     if (met.leaf || long > 4.0 || dot(met.normal, r) <= 0.0) { break; }
@@ -45,7 +46,8 @@ fn mirrored_by(place: vec3f, r: vec3f, above: vec3f) -> vec3f {
   if (met.leaf) { sun = sun * 0.7 + 0.25; }
   if (sun > 0.0) { sun *= shade_once(maps, compare, at + met.normal * 0.5) * cloud_shade(at); }
   let near = bounced_at(at, met.normal);
-  let color = met.color * (light[9].rgb * sun / PI + mix(around(met.normal) * frame.sky.x * 0.6, bounced_on(near, met.normal), near.sure)) + met.glow;
+  var color = met.color * (light[9].rgb * sun / PI + mix(around(met.normal) * frame.sky.x * 0.6, bounced_on(near, met.normal), near.sure)) + met.glow;
+  if (AROUND) { color = far_air(color, r, long); }
   return far_fog(color, place, r, 0.0, long);
 }
 
