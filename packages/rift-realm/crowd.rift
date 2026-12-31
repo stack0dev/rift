@@ -115,12 +115,6 @@ effects { fs }
   return Ok(Crowd { walks: walks, bones: bones, people: [] })
 }
 
-function looks(to: Map<Text, render.Look>) -> Result<Map<Text, render.Look>, Text> {
-  var out = to
-  for name in person.names() { out = person.looks(out, name)? }
-  return Ok(out)
-}
-
 function known<T>(all: Map<Text, T>, model: Text) -> Result<T, Text> {
   return match map_get(all, model) {
     Some(one) => Ok(one)
@@ -132,7 +126,8 @@ function known<T>(all: Map<Text, T>, model: Text) -> Result<T, Text> {
 /// captured.
 function walker(c: Crowd, model: Text, along: Way, from: F64, quick: F64) -> Result<Crowd, Text> {
   const walk = known(c.walks, model)?
-  return Ok(Crowd { ..c, people: list_push(c.people, render.Person { model: model, stand: fn(time: F64) -> motion.Stand {
+  const looks = person.looks(model, list_length(c.people))?
+  return Ok(Crowd { ..c, people: list_push(c.people, render.Person { model: model, looks: looks, stand: fn(time: F64) -> motion.Stand {
     const far = from + time * quick * walk.far / walk.seconds
     // Someone turns over the length of a step or so.
     const go = space.minus(place(along, far + 0.35), place(along, far - 0.35))
@@ -145,5 +140,6 @@ function stander(c: Crowd, model: Text, at: space.P, turn: F64) -> Result<Crowd,
   const bones = known(c.bones, model)?
   const still = motion.standing(known(c.walks, model)?, bones)
   const own = list_length(c.people)
-  return Ok(Crowd { ..c, people: list_push(c.people, render.Person { model: model, stand: fn(time: F64) -> motion.Stand { return motion.Stand { at: at, turn: turn, pose: motion.alive(still, bones, time, own) } } }) })
+  const looks = person.looks(model, own)?
+  return Ok(Crowd { ..c, people: list_push(c.people, render.Person { model: model, looks: looks, stand: fn(time: F64) -> motion.Stand { return motion.Stand { at: at, turn: turn, pose: motion.alive(still, bones, time, own) } } }) })
 }

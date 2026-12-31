@@ -439,18 +439,22 @@ function alive(still: Pose, b: Bones, time: F64, own: I64) -> Pose {
   return Pose { turns: turns, root: space.plus(still.root, space.p(side, 0.0, 0.0)) }
 }
 
-/// The hip, the knee, and the ankle of each leg, each with how thick the leg is there: what pushes a skirt away.
+/// The hip, the knee, the ankle, and the toes of each leg, each with how thick the leg is there: what pushes a skirt away.
 function legs(b: Bones, now: List<space.P>) -> List<F64> {
   const long = space.long(space.minus(b.at[number_of(b, "upperleg01.L")], b.at[number_of(b, "foot.L")]))
   var out: List<F64> = []
   for side in ["L", "R"] {
-    for part in [share("upperleg01", 0.118), share("lowerleg01", 0.118), share("foot", 0.2)] {
+    for part in [share("upperleg01", 0.118), share("lowerleg01", 0.118), share("foot", 0.2), share("toe3-1", 0.205)] {
       const at = now[number_of(b, f"{part.bone}.{side}")]
       out = list_concat(out, [at.x, at.y, at.z, part.much * long])
     }
   }
   return out
 }
+
+/// The legs in rest, moved and turned as the root of the pose is. A skirt goes with the root, so this is where the legs were
+/// when it was made.
+function legs_at_rest(p: Pose, b: Bones, now: List<space.P>) -> List<F64> => legs(b, list_map(b.at, fn(at: space.P) -> space.P { return space.plus(now[0], apply(p.turns[0], space.minus(at, b.at[0]))) }))
 
 /// The three rows of the matrix that takes a point from its place in rest to that in the pose, for each joint. `now` has the
 /// places of the joints.

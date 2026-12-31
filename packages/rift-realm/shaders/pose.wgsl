@@ -9,11 +9,12 @@ struct Numbers {
   // The rows of where the person stands now and stood in the frame before. y is above the land.
   now: mat3x4f,
   last: mat3x4f,
-  // The hip, the knee, and the ankle of each leg, with how thick it is there, in both frames.
-  legs: array<vec4f, 6>,
-  legs_last: array<vec4f, 6>,
-  // The same in rest, which is how the cloth fell.
-  legs_rest: array<vec4f, 6>,
+  // The hip, the knee, the ankle, and the toes of each leg, with how thick it is there, in both frames.
+  legs: array<vec4f, 8>,
+  legs_last: array<vec4f, 8>,
+  // The same in rest, which is how the cloth fell. They turn with the root of the pose, so each frame has its own.
+  legs_rest: array<vec4f, 8>,
+  legs_rest_last: array<vec4f, 8>,
 }
 
 @group(1) @binding(0) var<uniform> own: Numbers;
@@ -37,7 +38,7 @@ fn largest(a: f32, b: f32) -> f32 {
 }
 
 // How far a leg reaches from `middle` in the direction `out` at a height.
-fn reach(a: vec4f, b: vec4f, c: vec4f, high: f32, middle: vec2f, out: vec2f) -> f32 {
+fn reach(a: vec4f, b: vec4f, c: vec4f, d: vec4f, high: f32, middle: vec2f, out: vec2f) -> f32 {
   var sum = 0.0;
   // Cloth lies over a knee as a round line, and hangs down from it more than it follows the lower leg.
   for (var k = -2; k <= 2; k++) {
@@ -45,40 +46,43 @@ fn reach(a: vec4f, b: vec4f, c: vec4f, high: f32, middle: vec2f, out: vec2f) -> 
     let part = clamp((a.y - y) / max(a.y - b.y, 0.05), 0.0, 1.0);
     let low = clamp((b.y - y) / max(b.y - c.y, 0.05), 0.0, 1.0);
     let at = mix(mix(a, b, part), c, low);
-    sum += max(dot(at.xz - middle, out), mix(-10.0, dot(b.xz - middle, out) - 0.03, smoothstep(0.0, 0.2, low))) + at.w;
+    let shin = max(dot(at.xz - middle, out), mix(-10.0, dot(b.xz - middle, out) - 0.03, smoothstep(0.0, 0.2, low))) + at.w;
+    let toes = dot(d.xz - middle, out) + d.w;
+    sum += mix(shin, max(shin, toes), smoothstep(0.4, 0.9, low));
   }
   return sum * 0.2;
 }
 
 // How far both legs reach at a height. The cloth lies around them at once, as one closed line without dents.
-fn reach_of_both(legs: array<vec4f, 6>, high: f32, out: vec2f) -> f32 {
-  let middle = (legs[0].xz + legs[3].xz) * 0.5;
-  return largest(reach(legs[0], legs[1], legs[2], high, middle, out), reach(legs[3], legs[4], legs[5], high, middle, out));
+fn reach_of_both(legs: array<vec4f, 8>, high: f32, out: vec2f) -> f32 {
+  let middle = (legs[0].xz + legs[4].xz) * 0.5;
+  return largest(reach(legs[0], legs[1], legs[2], legs[3], high, middle, out), reach(legs[4], legs[5], legs[6], legs[7], high, middle, out));
 }
 
 // Where cloth is that hangs at `p`. A leg that comes out moves the cloth before it with all its folds, and cloth falls back
 // only a part of the way after a leg that goes in. What the belt holds stays.
-fn draped(p: vec3f, legs: array<vec4f, 6>) -> vec3f {
-  let middle = (legs[0].xz + legs[3].xz) * 0.5;
+fn draped(p: vec3f, legs: array<vec4f, 8>, legs_rest: array<vec4f, 8>) -> vec3f {
+  let middle = (legs[0].xz + legs[4].xz) * 0.5;
   let away = p.xz - middle;
   let far = max(length(away), 0.0001);
   let out = away / far;
   let most = reach_of_both(legs, p.y, out);
-  let rest = reach_of_both(own.legs_rest, p.y + own.legs_rest[0].y - legs[0].y, out);
+  let rest = reach_of_both(legs_rest, p.y + legs_rest[0].y - legs[0].y, out);
   let more = most - rest;
   // Where a leg pushes, what lay over other cloth still does.
-  let least = most - 0.012 + 0.7 * clamp(far - rest, 0.0, 0.1);
-  let free = smoothstep(0.14, 0.03, p.y - (legs[0].y + legs[3].y) * 0.5);
+  let over = far - rest;
+  let least = most - 0.012 + 0.7 * clamp(over, 0.0, 0.1) + 0.4 * max(over - 0.1, 0.0) + 0.3 * min(over, 0.0);
+  let free = smoothstep(0.14, 0.03, p.y - (legs[0].y + legs[4].y) * 0.5);
   let at = middle + out * mix(far, largest(far + max(more, more * 0.3), least), free);
   return vec3f(at.x, p.y, at.y);
 }
 
 // Which way cloth at `p` that looked to `n` looks once it is draped.
-fn draped_normal(p: vec3f, n: vec3f, legs: array<vec4f, 6>) -> vec3f {
+fn draped_normal(p: vec3f, n: vec3f, legs: array<vec4f, 8>, legs_rest: array<vec4f, 8>) -> vec3f {
   let step = 0.01;
   let along = normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9)));
   let up = cross(n, along);
-  return cross(draped(p + along * step, legs) - draped(p - along * step, legs), draped(p + up * step, legs) - draped(p - up * step, legs));
+  return cross(draped(p + along * step, legs, legs_rest) - draped(p - along * step, legs, legs_rest), draped(p + up * step, legs, legs_rest) - draped(p - up * step, legs, legs_rest));
 }
 
 fn matrix_of(first: u32, i: u32) -> mat3x4f {
@@ -129,8 +133,8 @@ fn pose(@builtin(global_invocation_id) id: vec3u) {
   var p = place * m;
   var looks = normalize(vec4f(normal, 0.0) * m);
   if (free) {
-    looks = normalize(draped_normal(p, looks, own.legs));
-    p = draped(p, own.legs);
+    looks = normalize(draped_normal(p, looks, own.legs, own.legs_rest));
+    p = draped(p, own.legs, own.legs_rest);
   }
   bodies[to] = bitcast<u32>(p.x);
   bodies[to + 1u] = bitcast<u32>(p.y);
@@ -141,7 +145,7 @@ fn pose(@builtin(global_invocation_id) id: vec3u) {
   // Where the corner was, seen from where the person stands now, which only turned and moved.
   let last = on_land(own.last);
   var there = place * matrix_of(own.bones.z, i);
-  if (free) { there = draped(there, own.legs_last); }
+  if (free) { there = draped(there, own.legs_last, own.legs_rest_last); }
   let was = vec4f(there, 1.0) * last - vec3f(now[0].w, now[1].w, now[2].w);
   let q = mat3x3f(now[0].xyz, now[1].xyz, now[2].xyz) * was;
   let old = to + count * 6u;

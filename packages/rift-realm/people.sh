@@ -45,6 +45,13 @@ woman young_caucasian_female 90
 elder old_caucasian_male 58
 widow middleage_caucasian_female 84
 farmer young_caucasian_male2 84
+smith young_african_male 92
+maid young_asian_female 88
+monk middleage_caucasian_male 88
+youth young_caucasian_male 86
+weaver middleage_african_female 92
+merchant middleage_asian_male 86
+crone old_caucasian_female 66
 LIST
 
 for color in blue brown brownlight green grey; do
@@ -80,7 +87,17 @@ magick "$leather/brown_leather_nor_gl_2k.jpg" "$out/leather_nor_2k.png"
 magick "$leather/arm.jpg" "$out/leather_arm_2k.png"
 
 # A model takes the place of the one before when it is whole.
-for name in man woman elder widow farmer; do
-  "${RIFT:-rift}" run --entry person.main "$packages/rift-realm" "$packages/rift-gpu" -- "$people" "$name" "$solid/walk.bvh" "$solid/$name.new"
-  mv "$solid/$name.new" "$solid/$name.solid"
+model() {
+  "${RIFT:-rift}" run --entry person.main "$packages/rift-realm" "$packages/rift-gpu" -- "$people" "$1" "$solid/walk.bvh" "$solid/$1.new"
+  mv "$solid/$1.new" "$solid/$1.solid"
+}
+
+# Four at once. The script fails when one of them does.
+for names in 'man woman elder widow' 'farmer smith maid monk' 'youth weaver merchant crone'; do
+  running=
+  for name in $names; do
+    model "$name" &
+    running="$running $!"
+  done
+  for one in $running; do wait "$one"; done
 done

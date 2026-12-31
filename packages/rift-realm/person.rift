@@ -595,6 +595,17 @@ function every_mark(n: Net, f: I64, is: fn(F64, F64) -> Bool) -> Bool => list_al
 /// How the names of the joints of an arm start.
 function arms() -> List<Text> => ["upperarm", "lowerarm", "wrist", "finger", "metacarpal"]
 
+/// The middle of the trunk at a height, and below the hips the middle between the legs.
+function middle_at(b: Body, high: F64) -> space.P {
+  const between = fn(name: Text) -> space.P { return space.times(space.plus(joint(b, name + ".L"), joint(b, name + ".R")), 0.5) }
+  const line = [joint(b, "root"), between("lowerleg01"), between("foot")]
+  if high >= line[0].y { return space.p(line[0].x, high, line[0].z) }
+  const i = if high >= line[1].y { 0 } else { 1 }
+  const t = f64_min((line[i].y - high) / (line[i].y - line[i + 1].y), 1.0)
+  const at = space.plus(line[i], space.times(space.minus(line[i + 1], line[i]), t))
+  return space.p(at.x, high, at.z)
+}
+
 /// Gives cloth its places in the picture, in turns around the limb or the trunk. `wide` is the metres that a picture covers.
 /// Without `limbs` all of it goes around the trunk, but for what lies flat, as a cape does before it falls.
 function wrapped(b: Body, n: Net, wide: F64, limbs: Bool) -> Net {
@@ -617,6 +628,14 @@ function wrapped(b: Body, n: Net, wide: F64, limbs: Bool) -> Net {
     for i in list_range(1, 5) { if votes[i] > votes[best] { best = i } }
     return best
   }
+  // How far around the trunk a piece goes that covers no limb.
+  const count = list_length(n.points) / 3
+  const girth = if limbs { 1.05 } else {
+    6.283185307179586 / f64_of_int(count) * list_fold(list_range(0, count), 0.0, fn(sum: F64, v: I64) -> F64 {
+      const here = point(n.points, v)
+      return sum + space.long(space.minus(here, middle_at(b, here.y)))
+    })
+  }
   var places: List<F64> = []
   var marks: List<I64> = []
   for f in list_range(0, list_length(n.faces) / 4) {
@@ -625,7 +644,7 @@ function wrapped(b: Body, n: Net, wide: F64, limbs: Bool) -> Net {
     const up = space.unit(space.minus(line[1], line[0]))
     const x = space.unit(space.cross(up, space.p(0.0, 0.0, 1.0)))
     const z = space.cross(x, up)
-    const around = f64_max(f64_round((if at == 0 { 1.05 } else if at < 3 { 0.36 } else { 0.5 }) / wide), 1.0)
+    const around = f64_max(f64_round((if at == 0 { girth } else if at < 3 { 0.36 } else { 0.5 }) / wide), 1.0)
     const corner = fn(k: I64) -> space.P { return point(n.points, n.faces[f * 4 + k]) }
     const flat = !limbs && f64_abs(space.unit(space.cross(space.minus(corner(2), corner(0)), space.minus(corner(3), corner(1)))).y) > 0.75
     var first = 0.0
@@ -636,7 +655,8 @@ function wrapped(b: Body, n: Net, wide: F64, limbs: Bool) -> Net {
         places = list_concat(places, [to.x / wide, to.z / wide])
         continue
       }
-      var turn = f64_atan2(space.dot(to, x), space.dot(to, z)) / 6.283185307179586
+      const out = if at == 0 { space.minus(corner(k), middle_at(b, corner(k).y)) } else { to }
+      var turn = f64_atan2(space.dot(out, x), space.dot(out, z)) / 6.283185307179586
       if k == 0 { first = turn }
       if turn - first > 0.5 { turn -= 1.0 }
       if turn - first < -0.5 { turn += 1.0 }
@@ -699,10 +719,27 @@ function hem_at(b: Body, hem: F64) -> F64 {
   return knee - 0.03 + (joint(b, "foot.L").y + 0.06 - knee) * hem
 }
 
+/// The height of a cut below the row of points of `n` that starts nearest to `high`. It goes between two rows and does not leave
+/// out a part of a row.
+function below_row(n: Net, high: F64) -> F64 {
+  const heights = list_sort(list_map(list_range(0, list_length(n.points) / 3), fn(v: I64) -> F64 { return n.points[v * 3 + 1] }))
+  var best = high
+  var nearest = 1.0
+  for i in list_range(1, list_length(heights)) {
+    const gap = heights[i] - heights[i - 1]
+    // The points of one row differ by a few millimetres, and rows are 3 cm apart or more.
+    if gap > 0.015 && f64_abs(heights[i] - high) < nearest {
+      nearest = f64_abs(heights[i] - high)
+      best = heights[i] - gap * 0.5
+    }
+  }
+  return best
+}
+
 function skirt(b: Body, hem: F64) -> Net {
   const waist = joint(b, "spine04").y
-  const low = hem_at(b, hem)
-  const all = group(b, "helper-skirt")
+  const all = tight(group(b, "helper-skirt"))
+  const low = below_row(all, hem_at(b, hem))
   const part_of = tight(some(all, fn(f: I64) -> Bool { return every(all, f, fn(v: I64) -> Bool {
     const at = point(all.points, v)
     return at.y > low && at.y < waist + 0.03
@@ -1115,11 +1152,13 @@ function head_points(b: Body, below: F64) -> List<space.P> {
   return list_filter(list_map(all.faces, fn(v: I64) -> space.P { return point(all.points, v) }), fn(q: space.P) -> Bool { return q.y > low - below && f64_abs(q.x) < 0.13 })
 }
 
+function highest(points: List<space.P>) -> F64 { return list_fold(points, 0.0, fn(m: F64, q: space.P) -> F64 { return f64_max(m, q.y) }) }
+
 /// A cap from the forehead over the ears to the neck.
 function coif(b: Body) -> Net {
   const head = head_points(b, 0.02)
   const eye = joint(b, "eye.L")
-  const top = list_fold(head, 0.0, fn(m: F64, q: space.P) -> F64 { return f64_max(m, q.y) })
+  const top = highest(head)
   const sides = 48
   const low = eye.y - 0.075
   const steps = 16
@@ -1130,7 +1169,7 @@ function coif(b: Body) -> Net {
   }
   const last = rings[steps - 1]
   const c = space.times(list_fold(last, space.p(0.0, 0.0, 0.0), space.plus), 1.0 / f64_of_int(sides))
-  for one in [[0.6, 0.008], [0.05, 0.012]] { rings = list_push(rings, list_map(last, fn(q: space.P) -> space.P { return space.plus(space.plus(c, space.times(space.minus(q, c), one[0])), space.p(0.0, one[1], 0.0)) })) }
+  for one in [[0.8, 0.01], [0.5, 0.019], [0.05, 0.023]] { rings = list_push(rings, list_map(last, fn(q: space.P) -> space.P { return space.plus(space.plus(c, space.times(space.minus(q, c), one[0])), space.p(0.0, one[1], 0.0)) })) }
   const whole = finer(ringed(b, rings))
   // Its edge goes from the forehead down before the ears.
   const open = tight(some(whole, fn(f: I64) -> Bool { return every(whole, f, fn(v: I64) -> Bool {
@@ -1166,7 +1205,7 @@ function hood(b: Body) -> Net {
   const head = head_points(b, 0.08)
   const eye = joint(b, "eye.L")
   const neck = joint(b, "neck01")
-  const top = list_fold(head, 0.0, fn(m: F64, q: space.P) -> F64 { return f64_max(m, q.y) })
+  const top = highest(head)
   const sides = 48
   // Rings from the edge of the cape to the top of the head.
   var rings: List<List<space.P>> = []
@@ -1310,13 +1349,13 @@ function cloth(b: Body, n: Net, wide: F64, much: F64, own: I64, limbs: Bool) -> 
 
 // --- People ---
 
-/// The shapes of a grown body. `old` goes from 0 for someone of 25 to 1 for someone of 90, and `heavy` from -1 to 1.
-function grown(sex: Text, old: F64, heavy: F64, more: List<Text>) -> Map<Text, F64> {
+/// The shapes of a grown body. `kin` is where the family comes from. `old` goes from 0 for someone of 25 to 1 for someone of 90, and `heavy` from -1 to 1.
+function grown(kin: Text, sex: Text, old: F64, heavy: F64, more: List<Text>) -> Map<Text, F64> {
   var out: Map<Text, F64> = map_empty()
   for age in [["young", f"{1.0 - old}"], ["old", f"{old}"]] {
     const much = number(age[1])
     if much <= 0.0 { continue }
-    out = map_set(out, f"macrodetails/caucasian-{sex}-{age[0]}", much)
+    out = map_set(out, f"macrodetails/{kin}-{sex}-{age[0]}", much)
     for weight in [["averageweight", f"{1.0 - f64_abs(heavy)}"], [if heavy > 0.0 { "maxweight" } else { "minweight" }, f"{f64_abs(heavy)}"]] {
       const part = much * number(weight[1])
       if part <= 0.0 { continue }
@@ -1332,7 +1371,7 @@ function grown(sex: Text, old: F64, heavy: F64, more: List<Text>) -> Map<Text, F
 }
 
 /// The people that this file makes.
-function names() -> List<Text> => ["man", "woman", "elder", "widow", "farmer"]
+function names() -> List<Text> => ["man", "woman", "elder", "widow", "farmer", "smith", "maid", "monk", "youth", "weaver", "merchant", "crone"]
 
 function cut(style: hair.Style, long: F64, thick: F64, own: I64) -> hair.Cut => hair.Cut { style: style, long: long, thick: thick, own: own }
 
@@ -1342,48 +1381,100 @@ function recipe(name: Text) -> Result<Recipe, Text> {
   const leather = [1.0, 1.0, 1.0]
   return match name {
     "man" => Ok(Recipe {
-      shapes: grown("male", 0.1, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.7"]), hair: [cut(hair.Style.Short, 0.06, 0.016, 3)], skin: "man", eye: "brownlight",
+      shapes: grown("caucasian", "male", 0.1, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.7"]), hair: [cut(hair.Style.Short, 0.06, 0.016, 3)], skin: "man", eye: "brownlight",
       tones: [[0.065, 0.038, 0.022], linen, [0.36, 0.3, 0.23], leather, linen, [0.24, 0.19, 0.13]], hem: 0.0, head: Head.Bare, over: [Layer.Vest], own: 100,
     })
     "woman" => Ok(Recipe {
-      shapes: grown("female", 0.0, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-oval 0.5"]), hair: [cut(hair.Style.Braid, 0.3, 0.01, 5)], skin: "woman", eye: "blue",
+      shapes: grown("caucasian", "female", 0.0, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-oval 0.5"]), hair: [cut(hair.Style.Braid, 0.3, 0.01, 5)], skin: "woman", eye: "blue",
       tones: [[0.42, 0.25, 0.115], [0.2, 0.3, 0.42], linen, brown, [0.8, 0.76, 0.68], [0.78, 0.74, 0.65]], hem: 0.85, head: Head.Bare, over: [Layer.Apron], own: 200,
     })
     "elder" => Ok(Recipe {
-      shapes: grown("male", 0.75, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.8", "nose/nose-hump-incr 0.5"]), hair: [cut(hair.Style.Back, 0.11, 0.013, 7), cut(hair.Style.Beard, 0.075, 0.02, 8)], skin: "elder", eye: "grey",
+      shapes: grown("caucasian", "male", 0.75, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.8", "nose/nose-hump-incr 0.5"]), hair: [cut(hair.Style.Back, 0.11, 0.013, 7), cut(hair.Style.Beard, 0.075, 0.02, 8)], skin: "elder", eye: "grey",
       tones: [[0.62, 0.6, 0.57], [0.34, 0.33, 0.3], [0.24, 0.2, 0.16], brown, linen, [0.2, 0.24, 0.2]], hem: 0.45, head: Head.Hood, over: [], own: 300,
     })
     "widow" => Ok(Recipe {
-      shapes: grown("female", 0.45, 0.35, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-round 0.6"]), hair: [cut(hair.Style.Back, 0.1, 0.004, 11)], skin: "widow", eye: "brown",
+      shapes: grown("caucasian", "female", 0.45, 0.35, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-round 0.6"]), hair: [cut(hair.Style.Back, 0.1, 0.004, 11)], skin: "widow", eye: "brown",
       tones: [[0.09, 0.055, 0.032], [0.4, 0.17, 0.12], linen, brown, [0.86, 0.82, 0.74], [0.42, 0.4, 0.36]], hem: 0.9, head: Head.Coif, over: [Layer.Apron], own: 400,
     })
     "farmer" => Ok(Recipe {
-      shapes: grown("male", 0.3, 0.3, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.6", "head/head-square 0.6", "nose/nose-scale-horiz-incr 0.5"]), hair: [cut(hair.Style.Back, 0.045, 0.004, 13), cut(hair.Style.Beard, 0.02, 0.01, 14)], skin: "farmer", eye: "green",
+      shapes: grown("caucasian", "male", 0.3, 0.3, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.6", "head/head-square 0.6", "nose/nose-scale-horiz-incr 0.5"]), hair: [cut(hair.Style.Back, 0.045, 0.004, 13), cut(hair.Style.Beard, 0.02, 0.01, 14)], skin: "farmer", eye: "green",
       tones: [[0.3, 0.14, 0.055], [0.36, 0.38, 0.2], [0.42, 0.3, 0.19], leather, [0.85, 0.66, 0.34], [0.3, 0.2, 0.12]], hem: 0.0, head: Head.Straw, over: [Layer.Vest], own: 500,
+    })
+    "smith" => Ok(Recipe {
+      shapes: grown("african", "male", 0.15, 0.35, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.3", "chin/chin-width-incr 0.5"]), hair: [cut(hair.Style.Short, 0.022, 0.012, 17), cut(hair.Style.Beard, 0.014, 0.009, 18)], skin: "smith", eye: "brown",
+      tones: [[0.03, 0.022, 0.018], [0.5, 0.46, 0.38], [0.28, 0.24, 0.2], leather, linen, [0.22, 0.12, 0.06]], hem: 0.0, head: Head.Bare, over: [Layer.Apron], own: 600,
+    })
+    "maid" => Ok(Recipe {
+      shapes: grown("asian", "female", 0.05, -0.2, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-round 0.4"]), hair: [cut(hair.Style.Back, 0.1, 0.004, 21)], skin: "maid", eye: "brown",
+      tones: [[0.035, 0.025, 0.02], [0.72, 0.5, 0.2], linen, brown, [0.82, 0.78, 0.7], [0.2, 0.26, 0.2]], hem: 0.8, head: Head.Coif, over: [Layer.Vest], own: 700,
+    })
+    "monk" => Ok(Recipe {
+      shapes: grown("caucasian", "male", 0.4, 0.6, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.6", "head/head-round 0.7", "nose/nose-volume-incr 0.5"]), hair: [], skin: "monk", eye: "grey",
+      tones: [[0.2, 0.14, 0.09], [0.26, 0.18, 0.12], [0.3, 0.24, 0.18], brown, linen, [0.24, 0.165, 0.11]], hem: 0.85, head: Head.Hood, over: [], own: 800,
+    })
+    "youth" => Ok(Recipe {
+      shapes: grown("caucasian", "male", 0.0, -0.5, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.7", "head/head-oval 0.6", "nose/nose-point-up 0.5", "chin/chin-width-decr 0.5"]), hair: [cut(hair.Style.Short, 0.075, 0.02, 25)], skin: "youth", eye: "blue",
+      tones: [[0.36, 0.2, 0.09], [0.55, 0.24, 0.16], [0.3, 0.27, 0.22], leather, linen, brown], hem: 0.0, head: Head.Bare, over: [], own: 900,
+    })
+    "weaver" => Ok(Recipe {
+      shapes: grown("african", "female", 0.35, 0.2, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-oval 0.4"]), hair: [cut(hair.Style.Braid, 0.26, 0.01, 29)], skin: "weaver", eye: "brown",
+      tones: [[0.028, 0.02, 0.016], [0.74, 0.56, 0.24], linen, brown, linen, [0.7, 0.64, 0.54]], hem: 0.85, head: Head.Bare, over: [Layer.Apron], own: 1000,
+    })
+    "merchant" => Ok(Recipe {
+      shapes: grown("asian", "male", 0.45, 0.45, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.6", "nose/nose-scale-horiz-incr 0.3"]), hair: [cut(hair.Style.Back, 0.07, 0.01, 33), cut(hair.Style.Beard, 0.035, 0.012, 34)], skin: "merchant", eye: "brown",
+      tones: [[0.05, 0.04, 0.035], [0.4, 0.12, 0.1], [0.24, 0.22, 0.2], leather, linen, [0.13, 0.15, 0.24]], hem: 0.6, head: Head.Bare, over: [Layer.Vest], own: 1100,
+    })
+    "crone" => Ok(Recipe {
+      shapes: grown("caucasian", "female", 0.85, -0.3, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.6", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "nose/nose-hump-incr 0.6", "chin/chin-prominent-incr 0.5"]), hair: [], skin: "crone", eye: "grey",
+      tones: [[0.7, 0.68, 0.65], [0.3, 0.26, 0.3], linen, brown, linen, [0.26, 0.2, 0.18]], hem: 0.9, head: Head.Hood, over: [], own: 1200,
     })
     _ => Err(f"there is no person {name}")
   }
 }
 
-/// `to` with the looks of the materials of a person.
-function looks(to: Map<Text, render.Look>, name: Text) -> Result<Map<Text, render.Look>, Text> {
-  const r = recipe(name)?
+/// The looks of the materials of someone whose hair and clothes have the colours `tones`.
+function looks_in(tones: List<List<F64>>) -> List<render.Look> {
   const plain = render.Look { ..render.plain_look(), clean: true }
-  var out = to
-  for i in list_range(0, 5) { out = map_set(out, f"{name}/{i}", render.Look { ..plain, skin: i == 0, tint: if i == 1 { [0.72, 0.7, 0.68] } else { [1.0, 1.0, 1.0] } }) }
-  for i in list_range(0, 6) { out = map_set(out, f"{name}/{i + 5}", render.Look { ..plain, hair: i == 0, tint: r.tones[i] }) }
-  return Ok(out)
+  const body = list_map(list_range(0, 5), fn(i: I64) -> render.Look { return render.Look { ..plain, skin: i == 0, tint: if i == 1 { [0.72, 0.7, 0.68] } else { [1.0, 1.0, 1.0] } } })
+  return list_concat(body, list_map(list_range(0, 6), fn(i: I64) -> render.Look { return render.Look { ..plain, hair: i == 0, tint: tones[i] } }))
+}
+
+/// What plants and earth dye cloth: linen as it is, madder, woad, weld, walnut, and mixes of them.
+function dyes() -> List<List<F64>> => [
+  [0.62, 0.55, 0.43], [0.5, 0.47, 0.41], [0.4, 0.17, 0.12], [0.52, 0.27, 0.16], [0.2, 0.3, 0.42], [0.3, 0.38, 0.44], [0.36, 0.38, 0.2], [0.24, 0.3, 0.18],
+  [0.66, 0.5, 0.2], [0.33, 0.23, 0.14], [0.46, 0.35, 0.24], [0.34, 0.33, 0.3], [0.3, 0.2, 0.28], [0.7, 0.66, 0.58],
+]
+
+/// The looks of one of the people drawn from a model. The one with `own` 0 wears the colours of the recipe, and each other
+/// one has colours of their own.
+function looks(name: Text, own: I64) -> Result<List<render.Look>, Text> {
+  const r = recipe(name)?
+  if own == 0 { return Ok(looks_in(r.tones)) }
+  const chance = fn(k: I64) -> F64 { return noise.at(own, k, r.own) }
+  const dye = fn(k: I64) -> List<F64> {
+    const all = dyes()
+    const light = 0.8 + 0.35 * chance(k + 10)
+    return list_map(all[int_of_f64(chance(k) * f64_of_int(list_length(all)))], fn(c: F64) -> F64 { return c * light })
+  }
+  // Hair and leather get only lighter or darker.
+  const shade = fn(tone: List<F64>, k: I64) -> List<F64> {
+    const much = 0.65 + 0.7 * chance(k)
+    return list_map(tone, fn(c: F64) -> F64 { return f64_min(c * much, 1.0) })
+  }
+  return Ok(looks_in([shade(r.tones[0], 1), dye(2), dye(3), shade(r.tones[3], 4), shade(r.tones[4], 5), dye(6)]))
 }
 
 /// What is on the head of someone who stands as `rows` say and wears the tunic `top`.
 function on_top(b: Body, r: Recipe, rows: List<F64>, top: Net) -> List<Net> {
   const eye = joint(b, "eye.L")
+  // What touches the top of the head holds the rest.
+  const crown = highest(head_points(b, 0.02))
   return match r.head {
-    Head.Hood => [beside(b, rows, draped(b, stood(b, rows, [top]), hood(b), fn(at: space.P, _: List<F64>) -> Bool { return at.y > eye.y + 0.09 }, fn(_: space.P, _: List<F64>) -> Loose { return Loose { along: 1.03, round: 1.06 } },
+    Head.Hood => [beside(b, rows, draped(b, stood(b, rows, [top]), hood(b), fn(at: space.P, _: List<F64>) -> Bool { return at.y > crown - 0.04 }, fn(_: space.P, _: List<F64>) -> Loose { return Loose { along: 1.03, round: 1.06 } },
       Falls { stiff: 0.2, creases: 0.008, gap: 0.013, own: r.own + 71, limbs: false, arms: true }))]
     Head.Bare => []
     // Its band pulls it to the head.
-    Head.Coif => [draped(b, stood(b, rows, []), coif(b), fn(at: space.P, _: List<F64>) -> Bool { return at.y > eye.y + 0.108 }, fn(at: space.P, _: List<F64>) -> Loose {
+    Head.Coif => [draped(b, stood(b, rows, []), coif(b), fn(at: space.P, _: List<F64>) -> Bool { return at.y > crown - 0.022 }, fn(at: space.P, _: List<F64>) -> Loose {
       const full = noise.ramp(-0.03, -0.09, at.z - eye.z)
       return Loose { along: 0.97 + 0.08 * full, round: 0.96 + 0.13 * full }
     }, Falls { stiff: 0.1, creases: 0.004, gap: 0.013, own: r.own + 71, limbs: false, arms: false })]
