@@ -26,7 +26,8 @@ the shapes of models in a row.
 
 - `PEOPLE/data/mh`: the [source of MakeHuman](https://github.com/makehumancommunity/makehuman). Only its data are read. They are CC0.
 - `PEOPLE/sys`: the pack of system assets of MakeHuman, unpacked. It is CC0 too.
-- `SOLID/walk.bvh`: walk 07_01 of the [motion capture of Carnegie Mellon University](http://mocap.cs.cmu.edu) as a BVH file.
+- `SOLID/walk.bvh`: walk 07_01 of the [motion capture of Carnegie Mellon University](http://mocap.cs.cmu.edu) as a BVH file. The clothes fall on a
+  body that stands as its first person does.
 
 | File | What it has |
 | --- | --- |
@@ -52,6 +53,7 @@ the shapes of models in a row.
 | `guild.rift` | builds the house of a guild: a window with shutters and leaded panes, a pointed door with a shield, a copper pipe, and tall windows |
 | `birds.rift` | builds a rook, and puts flocks into a scene |
 | `person.rift` | builds people: a body, a face, hair, and clothes, with the bones that move them |
+| `drape.rift` | lets cloth fall on a body, which gives clothes their folds |
 | `hair.rift` | grows hair, braids, and beards from the skin as strips, and draws the picture of their strands |
 | `motion.rift` | reads a recorded walk, and makes the pose of a body that walks or stands |
 | `crowd.rift` | people who walk along a way or stand at a place |
@@ -74,7 +76,7 @@ the shapes of models in a row.
    the clusters that nothing hid one frame before, makes a picture of what hides things (`far.wgsl`), and
    then draws the others that this picture does not hide. Triangles that are solid fill the buffer from
    its start, and those of pictures with holes from its end. When it gets full, the forms get coarser.
-4. People are posed on the GPU (`pose.wgsl`): each corner follows up to four bones, and a skirt or a coat hangs around the legs.
+4. People are posed on the GPU (`pose.wgsl`): each corner follows up to four bones, and a skirt with its folds hangs around the legs.
    The corners go into a buffer that every later pass reads as those of any other thing. No ray meets people.
 5. The camera draws the number of a triangle into each pixel (`draw.wgsl`). The land is 12 square rings of
    cells around the camera (14 when there is land around that of the scene), moved by the height maps of its
@@ -131,5 +133,5 @@ by 1080 took 14 ms at the castle and the lake, 15 ms at the waterfall and in the
 
 ## Checks
 
-`cargo test --release --test rift_realm` checks the meshes, the matrices, the bones and the ways of people, and that each shader can be
+`cargo test --release --test rift_realm` checks the meshes, the matrices, the bones and the ways of people, how cloth falls, and that each shader can be
 turned into Metal. `sh packages/rift-realm/check_shaders.sh` also compiles them with the tools of Xcode.

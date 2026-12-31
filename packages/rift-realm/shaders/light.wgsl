@@ -171,9 +171,11 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     var lit = 0.0;
     // The skin of a far tree stands for many leaves: light goes some metres into it, and comes out on every side.
     let crown = p.through > 0.1 && p.through < 0.5;
-    if (facing > 0.0 || p.through > 0.0 || p.skin || p.hair) { lit = shade_soft(maps, compare, place + select(select(vec3f(0.0), l * 3.0, crown), l * 0.022 + p.flat_normal * 0.006, p.skin || p.hair), select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
+    // Where a round surface turns away from the sun its triangles do so one by one, and the light must not end at their sides.
+    let turned_to = smoothstep(-0.22, 0.04, facing);
+    if (turned_to > 0.0 || p.through > 0.0 || p.skin || p.hair) { lit = shade_soft(maps, compare, place + select(select(vec3f(0.0), l * 3.0, crown), l * 0.022 + p.flat_normal * 0.006, p.skin || p.hair), select(-p.flat_normal, p.flat_normal, facing > select(-0.22, 0.0, p.through > 0.0 || p.skin || p.hair)), noise); }
     let sun = light[9].rgb * lit * cloud_shade(place);
-    color = sun * max(nl, 0.0) * select(0.0, 1.0, facing > 0.0) * (own_color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
+    color = sun * max(nl, 0.0) * turned_to * (own_color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
     if (crown) { color = sun * (max(nl * 0.6 + 0.4, 0.0) * 0.65 + 0.1) * own_color / PI; }
     if (p.skin) {
       // Red light goes farthest into skin, so it reaches past the edge of the light, and the edge of a shadow is red.

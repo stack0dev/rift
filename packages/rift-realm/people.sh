@@ -81,6 +81,6 @@ magick "$leather/arm.jpg" "$out/leather_arm_2k.png"
 
 # A model takes the place of the one before when it is whole.
 for name in man woman elder widow farmer; do
-  "${RIFT:-rift}" run --entry person.main "$packages/rift-realm" "$packages/rift-gpu" -- "$people" "$name" "$solid/$name.new"
+  "${RIFT:-rift}" run --entry person.main "$packages/rift-realm" "$packages/rift-gpu" -- "$people" "$name" "$solid/walk.bvh" "$solid/$name.new"
   mv "$solid/$name.new" "$solid/$name.solid"
 done

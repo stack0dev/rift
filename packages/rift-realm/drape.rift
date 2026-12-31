@@ -1,0 +1,262 @@
+module drape
+
+import noise
+import space
+
+// Lets cloth fall on a body, so that it has the folds of cloth. person.rift cuts a piece larger than the body, holds it at the
+// neck, the belt, and the wrists, and takes the places of its points after a second or two.
+//
+// A piece is a net of faces with four corners. Lines between its points keep their length, and the points stay outside of the
+// body (position based dynamics, Müller and others, 2006).
+
+/// What cloth lies on: points with the direction out of the body. `kind` says which cloth each one stops.
+type Solid = record {
+  points: List<F64>
+  normals: List<F64>
+  kind: List<I64>
+  /// The points by the box of space that they are in: `first` has the place in `inside` of the first point of each box.
+  first: List<I64>
+  inside: List<I64>
+  low: List<F64>
+  count: List<I64>
+}
+
+/// Lines between two points of a piece: their length, and how much of a wrong length one pass takes away.
+type Lines = record {
+  a: List<I64>
+  b: List<I64>
+  long: List<F64>
+  firm: List<F64>
+}
+
+/// How a piece falls.
+type Fall = record {
+  /// How many steps of a hundredth of a second, and how often each puts the lines right.
+  steps: I64
+  passes: I64
+  /// How far the cloth stays from the solid, in metres.
+  gap: F64
+}
+
+function box() -> F64 => 0.025
+
+function box_of(at: F64, low: F64, count: I64) -> I64 => int_max(0, int_min(count - 1, int_of_f64((at - low) / box())))
+
+function solid(points: List<F64>, normals: List<F64>, kind: List<I64>) -> Solid {
+  var low = [1000.0, 1000.0, 1000.0]
+  var high = [-1000.0, -1000.0, -1000.0]
+  for i in list_range(0, list_length(points)) {
+    low = list_set(low, i % 3, f64_min(low[i % 3], points[i] - 0.001))
+    high = list_set(high, i % 3, f64_max(high[i % 3], points[i] + 0.001))
+  }
+  var count: List<I64> = []
+  for k in list_range(0, 3) { count = list_push(count, int_max(int_of_f64((high[k] - low[k]) / box()) + 1, 1)) }
+  const total = count[0] * count[1] * count[2]
+  const least = low
+  const boxes = count
+  const own = list_map(list_range(0, list_length(kind)), fn(v: I64) -> I64 {
+    return (box_of(points[v * 3], least[0], boxes[0]) * boxes[1] + box_of(points[v * 3 + 1], least[1], boxes[1])) * boxes[2] + box_of(points[v * 3 + 2], least[2], boxes[2])
+  })
+  var first = list_map(list_range(0, total + 1), fn(_: I64) -> I64 { return 0 })
+  for c in own { first = list_set(first, c + 1, first[c + 1] + 1) }
+  for c in list_range(0, total) { first = list_set(first, c + 1, first[c + 1] + first[c]) }
+  var next = first
+  var inside = own
+  for v in list_range(0, list_length(own)) {
+    inside = list_set(inside, next[own[v]], v)
+    next = list_set(next, own[v], next[own[v]] + 1)
+  }
+  return Solid { points: points, normals: normals, kind: kind, first: first, inside: inside, low: low, count: count }
+}
+
+/// The nearest point of the solid that stops cloth of a kind, or -1 when none is in the boxes around the place.
+function nearest(s: Solid, x: F64, y: F64, z: F64, kind: I64) -> I64 {
+  const cx = int_of_f64(f64_floor((x - s.low[0]) / box()))
+  const cy = int_of_f64(f64_floor((y - s.low[1]) / box()))
+  const cz = int_of_f64(f64_floor((z - s.low[2]) / box()))
+  var best = -1
+  var least = 1000.0
+  for i in list_range(int_max(cx - 1, 0), int_min(cx + 2, s.count[0])) { for j in list_range(int_max(cy - 1, 0), int_min(cy + 2, s.count[1])) {
+    const row = (i * s.count[1] + j) * s.count[2]
+    const from = int_max(cz - 1, 0)
+    const to = int_min(cz + 2, s.count[2])
+    if from >= to { continue }
+    for n in list_range(s.first[row + from], s.first[row + to]) {
+      const v = s.inside[n]
+      if s.kind[v] & kind == 0 { continue }
+      const dx = s.points[v * 3] - x
+      const dy = s.points[v * 3 + 1] - y
+      const dz = s.points[v * 3 + 2] - z
+      const far = dx * dx + dy * dy + dz * dz
+      if far < least {
+        least = far
+        best = v
+      }
+    }
+  } }
+  return best
+}
+
+function apart(points: List<F64>, a: I64, b: I64) -> F64 {
+  const x = points[a * 3] - points[b * 3]
+  const y = points[a * 3 + 1] - points[b * 3 + 1]
+  const z = points[a * 3 + 2] - points[b * 3 + 2]
+  return f64_sqrt(x * x + y * y + z * z)
+}
+
+/// The lines of a piece as it is cut. `wider` says how much longer the cloth is there than the line between two points.
+function lines(cut: List<F64>, faces: List<I64>, stiff: F64, wider: fn(I64, I64) -> F64) -> Lines {
+  var known: Map<I64, I64> = map_empty()
+  var out = Lines { a: [], b: [], long: [], firm: [] }
+  const line = fn(l: Lines, a: I64, b: I64, long: F64, firm: F64) -> Lines { return Lines { a: list_push(l.a, a), b: list_push(l.b, b), long: list_push(l.long, long), firm: list_push(l.firm, firm) } }
+  for f in list_range(0, list_length(faces) / 4) {
+    for k in list_range(0, 4) {
+      const a = faces[f * 4 + k]
+      const b = faces[f * 4 + (k + 1) % 4]
+      if a == b { continue }
+      const name = (int_min(a, b) << 24) | int_max(a, b)
+      const before = map_get_or(known, name, -1)
+      if before < 0 {
+        known = map_set(known, name, f * 4 + k)
+        out = line(out, a, b, apart(cut, a, b) * wider(a, b), 1.0)
+        continue
+      }
+      // Across an edge of two faces, from the point beside each end of it to the one on the other side: a line that a bend
+      // makes shorter.
+      const own = [faces[f * 4 + (k + 3) % 4], faces[f * 4 + (k + 2) % 4]]
+      const g = before / 4
+      const other = [faces[g * 4 + (before + 2) % 4], faces[g * 4 + (before + 3) % 4]]
+      for side in list_range(0, 2) {
+        const mid = if side == 0 { a } else { b }
+        if own[side] == other[side] || own[side] == mid || other[side] == mid { continue }
+        out = line(out, own[side], other[side], apart(cut, own[side], mid) * wider(own[side], mid) + apart(cut, mid, other[side]) * wider(mid, other[side]), stiff)
+      }
+    }
+    // The threads turn against each other more easily than they get longer.
+    for k in list_range(0, 2) {
+      const a = faces[f * 4 + k]
+      const b = faces[f * 4 + k + 2]
+      const c = faces[f * 4 + k + 1]
+      if a == b || a == c || b == c { continue }
+      const one = apart(cut, a, c) * wider(a, c)
+      const two = apart(cut, c, b) * wider(c, b)
+      const was = apart(cut, a, c)
+      const is = apart(cut, c, b)
+      // The angle at the corner stays that of the cut.
+      const flat = (was * was + is * is - apart(cut, a, b) * apart(cut, a, b)) / f64_max(2.0 * was * is, 0.0000001)
+      out = line(out, a, b, f64_sqrt(f64_max(one * one + two * two - 2.0 * one * two * flat, 0.0)), 0.25)
+    }
+  }
+  return out
+}
+
+/// Puts each line right once.
+function pulled(inout at: List<F64>, l: Lines, held: List<Bool>) -> Unit {
+  for i in list_range(0, list_length(l.a)) {
+    const a = l.a[i] * 3
+    const b = l.b[i] * 3
+    const fast = held[l.a[i]]
+    const still = held[l.b[i]]
+    if fast && still { continue }
+    const x = at[b] - at[a]
+    const y = at[b + 1] - at[a + 1]
+    const z = at[b + 2] - at[a + 2]
+    const long = f64_sqrt(x * x + y * y + z * z)
+    const much = (long - l.long[i]) / f64_max(long, 0.000001) * l.firm[i]
+    const one = if fast { 0.0 } else if still { much } else { much * 0.5 }
+    const two = one - much
+    at = list_set(at, a, at[a] + x * one)
+    at = list_set(at, a + 1, at[a + 1] + y * one)
+    at = list_set(at, a + 2, at[a + 2] + z * one)
+    at = list_set(at, b, at[b] + x * two)
+    at = list_set(at, b + 1, at[b + 1] + y * two)
+    at = list_set(at, b + 2, at[b + 2] + z * two)
+  }
+}
+
+/// Keeps cloth that is not beside itself as it was cut from going through itself.
+function parted(inout at: List<F64>, cut: List<F64>, held: List<Bool>, thick: F64) -> Unit {
+  // A box of a hash holds the points of all boxes of space with its number.
+  const count = list_length(held)
+  const wide = 16384
+  const name = fn(x: I64, y: I64, z: I64) -> I64 { return ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & 16383 }
+  const cell = fn(q: F64) -> I64 { return int_of_f64(f64_floor(q / thick)) }
+  var head = list_map(list_range(0, wide), fn(_: I64) -> I64 { return -1 })
+  var next = list_map(held, fn(_: Bool) -> I64 { return -1 })
+  for v in list_range(0, count) {
+    const x = at[v * 3]
+    const y = at[v * 3 + 1]
+    const z = at[v * 3 + 2]
+    for i in list_range(-1, 2) { for j in list_range(-1, 2) { for k in list_range(-1, 2) {
+      var u = head[name(cell(x) + i, cell(y) + j, cell(z) + k)]
+      while u >= 0 {
+        const dx = at[u * 3] - x
+        const dy = at[u * 3 + 1] - y
+        const dz = at[u * 3 + 2] - z
+        const far = dx * dx + dy * dy + dz * dz
+        if far < thick * thick && far > 0.0000000001 && apart(cut, u, v) > thick * 2.5 && !(held[u] && held[v]) {
+          const long = f64_sqrt(far)
+          const push = (thick - long) / long * 0.5
+          const first = if held[u] { 0.0 } else { push }
+          const second = if held[v] { 0.0 } else { push }
+          at = list_set(list_set(list_set(at, u * 3, at[u * 3] + dx * first), u * 3 + 1, at[u * 3 + 1] + dy * first), u * 3 + 2, at[u * 3 + 2] + dz * first)
+          at = list_set(list_set(list_set(at, v * 3, at[v * 3] - dx * second), v * 3 + 1, at[v * 3 + 1] - dy * second), v * 3 + 2, at[v * 3 + 2] - dz * second)
+        }
+        u = next[u]
+      }
+    } } }
+    const own = name(cell(x), cell(y), cell(z))
+    next = list_set(next, v, head[own])
+    head = list_set(head, own, v)
+  }
+}
+
+/// Where the points of a piece are after it fell from `start`. `cut` has them as the piece is cut. Those that are `held` stay
+/// where they start. `kind` says which points of the solid stop each one.
+function fallen(start: List<F64>, cut: List<F64>, l: Lines, held: List<Bool>, kind: List<I64>, on: Solid, how: Fall) -> List<F64> {
+  const step = 0.01
+  const count = list_length(held)
+  var at = start
+  var fast = list_map(start, fn(_: F64) -> F64 { return 0.0 })
+  var near = list_map(held, fn(_: Bool) -> I64 { return -1 })
+  for n in list_range(0, how.steps) {
+    const before = at
+    for v in list_range(0, count) { if !held[v] {
+      for k in list_range(v * 3, v * 3 + 3) { at = list_set(at, k, at[k] + (fast[k] + if k % 3 == 1 { -9.81 * step } else { 0.0 }) * step) }
+    } }
+    for _ in list_range(0, how.passes) { pulled(inout at, l, held) }
+    if n % 3 == 0 { parted(inout at, cut, held, 0.008) }
+    for v in list_range(0, count) {
+      if held[v] { continue }
+      const i = v * 3
+      // Cloth that touches nothing yet falls past a thin solid in four steps.
+      if n % 4 == 0 || near[v] < 0 { near = list_set(near, v, nearest(on, at[i], at[i + 1], at[i + 2], kind[v])) }
+      const q = near[v] * 3
+      if q < 0 { continue }
+      const nx = on.normals[q]
+      const ny = on.normals[q + 1]
+      const nz = on.normals[q + 2]
+      const deep = how.gap - ((at[i] - on.points[q]) * nx + (at[i + 1] - on.points[q + 1]) * ny + (at[i + 2] - on.points[q + 2]) * nz)
+      if deep <= 0.0 { continue }
+      // What touches the body hardly slides on it.
+      const dx = at[i] - before[i]
+      const dy = at[i + 1] - before[i + 1]
+      const dz = at[i + 2] - before[i + 2]
+      const into = dx * nx + dy * ny + dz * nz
+      at = list_set(at, i, at[i] + nx * deep - (dx - nx * into) * 0.6)
+      at = list_set(at, i + 1, at[i + 1] + ny * deep - (dy - ny * into) * 0.6)
+      at = list_set(at, i + 2, at[i + 2] + nz * deep - (dz - nz * into) * 0.6)
+    }
+    for k in list_range(0, count * 3) { fast = list_set(fast, k, f64_max(-1.5, f64_min(1.5, (at[k] - before[k]) / step * 0.97))) }
+  }
+  return at
+}
+
+/// Small bends in a piece, so that it knows where to fold.
+function creased(points: List<F64>, normals: List<space.P>, held: List<Bool>, much: F64, own: I64) -> List<F64> {
+  return list_flat_map(list_range(0, list_length(held)), fn(v: I64) -> List<F64> {
+    const at = space.p(points[v * 3], points[v * 3 + 1], points[v * 3 + 2])
+    const to = space.plus(at, space.times(normals[v], if held[v] { 0.0 } else { much * (noise.rough_in(at.x * 15.0, at.y * 3.0, at.z * 15.0, 2, own)) }))
+    return [to.x, to.y, to.z]
+  })
+}

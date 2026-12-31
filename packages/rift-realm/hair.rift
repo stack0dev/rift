@@ -436,13 +436,17 @@ function levels(cut: Cut) -> List<Level> {
   ]
 }
 
+function no_spots() -> List<Spot> => []
+
 /// The strips of a cut in one form. `triangles` join the places of `h.skin`.
 function strips(h: Head, cut: Cut, triangles: List<I64>, level: Level) -> Strips {
   var s = Strips { points: [], normals: [], places: [], triangles: [] }
   if cut.style != Style.Beard { add_lining(inout s, h, cut, triangles) }
   // The way to a braid is long.
   const steps = if cut.style == Style.Braid { level.steps * 3 } else { level.steps }
-  const all = roots(h, cut, triangles, level.strips)
+  // The hair next to the skin ends some way behind the edge. More roots there hide its end.
+  const edge = if cut.style == Style.Beard { no_spots() } else { list_filter(roots(h, Cut { ..cut, own: cut.own + 300 }, triangles, level.strips * 2), fn(r: Spot) -> Bool { return in_hair(h, r.at) < 0.03 }) }
+  const all = list_concat(roots(h, cut, triangles, level.strips), edge)
   for i in list_range(0, list_length(all)) {
     const chance = fn(k: I64) -> F64 { return noise.at(i, k, cut.own + 40) }
     const line = grown(h, cut, all[i], chance(1), steps, i)

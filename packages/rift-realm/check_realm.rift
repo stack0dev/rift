@@ -2,9 +2,11 @@ module check_realm
 
 import bake
 import crowd
+import drape
 import gltf
 import hair
 import motion
+import person
 import render
 import sculpt
 import solid
@@ -13,7 +15,7 @@ import terrain
 import wgsl
 import world
 
-// Checks of the matrices, the forms of a mesh, shapes made in code, the lamps, and the shaders. They need no GPU.
+// Checks of the matrices, the forms of a mesh, shapes made in code, the lamps, cloth, and the shaders. They need no GPU.
 
 function near(a: F64, b: F64, by: F64) -> Bool => f64_abs(a - b) <= by
 
@@ -286,6 +288,43 @@ function strands() -> Bool {
   })
 }
 
+/// A cloth that falls on a ball stays outside of it, hangs over it, and keeps the length of its threads.
+function cloths() -> Bool {
+  const wide = 0.15
+  const outs = list_flat_map(list_range(0, 49), fn(i: I64) -> List<F64> { return list_flat_map(list_range(0, 96), fn(k: I64) -> List<F64> {
+    const a = f64_of_int(i) / 48.0 * 3.141592653589793
+    const b = f64_of_int(k) / 48.0 * 3.141592653589793
+    return [f64_sin(a) * f64_sin(b), f64_cos(a), f64_sin(a) * f64_cos(b)]
+  }) })
+  const ball = drape.solid(list_map(outs, fn(x: F64) -> F64 { return x * wide }), outs, list_map(list_range(0, 49 * 96), fn(_: I64) -> I64 { return 1 }))
+  const side = 21
+  const space_between = 0.025
+  const start = list_flat_map(list_range(0, side * side), fn(v: I64) -> List<F64> { return [f64_of_int(v / side - 10) * space_between, wide + 0.05, f64_of_int(v % side - 10) * space_between] })
+  const faces = list_flat_map(list_range(0, (side - 1) * (side - 1)), fn(f: I64) -> List<I64> {
+    const v = f / (side - 1) * side + f % (side - 1)
+    return [v, v + 1, v + side + 1, v + side]
+  })
+  const threads = drape.lines(start, faces, 0.1, fn(_: I64, _: I64) -> F64 { return 1.0 })
+  const free = list_map(list_range(0, side * side), fn(_: I64) -> Bool { return false })
+  const at = drape.fallen(start, start, threads, free, list_map(free, fn(_: Bool) -> I64 { return 1 }), ball, drape.Fall { steps: 80, passes: 16, gap: 0.006 })
+  const outside = list_all(list_range(0, side * side), fn(v: I64) -> Bool { return space.long(space.p(at[v * 3], at[v * 3 + 1], at[v * 3 + 2])) > wide })
+  const kept = list_all(list_range(0, list_length(faces)), fn(i: I64) -> Bool {
+    const next = if i % 4 == 3 { i - 3 } else { i + 1 }
+    return f64_abs(drape.apart(at, faces[i], faces[next]) / space_between - 1.0) < 0.12
+  })
+  return outside && kept && at[10 * side * 3 + 1] < 0.1 && at[220 * 3 + 1] > wide
+}
+
+/// A piece that a pose moved is where it was once the pose is taken back.
+function unposed() -> Bool {
+  const rows = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.8, -0.6, 0.0, 0.3, 0.6, 0.8, 0.0, -0.2, 0.0, 0.0, 1.0, 0.1]
+  const n = person.Net { points: [0.1, 0.2, 0.3, -0.4, 0.5, 0.6, 0.7, -0.8, 0.9], faces: [], places: [], marks: [], skin: [[0.0, 1.0], [1.0, 1.0], [0.0, 0.4, 1.0, 0.6]] }
+  const there = person.posed(rows, n)
+  const back = person.rested(rows, n, there).points
+  const all = list_range(0, list_length(back))
+  return list_any(all, fn(i: I64) -> Bool { return !near(there[i], n.points[i], 0.1) }) && list_all(all, fn(i: I64) -> Bool { return near(back[i], n.points[i], 0.000001) })
+}
+
 /// The argument is the folder of the shaders.
 function main() -> Result<Unit, Text>
 effects { env, fs, io }
@@ -298,7 +337,8 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{strands()} hair stays above the skin", f"{shaders(args[0])?} the shaders turn into Metal",
+    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{strands()} hair stays above the skin",
+    f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
     print(line)

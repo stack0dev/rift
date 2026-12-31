@@ -285,6 +285,8 @@ function onto(c: Capture, b: Bones) -> Result<Capture, Text> {
       const top = number_of(b, "shoulder01." + side)
       turns = list_set(turns, top, between(turns[top], turns[number_of(b, "upperarm01." + side)], 0.35))
     }
+    // Sleeves need room between the arm and the trunk.
+    turns = bent(b, bent(b, turns, "upperarm01.L", around(space.p(0.0, 0.0, 1.0), 0.11)), "upperarm01.R", around(space.p(0.0, 0.0, 1.0), -0.11))
     const chest = apply(turns[number_of(b, "spine01")], space.p(0.0, 0.0, 1.0))
     const upright = around(space.p(0.0, 1.0, 0.0), f64_atan2(chest.x, chest.z))
     for one in [share("neck01", 0.3), share("neck02", 0.5), share("neck03", 0.7), share("head", 0.8)] {
