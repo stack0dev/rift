@@ -2,6 +2,7 @@ module street
 
 import birds
 import city
+import crowd
 import leaves
 import models
 import noise
@@ -124,6 +125,31 @@ function mood() -> render.Mood {
   }
 }
 
+/// Those who walk up and down the street, and those who stand at the cart, at the table, and in the middle to talk.
+function folk(solid: Text, loaded: models.Loaded) -> Result<List<render.Person>, Text>
+effects { fs }
+{
+  // The stones lie higher than the land.
+  const stones = 0.07
+  const line = fn(x: F64, from: F64, to: F64) -> crowd.Way {
+    return crowd.there_and_back(list_map(list_range(0, 7), fn(i: I64) -> space.P { return space.p(x + 0.35 * f64_sin(f64_of_int(i) * 2.1 + x), stones, from + (to - from) * f64_of_int(i) / 6.0) }), 1.1)
+  }
+  const left = line(-1.7, 16.0, -33.0)
+  const right = line(1.6, 14.0, -32.0)
+  const middle = line(0.0, 10.0, -30.0)
+  var all = crowd.nobody(solid, loaded)?
+  all = crowd.walker(all, "man", left, 12.0, 1.0)?
+  all = crowd.walker(all, "woman", left, 31.0, 0.92)?
+  all = crowd.walker(all, "farmer", left, 68.0, 1.04)?
+  all = crowd.walker(all, "widow", right, 9.0, 0.86)?
+  all = crowd.walker(all, "elder", right, 40.0, 0.8)?
+  all = crowd.walker(all, "woman", right, 74.0, 1.0)?
+  all = crowd.walker(all, "man", middle, 24.0, 1.05)?
+  all = crowd.walker(all, "farmer", middle, 58.0, 0.95)?
+  for s in [stand("woman", 3.1, -0.5, 1.4), stand("farmer", 6.3, 0.3, -1.6), stand("elder", -3.0, -5.6, 2.4), stand("man", -2.2, -6.5, -0.7), stand("widow", -3.3, 3.5, -1.5), stand("elder", 3.4, -9.6, 0.4), stand("widow", 3.8, -8.5, 3.5)] { all = crowd.stander(all, s.name, space.p(s.x, stones, s.z), s.turn)? }
+  return Ok(all.people)
+}
+
 function scene(solid: Text, assets: Text, land: terrain.Land) -> Result<render.Scene, Text>
 effects { fs, io }
 {
@@ -131,6 +157,8 @@ effects { fs, io }
   for name in ["city", "castle", "crown", "leaves", "periwinkle_plant", "wooden_lantern_01", "spinning_wheel_01", "wooden_barrels_01", "wine_barrel_01", "wicker_basket_01", "wooden_crate_01", "painted_wooden_bench", "fir_sapling_medium"] {
     loaded = models.add(loaded, name, f"{solid}/{name}.solid")?
   }
+  const peopled = crowd.made(solid)
+  if peopled { loaded = crowd.add_models(solid, loaded)? }
   const all = loaded.models
   const first = fn(name: Text) -> I64 { return match map_get(all, name) {
     Some(m) => m.first
@@ -275,6 +303,11 @@ effects { fs, io }
     }
   }
 
+  const people = if peopled { folk(solid, loaded)? } else {
+    const none: List<render.Person> = []
+    none
+  }
+
   const leaf = render.Look { ..render.plain_look(), leaf: true, differ: 0.5 }
   const cloth = render.Look { ..render.plain_look(), rough: 1.2 }
   var looks: Map<Text, render.Look> = map_empty()
@@ -285,6 +318,7 @@ effects { fs, io }
   for name in ["leaves/0", "crown/0", "periwinkle_plant"] { looks = map_set(looks, name, leaf) }
   looks = map_set(looks, "leaves/3", render.Look { ..leaf, tint: [0.95, 0.3, 0.62] })
   looks = map_set(looks, "fir_sapling_medium/1", render.Look { ..leaf, tint: [0.45, 0.58, 0.55] })
+  if peopled { looks = crowd.looks(looks)? }
   const ground = fn(name: Text, wide: F64, high: F64, tint: List<F64>) -> Result<render.Ground, Text> effects { fs } {
     return Ok(render.Ground { ..render.scanned(assets, name, wide, high)?, tint: tint })
   }
@@ -294,7 +328,7 @@ effects { fs, io }
   ]
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return birds.over(render.Scene {
-    loaded: loaded, looks: looks, things: things, kinds: [], lamps: lamps, water: render.no_water(), falls: [], grounds: grounds,
+    loaded: loaded, looks: looks, things: things, kinds: [], lamps: lamps, water: render.no_water(), falls: [], people: people, grounds: grounds,
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers, marks: render.no_marks(), around: world.none() },
   }, solid, [birds.Flock { at: space.p(0.0, 34.0, -45.0), count: 24, wide: 34.0, size: 1.0 }])
 }

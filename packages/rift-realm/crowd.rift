@@ -1,0 +1,149 @@
+module crowd
+
+import motion
+import models
+import person
+import render
+import space
+
+// People who walk along ways and people who stand, for a scene. Where each is depends on the time alone, so a film shows the
+// same people each time.
+
+/// A closed line that people walk along, as points a few centimetres apart in x and z.
+type Way = record {
+  points: List<space.P>
+  long: F64
+}
+
+function step() -> F64 => 0.05
+
+/// A closed round line through `corners`.
+function way(corners: List<space.P>) -> Way {
+  const count = list_length(corners)
+  const at = fn(i: I64) -> space.P { return corners[(i + count) % count] }
+  var fine: List<space.P> = []
+  for i in list_range(0, count) {
+    const a = at(i - 1)
+    const b = at(i)
+    const c = at(i + 1)
+    const d = at(i + 2)
+    for k in list_range(0, 64) {
+      const t = f64_of_int(k) / 64.0
+      // A curve through the points (Catmull and Rom).
+      const one = space.times(b, 2.0)
+      const two = space.times(space.minus(c, a), t)
+      const three = space.times(space.plus(space.minus(space.times(a, 2.0), space.times(b, 5.0)), space.minus(space.times(c, 4.0), d)), t * t)
+      const four = space.times(space.plus(space.minus(space.times(b, 3.0), a), space.minus(d, space.times(c, 3.0))), t * t * t)
+      fine = list_push(fine, space.times(space.plus(space.plus(one, two), space.plus(three, four)), 0.5))
+    }
+  }
+  // The same line in steps of one length.
+  const total = list_length(fine)
+  var points: List<space.P> = []
+  var left = 0.0
+  var long = 0.0
+  for i in list_range(0, total) {
+    const from = fine[i]
+    const to = space.minus(fine[(i + 1) % total], from)
+    const far = space.long(to)
+    while left < far {
+      points = list_push(points, space.plus(from, space.times(to, left / far)))
+      left += step()
+    }
+    left -= far
+    long += far
+  }
+  return Way { points: points, long: long }
+}
+
+/// A way along `points` and back beside it, `wide` metres apart.
+function there_and_back(points: List<space.P>, wide: F64) -> Way {
+  const count = list_length(points)
+  const beside = fn(i: I64, much: F64) -> space.P {
+    const go = space.unit(space.minus(points[int_min(i + 1, count - 1)], points[int_max(i - 1, 0)]))
+    return space.plus(points[i], space.times(space.p(go.z, 0.0, 0.0 - go.x), much))
+  }
+  const one = list_map(list_range(0, count), fn(i: I64) -> space.P { return beside(i, wide * 0.5) })
+  const other = list_map(list_range(0, count), fn(i: I64) -> space.P { return beside(count - 1 - i, 0.0 - wide * 0.5) })
+  return way(list_concat(one, other))
+}
+
+function place(w: Way, far: F64) -> space.P {
+  const count = list_length(w.points)
+  const n = far / step()
+  const i = int_of_f64(f64_floor(n))
+  const a = w.points[((i % count) + count) % count]
+  const b = w.points[(((i + 1) % count) + count) % count]
+  return space.plus(a, space.times(space.minus(b, a), n - f64_floor(n)))
+}
+
+/// The people of a scene: the models they are drawn from, how each walks, and those who are there.
+type Crowd = record {
+  walks: Map<Text, motion.Motion>
+  bones: Map<Text, motion.Bones>
+  people: List<render.Person>
+}
+
+/// Whether the files of the people were made. A scene without them has nobody in it.
+function made(solid: Text) -> Bool
+effects { fs }
+{
+  return file_exists(solid + "/walk.bvh") && list_all(person.names(), fn(name: Text) -> Bool effects { fs } { return file_exists(f"{solid}/{name}.solid") })
+}
+
+/// The models of all people of person.rift, with the walk of `SOLID/walk.bvh`.
+function add_models(solid: Text, to: models.Loaded) -> Result<models.Loaded, Text>
+effects { fs }
+{
+  var loaded = to
+  for name in person.names() { loaded = models.add(loaded, name, f"{solid}/{name}.solid")? }
+  return Ok(loaded)
+}
+
+/// Nobody yet. `loaded` has the models of `add_models`.
+function nobody(solid: Text, loaded: models.Loaded) -> Result<Crowd, Text>
+effects { fs }
+{
+  const captured = motion.read(f"{solid}/walk.bvh")?
+  var walks: Map<Text, motion.Motion> = map_empty()
+  var bones: Map<Text, motion.Bones> = map_empty()
+  for name in person.names() {
+    const own = models.model(loaded, name)?.bones
+    walks = map_set(walks, name, motion.walk(motion.onto(captured, own)?)?)
+    bones = map_set(bones, name, own)
+  }
+  return Ok(Crowd { walks: walks, bones: bones, people: [] })
+}
+
+function looks(to: Map<Text, render.Look>) -> Result<Map<Text, render.Look>, Text> {
+  var out = to
+  for name in person.names() { out = person.looks(out, name)? }
+  return Ok(out)
+}
+
+function known<T>(all: Map<Text, T>, model: Text) -> Result<T, Text> {
+  return match map_get(all, model) {
+    Some(one) => Ok(one)
+    None => Err(f"there is no person {model}")
+  }
+}
+
+/// Someone who walks along a way for ever. `from` is where on it they start, in metres, and `quick` is 1 for the walk as it was
+/// captured.
+function walker(c: Crowd, model: Text, along: Way, from: F64, quick: F64) -> Result<Crowd, Text> {
+  const walk = known(c.walks, model)?
+  return Ok(Crowd { ..c, people: list_push(c.people, render.Person { model: model, stand: fn(time: F64) -> motion.Stand {
+    const far = from + time * quick * walk.far / walk.seconds
+    // Someone turns over the length of a step or so.
+    const go = space.minus(place(along, far + 0.35), place(along, far - 0.35))
+    return motion.Stand { at: place(along, far), turn: f64_atan2(go.x, go.z), pose: motion.at(walk, far / walk.far * walk.seconds) }
+  } }) })
+}
+
+/// Someone who stands at a place and looks along (sin turn, cos turn).
+function stander(c: Crowd, model: Text, at: space.P, turn: F64) -> Result<Crowd, Text> {
+  const bones = known(c.bones, model)?
+  const still = motion.standing(known(c.walks, model)?, bones)
+  const own = list_length(c.people)
+  return Ok(Crowd { ..c, people: list_push(c.people, render.Person { model: model, stand: fn(time: F64) -> motion.Stand { return motion.Stand { at: at, turn: turn, pose: motion.alive(still, bones, time, own) } } }) })
+}

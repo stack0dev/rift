@@ -101,6 +101,8 @@ const METAL = 0x200000u;
 const CLEAN = 0x400000u;
 // And that it is the glass of a window, with a room behind it.
 const GLASS = 0x800000u;
+// And that it is skin, into which light goes. Skin has no holes: with this flag the float of the flags has no room for theirs.
+const SKIN = 0x1000000u;
 
 // --- Chance and noise ---
 
@@ -203,6 +205,8 @@ struct Shape {
   first_material: u32,
   height: f32,
   parts: u32,
+  // For a person, how many corners after those of this frame the ones of the frame before come, and else 0.
+  before: u32,
 }
 
 struct Cluster {
@@ -227,16 +231,18 @@ struct Thing {
 }
 
 fn shape_of(i: u32) -> Shape {
-  let b = shapes[i * 3u + 1u];
-  let c = shapes[i * 3u + 2u];
-  return Shape(bitcast<vec4f>(shapes[i * 3u]), b.x, b.y, b.z, b.w, c.x, c.y, bitcast<f32>(c.z), c.w);
+  let b = shapes[i * 4u + 1u];
+  let c = shapes[i * 4u + 2u];
+  return Shape(bitcast<vec4f>(shapes[i * 4u]), b.x, b.y, b.z, b.w, c.x, c.y, bitcast<f32>(c.z), c.w, shapes[i * 4u + 3u].x);
 }
 
 fn cluster_of(shape: Shape, i: u32) -> Cluster {
   let b = clusters[i * 2u + 1u];
   let counts = u32(b.z);
   let material = u32(b.w);
-  return Cluster(clusters[i * 2u], shape.first_corner + u32(b.x), shape.first_triangle + u32(b.y), counts >> 8u, counts & 255u, shape.first_material + (material & 65535u), material > 65535u);
+  // The parts of a body move, so each of them can be anywhere in its ball.
+  let ball = select(clusters[i * 2u], shape.ball, shape.before > 0u);
+  return Cluster(ball, shape.first_corner + u32(b.x), shape.first_triangle + u32(b.y), counts >> 8u, counts & 255u, shape.first_material + (material & 65535u), material > 65535u);
 }
 
 fn corner_of(i: u32) -> Corner {

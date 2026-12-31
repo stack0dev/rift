@@ -170,6 +170,6 @@ effects { fs, io }
   ]
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return birds.over(render.Scene {
-    loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: lamps, water: render.no_water(), falls: [], grounds: grounds, land: render.land_from(side(), pixels(), height, cover_at),
+    loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: lamps, water: render.no_water(), falls: [], people: [], grounds: grounds, land: render.land_from(side(), pixels(), height, cover_at),
   }, solid, [birds.Flock { at: space.p(0.0, 27.0, -8.0), count: 26, wide: 34.0, size: 1.0 }, birds.Flock { at: space.p(70.0, 40.0, -110.0), count: 18, wide: 45.0, size: 1.0 }])
 }

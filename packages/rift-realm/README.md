@@ -6,6 +6,7 @@ A renderer for large outdoor scenes with scanned models, on `rift-gpu`. It runs 
 python3 -I packages/rift-realm/fetch.py ASSETS 2k NAME...
 sh packages/rift-realm/bake.sh ASSETS SOLID 300000 NAME...
 sh packages/rift-realm/build.sh ASSETS SOLID
+sh packages/rift-realm/people.sh PEOPLE ASSETS SOLID
 sh packages/rift-realm/mac.sh SOLID ASSETS forest
 sh packages/rift-realm/mac.sh SOLID ASSETS forest picture.png 0 1.7 8 0 0
 sh packages/rift-realm/mac.sh SOLID ASSETS street FOLDER 10 "0,19,34,0,-0.15 0,9,21,0,-0.07 0,2,10,0,0.06"
@@ -15,11 +16,17 @@ sh packages/rift-realm/mac.sh SOLID ASSETS street FOLDER 10 "0,19,34,0,-0.15 0,9
 does the same for packs of Quixel Megascans that you loaded from [Fab](https://www.fab.com) as glTF. The Fab Standard License
 does not allow anyone to give those files away on their own, so they stay out of this repository. `bake.sh`
 makes the simpler forms of each model and writes a file that goes to the GPU as it is. `build.sh` does
-the same for the models that are made in code. The fourth line
-opens a window: W, A, S, and D fly, the mouse turns, and Shift is faster. The fifth line writes a picture
+the same for the models that are made in code. The fifth line
+opens a window: W, A, S, and D fly, the mouse turns, and Shift is faster. The sixth line writes a picture
 from a place: x, the height above the land, z, the turn, and the tilt. The last line writes the pictures of a film
 of 10 seconds, 30 for each second, into a folder that exists. The camera goes smoothly through the places. The scene `yard:NAME,NAME` shows
 the shapes of models in a row.
+
+`people.sh` makes the people who walk and stand in the street and the village. Without it nobody is there. It needs these files:
+
+- `PEOPLE/data/mh`: the [source of MakeHuman](https://github.com/makehumancommunity/makehuman). Only its data are read. They are CC0.
+- `PEOPLE/sys`: the pack of system assets of MakeHuman, unpacked. It is CC0 too.
+- `SOLID/walk.bvh`: walk 07_01 of the [motion capture of Carnegie Mellon University](http://mocap.cs.cmu.edu) as a BVH file.
 
 | File | What it has |
 | --- | --- |
@@ -44,6 +51,9 @@ the shapes of models in a row.
 | `castle.rift` | builds the parts of a castle with them: a gatehouse, a house, a keep, a round tower, a wall, and what hangs on them |
 | `guild.rift` | builds the house of a guild: a window with shutters and leaded panes, a pointed door with a shield, a copper pipe, and tall windows |
 | `birds.rift` | builds a rook, and puts flocks into a scene |
+| `person.rift` | builds people: a body, a face, hair, and clothes, with the bones that move them |
+| `motion.rift` | reads a recorded walk, and makes the pose of a body that walks or stands |
+| `crowd.rift` | people who walk along a way or stand at a place |
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `world.rift` | the land around that of a scene: mountains, lakes, and the sea on a square of 32 km |
 | `rays.rift` | what rays meet: a simple form of each thing, and the land |
@@ -63,14 +73,16 @@ the shapes of models in a row.
    the clusters that nothing hid one frame before, makes a picture of what hides things (`far.wgsl`), and
    then draws the others that this picture does not hide. Triangles that are solid fill the buffer from
    its start, and those of pictures with holes from its end. When it gets full, the forms get coarser.
-4. The camera draws the number of a triangle into each pixel (`draw.wgsl`). The land is 12 square rings of
+4. People are posed on the GPU (`pose.wgsl`): each corner follows up to four bones, and a skirt or a coat hangs around the legs.
+   The corners go into a buffer that every later pass reads as those of any other thing. No ray meets people.
+5. The camera draws the number of a triangle into each pixel (`draw.wgsl`). The land is 12 square rings of
    cells around the camera (14 when there is land around that of the scene), moved by the height maps of its
    materials and by the marks of wheels and feet (`Land.marks`).
-5. Four shadow maps are drawn in the same way. Each frame draws one of them: the nearest one
-   in every second frame, and the others in turn between.
-6. 32,768 probes around the camera send 8 rays each and keep a mean of the light that they find
+6. Four shadow maps are drawn in the same way. Each frame draws one of them: the nearest one
+   in every second frame, and the others in turn between. With people in the scene the nearest one is drawn in every frame.
+7. 32,768 probes around the camera send 8 rays each and keep a mean of the light that they find
    (`probe.wgsl`). Light bounces from one thing to the next through them.
-7. `resolve.wgsl` works out the material, the normal, and the movement of each pixel once. It also puts moss
+8. `resolve.wgsl` works out the material, the normal, and the movement of each pixel once. It also puts moss
    or snow on things. Large rocks can take their pictures by the place of each point (`Look.by_place`), so
    that pieces of a cliff meet without seams. Each stone of a wall can have a tone of its own, and the wall marks
    of rain (`Look.pieces`). A part of the trees can have the colours of autumn (`Look.autumn`).
@@ -86,8 +98,9 @@ the shapes of models in a row.
    What people built shows its age where that comes from (`Mood.aged`): pale, smooth edges where hands and carts rub them, dirt
    in the inner corners, earth thrown against the foot of a wall, and soot above flames. `bake.rift` stores how much the
    surface bends at each corner, so files from before that need another build.
-   A surface can be metal (`Look.metal`) or glow (`Look.glow`). The pictures of land far away do not show that they repeat.
-8. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
+   A surface can be metal (`Look.metal`) or glow (`Look.glow`). In skin (`Look.skin`) light
+   goes a little way below the surface, so the edge of a shadow is soft and red. The pictures of land far away do not show that they repeat.
+9. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The
    shadows of the 64 nearest lamps are traced with rays (`lamps.wgsl`): two rays for each pixel go to the lamps that
    are the brightest there. A smooth surface sends a ray for what it mirrors (`water.wgsl`). Water first looks for it in
@@ -95,7 +108,7 @@ the shapes of models in a row.
    (`sky.wgsl`). The clouds are a picture of the whole sky, made in 64 parts, one in each frame, while the
    last whole one is shown (`clouds.wgsl`). They also shade the land and the fog. A waterfall
    is five curved sheets that a ray meets where an equation says, with spray in the fog (`falls.wgsl`).
-9. Many frames go into one picture, bright things glow, the exposure follows the picture, and what moves fast
+10. Many frames go into one picture, bright things glow, the exposure follows the picture, and what moves fast
    blurs along its way (`Mood.shutter`). The camera focuses on what is in the middle. When that is near, what is behind it and
    before it blurs (`Mood.lens`). A far focus closes the lens, so a landscape stays sharp. The
    colours get the curve of a film (`after.wgsl`, `film.wgsl`). Falling snow (`Mood.snowfall`) is found on the ray of each pixel.
@@ -110,9 +123,9 @@ The wood in snow has 2,600 placed things and grows 84,000. The
 lake path has 4,600 placed things and grows 45,000, with scans of Quixel Megascans.
 The square before the house of a guild grows 69,000. A frame of 1920
 by 1080 took 14 ms at the castle and the lake, 15 ms at the waterfall and in the square, 16 ms in the valley,
-17 ms in the forest and the street, and 19 ms in the village and the snow, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
+17 ms in the forest, 19 ms in the snow, 20 ms in the street with 15 people, and 20 to 23 ms in the village with 17, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
 
 ## Checks
 
-`cargo test --release --test rift_realm` checks the meshes, the matrices, and that each shader can be
+`cargo test --release --test rift_realm` checks the meshes, the matrices, the bones and the ways of people, and that each shader can be
 turned into Metal. `sh packages/rift-realm/check_shaders.sh` also compiles them with the tools of Xcode.

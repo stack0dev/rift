@@ -3,6 +3,8 @@ module yard
 import cottage
 import crag
 import models
+import motion
+import person
 import render
 import space
 import world
@@ -13,7 +15,8 @@ function side() -> F64 => 512.0
 
 function height(_x: F64, _z: F64) -> F64 => 0.0
 
-/// `names` are the models. Their shapes stand in a row along x from 0, the largest side of each beside the next.
+/// `names` are the models. Their shapes stand in a row along x from 0, the largest side of each beside the next. People walk
+/// on the spot.
 function scene(solid: Text, assets: Text, names: List<Text>) -> Result<render.Scene, Text>
 effects { fs, io }
 {
@@ -21,12 +24,23 @@ effects { fs, io }
   for name in names { loaded = models.add(loaded, name, f"{solid}/{name}.solid")? }
   var things: List<F64> = []
   var x = 0.0
+  var people: List<render.Person> = []
   for i in list_range(0, list_length(loaded.shapes) / 12) {
     const middle = loaded.shapes[i * 12]
     const wide = loaded.shapes[i * 12 + 3]
     x += wide
     print(f"shape {i} is at {text_of_f64_fixed(x, 1)} and {text_of_f64_fixed(wide * 2.0, 2)} metres large")
-    things = list_concat(things, render.thing(i, space.p(x - middle, 0.0, 0.0 - loaded.shapes[i * 12 + 2]), 1.5707963267948966, 0.0, 0.0, 1.0, i, 0.0, 0.0))
+    var walks = false
+    for name in names {
+      const m = models.model(loaded, name)?
+      if m.first != i || list_length(m.bones.names) == 0 { continue }
+      const walk = motion.walk(motion.onto(motion.read(f"{solid}/walk.bvh")?, m.bones)?)?
+      print(f"a walk of {text_of_f64_fixed(walk.seconds, 2)} s and {text_of_f64_fixed(walk.far, 2)} m")
+      const at = space.p(x - middle, 0.0, 0.0)
+      people = list_push(people, render.Person { model: name, stand: fn(time: F64) -> motion.Stand { return motion.Stand { at: at, turn: 0.0, pose: motion.at(walk, time) } } })
+      walks = true
+    }
+    if !walks { things = list_concat(things, render.thing(i, space.p(x - middle, 0.0, 0.0 - loaded.shapes[i * 12 + 2]), 1.5707963267948966, 0.0, 0.0, 1.0, i, 0.0, 0.0)) }
     x += wide * 1.05
   }
   const n = 16
@@ -44,8 +58,9 @@ effects { fs, io }
   for i in list_range(0, 6) { looks = map_set(looks, f"cottage/{i}", cottage.look(i)) }
   looks = map_set(looks, "crag", crag.look())
   looks = map_set(looks, "cliff", render.Look { ..render.plain_look(), by_place: 5.0 })
+  for name in names { if list_contains(person.names(), name) { looks = person.looks(looks, name)? } }
   return Ok(render.Scene {
-    loaded: loaded, looks: looks, things: things, kinds: [], lamps: [], water: render.no_water(), falls: [], grounds: [render.scanned(assets, "stone_pathway", 3.0, 0.05)?],
+    loaded: loaded, looks: looks, things: things, kinds: [], lamps: [], water: render.no_water(), falls: [], people: people, grounds: [render.scanned(assets, "stone_pathway", 3.0, 0.05)?],
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: n, heights: bytes_pack_f32_le(heights), cover_pixels: n, covers: [first, second], marks: render.no_marks(), around: world.none() },
   })
 }

@@ -86,7 +86,7 @@ function piece(own: I64) -> gltf.Mesh {
       triangles = list_concat(triangles, [a, a + 1, b + 1, a, b + 1, b])
     }
   }
-  return gltf.Mesh { name: f"cliff_{own}", parts: [gltf.Part { points: points, normals: [], places: places, triangles: triangles, material: 0 }], far: [] }
+  return gltf.Mesh { name: f"cliff_{own}", parts: [gltf.Part { points: points, normals: [], places: places, triangles: triangles, material: 0, skin: [] }], far: [] }
 }
 
 /// A block with flat sides, about one metre from its middle to them.
@@ -107,7 +107,7 @@ function block(own: I64) -> gltf.Mesh {
   const skin = sculpt.skin(space.p(-1.4, -1.4, -1.4), 0.04, 70, 70, 70, 0.12, far)
   var places: List<F64> = []
   for i in list_range(0, list_length(skin.points) / 3) { places = list_concat(places, [skin.points[i * 3] / 4.0, skin.points[i * 3 + 1] / 4.0]) }
-  return gltf.Mesh { name: f"block_{own}", parts: [gltf.Part { points: skin.points, normals: [], places: places, triangles: skin.triangles, material: 0 }], far: [] }
+  return gltf.Mesh { name: f"block_{own}", parts: [gltf.Part { points: skin.points, normals: [], places: places, triangles: skin.triangles, material: 0, skin: [] }], far: [] }
 }
 
 function main() -> Result<Unit, Text>

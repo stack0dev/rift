@@ -173,7 +173,7 @@ function wrap(skin: sculpt.Skin, all: List<Bone>) -> gltf.Part {
       places = list_push(list_push(places, (own + more) * around), (starts[bone] + space.dot(space.minus(p, b.a), axis)) / tile)
     }
   }
-  return gltf.Part { points: points, normals: [], places: places, triangles: triangles, material: 0 }
+  return gltf.Part { points: points, normals: [], places: places, triangles: triangles, material: 0, skin: [] }
 }
 
 /// The side of the gate of stone.rift that ivy climbs.

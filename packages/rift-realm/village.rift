@@ -3,9 +3,11 @@ module village
 import birds
 import cottage
 import crag
+import crowd
 import leaves
 import models
 import noise
+import person
 import render
 import space
 import terrain
@@ -257,6 +259,27 @@ effects { fs }
   return world.read(solid + "/village.world", [0, 1, 4, 5, 6, 7], 760.0)
 }
 
+/// Those who walk through the village, and those who stand at the way in pairs.
+function folk(solid: Text, loaded: models.Loaded) -> Result<List<render.Person>, Text>
+effects { fs }
+{
+  const middle = fn(x: F64) -> F64 { return -121.0 - 5.0 * f64_sin(x / 23.0) }
+  const through = crowd.there_and_back(list_map(list_range(0, 15), fn(i: I64) -> space.P {
+    const x = 34.0 + 9.0 * f64_of_int(i)
+    return space.p(x, 0.0, middle(x))
+  }), 1.4)
+  const names = person.names()
+  var all = crowd.nobody(solid, loaded)?
+  for i in list_range(0, 9) { all = crowd.walker(all, names[i % 5], through, f64_of_int(i) * 28.0 + 9.0 * noise.at(i, 1, 5), 0.85 + 0.25 * noise.at(i, 2, 5))? }
+  for i in list_range(0, 4) {
+    const x = 46.0 + 30.0 * f64_of_int(i)
+    const z = middle(x) + if i % 2 == 0 { 2.6 } else { -2.6 }
+    all = crowd.stander(all, names[(i * 2) % 5], space.p(x, 0.0, z), 1.3)?
+    all = crowd.stander(all, names[(i * 2 + 3) % 5], space.p(x + 0.9, 0.0, z + 0.2), -1.6)?
+  }
+  return Ok(all.people)
+}
+
 function scene(solid: Text, assets: Text, land: terrain.Land, around: world.World) -> Result<render.Scene, Text>
 effects { fs, io }
 {
@@ -264,6 +287,8 @@ effects { fs, io }
   for name in ["cottage", "crag", "crown", "leaves", "fir_sapling_medium", "grass_medium_01", "celandine_01", "dandelion_01", "shrub_sorrel_01", "fern_02", "rock_moss_set_01"] {
     loaded = models.add(loaded, name, f"{solid}/{name}.solid")?
   }
+  const peopled = crowd.made(solid)
+  if peopled { loaded = crowd.add_models(solid, loaded)? }
   const all = loaded.models
   const first = fn(name: Text) -> I64 { return match map_get(all, name) {
     Some(m) => m.first
@@ -368,10 +393,16 @@ effects { fs, io }
     render.Kind { ..kind("crag", 5.0, 120.0, 0.15, 0.5, [0.07, 0.12, 0.0, 0.0, 0.05, 0.2, 0.0, 0.3]), first: first("crag") + 3, count: 4, bend: 0.0, clumped: 0.8, clump: 9.0, lean: 0.8, sink: 0.12 },
   ]
 
+  const people = if peopled { folk(solid, loaded)? } else {
+    const none: List<render.Person> = []
+    none
+  }
+
   const leaf = render.Look { ..render.plain_look(), leaf: true, differ: 0.6 }
   var looks: Map<Text, render.Look> = map_empty()
   for i in list_range(0, 6) { looks = map_set(looks, f"cottage/{i}", cottage.look(i)) }
   looks = map_set(looks, "crag", crag.look())
+  if peopled { looks = crowd.looks(looks)? }
   looks = map_set(looks, "leaves/0", render.Look { ..leaf, differ: 0.3 })
   looks = map_set(looks, "leaves/2", render.Look { ..leaf, differ: 0.4, rough: 1.5, tint: [0.85, 0.88, 0.55] })
   looks = map_set(looks, "leaves/3", render.Look { ..leaf, tint: [1.05, 0.36, 0.42] })
@@ -388,7 +419,7 @@ effects { fs, io }
   ]
   print(f"{trees} trees, {list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return birds.over(render.Scene {
-    loaded: loaded, looks: looks, things: things, kinds: kinds, falls: [], lamps: [], water: render.Water { high: 0.0, waves: 0.05, clear: 3.0, foam: 0.2, color: [0.06, 0.12, 0.12] }, grounds: grounds,
+    loaded: loaded, looks: looks, things: things, kinds: kinds, falls: [], lamps: [], water: render.Water { high: 0.0, waves: 0.05, clear: 3.0, foam: 0.2, color: [0.06, 0.12, 0.12] }, people: people, grounds: grounds,
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers, marks: render.no_marks(), around: world.World { ..around, woods: world.Woods { leafy: first("crown"), leafies: 3, leafy_size: 1.0, fir: first("fir_sapling_medium"), firs: 3, fir_size: 2.6, cold: 190.0, line: 620.0 } } },
   }, solid, [birds.Flock { at: space.p(-10.0, terrain.height_of(land, -10.0, -75.0) + 26.0, -75.0), count: 28, wide: 42.0, size: 1.0 }])
 }

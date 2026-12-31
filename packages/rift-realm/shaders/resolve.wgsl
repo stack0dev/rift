@@ -48,7 +48,7 @@ struct Seen {
   round_normal: vec3f,
   rough: f32,
   // How much light goes through, from 0 to 1, or 2 when the surface glows, and `rough` then says how much, 3 for metal,
-  // or 4 for glass, whose `color` and `rough` are the light of the room behind it.
+  // 4 for glass, whose `color` and `rough` are the light of the room behind it, or 5 for skin.
   through: f32,
   motion: vec2f,
 }
@@ -58,8 +58,8 @@ fn pack(s: Seen) -> vec4u {
   let n = vec2u((to_octahedral(s.normal) * 0.5 + 0.5) * 65535.0 + 0.5);
   let g = vec2u((to_octahedral(s.flat_normal) * 0.5 + 0.5) * 1023.0 + 0.5);
   let r = u32(clamp(s.rough, 0.0, 1.0) * 255.0 + 0.5);
-  // The last three steps say that the surface is glass or metal, or glows: see pixel.wgsl.
-  var t = u32(clamp(s.through, 0.0, 1.0) * 12.0 + 0.5);
+  // The last four steps say that the surface is skin, glass, or metal, or glows: see pixel.wgsl.
+  var t = u32(clamp(s.through, 0.0, 1.0) * 11.0 + 0.5);
   if (s.through > 1.0) { t = 17u - u32(s.through); }
   return vec4u(c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u), n.x | (n.y << 16u), g.x | (g.y << 10u) | (r << 20u) | (t << 28u), pack2x16float(s.motion * 64.0));
 }
@@ -414,7 +414,12 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
   let d = dot(n, eye_way);
   if (d < 0.05) { n = normalize(n + eye_way * (0.05 - d)); }
 
-  let before = mat3x3f(still[0] + sway(thing, shape, a.place, still[0], frame.wind.w), still[1] + sway(thing, shape, b.place, still[1], frame.wind.w), still[2] + sway(thing, shape, c.place, still[2], frame.wind.w));
+  var before = still;
+  if (shape.before > 0u) {
+    for (var k = 0; k < 3; k++) { before[k] = moved(thing, corner_of(cluster.first_corner + shape.before + ((three >> (8u * u32(k))) & 255u)).place); }
+  } else {
+    before = mat3x3f(still[0] + sway(thing, shape, a.place, still[0], frame.wind.w), still[1] + sway(thing, shape, b.place, still[1], frame.wind.w), still[2] + sway(thing, shape, c.place, still[2], frame.wind.w));
+  }
   let motion = on_screen(now * i.at, frame.still) - on_screen(before * i.at, frame.before);
   let own = 0.86 + 0.28 * chance(thing.own + 77u);
   var shade = color.rgb * tint.rgb * mix(1.0, own, tint.a);
@@ -463,7 +468,7 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     return Seen(room.light / (exp2(step * 10.0) - 1.0) * tint.rgb, 1.0, normalize(n + (along * askew.x + up * askew.y) * 0.035), face, rounded, step, 4.0, inner);
   }
   if ((flags & 4u) != 0u) { return Seen(shade, 1.0, n, face, rounded, log2(m.z + 1.0) * 0.1, 2.0, motion); }
-  var whole = Seen(shade, detail.w, n, face, rounded, max(detail.z * m.z, 0.04), select(select(0.0, 0.8, (flags & 2u) != 0u), 3.0, (flags & METAL) != 0u), motion);
+  var whole = Seen(shade, detail.w, n, face, rounded, max(detail.z * m.z, 0.04), select(select(0.0, 0.8, (flags & 2u) != 0u), select(5.0, 3.0, (flags & METAL) != 0u), (flags & (METAL | SKIN)) != 0u), motion);
   if (is_bird(thing) || (flags & 2u) != 0u) { return whole; }
   let place = now * i.at;
   // Only what people built has pieces or metal. On a wide triangle, such as that of a plank, only the part where the rounded

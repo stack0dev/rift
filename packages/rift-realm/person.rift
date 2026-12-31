@@ -1,0 +1,1128 @@
+module person
+
+import bake
+import gltf
+import noise
+import render
+import space
+
+// Makes people from the free data of MakeHuman (CC0): the mesh of a body, the shapes that change it, its bones, and the hair,
+// the eyes, and the teeth that fit any body. `people.sh` makes the pictures.
+//
+//   rift run --entry person.main packages/rift-realm packages/rift-gpu -- PEOPLE NAME OUT
+//
+// PEOPLE is the folder with `data` (the folder `makehuman/data` of the repository of MakeHuman), `sys` (its pack of system
+// assets), and `look` (from people.sh). The clothes are cut from the parts of the mesh that lie around the body.
+//
+// A mesh here has four corners for each face. A face names a point and a place in the picture for each corner. Points are in
+// metres, with the feet at a height of 0, and a person looks along z.
+
+type Net = record {
+  points: List<F64>
+  faces: List<I64>
+  places: List<F64>
+  /// The place in the picture of each corner of a face.
+  marks: List<I64>
+  /// Which joints move each point, and how much: pairs of a joint and a weight.
+  skin: List<List<F64>>
+}
+
+type Joint = record {
+  name: Text
+  above: I64
+  at: space.P
+}
+
+type Body = record {
+  /// All points of the file, also those that only help. The clothes of a file count on their order.
+  points: List<F64>
+  net: Net
+  /// The group of each face.
+  groups: List<Text>
+  joints: List<Joint>
+}
+
+/// Who a person is. `shapes` are the files that change the body, each with how much of it. `skin`, `hair`, and `eye` name
+/// pictures.
+type Recipe = record {
+  shapes: Map<Text, F64>
+  hair: Text
+  skin: Text
+  eye: Text
+  /// The colours of the hair, the tunic, the trousers with the band of the neck, the leather, and what is on the head.
+  tones: List<List<F64>>
+  /// Where the skirt ends, from 0 at the knees to 1 at the ankles.
+  hem: F64
+  head: Head
+}
+
+type Head = union {
+  Bare
+  /// A cap of linen over the hair.
+  Coif
+  /// A hat of straw with a wide brim.
+  Straw
+}
+
+function data(people: Text) -> Text => people + "/data/mh/makehuman/data"
+
+// --- Files ---
+
+function lines(path: Text) -> Result<List<Text>, Text>
+effects { fs }
+{
+  return Ok(text_split(text_replace(file_read(path)?, "\r", ""), "\n"))
+}
+
+function words(line: Text) -> List<Text> => list_filter(text_split(text_replace(line, "\t", " "), " "), fn(w: Text) -> Bool { return w != "" })
+
+/// A number as MakeHuman writes it, such as `.5` and `-.2`.
+function number(word: Text) -> F64
+example number("-.25") == -0.25
+example number("3") == 3.0
+{
+  const below = text_starts_with(word, "-")
+  const plain = if below { text_slice(word, 1, text_length(word)) } else { word }
+  const whole = if text_starts_with(plain, ".") { "0" + plain } else { plain }
+  const size = option_unwrap_or(f64_of_text(whole), 0.0)
+  return if below { 0.0 - size } else { size }
+}
+
+function count_or(word: Text, other: I64) -> I64 => option_unwrap_or(int_of_text(word), other)
+
+function count(word: Text) -> I64 => count_or(word, 0)
+
+type Read = record {
+  net: Net
+  groups: List<Text>
+}
+
+/// Reads an OBJ file in decimetres. A triangle gets its last corner twice.
+function read_obj(path: Text) -> Result<Read, Text>
+effects { fs }
+{
+  var points: List<F64> = []
+  var places: List<F64> = []
+  var faces: List<I64> = []
+  var marks: List<I64> = []
+  var groups: List<Text> = []
+  var group = "all"
+  for line in lines(path)? {
+    const w = words(line)
+    if list_length(w) < 2 { continue }
+    if w[0] == "v" { for k in list_range(1, 4) { points = list_push(points, number(w[k])) } }
+    if w[0] == "vt" { for k in list_range(1, 3) { places = list_push(places, if k == 2 { 1.0 - number(w[k]) } else { number(w[k]) }) } }
+    if w[0] == "g" { group = w[1] }
+    if w[0] == "f" {
+      for k in list_range(1, 5) {
+        const pair = text_split(w[int_min(k, list_length(w) - 1)], "/")
+        faces = list_push(faces, count(pair[0]) - 1)
+        marks = list_push(marks, if list_length(pair) > 1 { int_max(count(pair[1]) - 1, 0) } else { 0 })
+      }
+      groups = list_push(groups, group)
+    }
+  }
+  return Ok(Read { net: Net { points: points, faces: faces, places: if list_length(places) == 0 { [0.0, 0.0] } else { places }, marks: marks, skin: [] }, groups: groups })
+}
+
+/// Moves the points as the file of a shape says.
+function shape(points: List<F64>, path: Text, much: F64) -> Result<List<F64>, Text>
+effects { fs }
+{
+  var out = points
+  for line in lines(path)? {
+    const w = words(line)
+    if list_length(w) != 4 || text_starts_with(line, "#") { continue }
+    const at = count(w[0]) * 3
+    for k in list_range(0, 3) { out = list_set(out, at + k, out[at + k] + number(w[k + 1]) * much) }
+  }
+  return Ok(out)
+}
+
+/// The mean of some points.
+function middle(points: List<F64>, of: List<I64>) -> space.P {
+  var sum = space.p(0.0, 0.0, 0.0)
+  for v in of { sum = space.plus(sum, point(points, v)) }
+  return space.times(sum, 1.0 / f64_of_int(int_max(list_length(of), 1)))
+}
+
+function point(points: List<F64>, v: I64) -> space.P => space.p(points[v * 3], points[v * 3 + 1], points[v * 3 + 2])
+
+/// The bones of a body, each after the one that it hangs on.
+function read_joints(folder: Text, points: List<F64>) -> Result<List<Joint>, Text>
+effects { fs }
+{
+  const file = json_parse(file_read(folder + "/rigs/default.mhskel")?)?
+  const bones = match gltf.field(file, "bones") {
+    Json.Object(all) => all
+    _ => { return Err("the file of the bones has no bones") }
+  }
+  const spots = gltf.field(file, "joints")
+  var joints: List<Joint> = []
+  var known: Map<Text, I64> = map_empty()
+  while list_length(joints) < list_length(map_keys(bones)) {
+    const before = list_length(joints)
+    for name in map_keys(bones) {
+      if map_has(known, name) { continue }
+      const bone = map_get_or(bones, name, Json.Null)
+      const parent = gltf.text(gltf.field(bone, "parent"))
+      if parent != "" && !map_has(known, parent) { continue }
+      const of = list_map(gltf.items(gltf.field(spots, gltf.text(gltf.field(bone, "head")))), fn(j: Json) -> I64 { return gltf.whole(j, 0) })
+      known = map_set(known, name, list_length(joints))
+      joints = list_push(joints, Joint { name: name, above: if parent == "" { -1 } else { map_get_or(known, parent, -1) }, at: middle(points, of) })
+    }
+    if list_length(joints) == before { return Err("a bone hangs on one that is not there") }
+  }
+  return Ok(joints)
+}
+
+/// The joints of each point, with weights that add to 1.
+function read_skin(folder: Text, joints: List<Joint>, points: I64) -> Result<List<List<F64>>, Text>
+effects { fs }
+{
+  const weights = gltf.field(json_parse(file_read(folder + "/rigs/default_weights.mhw")?)?, "weights")
+  const none: List<F64> = []
+  var skin = list_map(list_range(0, points), fn(_: I64) -> List<F64> { return none })
+  for j in list_range(0, list_length(joints)) {
+    for pair in gltf.items(gltf.field(weights, joints[j].name)) {
+      const two = gltf.items(pair)
+      const v = gltf.whole(two[0], 0)
+      skin = list_set(skin, v, list_concat(skin[v], [f64_of_int(j), gltf.number(two[1], 0.0)]))
+    }
+  }
+  return Ok(list_map(skin, fn(s: List<F64>) -> List<F64> { return if list_length(s) == 0 { [0.0, 1.0] } else { blend([s], [1.0]) } }))
+}
+
+/// The mean of the joints of some points, with weights. The four that count most stay.
+function blend(all: List<List<F64>>, by: List<F64>) -> List<F64> {
+  var sums: Map<I64, F64> = map_empty()
+  for i in list_range(0, list_length(all)) {
+    for k in list_range(0, list_length(all[i]) / 2) {
+      const j = int_of_f64(all[i][k * 2])
+      sums = map_set(sums, j, map_get_or(sums, j, 0.0) + all[i][k * 2 + 1] * by[i])
+    }
+  }
+  const of = sums
+  const most = list_take(list_sort_by(map_keys(of), fn(a: I64, c: I64) -> Bool { return map_get_or(of, a, 0.0) > map_get_or(of, c, 0.0) }), 4)
+  const whole = list_fold(most, 0.0, fn(s: F64, j: I64) -> F64 { return s + map_get_or(of, j, 0.0) })
+  return list_flat_map(most, fn(j: I64) -> List<F64> { return [f64_of_int(j), map_get_or(of, j, 0.0) / f64_max(whole, 0.000001)] })
+}
+
+// --- Nets ---
+
+/// The part of a net with the faces for which `keep` is true. The points stay.
+function some(n: Net, keep: fn(I64) -> Bool) -> Net {
+  const kept = list_filter(list_range(0, list_length(n.faces) / 4), keep)
+  const of = fn(all: List<I64>) -> List<I64> { return list_flat_map(kept, fn(f: I64) -> List<I64> { return list_slice(all, f * 4, f * 4 + 4) }) }
+  return Net { ..n, faces: of(n.faces), marks: of(n.marks) }
+}
+
+/// The net without the points that no face has.
+function tight(n: Net) -> Net {
+  var known: Map<I64, I64> = map_empty()
+  var points: List<F64> = []
+  var skin: List<List<F64>> = []
+  var faces: List<I64> = []
+  for v in n.faces {
+    if !map_has(known, v) {
+      known = map_set(known, v, list_length(skin))
+      for k in list_range(0, 3) { points = list_push(points, n.points[v * 3 + k]) }
+      skin = list_push(skin, n.skin[v])
+    }
+    faces = list_push(faces, map_get_or(known, v, 0))
+  }
+  return Net { ..n, points: points, skin: skin, faces: faces }
+}
+
+function key(a: I64, b: I64) -> I64 => (int_min(a, b) << 24) | int_max(a, b)
+
+/// Cuts each face into four and rounds the net (Catmull and Clark). The edge of an open net stays on the line between its
+/// points.
+function finer(n: Net) -> Net {
+  const olds = list_length(n.points) / 3
+  const count_faces = list_length(n.faces) / 4
+  // The edges, with the faces beside each.
+  var edges: Map<I64, I64> = map_empty()
+  var ends: List<List<I64>> = []
+  for f in list_range(0, count_faces) {
+    for k in list_range(0, 4) {
+      const a = n.faces[f * 4 + k]
+      const b = n.faces[f * 4 + (k + 1) % 4]
+      if a == b { continue }
+      const e = map_get_or(edges, key(a, b), -1)
+      if e < 0 {
+        edges = map_set(edges, key(a, b), list_length(ends))
+        ends = list_push(ends, [a, b, f])
+      } else { ends = list_set(ends, e, list_push(ends[e], f)) }
+    }
+  }
+  const all_edges = edges
+  const centres = list_map(list_range(0, count_faces), fn(f: I64) -> space.P { return middle(n.points, list_slice(n.faces, f * 4, f * 4 + 4)) })
+  // For each old point: the sum of the centres and of the middles of the edges, and how many, for the inside and for the edge.
+  var faces_sum = list_map(list_range(0, olds), fn(_: I64) -> List<F64> { return [0.0, 0.0, 0.0, 0.0] })
+  var edges_sum = faces_sum
+  var rim_sum = faces_sum
+  const more = fn(s: List<F64>, at: space.P) -> List<F64> { return [s[0] + at.x, s[1] + at.y, s[2] + at.z, s[3] + 1.0] }
+  for f in list_range(0, count_faces) { for k in list_range(0, 4) {
+    const v = n.faces[f * 4 + k]
+    faces_sum = list_set(faces_sum, v, more(faces_sum[v], centres[f]))
+  } }
+  var mids: List<space.P> = []
+  for e in ends {
+    const half = space.times(space.plus(point(n.points, e[0]), point(n.points, e[1])), 0.5)
+    if list_length(e) == 4 { mids = list_push(mids, space.times(space.plus(space.times(half, 2.0), space.plus(centres[e[2]], centres[e[3]])), 0.25)) } else { mids = list_push(mids, half) }
+    for v in [e[0], e[1]] {
+      edges_sum = list_set(edges_sum, v, more(edges_sum[v], half))
+      if list_length(e) != 4 { rim_sum = list_set(rim_sum, v, more(rim_sum[v], half)) }
+    }
+  }
+  const mean = fn(s: List<F64>) -> space.P { return space.times(space.p(s[0], s[1], s[2]), 1.0 / f64_max(s[3], 1.0)) }
+  var points: List<F64> = []
+  const push = fn(all: List<F64>, at: space.P) -> List<F64> { return list_push(list_push(list_push(all, at.x), at.y), at.z) }
+  for v in list_range(0, olds) {
+    const here = point(n.points, v)
+    const sides = faces_sum[v][3]
+    points = push(points, if sides == 0.0 { here } else if rim_sum[v][3] > 0.0 { space.plus(space.times(here, 0.5), space.times(mean(rim_sum[v]), 0.5)) } else {
+      space.times(space.plus(space.plus(mean(faces_sum[v]), space.times(mean(edges_sum[v]), 2.0)), space.times(here, sides - 3.0)), 1.0 / sides)
+    })
+  }
+  for m in mids { points = push(points, m) }
+  for c in centres { points = push(points, c) }
+  var skin = n.skin
+  for e in ends { skin = list_push(skin, blend([n.skin[e[0]], n.skin[e[1]]], [0.5, 0.5])) }
+  for f in list_range(0, count_faces) { skin = list_push(skin, blend(list_map(list_range(0, 4), fn(k: I64) -> List<F64> { return n.skin[n.faces[f * 4 + k]] }), [0.25, 0.25, 0.25, 0.25])) }
+
+  // The places in the picture have edges of their own, and stay flat.
+  var places = n.places
+  var seams: Map<I64, I64> = map_empty()
+  var faces: List<I64> = []
+  var marks: List<I64> = []
+  const halfway = fn(a: I64, b: I64) -> List<F64> { return [(n.places[a * 2] + n.places[b * 2]) * 0.5, (n.places[a * 2 + 1] + n.places[b * 2 + 1]) * 0.5] }
+  for f in list_range(0, count_faces) {
+    const v = list_slice(n.faces, f * 4, f * 4 + 4)
+    const m = list_slice(n.marks, f * 4, f * 4 + 4)
+    var mid_marks: List<I64> = []
+    for k in list_range(0, 4) {
+      const pair = key(m[k], m[(k + 1) % 4])
+      var at = map_get_or(seams, pair, -1)
+      if at < 0 {
+        at = list_length(places) / 2
+        seams = map_set(seams, pair, at)
+        places = list_concat(places, halfway(m[k], m[(k + 1) % 4]))
+      }
+      mid_marks = list_push(mid_marks, at)
+    }
+    const centre = list_length(places) / 2
+    const a = halfway(m[0], m[2])
+    const b = halfway(m[1], m[3])
+    places = list_concat(places, [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5])
+    const mid = fn(k: I64) -> I64 { return if v[k] == v[(k + 1) % 4] { v[k] } else { olds + map_get_or(all_edges, key(v[k], v[(k + 1) % 4]), 0) } }
+    for k in list_range(0, 4) {
+      const last = (k + 3) % 4
+      faces = list_concat(faces, [v[k], mid(k), olds + list_length(ends) + f, mid(last)])
+      marks = list_concat(marks, [m[k], mid_marks[k], centre, mid_marks[last]])
+    }
+  }
+  return Net { points: points, faces: faces, places: places, marks: marks, skin: skin }
+}
+
+/// The normals of the points.
+function normals(n: Net) -> List<space.P> {
+  var sums = list_map(n.skin, fn(_: List<F64>) -> space.P { return space.p(0.0, 0.0, 0.0) })
+  for f in list_range(0, list_length(n.faces) / 4) {
+    const v = list_slice(n.faces, f * 4, f * 4 + 4)
+    const turn = space.cross(space.minus(point(n.points, v[2]), point(n.points, v[0])), space.minus(point(n.points, v[3]), point(n.points, v[1])))
+    for k in v { sums = list_set(sums, k, space.plus(sums[k], turn)) }
+  }
+  return list_map(sums, space.unit)
+}
+
+/// The points of a net, each moved by what `by` gives for its number, its place, and its normal.
+function pushed(n: Net, by: fn(I64, space.P, space.P) -> space.P) -> Net {
+  const all = normals(n)
+  return Net { ..n, points: list_flat_map(list_range(0, list_length(n.skin)), fn(v: I64) -> List<F64> {
+    const at = point(n.points, v)
+    const to = space.plus(at, by(v, at, all[v]))
+    return [to.x, to.y, to.z]
+  }) }
+}
+
+/// The points beside each point.
+function besides(n: Net) -> List<List<I64>> {
+  var beside = list_map(n.skin, fn(_: List<F64>) -> List<I64> {
+    const none: List<I64> = []
+    return none
+  })
+  // In a closed net a point has an edge to each neighbour once in this direction, and once in the other.
+  for f in list_range(0, list_length(n.faces) / 4) { for k in list_range(0, 4) {
+    const a = n.faces[f * 4 + k]
+    const b = n.faces[f * 4 + (k + 1) % 4]
+    if a != b { beside = list_set(beside, a, list_push(beside[a], b)) }
+  } }
+  return beside
+}
+
+/// Moves each point towards the middle of the ones beside it, `times` times. The points at the edge of the net stay.
+function relaxed(n: Net, times: I64, much: F64) -> Net {
+  const rims = rim(n)
+  const by = besides(n)
+  var points = n.points
+  for _ in list_range(0, times) {
+    const now = points
+    points = list_flat_map(list_range(0, list_length(by)), fn(v: I64) -> List<F64> {
+      const at = point(now, v)
+      if list_length(by[v]) == 0 || map_has(rims, v) { return [at.x, at.y, at.z] }
+      const to = space.plus(space.times(at, 1.0 - much), space.times(middle(now, by[v]), much))
+      return [to.x, to.y, to.z]
+    })
+  }
+  return Net { ..n, points: points }
+}
+
+/// The points at the edge of an open net, each with the next one along the edge.
+function rim(n: Net) -> Map<I64, I64> {
+  var both: Map<I64, Bool> = map_empty()
+  for f in list_range(0, list_length(n.faces) / 4) { for k in list_range(0, 4) { both = map_set(both, (n.faces[f * 4 + k] << 24) | n.faces[f * 4 + (k + 1) % 4], true) } }
+  var out: Map<I64, I64> = map_empty()
+  for e in map_keys(both) {
+    const a = e >> 24
+    const b = e & 16777215
+    if a != b && !map_has(both, (b << 24) | a) { out = map_set(out, a, b) }
+  }
+  return out
+}
+
+/// Makes the edges of an open net smooth lines.
+function trimmed(n: Net, times: I64) -> Net {
+  const next = rim(n)
+  var before: Map<I64, I64> = map_empty()
+  for v in map_keys(next) { before = map_set(before, map_get_or(next, v, v), v) }
+  var points = n.points
+  for _ in list_range(0, times) {
+    const now = points
+    for v in map_keys(next) {
+      const to = middle(now, [v, v, map_get_or(next, v, v), map_get_or(before, v, v)])
+      points = list_set(list_set(list_set(points, v * 3, to.x), v * 3 + 1, to.y), v * 3 + 2, to.z)
+    }
+  }
+  return Net { ..n, points: points }
+}
+
+/// Turns the edges of cloth in, so that it has a hem and no paper edge.
+function hemmed(n: Net, thick: F64) -> Net {
+  const all = normals(n)
+  const rims = rim(n)
+  var out = n
+  var inner: Map<I64, I64> = map_empty()
+  for v in map_keys(rims) {
+    const to = space.minus(point(n.points, v), space.times(all[v], thick))
+    inner = map_set(inner, v, list_length(out.skin))
+    out = Net { ..out, points: list_concat(out.points, [to.x, to.y, to.z]), skin: list_push(out.skin, n.skin[v]) }
+  }
+  var marks_of: Map<I64, I64> = map_empty()
+  for i in list_range(0, list_length(n.faces)) { marks_of = map_set(marks_of, n.faces[i], n.marks[i]) }
+  for v in map_keys(rims) {
+    const w = map_get_or(rims, v, v)
+    const a = map_get_or(marks_of, v, 0)
+    const b = map_get_or(marks_of, w, 0)
+    out = Net { ..out, faces: list_concat(out.faces, [w, v, map_get_or(inner, v, v), map_get_or(inner, w, w)]), marks: list_concat(out.marks, [b, a, a, b]) }
+  }
+  return out
+}
+
+/// The net with joints that change more slowly along it than those of the body, as those of cloth do.
+function eased(n: Net, times: I64) -> Net {
+  const beside = besides(n)
+  var skin = n.skin
+  for _ in list_range(0, times) {
+    const now = skin
+    skin = list_map(list_range(0, list_length(now)), fn(v: I64) -> List<F64> {
+      const near = beside[v]
+      if list_length(near) == 0 { return now[v] }
+      return blend(list_push(list_map(near, fn(k: I64) -> List<F64> { return now[k] }), now[v]), list_push(list_map(near, fn(_: I64) -> F64 { return 0.6 / f64_of_int(list_length(near)) }), 0.4))
+    })
+  }
+  return Net { ..n, skin: skin }
+}
+
+/// A net as a part of a mesh: a corner for each pair of a point and a place in the picture. `free` is for cloth that hangs around
+/// the legs, which push it.
+function part(n: Net, material: I64, free: Bool) -> gltf.Part {
+  var known: Map<I64, I64> = map_empty()
+  var points: List<F64> = []
+  var places: List<F64> = []
+  var round: List<F64> = []
+  var skin: List<I64> = []
+  var corners: List<I64> = []
+  const all = normals(n)
+  for i in list_range(0, list_length(n.faces)) {
+    const v = n.faces[i]
+    const pair = (v << 24) | n.marks[i]
+    var at = map_get_or(known, pair, -1)
+    if at < 0 {
+      at = list_length(places) / 2
+      known = map_set(known, pair, at)
+      for k in list_range(0, 3) { points = list_push(points, n.points[v * 3 + k]) }
+      round = list_push(list_push(list_push(round, all[v].x), all[v].y), all[v].z)
+      places = list_push(list_push(places, n.places[n.marks[i] * 2]), n.places[n.marks[i] * 2 + 1])
+      skin = list_concat(skin, packed(n.skin[v], if free { 254 } else { 255 }))
+    }
+    corners = list_push(corners, at)
+  }
+  var triangles: List<I64> = []
+  for f in list_range(0, list_length(corners) / 4) {
+    const c = list_slice(corners, f * 4, f * 4 + 4)
+    if c[0] != c[1] && c[1] != c[2] { triangles = list_concat(triangles, [c[0], c[1], c[2]]) }
+    if c[2] != c[3] && c[3] != c[0] { triangles = list_concat(triangles, [c[0], c[2], c[3]]) }
+  }
+  return gltf.Part { points: points, normals: round, places: places, triangles: triangles, material: material, skin: skin }
+}
+
+/// Four joints and four weights of 8 bits each, as two whole numbers. The weights add to `whole`: see pose.wgsl.
+function packed(skin: List<F64>, whole: I64) -> List<I64> {
+  var joints = 0
+  var weights = 0
+  var left = whole
+  for k in list_range(0, 4) {
+    const some_left = k * 2 < list_length(skin)
+    const much = if !some_left { 0 } else if k * 2 + 2 >= list_length(skin) { left } else { int_min(int_of_f64(skin[k * 2 + 1] * 255.0 + 0.5), left) }
+    if some_left { joints = joints | (int_of_f64(skin[k * 2]) << (8 * k)) }
+    weights = weights | (much << (8 * k))
+    left -= much
+  }
+  return [joints, weights]
+}
+
+// --- The body ---
+
+function read_body(people: Text, shapes: Map<Text, F64>) -> Result<Body, Text>
+effects { fs }
+{
+  const folder = data(people)
+  const file = read_obj(folder + "/3dobjs/base.obj")?
+  var points = file.net.points
+  for name in map_keys(shapes) { points = shape(points, f"{folder}/targets/{name}.target", map_get_or(shapes, name, 0.0))? }
+  // To metres, with the soles on the ground.
+  var low = 100.0
+  for i in list_range(0, list_length(file.net.faces)) { if file.groups[i / 4] == "body" { low = f64_min(low, points[file.net.faces[i] * 3 + 1]) } }
+  const ground = low
+  const shaped = points
+  points = list_map(list_range(0, list_length(shaped)), fn(i: I64) -> F64 { return (shaped[i] - if i % 3 == 1 { ground } else { 0.0 }) * 0.1 })
+  const joints = read_joints(folder, points)?
+  const skin = read_skin(folder, joints, list_length(points) / 3)?
+  return Ok(Body { points: points, net: Net { ..file.net, points: points, skin: skin }, groups: file.groups, joints: joints })
+}
+
+function group(b: Body, name: Text) -> Net => some(b.net, fn(f: I64) -> Bool { return b.groups[f] == name })
+
+/// A thing of MakeHuman that fits any body: each of its points says where it is by three points of the body.
+function fitted(b: Body, folder: Text, name: Text) -> Result<Net, Text>
+effects { fs }
+{
+  const net = read_obj(f"{folder}/{name}/{name}.obj")?.net
+  var sizes = [0.1, 0.1, 0.1]
+  var points: List<F64> = []
+  var skin: List<List<F64>> = []
+  var inside = false
+  for line in lines(f"{folder}/{name}/{name}.mhclo")? {
+    const w = words(line)
+    if list_length(w) == 0 || text_starts_with(line, "#") { continue }
+    for k in list_range(0, 3) {
+      if w[0] == ["x_scale", "y_scale", "z_scale"][k] {
+        const far = f64_abs(b.points[count(w[1]) * 3 + k] - b.points[count(w[2]) * 3 + k])
+        sizes = list_set(sizes, k, far / number(w[3]))
+      }
+    }
+    if w[0] == "verts" {
+      inside = true
+      continue
+    }
+    // In some files the material is named between the word `verts` and the first point.
+    if w[0] == "material" { continue }
+    if inside && count_or(w[0], -1) < 0 { inside = false }
+    if !inside { continue }
+    if list_length(w) == 1 {
+      const at = point(b.points, count(w[0]))
+      points = list_concat(points, [at.x, at.y, at.z])
+      skin = list_push(skin, b.net.skin[count(w[0])])
+      continue
+    }
+    const of = [count(w[0]), count(w[1]), count(w[2])]
+    const by = [number(w[3]), number(w[4]), number(w[5])]
+    for k in list_range(0, 3) { points = list_push(points, b.points[of[0] * 3 + k] * by[0] + b.points[of[1] * 3 + k] * by[1] + b.points[of[2] * 3 + k] * by[2] + number(w[6 + k]) * sizes[k]) }
+    skin = list_push(skin, blend(list_map(of, fn(v: I64) -> List<F64> { return b.net.skin[v] }), list_map(by, fn(v: F64) -> F64 { return f64_max(v, 0.0) })))
+  }
+  if list_length(points) != list_length(net.points) { return Err(f"{name} has {list_length(net.points) / 3} points and places for {list_length(points) / 3}") }
+  return Ok(Net { ..net, points: points, skin: skin })
+}
+
+function joint(b: Body, name: Text) -> space.P {
+  for j in b.joints { if j.name == name { return j.at } }
+  return space.p(0.0, 0.0, 0.0)
+}
+
+/// The name of the joint that moves a point most.
+function leads(b: Body, skin: List<F64>) -> Text => b.joints[int_of_f64(skin[0])].name
+
+function starts(name: Text, with: List<Text>) -> Bool => list_any(with, fn(w: Text) -> Bool { return text_starts_with(name, w) })
+
+/// Whether all four points of a face are so.
+function every(n: Net, f: I64, is: fn(I64) -> Bool) -> Bool => list_all(list_range(0, 4), fn(k: I64) -> Bool { return is(n.faces[f * 4 + k]) })
+
+/// Whether all four places in the picture of a face are so.
+function every_mark(n: Net, f: I64, is: fn(F64, F64) -> Bool) -> Bool => list_all(list_range(0, 4), fn(k: I64) -> Bool { return is(n.places[n.marks[f * 4 + k] * 2], n.places[n.marks[f * 4 + k] * 2 + 1]) })
+
+// --- Clothes ---
+
+/// How the names of the joints of an arm start.
+function arms() -> List<Text> => ["upperarm", "lowerarm", "wrist", "finger", "metacarpal"]
+
+/// Gives cloth its places in the picture, in turns around the limb or the trunk. `wide` is the metres that a picture covers.
+/// Without `limbs` all of it goes around the trunk.
+function wrapped(b: Body, n: Net, wide: F64, limbs: Bool) -> Net {
+  const hip = joint(b, "root")
+  // The line in the middle of the trunk, a leg, or an arm, and how many times the picture goes around it.
+  const lines_of = [
+    [hip, space.plus(hip, space.p(0.0, 1.0, 0.0))],
+    [joint(b, "upperarm01.L"), joint(b, "wrist.L")], [joint(b, "upperarm01.R"), joint(b, "wrist.R")],
+    [joint(b, "upperleg01.L"), joint(b, "foot.L")], [joint(b, "upperleg01.R"), joint(b, "foot.R")],
+  ]
+  const which = fn(f: I64) -> I64 {
+    var votes = [0, 0, 0, 0, 0]
+    for k in list_range(0, 4) {
+      const name = leads(b, n.skin[n.faces[f * 4 + k]])
+      const side = if text_ends_with(name, ".R") { 1 } else { 0 }
+      const at = if !limbs { 0 } else if starts(name, arms()) { 1 + side } else if starts(name, ["upperleg", "lowerleg", "foot", "toe"]) { 3 + side } else { 0 }
+      votes = list_set(votes, at, votes[at] + 1)
+    }
+    var best = 0
+    for i in list_range(1, 5) { if votes[i] > votes[best] { best = i } }
+    return best
+  }
+  var places: List<F64> = []
+  var marks: List<I64> = []
+  for f in list_range(0, list_length(n.faces) / 4) {
+    const at = which(f)
+    const line = lines_of[at]
+    const up = space.unit(space.minus(line[1], line[0]))
+    const x = space.unit(space.cross(up, space.p(0.0, 0.0, 1.0)))
+    const z = space.cross(x, up)
+    const around = f64_max(f64_round((if at == 0 { 1.05 } else if at < 3 { 0.36 } else { 0.5 }) / wide), 1.0)
+    var first = 0.0
+    for k in list_range(0, 4) {
+      const to = space.minus(point(n.points, n.faces[f * 4 + k]), line[0])
+      var turn = f64_atan2(space.dot(to, x), space.dot(to, z)) / 6.283185307179586
+      if k == 0 { first = turn }
+      if turn - first > 0.5 { turn -= 1.0 }
+      if turn - first < -0.5 { turn += 1.0 }
+      marks = list_push(marks, list_length(places) / 2)
+      places = list_concat(places, [turn * around, space.dot(to, up) / wide])
+    }
+  }
+  return merged(Net { ..n, places: places, marks: marks })
+}
+
+/// The net with one mark for the corners of a point that have the same place in the picture.
+function merged(n: Net) -> Net {
+  var known: Map<Text, I64> = map_empty()
+  var places: List<F64> = []
+  var marks: List<I64> = []
+  for i in list_range(0, list_length(n.faces)) {
+    const u = n.places[n.marks[i] * 2]
+    const v = n.places[n.marks[i] * 2 + 1]
+    const name = f"{n.faces[i]} {f64_round(u * 10000.0)} {f64_round(v * 10000.0)}"
+    var at = map_get_or(known, name, -1)
+    if at < 0 {
+      at = list_length(places) / 2
+      known = map_set(known, name, at)
+      places = list_push(list_push(places, u), v)
+    }
+    marks = list_push(marks, at)
+  }
+  return Net { ..n, places: places, marks: marks }
+}
+
+/// Folds of cloth at a place, around 0, long along `y`.
+function folds(at: space.P, own: I64) -> F64 => noise.rough_in(at.x * 9.0, at.y * 2.6, at.z * 9.0, 3, own) + 0.5 * f64_abs(noise.rough_in(at.x * 14.0, at.y * 5.0 + at.x * 9.0, at.z * 14.0, 2, own + 7))
+
+/// A tunic that hangs loose from the shoulders to the knees, with sleeves to the wrists.
+function tunic(b: Body) -> Net {
+  const waist = joint(b, "spine04").y
+  const neck = joint(b, "neck01")
+  const all = finer(tight(group(b, "helper-tights")))
+  const top = tight(some(all, fn(f: I64) -> Bool { return every(all, f, fn(v: I64) -> Bool {
+    const at = point(all.points, v)
+    const name = leads(b, all.skin[v])
+    return !starts(name, ["upperleg", "lowerleg", "foot"]) && at.y > waist - 0.02 && space.long(space.minus(at, space.plus(neck, space.p(0.0, 0.035, 0.0)))) > 0.092
+  }) }))
+  return pushed(relaxed(round_necked(b, trimmed(top, 40)), 14, 0.5), fn(_: I64, _: space.P, n: space.P) -> space.P { return space.times(n, 0.012) })
+}
+
+/// How high the edge of a skirt is.
+function hem_at(b: Body, hem: F64) -> F64 {
+  const knee = joint(b, "lowerleg01.L").y
+  return knee - 0.03 + (joint(b, "foot.L").y + 0.06 - knee) * hem
+}
+
+function skirt(b: Body, hem: F64) -> Net {
+  const waist = joint(b, "spine04").y
+  const low = hem_at(b, hem)
+  const all = group(b, "helper-skirt")
+  const part_of = tight(some(all, fn(f: I64) -> Bool { return every(all, f, fn(v: I64) -> Bool {
+    const at = point(all.points, v)
+    return at.y > low && at.y < waist + 0.03
+  }) }))
+  // It hangs from the hips. pose.wgsl moves it with the legs.
+  const loose = Net { ..part_of, skin: list_map(part_of.skin, fn(_: List<F64>) -> List<F64> { return [0.0, 1.0] }) }
+  return finer(pushed(loose, fn(_: I64, _: space.P, n: space.P) -> space.P { return space.times(n, 0.012) }))
+}
+
+/// Trousers as far as one can see them below a skirt.
+function trousers(b: Body, hem: F64) -> Net {
+  const all = group(b, "helper-tights")
+  const waist = hem_at(b, hem) + 0.06
+  const low = joint(b, "foot.L").y + 0.13
+  return finer(pushed(relaxed(tight(some(all, fn(f: I64) -> Bool { return every(all, f, fn(v: I64) -> Bool { return point(all.points, v).y < waist && point(all.points, v).y > low && !starts(leads(b, all.skin[v]), arms()) }) })), 4, 0.5), fn(_: I64, _: space.P, n: space.P) -> space.P { return space.times(n, 0.008) }))
+}
+
+/// A line around some points of a plane: for each direction from their middle, how far it is to the edge of the smallest
+/// round shape without dents that holds them all.
+function around(points: List<List<F64>>, sides: I64) -> List<List<F64>> {
+  var low = [1000.0, 1000.0]
+  var high = [-1000.0, -1000.0]
+  for q in points { for k in list_range(0, 2) {
+    low = list_set(low, k, f64_min(low[k], q[k]))
+    high = list_set(high, k, f64_max(high[k], q[k]))
+  } }
+  const mid = [(low[0] + high[0]) * 0.5, (low[1] + high[1]) * 0.5]
+  const turns = list_map(list_range(0, sides), fn(i: I64) -> F64 { return f64_of_int(i) / f64_of_int(sides) * 6.283185307179586 })
+  const reach = list_map(turns, fn(a: F64) -> F64 { return list_fold(points, 0.0, fn(far: F64, q: List<F64>) -> F64 { return f64_max(far, (q[0] - mid[0]) * f64_sin(a) + (q[1] - mid[1]) * f64_cos(a)) }) })
+  return list_map(turns, fn(a: F64) -> List<F64> {
+    var long = 1000.0
+    for i in list_range(0, sides) {
+      const lean = f64_cos(a - turns[i])
+      if lean > 0.1 { long = f64_min(long, reach[i] / lean) }
+    }
+    return [mid[0] + f64_sin(a) * long, mid[1] + f64_cos(a) * long]
+  })
+}
+
+/// A soft boot to the middle of the calf. Its rings lie flat around the leg, turn around the front of the ankle to go around
+/// the heel, and stand up along the foot.
+function boot(b: Body, side: Text) -> Net {
+  const all = group(b, "body")
+  const ankle = joint(b, f"foot.{side}")
+  const foot = finer(tight(some(all, fn(f: I64) -> Bool { return every(all, f, fn(v: I64) -> Bool {
+    const name = leads(b, all.skin[v])
+    return point(all.points, v).y < ankle.y + 0.3 && text_ends_with(name, "." + side) && starts(name, ["foot", "toe", "lowerleg"])
+  }) })))
+  const tip = joint(b, f"toe3-1.{side}")
+  const ahead = space.unit(space.p(tip.x - ankle.x, 0.0, tip.z - ankle.z))
+  const across = space.p(ahead.z, 0.0, 0.0 - ahead.x)
+  const up = space.p(0.0, 1.0, 0.0)
+  const every_point = list_map(list_range(0, list_length(foot.skin)), fn(v: I64) -> space.P { return point(foot.points, v) })
+  var front = -1.0
+  var end = -1.0
+  const bend = ankle.y + 0.025
+  for q in every_point {
+    const far = space.dot(space.minus(q, ankle), ahead)
+    if f64_abs(q.y - bend) < 0.012 { front = f64_max(front, far) }
+    end = f64_max(end, far)
+  }
+  const pivot = space.plus(space.p(ankle.x, bend, ankle.z), space.times(ahead, front))
+  const sides = 20
+  const back = space.times(ahead, -1.0)
+  // Each ring has a middle, the direction out from the pivot in its plane, how much cloth lies over the leg, and how thick a
+  // slice of the foot it measures.
+  var rings: List<List<space.P>> = []
+  const ring = fn(at: space.P, out: space.P, loose: F64, deep: F64, half: Bool) -> List<space.P> {
+    const over = space.cross(across, out)
+    const near = list_filter(every_point, fn(q: space.P) -> Bool {
+      const to = space.minus(q, at)
+      return f64_abs(space.dot(to, over)) < deep && (!half || space.dot(to, out) > -0.004)
+    })
+    const flat = list_map(near, fn(q: space.P) -> List<F64> { return [space.dot(space.minus(q, at), across), space.dot(space.minus(q, at), out)] })
+    var mid = [0.0, 0.0]
+    for q in flat { mid = [mid[0] + q[0] / f64_of_int(list_length(flat)), mid[1] + q[1] / f64_of_int(list_length(flat))] }
+    const centre = mid
+    return list_map(around(flat, sides), fn(q: List<F64>) -> space.P {
+      const long = f64_max(f64_sqrt((q[0] - centre[0]) * (q[0] - centre[0]) + (q[1] - centre[1]) * (q[1] - centre[1])), 0.001)
+      const more = 1.0 + loose / long
+      const to = space.plus(at, space.plus(space.times(across, centre[0] + (q[0] - centre[0]) * more), space.times(out, centre[1] + (q[1] - centre[1]) * more)))
+      return space.p(to.x, f64_max(to.y, 0.0), to.z)
+    })
+  }
+  for i in list_range(0, 7) {
+    const t = f64_of_int(i) / 7.0
+    rings = list_push(rings, ring(space.plus(pivot, space.times(up, 0.2 * (1.0 - t))), back, 0.026 - 0.016 * t, 0.012, false))
+  }
+  for i in list_range(0, 7) {
+    const a = f64_of_int(i) / 7.0 * 1.5707963
+    rings = list_push(rings, ring(pivot, space.minus(space.times(back, f64_cos(a)), space.times(up, f64_sin(a))), 0.009, 0.01, true))
+  }
+  const long = end - front - 0.012
+  for i in list_range(0, 9) { rings = list_push(rings, ring(space.plus(pivot, space.times(ahead, long * f64_of_int(i) / 8.0)), space.times(up, -1.0), 0.008, 0.012, false)) }
+  // The round end over the toes.
+  const last = rings[list_length(rings) - 1]
+  const centre = space.times(list_fold(last, space.p(0.0, 0.0, 0.0), space.plus), 1.0 / f64_of_int(sides))
+  for cap in [[0.88, 0.012], [0.62, 0.021], [0.3, 0.026], [0.02, 0.027]] {
+    rings = list_push(rings, list_map(last, fn(q: space.P) -> space.P { return space.plus(space.plus(centre, space.times(space.minus(q, centre), cap[0])), space.times(ahead, cap[1])) }))
+  }
+  var points: List<F64> = []
+  var skin: List<List<F64>> = []
+  var faces: List<I64> = []
+  for i in list_range(0, list_length(rings)) { for k in list_range(0, sides) {
+    const at = rings[i][k]
+    var best = 0
+    var near = 1000.0
+    for v in list_range(0, list_length(every_point)) {
+      const to = space.minus(every_point[v], at)
+      const far = space.dot(to, to)
+      if far < near {
+        near = far
+        best = v
+      }
+    }
+    points = list_concat(points, [at.x, at.y, at.z])
+    skin = list_push(skin, foot.skin[best])
+    const next = (k + 1) % sides
+    if i > 0 { faces = list_concat(faces, [(i - 1) * sides + k, (i - 1) * sides + next, i * sides + next, i * sides + k]) }
+  } }
+  const net = Net { points: points, faces: faces, places: [0.0, 0.0], marks: list_map(faces, fn(_: I64) -> I64 { return 0 }), skin: skin }
+  // The sole stands out a little.
+  return pushed(finer(relaxed(net, 2, 0.4)), fn(_: I64, at: space.P, n: space.P) -> space.P { return if at.y < 0.014 { space.p(n.x * 0.005, 0.0 - at.y, n.z * 0.005) } else { space.p(0.0, 0.0, 0.0) } })
+}
+
+/// A belt around some clothes, `high` metres wide, with a buckle.
+function belt(b: Body, over: List<Net>, high: F64) -> Net {
+  const at = space.plus(joint(b, "spine04"), space.p(0.0, 0.012, 0.0))
+  const sides = 72
+  // How far the cloth reaches in each direction.
+  var far = list_map(list_range(0, sides), fn(_: I64) -> F64 { return 0.0 })
+  var skin: List<List<F64>> = list_map(far, fn(_: F64) -> List<F64> { return [0.0, 1.0] })
+  for n in over { for v in list_range(0, list_length(n.skin)) {
+    const to = space.minus(point(n.points, v), at)
+    if f64_abs(to.y) > high || starts(leads(b, n.skin[v]), arms()) { continue }
+    const side = (int_of_f64(f64_round(f64_atan2(to.x, to.z) / 6.283185307179586 * f64_of_int(sides))) + sides) % sides
+    const long = f64_sqrt(to.x * to.x + to.z * to.z)
+    if long > far[side] {
+      far = list_set(far, side, long)
+      skin = list_set(skin, side, n.skin[v])
+    }
+  } }
+  for _ in list_range(0, 3) {
+    const now = far
+    far = list_map(list_range(0, sides), fn(i: I64) -> F64 { return f64_max(now[i], (now[(i + 1) % sides] + now[(i + sides - 1) % sides]) * 0.5) })
+  }
+  const lines_of = [[-0.5, -0.004], [-0.5, 0.005], [-0.42, 0.0075], [0.42, 0.0075], [0.5, 0.005], [0.5, -0.004]]
+  var points: List<F64> = []
+  var joints: List<List<F64>> = []
+  for i in list_range(0, sides) {
+    const a = f64_of_int(i) / f64_of_int(sides) * 6.283185307179586
+    for l in lines_of {
+      const long = far[i] + l[1]
+      points = list_concat(points, [at.x + f64_sin(a) * long, at.y + l[0] * high, at.z + f64_cos(a) * long])
+      joints = list_push(joints, skin[i])
+    }
+  }
+  var faces: List<I64> = []
+  const rows = list_length(lines_of)
+  for i in list_range(0, sides) { for k in list_range(0, rows - 1) {
+    const next = (i + 1) % sides
+    faces = list_concat(faces, [i * rows + k, next * rows + k, next * rows + k + 1, i * rows + k + 1])
+  } }
+  return Net { points: points, faces: faces, places: [0.0, 0.0], marks: list_map(faces, fn(_: I64) -> I64 { return 0 }), skin: joints }
+}
+
+/// The line of a round neckline: the places of the edge of a tunic around the neck, made smooth, for 64 directions.
+function neckline(b: Body, over: Net) -> List<space.P> {
+  const neck = joint(b, "neck01")
+  const sides = 64
+  const none = [0.0, 0.0, 0.0, 0.0]
+  var sums = list_map(list_range(0, sides), fn(_: I64) -> List<F64> { return none })
+  for v in map_keys(rim(over)) {
+    const at = point(over.points, v)
+    const to = space.minus(at, neck)
+    if space.long(to) > 0.17 { continue }
+    const side = (int_of_f64(f64_round(f64_atan2(to.x, to.z) / 6.283185307179586 * f64_of_int(sides))) + sides) % sides
+    // A point counts for some directions to each side, so that no direction is without one and the line is smooth.
+    for k in list_range(-5, 6) {
+      const i = (side + k + sides) % sides
+      const much = 6.0 - f64_abs(f64_of_int(k))
+      sums = list_set(sums, i, [sums[i][0] + at.x * much, sums[i][1] + at.y * much, sums[i][2] + at.z * much, sums[i][3] + much])
+    }
+  }
+  return list_map(sums, fn(s: List<F64>) -> space.P { return space.times(space.p(s[0], s[1], s[2]), 1.0 / f64_max(s[3], 1.0)) })
+}
+
+/// The tunic with its edge on that line.
+function round_necked(b: Body, n: Net) -> Net {
+  const neck = joint(b, "neck01")
+  const line = neckline(b, n)
+  var points = n.points
+  for v in map_keys(rim(n)) {
+    const to = space.minus(point(n.points, v), neck)
+    if space.long(to) > 0.17 { continue }
+    const side = f64_atan2(to.x, to.z) / 6.283185307179586 * 64.0 + 64.0
+    const i = int_of_f64(side)
+    const at = space.plus(line[i % 64], space.times(space.minus(line[(i + 1) % 64], line[i % 64]), side - f64_of_int(i)))
+    points = list_set(list_set(list_set(points, v * 3, at.x), v * 3 + 1, at.y), v * 3 + 2, at.z)
+  }
+  return Net { ..n, points: points }
+}
+
+/// A round band sewn on the neckline of a tunic.
+function collar(b: Body, over: Net) -> Net {
+  const neck = joint(b, "neck01")
+  const sides = 64
+  const line = neckline(b, over)
+  const round = 8
+  var points: List<F64> = []
+  var skin: List<List<F64>> = []
+  var faces: List<I64> = []
+  for i in list_range(0, sides) {
+    const at = line[i]
+    const out = space.unit(space.p(at.x - neck.x, 0.0, at.z - neck.z))
+    var best = 0
+    for v in list_range(0, list_length(over.skin)) { if space.long(space.minus(point(over.points, v), at)) < space.long(space.minus(point(over.points, best), at)) { best = v } }
+    for k in list_range(0, round) {
+      const a = f64_of_int(k) / f64_of_int(round) * 6.283185307179586
+      const to = space.plus(at, space.plus(space.times(out, f64_sin(a) * 0.009), space.p(0.0, f64_cos(a) * 0.007, 0.0)))
+      points = list_concat(points, [to.x, to.y, to.z])
+      skin = list_push(skin, over.skin[best])
+      const next = (i + 1) % sides
+      faces = list_concat(faces, [i * round + k, i * round + (k + 1) % round, next * round + (k + 1) % round, next * round + k])
+    }
+  }
+  return Net { points: points, faces: faces, places: [0.0, 0.0], marks: list_map(faces, fn(_: I64) -> I64 { return 0 }), skin: skin }
+}
+
+/// The points of a head at a height, as a round line `loose` metres outside of them.
+function around_head(b: Body, head: List<space.P>, high: F64, sides: I64, loose: F64) -> List<space.P> {
+  const near = list_filter(head, fn(q: space.P) -> Bool { return f64_abs(q.y - high) < 0.012 })
+  const c = joint(b, "head")
+  return list_map(around(list_map(near, fn(q: space.P) -> List<F64> { return [q.x, q.z] }), sides), fn(q: List<F64>) -> space.P {
+    const out = space.unit(space.p(q[0] - c.x, 0.0, q[1] - c.z))
+    return space.p(q[0] + out.x * loose, high, q[1] + out.z * loose)
+  })
+}
+
+/// All that lies on a head goes with it. Each ring joins the one before.
+function ringed(b: Body, rings: List<List<space.P>>) -> Net {
+  const sides = list_length(rings[0])
+  var head = 0
+  for i in list_range(0, list_length(b.joints)) { if b.joints[i].name == "head" { head = i } }
+  var faces: List<I64> = []
+  for i in list_range(1, list_length(rings)) { for k in list_range(0, sides) { faces = list_concat(faces, [(i - 1) * sides + k, (i - 1) * sides + (k + 1) % sides, i * sides + (k + 1) % sides, i * sides + k]) } }
+  const own = [f64_of_int(head), 1.0]
+  return Net {
+    points: list_flat_map(rings, fn(line: List<space.P>) -> List<F64> { return list_flat_map(line, fn(q: space.P) -> List<F64> { return [q.x, q.y, q.z] }) }), faces: faces, places: [0.0, 0.0],
+    marks: list_map(faces, fn(_: I64) -> I64 { return 0 }), skin: list_map(list_range(0, list_length(rings) * sides), fn(_: I64) -> List<F64> { return own }),
+  }
+}
+
+function head_points(b: Body) -> List<space.P> {
+  const all = group(b, "body")
+  const low = joint(b, "head").y
+  return list_filter(list_map(all.faces, fn(v: I64) -> space.P { return point(all.points, v) }), fn(q: space.P) -> Bool { return q.y > low - 0.02 && f64_abs(q.x) < 0.13 })
+}
+
+/// A cap from the forehead over the ears to the neck.
+function coif(b: Body) -> Net {
+  const head = head_points(b)
+  const eye = joint(b, "eye.L")
+  const top = list_fold(head, 0.0, fn(m: F64, q: space.P) -> F64 { return f64_max(m, q.y) })
+  const sides = 48
+  const low = eye.y - 0.075
+  const steps = 16
+  var rings: List<List<space.P>> = []
+  for i in list_range(0, steps) {
+    const part = f64_sin(f64_of_int(i) / f64_of_int(steps - 1) * 1.5707963)
+    rings = list_push(rings, around_head(b, head, low + (top - 0.006 - low) * part, sides, 0.011))
+  }
+  const last = rings[steps - 1]
+  const c = space.times(list_fold(last, space.p(0.0, 0.0, 0.0), space.plus), 1.0 / f64_of_int(sides))
+  for one in [[0.6, 0.008], [0.05, 0.012]] { rings = list_push(rings, list_map(last, fn(q: space.P) -> space.P { return space.plus(space.plus(c, space.times(space.minus(q, c), one[0])), space.p(0.0, one[1], 0.0)) })) }
+  const whole = finer(ringed(b, rings))
+  const open = tight(some(whole, fn(f: I64) -> Bool { return every(whole, f, fn(v: I64) -> Bool {
+    const q = point(whole.points, v)
+    return q.z < eye.z - 0.062 || q.y > eye.y + 0.048
+  }) }))
+  return pushed(relaxed(trimmed(open, 24), 3, 0.5), fn(_: I64, at: space.P, n: space.P) -> space.P { return space.times(n, folds(space.times(at, 1.6), 71) * 0.006) })
+}
+
+/// A hat that sits on the forehead.
+function straw_hat(b: Body) -> Net {
+  const head = head_points(b)
+  const line = around_head(b, head, joint(b, "eye.L").y + 0.062, 48, 0.012)
+  const c = space.times(list_fold(line, space.p(0.0, 0.0, 0.0), space.plus), 1.0 / 48.0)
+  // How far from the line, as a part of its own distance and in metres, and how high. The straw is one sheet: a far form of two
+  // sheets this near each other would lose the brim.
+  const rows = [[1.0, 0.16, -0.017], [1.0, 0.12, -0.006], [1.0, 0.08, 0.001], [1.0, 0.012, 0.006], [1.0, 0.004, 0.012], [0.98, 0.004, 0.04], [0.9, 0.004, 0.07], [0.72, 0.0, 0.09], [0.38, 0.0, 0.098], [0.02, 0.0, 0.1]]
+  return finer(ringed(b, list_map(rows, fn(row: List<F64>) -> List<space.P> {
+    return list_map(line, fn(q: space.P) -> space.P {
+      const to = space.minus(q, c)
+      const at = space.plus(space.times(to, row[0]), space.times(space.unit(to), row[1]))
+      // The brim hangs down at its sides, and no hat is quite even.
+      const out = f64_max(row[1], 0.0)
+      const bent = out * (0.1 * f64_cos(2.0 * f64_atan2(to.x, to.z)) + 0.12 * noise.rough_in(at.x * 7.0, 0.0, at.z * 7.0, 2, 5))
+      return space.p(c.x + at.x, c.y + row[2] + bent, c.z + at.z)
+    })
+  })))
+}
+
+/// The skin that one sees: the head, the neck, and the hands.
+function bare(b: Body) -> Net {
+  const all = group(b, "body")
+  const neck = joint(b, "neck01")
+  return tight(some(all, fn(f: I64) -> Bool { return !every(all, f, fn(v: I64) -> Bool {
+    const at = point(all.points, v)
+    const name = leads(b, all.skin[v])
+    return !starts(name, ["wrist", "finger", "metacarpal", "lowerarm02", "neck", "head", "jaw", "special", "oris", "oculi", "orbicularis", "levator", "temporalis", "risorius", "tongue", "eye"]) && space.long(space.minus(at, neck)) > 0.16
+  }) }))
+}
+
+/// Skin that lies lower where hair or a cap covers it. Seen from afar both are coarse, and the skin would come through.
+function under(n: Net, over: List<Net>) -> Net {
+  const reach = 0.03
+  const cover = list_flat_map(over, fn(o: Net) -> List<space.P> { return list_map(list_range(0, list_length(o.skin)), fn(v: I64) -> space.P { return point(o.points, v) }) })
+  if list_length(cover) == 0 { return n }
+  const low = list_fold(cover, 1000.0, fn(m: F64, q: space.P) -> F64 { return f64_min(m, q.y) }) - reach
+  return pushed(n, fn(_: I64, at: space.P, up: space.P) -> space.P {
+    if at.y < low { return space.p(0.0, 0.0, 0.0) }
+    var count = 0
+    var sum = space.p(0.0, 0.0, 0.0)
+    for q in cover {
+      const to = space.minus(q, at)
+      if space.dot(to, to) > reach * reach { continue }
+      sum = space.plus(sum, space.minus(to, space.times(up, space.dot(to, up))))
+      count += 1
+    }
+    // At the edge of the hair all that is near lies on one side, and the skin stays.
+    if count < 3 { return space.p(0.0, 0.0, 0.0) }
+    const aside = space.long(sum) / f64_of_int(count) / reach
+    return space.times(up, -0.009 * (1.0 - noise.ramp(0.2, 0.45, aside)))
+  })
+}
+
+function cloth(b: Body, n: Net, wide: F64, much: F64, own: I64, limbs: Bool) -> Net {
+  const full = finer(eased(n, if limbs { 40 } else { 6 }))
+  return wrapped(b, hemmed(pushed(full, fn(_: I64, at: space.P, up: space.P) -> space.P { return space.times(up, folds(at, own) * much) }), 0.012), wide, limbs)
+}
+
+// --- People ---
+
+/// The shapes of a grown body. `old` goes from 0 for someone of 25 to 1 for someone of 90, and `heavy` from -1 to 1.
+function grown(sex: Text, old: F64, heavy: F64, more: List<Text>) -> Map<Text, F64> {
+  var out: Map<Text, F64> = map_empty()
+  for age in [["young", f"{1.0 - old}"], ["old", f"{old}"]] {
+    const much = number(age[1])
+    if much <= 0.0 { continue }
+    out = map_set(out, f"macrodetails/caucasian-{sex}-{age[0]}", much)
+    for weight in [["averageweight", f"{1.0 - f64_abs(heavy)}"], [if heavy > 0.0 { "maxweight" } else { "minweight" }, f"{f64_abs(heavy)}"]] {
+      const part = much * number(weight[1])
+      if part <= 0.0 { continue }
+      out = map_set(out, f"macrodetails/universal-{sex}-{age[0]}-averagemuscle-{weight[0]}", part)
+      out = map_set(out, f"macrodetails/proportions/{sex}-{age[0]}-averagemuscle-{weight[0]}-idealproportions", part * 0.4)
+    }
+  }
+  for one in more {
+    const parts = text_split(one, " ")
+    out = map_set(out, parts[0], number(parts[1]))
+  }
+  return out
+}
+
+/// The people that this file makes.
+function names() -> List<Text> => ["man", "woman", "elder", "widow", "farmer"]
+
+function recipe(name: Text) -> Result<Recipe, Text> {
+  const linen = [0.62, 0.55, 0.43]
+  const brown = [0.3, 0.2, 0.13]
+  const leather = [1.0, 1.0, 1.0]
+  return match name {
+    "man" => Ok(Recipe {
+      shapes: grown("male", 0.1, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.7"]), hair: "short02", skin: "man", eye: "brownlight",
+      tones: [[0.42, 0.28, 0.17], linen, [0.36, 0.3, 0.23], leather, linen], hem: 0.0, head: Head.Bare,
+    })
+    "woman" => Ok(Recipe {
+      shapes: grown("female", 0.0, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-oval 0.5"]), hair: "braid01", skin: "woman", eye: "blue",
+      tones: [[0.62, 0.42, 0.24], [0.2, 0.3, 0.42], linen, brown, [0.8, 0.76, 0.68]], hem: 0.85, head: Head.Bare,
+    })
+    "elder" => Ok(Recipe {
+      shapes: grown("male", 0.75, 0.0, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.8", "nose/nose-hump-incr 0.5"]), hair: "short04", skin: "elder", eye: "grey",
+      tones: [[2.0, 1.95, 1.88], [0.34, 0.33, 0.3], [0.24, 0.2, 0.16], brown, linen], hem: 0.45, head: Head.Bare,
+    })
+    "widow" => Ok(Recipe {
+      shapes: grown("female", 0.45, 0.35, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.5", "breast/female-young-averagemuscle-averageweight-mincup-averagefirmness 0.7", "head/head-round 0.6"]), hair: "short04", skin: "widow", eye: "brown",
+      tones: [[0.4, 0.3, 0.2], [0.4, 0.17, 0.12], linen, brown, [0.86, 0.82, 0.74]], hem: 0.9, head: Head.Coif,
+    })
+    "farmer" => Ok(Recipe {
+      shapes: grown("male", 0.3, 0.3, ["armslegs/l-upperarm-shoulder-muscle-decr 0.8", "armslegs/r-upperarm-shoulder-muscle-decr 0.8", "measure/measure-shoulder-dist-decr 0.6", "head/head-square 0.6", "nose/nose-scale-horiz-incr 0.5"]), hair: "short04", skin: "farmer", eye: "green",
+      tones: [[0.5, 0.33, 0.18], [0.36, 0.38, 0.2], [0.42, 0.3, 0.19], leather, [0.85, 0.66, 0.34]], hem: 0.0, head: Head.Straw,
+    })
+    _ => Err(f"there is no person {name}")
+  }
+}
+
+/// `to` with the looks of the materials of a person.
+function looks(to: Map<Text, render.Look>, name: Text) -> Result<Map<Text, render.Look>, Text> {
+  const r = recipe(name)?
+  const plain = render.Look { ..render.plain_look(), clean: true }
+  var out = to
+  for i in list_range(0, 5) { out = map_set(out, f"{name}/{i}", render.Look { ..plain, skin: i == 0 }) }
+  for i in list_range(0, 5) { out = map_set(out, f"{name}/{i + 5}", render.Look { ..plain, tint: r.tones[i] }) }
+  return Ok(out)
+}
+
+function main() -> Result<Unit, Text>
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length(args) != 3 { return Err("give the folder of the people, the name of one, and the file to write") }
+  const people = args[0]
+  const r = recipe(args[1])?
+  const b = read_body(people, r.shapes)?
+  const sys = people + "/sys"
+  const plain = tunic(b)
+  const top = cloth(b, plain, 0.35, 0.02, 11, true)
+  const low = cloth(b, skirt(b, r.hem), 0.35, 0.05, 23, false)
+  // The front of each eye is a clear shell of its own in the file. The renderer draws the eye behind it as wet.
+  const eyes = fitted(b, sys + "/eyes", "high-poly")?
+  const eyes_at = joint(b, "eye.L")
+  const bare_head = match r.head {
+    Head.Bare => true
+    _ => false
+  }
+  const hats: List<Net> = match r.head {
+    Head.Bare => []
+    Head.Coif => [wrapped(b, hemmed(coif(b), 0.004), 0.35, false)]
+    Head.Straw => [wrapped(b, straw_hat(b), 0.12, false)]
+  }
+  const on_head = list_map(hats, fn(n: Net) -> gltf.Part { return part(n, 9, false) })
+  // A hat leaves only the hair below it.
+  const all_hair: List<Net> = if r.hair == "" { [] } else { [fitted(b, sys + "/hair", r.hair)?] }
+  const head = finer(under(bare(b), list_concat(all_hair, hats)))
+  const hair = list_map(all_hair, fn(n: Net) -> gltf.Part {
+    return part(if bare_head { n } else { tight(some(n, fn(f: I64) -> Bool { return every(n, f, fn(v: I64) -> Bool { return point(n.points, v).y < eyes_at.y + 0.066 }) })) }, 5, false)
+  })
+  const parts = list_concat(list_concat(hair, on_head), [
+    part(head, 0, false),
+    part(finer(tight(some(eyes, fn(f: I64) -> Bool { return !every_mark(eyes, f, fn(u: F64, v: F64) -> Bool { return u > 0.87 && v > 0.87 }) }))), 1, false),
+    part(fitted(b, sys + "/teeth", "teeth_base")?, 2, false),
+    part(fitted(b, sys + "/eyelashes", "eyelashes01")?, 3, false),
+    part(fitted(b, sys + "/eyebrows", "eyebrow001")?, 4, false),
+    part(top, 6, false),
+    part(wrapped(b, collar(b, plain), 0.35, false), 7, false),
+    part(low, 6, true),
+    part(cloth(b, trousers(b, r.hem), 0.35, 0.018, 31, true), 7, false),
+    part(cloth(b, boot(b, "L"), 0.3, 0.005, 47, true), 8, false),
+    part(cloth(b, boot(b, "R"), 0.3, 0.005, 53, true), 8, false),
+    part(wrapped(b, belt(b, [top, low], 0.045), 0.3, false), 8, false),
+  ])
+  const own = fn(name: Text) -> gltf.Material { return gltf.Material { name: name, color: f"look/{name}_diff_2k.png", normal: f"look/{name}_nor_2k.png", rough: f"look/{name}_arm_2k.png" } }
+  const materials = list_map([r.skin, "eye_" + r.eye, "teeth", "lashes", "brows", if r.hair == "" { "short02" } else { r.hair }, "linen", "linen", "leather", "linen"], own)
+  bake.write_body(people, gltf.Model { meshes: [gltf.Mesh { name: args[1], parts: parts, far: [] }], materials: materials, pieced: true }, args[2], 200000, list_map(b.joints, fn(j: Joint) -> bake.Bone { return bake.Bone { name: j.name, above: j.above, at: [j.at.x, j.at.y, j.at.z] } }))?
+  print(f"{args[1]} has {list_length(b.joints)} joints")
+  return Ok(())
+}

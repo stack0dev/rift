@@ -289,7 +289,7 @@ effects { fs, io }
   ]
   print(f"{trees} trees, {list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {loaded.materials} materials, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return birds.over(render.Scene {
-    loaded: loaded, looks: looks, things: things, kinds: kinds, falls: [], lamps: [render.Lamp { at: space.plus(lamp, space.p(0.0, 0.28, 0.0)), reach: 7.0, light: [9.0, 4.0, 1.2], size: 0.3, flicker: 0.4 }], water: render.Water { high: 0.0, waves: 0.09, clear: 2.6, foam: 0.8, color: [0.045, 0.10, 0.095] }, grounds: grounds,
+    loaded: loaded, looks: looks, things: things, kinds: kinds, falls: [], lamps: [render.Lamp { at: space.plus(lamp, space.p(0.0, 0.28, 0.0)), reach: 7.0, light: [9.0, 4.0, 1.2], size: 0.3, flicker: 0.4 }], water: render.Water { high: 0.0, waves: 0.09, clear: 2.6, foam: 0.8, color: [0.045, 0.10, 0.095] }, people: [], grounds: grounds,
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers, marks: render.no_marks(),
       around: world.World { ..around, woods: world.Woods { leafy: first("crown"), leafies: 3, leafy_size: 1.0, fir: first("fir_sapling_medium"), firs: 3, fir_size: 2.6, cold: 190.0, line: 620.0 } } },
   }, solid, [birds.Flock { at: space.p(-15.0, terrain.height_of(land, -15.0, -110.0) + 34.0, -110.0), count: 24, wide: 48.0, size: 1.0 }])
