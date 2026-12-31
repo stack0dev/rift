@@ -193,7 +193,7 @@ function csrf_token(secret: Bytes, session_id: Text) -> Text
 example csrf_token(b"secret", "sess-1") == csrf_token(b"secret", "sess-1")
 example csrf_token(b"secret", "sess-1") != csrf_token(b"secret", "sess-2")
 {
-  return web_auth.base64url_encode(web_auth.hmac_sha256(secret, bytes_of_text("csrf:" + session_id)))
+  return web_auth.base64url_encode(hmac_sha256(secret, bytes_of_text("csrf:" + session_id)))
 }
 
 /// Verify the CSRF token in `header_name` using constant-time byte comparison.
@@ -207,7 +207,7 @@ example match web_http.parse_request(bytes_of_text("POST /submit HTTP/1.1\r\nHos
   const submitted = map_get_or<Text, Text>(req.headers, text_lower_ascii(header_name), "")
   if submitted == "" { return false }
   const expected = csrf_token(secret, session_id)
-  return web_auth.ct_eq(bytes_of_text(submitted), bytes_of_text(expected))
+  return bytes_eq_const(bytes_of_text(submitted), bytes_of_text(expected))
 }
 
 /// Create a channel-backed fixed-window rate limiter with a bounded key table.

@@ -1,6 +1,5 @@
 module web_migrate
 import web_db
-import web_auth
 import web_sqlite
 import web_pg
 
@@ -20,7 +19,7 @@ example migration(1, "users", "SELECT 1").name == "users"
 function checksum(sql: Text) -> Text
 example checksum("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 {
-  return hex_of_bytes(web_auth.sha256(bytes_of_text(sql)))
+  return hex_of_bytes(sha256(bytes_of_text(sql)))
 }
 
 function validate_plan(migrations: List<Migration>) -> Result<Unit, web_db.DbError>

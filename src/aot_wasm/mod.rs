@@ -29,6 +29,7 @@ mod js;
 mod json;
 mod json_parse;
 mod runtime;
+mod sha256;
 mod text_case;
 mod text_chars;
 mod text_ext;
@@ -886,6 +887,10 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         "bytes_pack_f32_le" | "bytes_unpack_f32_le" => {
             feat.bytes = true;
             feat.float_bytes = true;
+        }
+        "sha256" | "hmac_sha256" => {
+            feat.bytes = true;
+            feat.sha256 = true;
         }
         "list_remove" => feat.list_remove = true,
         "list_insert" => feat.list_insert = true,
@@ -3680,6 +3685,19 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[0]));
             c.local_get(lay.loc(args[1]));
             c.call(helpers.bytes_eq_const.expect("bytes_eq_const"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "sha256" => {
+            let (sha256, _) = helpers.sha256.expect("sha256");
+            c.local_get(lay.loc(args[0]));
+            c.call(sha256);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "hmac_sha256" => {
+            let (_, hmac_sha256) = helpers.sha256.expect("hmac_sha256");
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(hmac_sha256);
             c.local_set(lay.loc(dst.unwrap()));
         }
         "bytes_of_text" => {
