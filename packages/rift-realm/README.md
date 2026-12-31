@@ -109,8 +109,8 @@ around a lake and grows 261,000 plants and stones. The street has 26 lamps under
 The wood in snow has 2,600 placed things and grows 84,000. The
 lake path has 4,600 placed things and grows 45,000, with scans of Quixel Megascans.
 The square before the house of a guild grows 69,000. A frame of 1920
-by 1080 took 14 ms at the castle and the lake, 15 ms at the waterfall, 16 ms in the valley, 17 ms in the forest, the street,
-and the square, and 19 ms in the village and the snow, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
+by 1080 took 14 ms at the castle and the lake, 15 ms at the waterfall and in the square, 16 ms in the valley,
+17 ms in the forest and the street, and 19 ms in the village and the snow, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
 
 ## Checks
 
