@@ -1,0 +1,44 @@
+module sha256
+
+function pattern(length: I64) -> Bytes {
+  var bytes = bytes_empty()
+  for i in list_range(0, length) {
+    bytes = bytes_push(bytes, u8_wrap(i * 7 + length))
+  }
+  return bytes
+}
+
+function repeated(byte: U8, count: I64) -> Bytes {
+  var bytes = bytes_empty()
+  for _ in list_range(0, count) {
+    bytes = bytes_push(bytes, byte)
+  }
+  return bytes
+}
+
+function show(digest: Bytes) -> Unit effects { io } {
+  print(hex_of_bytes(digest))
+}
+
+function main() -> Unit effects { io } {
+  // The examples of FIPS 180-4, the empty message, and a million of the letter a.
+  show(sha256(b""))
+  show(sha256(b"abc"))
+  show(sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+  show(sha256(repeated(b'a', 1000000)))
+  // Tests 1, 2, and 6 of RFC 4231.
+  show(hmac_sha256(repeated(b'\x0b', 20), b"Hi There"))
+  show(hmac_sha256(b"Jefe", b"what do ya want for nothing?"))
+  show(hmac_sha256(repeated(b'\xaa', 131), b"Test Using Larger Than Block-Size Key - Hash Key First"))
+  // Every length of a message, and of a key, around the ends of a block.
+  var lengths = bytes_empty()
+  for n in list_range(0, 201) {
+    lengths = sha256(bytes_concat(lengths, sha256(pattern(n))))
+  }
+  show(lengths)
+  var keys = bytes_empty()
+  for n in list_range(0, 140) {
+    keys = sha256(bytes_concat(keys, hmac_sha256(pattern(n), pattern(200 - n))))
+  }
+  show(keys)
+}

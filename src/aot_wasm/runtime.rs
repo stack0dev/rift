@@ -8,6 +8,7 @@ use super::array::{
 use super::encode::*;
 use super::f64_fmt::{F64FmtDeps, emit_f64_fmt_helpers};
 use super::json::{JsonDeps, emit_json_helpers};
+use super::sha256::{build_blocks, build_finish, build_hmac_sha256, build_sha256};
 use super::text_case::{CaseDeps, emit_unicode_case};
 use super::text_chars::{build_text_ascii, build_text_length, build_text_slice};
 use super::text_ext::{TextExtDeps, TextExtHelpers, emit_text_ext_helpers};
@@ -15,6 +16,7 @@ use super::values::{
     PartsEq, build_drop_at_body, build_drop_body, build_eq_at_body, build_parts_eq_body,
     build_val_eq_body,
 };
+use crate::pkg::Sha256;
 
 /// Feature flags determined by scanning the reachable call graph so small programs
 /// (like `fib`) emit tiny `.wasm` binaries without unused runtime helpers.
@@ -38,6 +40,7 @@ pub struct Features {
     pub list_insert: bool,
     pub bytes: bool,
     pub float_bytes: bool,
+    pub sha256: bool,
     pub map: bool,
     /// Whether a map key is hashed, which needs `random_get`.
     pub map_key: bool,
@@ -127,6 +130,8 @@ pub struct Helpers {
     pub bytes_of_list: Option<u32>,
     pub list_of_bytes: Option<u32>,
     pub float_bytes: Option<(u32, u32)>,
+    /// `sha256` and `hmac_sha256`.
+    pub sha256: Option<(u32, u32)>,
     pub val_eq: Option<u32>,
     pub map_empty: Option<u32>,
     pub map_set: Option<u32>,
@@ -739,6 +744,27 @@ pub fn emit_helpers(
         );
         (pack, unpack)
     });
+    let sha256 = feat.sha256.then(|| {
+        let bytes_alloc = bytes_alloc.expect("bytes");
+        let constants = data.add_words(Sha256::ROUND_CONSTANTS);
+        let blocks = e.add(vec![TY_I32, TY_I32], vec![], build_blocks(constants));
+        let finish = e.add(
+            vec![TY_I32, TY_I32, TY_I32, TY_I32],
+            vec![],
+            build_finish(blocks, memcpy),
+        );
+        let sha256 = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_sha256(bytes_alloc, finish),
+        );
+        let hmac_sha256 = e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_hmac_sha256(bytes_alloc, memcpy, blocks, finish),
+        );
+        (sha256, hmac_sha256)
+    });
     let array = if feat.array {
         Some(emit_array_helpers(
             ArrayDeps {
@@ -851,6 +877,7 @@ pub fn emit_helpers(
         bytes_of_list,
         list_of_bytes,
         float_bytes,
+        sha256,
         val_eq,
         map_empty,
         map_set,

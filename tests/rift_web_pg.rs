@@ -59,11 +59,7 @@ import web_pg
 import web_db
 
 function vectors() -> Result<Unit,web_db.DbError> {
-  if hex_of_bytes(web_pg.sha256(b"abc")) != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" { return Err(web_db.db_error("TEST","SHA-256")) }
   if hex_of_bytes(web_pg.md5(b"abc")) != "900150983cd24fb0d6963f7d28e17f72" { return Err(web_db.db_error("TEST","MD5")) }
-  var key = b""
-  for _ in list_range(0,20) { key = bytes_push(key,11) }
-  if hex_of_bytes(web_pg.hmac(web_pg.hmac_key(key),b"Hi There")) != "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7" { return Err(web_db.db_error("TEST","HMAC-SHA-256")) }
   const salt = web_pg.unbase64("W22ZaJ0SNY7soEsUEjb6gQ==")?
   if hex_of_bytes(web_pg.salted_password("pencil",salt,4096)) != "c4a49510323ab4f952cac1fa99441939e78ea74d6be81ddf7096e87513dc615d" {
     return Err(web_db.db_error("TEST","PBKDF2 block"))

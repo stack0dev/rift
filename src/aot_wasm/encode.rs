@@ -92,6 +92,7 @@ pub const OP_I32_XOR: u8 = 0x73;
 pub const OP_I32_SHL: u8 = 0x74;
 pub const OP_I32_SHR_S: u8 = 0x75;
 pub const OP_I32_SHR_U: u8 = 0x76;
+pub const OP_I32_ROTR: u8 = 0x78;
 
 pub const OP_I64_POPCNT: u8 = 0x7b;
 pub const OP_I64_ADD: u8 = 0x7c;
@@ -153,6 +154,7 @@ pub const FREELIST_CLASSES: i32 = 22; // 16 B .. 32 MiB (`16 << cls`)
 pub const SCRATCH_JSON_ERR: i32 = 516; // 4 bytes, the message of the error of `json_parse`
 pub const SCRATCH_DROP_LIST: i32 = 664; // 4-byte head of the containers still to free
 pub const SCRATCH_EQ_LIST: i32 = 668; // 4-byte head of the pairs still to compare
+pub const SCRATCH_SHA256: i32 = 672; // 224 bytes: a state, two blocks, and a key (672..896)
 pub const CALL_STACK_BASE: i32 = 1024; // 7 KiB call-value argument stack (1024..8192)
 pub const DATA_START: u32 = 8192;
 

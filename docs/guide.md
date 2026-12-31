@@ -1825,7 +1825,8 @@ effects { random }
 ```
 
 `text_length` counts characters. `random_below(limit)` returns 0 up to `limit - 1`,
-and `limit` must be above 0. `random_bytes(count)` returns `count` cryptographically
+and `limit` must be above 0. Its numbers can be guessed, so do not use it for a token, a
+key, a nonce, or another secret. `random_bytes(count)` returns `count` cryptographically
 random bytes from the operating system CSPRNG; `count` must be from 0 to 1048576 (1 MiB).
 
 ```rift
