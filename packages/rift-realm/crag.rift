@@ -98,7 +98,7 @@ function rock(name: Text, blocks: List<Block>, l: Lie, size: space.P, cell: F64,
   const cells = fn(half: F64) -> I64 { return int_of_f64(half * 2.0 / cell) }
   const skin = sculpt.skin(space.p(0.0 - size.x, 0.0 - size.y, 0.0 - size.z), cell, cells(size.x), cells(size.y), cells(size.z), 0.3, far)
   const places = list_flat_map(list_range(0, list_length(skin.points) / 3), fn(i: I64) -> List<F64> { return [skin.points[i * 3] / 3.0, 0.0 - skin.points[i * 3 + 1] / 3.0] })
-  return gltf.Mesh { name: name, parts: [gltf.Part { points: skin.points, normals: [], places: places, triangles: skin.triangles, material: 0 }], far: [] }
+  return gltf.Mesh { name: name, parts: [gltf.Part { points: skin.points, normals: [], places: places, triangles: skin.triangles, material: 0, skin: [] }], far: [] }
 }
 
 /// Layers of blocks: each layer has fewer blocks than the one below, and they lie farther back.

@@ -2,6 +2,8 @@ module models
 
 import gltf
 import mac
+import motion
+import space
 
 // Loads the files that bake.rift wrote into the buffers of the renderer.
 
@@ -10,6 +12,12 @@ type Model = record {
   /// The number of its first shape.
   first: I64
   materials: List<mac.Material>
+  /// The bones that move it, with the first of its corners, how many it has, and four joints and four weights for each of them:
+  /// `packed` in person.rift. Most models have none.
+  bones: motion.Bones
+  corner: I64
+  corners: I64
+  skin: Bytes
 }
 
 type Loaded = record {
@@ -21,6 +29,9 @@ type Loaded = record {
   materials: I64
   models: Map<Text, Model>
 }
+
+/// A model that has nothing.
+function nobody() -> Model => Model { shapes: [], first: 0, materials: [], bones: motion.Bones { names: [], above: [], at: [] }, corner: 0, corners: 0, skin: bytes_empty() }
 
 function nothing(materials: I64) -> Loaded {
   return Loaded { shapes: [], forms: bytes_empty(), clusters: bytes_empty(), corners: bytes_empty(), triangles: bytes_empty(), materials: materials, models: map_empty() }
@@ -52,6 +63,8 @@ effects { fs }
   const corners = part(at, head(6), 6)
   at += head(6) * 24
   const triangles = part(at, head(7), 1)
+  at += head(7) * 4
+  const skin = bytes_slice(file, at, bytes_length(file))
   // The numbers of a shape count from the start of its file.
   const more = [0, 0, 0, 0, bytes_length(to.forms) / 16, 0, bytes_length(to.clusters) / 32, bytes_length(to.corners) / 24, bytes_length(to.triangles) / 4, to.materials, 0, 0]
   const moved = list_map(list_range(0, list_length(shapes)), fn(i: I64) -> F64 { return shapes[i] + f64_of_int(more[i % 12]) })
@@ -64,20 +77,46 @@ effects { fs }
   const materials = list_map(list_range(0, list_length(colors)), fn(i: I64) -> mac.Material {
     return mac.Material { color: path_of(colors[i]), alpha: path_of(alphas[i]), normal: path_of(normals[i]), rough: path_of(roughs[i]) }
   })
+  const spots = list_map(gltf.items(gltf.field(about, "at")), fn(v: Json) -> F64 { return gltf.number(v, 0.0) })
+  const bones = motion.Bones {
+    names: words(about, "bones"), above: list_map(gltf.items(gltf.field(about, "above")), fn(v: Json) -> I64 { return gltf.whole(v, 0) }),
+    at: list_map(list_range(0, list_length(spots) / 3), fn(i: I64) -> space.P { return space.p(spots[i * 3], spots[i * 3 + 1], spots[i * 3 + 2]) }),
+  }
+  if bytes_length(skin) != (if list_length(bones.names) > 0 { head(6) * 8 } else { 0 }) { return Err(f"{path} has bones for another number of corners") }
   return Ok(Loaded {
     shapes: list_concat(to.shapes, moved), forms: bytes_concat(to.forms, forms), clusters: bytes_concat(to.clusters, clusters),
     corners: bytes_concat(to.corners, corners), triangles: bytes_concat(to.triangles, triangles), materials: to.materials + list_length(materials),
-    models: map_set(to.models, name, Model { shapes: words(about, "shapes"), first: list_length(to.shapes) / 12, materials: materials }),
+    models: map_set(to.models, name, Model { shapes: words(about, "shapes"), first: list_length(to.shapes) / 12, materials: materials, bones: bones, corner: bytes_length(to.corners) / 24, corners: head(6), skin: skin }),
   })
 }
 
-/// The shapes as the shaders read them. Only the ball and the height of a shape are fractions. The rest are whole numbers,
-/// because a fraction of 32 bits cannot hold each number of a corner in a scene with more than 16 million of them.
+/// The shapes as the shaders read them: sixteen numbers for each. Only the ball and the height of a shape are fractions. The
+/// rest are whole numbers, because a fraction of 32 bits cannot hold each number of a corner in a scene with more than 16
+/// million of them. The last four are for a shape of `posed`, and 0 for others.
 function shapes_packed(loaded: Loaded) -> Bytes {
   var out = bytes_empty()
-  for i in list_range(0, list_length(loaded.shapes)) {
-    const column = i % 12
-    out = if column < 4 || column == 10 { bytes_concat(out, bytes_pack_f32_le([loaded.shapes[i]])) } else { bytes_push_u32_le(out, u32_wrap(int_of_f64(loaded.shapes[i]))) }
-  }
+  for i in list_range(0, list_length(loaded.shapes) / 12) { out = bytes_concat(out, shape_packed(list_slice(loaded.shapes, i * 12, i * 12 + 12), 0)) }
   return out
+}
+
+function shape_packed(shape: List<F64>, before: I64) -> Bytes {
+  var out = bytes_empty()
+  for i in list_range(0, 12) { out = if i < 4 || i == 10 { bytes_concat(out, bytes_pack_f32_le([shape[i]])) } else { bytes_push_u32_le(out, u32_wrap(int_of_f64(shape[i]))) } }
+  for v in [before, 0, 0, 0] { out = bytes_push_u32_le(out, u32_wrap(v)) }
+  return out
+}
+
+/// The shape of a person of their own: that of `m` with its corners from `corner` on, where pose.wgsl writes them, and those of
+/// the frame before after them. Its ball holds the body in every pose.
+function posed(loaded: Loaded, m: Model, corner: I64) -> Bytes {
+  const own = list_slice(loaded.shapes, m.first * 12, m.first * 12 + 12)
+  const ball = [own[0], own[1], own[2], own[3] * 1.35, own[4], own[5], own[6], own[7] + f64_of_int(corner - m.corner)]
+  return shape_packed(list_concat(ball, list_slice(own, 8, 12)), m.corners)
+}
+
+function model(loaded: Loaded, name: Text) -> Result<Model, Text> {
+  return match map_get(loaded.models, name) {
+    Some(m) => Ok(m)
+    None => Err(f"the scene has no model `{name}`")
+  }
 }

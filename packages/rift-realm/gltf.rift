@@ -12,9 +12,11 @@ type Part = record {
   places: List<F64>
   triangles: List<I64>
   material: I64
+  /// Two numbers for each corner of a body that bones move, or none: four joints of 8 bits, and how much each of them counts.
+  skin: List<I64>
 }
 
-function no_part(material: I64) -> Part => Part { points: [], normals: [], places: [], triangles: [], material: material }
+function no_part(material: I64) -> Part => Part { points: [], normals: [], places: [], triangles: [], material: material, skin: [] }
 
 type Mesh = record {
   name: Text
@@ -272,7 +274,7 @@ effects { fs }
       parts = list_push(parts, turned(Part {
         points: floats(file, buffer, field(own, "POSITION"), 3)?, normals: floats(file, buffer, field(own, "NORMAL"), 3)?,
         places: moved(floats(file, buffer, field(own, "TEXCOORD_0"), 2)?, colors[material]),
-        triangles: indexes(file, buffer, field(p, "indices"))?, material: material,
+        triangles: indexes(file, buffer, field(p, "indices"))?, material: material, skin: [],
       }, turns[i]))
     }
     meshes = list_push(meshes, Mesh { name: text(field(node, "name")), parts: parts, far: [] })

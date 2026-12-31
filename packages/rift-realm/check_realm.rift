@@ -1,7 +1,9 @@
 module check_realm
 
 import bake
+import crowd
 import gltf
+import motion
 import render
 import sculpt
 import solid
@@ -111,7 +113,7 @@ function loose_clusters() -> Bool {
 function nodes() -> Result<Bool, Text> {
   const file = json_parse("[{\"scale\":[2,2,2],\"children\":[1]},{\"rotation\":[0,0.70710678,0,0.70710678]},{\"scale\":[-1,1,1]}]")?
   const turns = gltf.turns_of(gltf.items(file))?
-  const part = gltf.Part { points: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], normals: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], places: [], triangles: [0, 1, 2], material: 0 }
+  const part = gltf.Part { points: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0], normals: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], places: [], triangles: [0, 1, 2], material: 0, skin: [] }
   const same = fn(a: List<F64>, b: List<F64>) -> Bool { return list_length(a) == list_length(b) && list_all(list_range(0, list_length(a)), fn(i: I64) -> Bool { return near(a[i], b[i], 0.00001) }) }
   const inner = gltf.turned(part, turns[1])
   const mirrored = gltf.turned(part, turns[2])
@@ -232,6 +234,32 @@ function places() -> Bool {
   return true
 }
 
+/// Three bones, one on top of the other.
+function column() -> motion.Bones => motion.Bones { names: ["low", "middle", "high"], above: [-1, 0, 1], at: [space.p(0.0, 0.0, 0.0), space.p(0.0, 1.0, 0.0), space.p(0.0, 2.0, 0.0)] }
+
+/// A bone turns with the one it hangs on and keeps its length, and its matrix takes the place in rest to the place in the pose.
+function bones() -> Bool {
+  const b = column()
+  const still = list_map(b.names, fn(_: Text) -> motion.Turn { return motion.no_turn() })
+  const pose = motion.Pose { turns: motion.bent(b, still, "middle", motion.around(space.p(0.0, 0.0, 1.0), 1.5707963267948966)), root: space.p(0.5, 0.0, 0.0) }
+  const at = motion.places(b, pose)
+  const m = list_slice(motion.matrices(pose, b, at), 24, 36)
+  const top = space.p(m[1] * 2.0 + m[3], m[5] * 2.0 + m[7], m[9] * 2.0 + m[11])
+  // Up turns to minus x.
+  return space.long(space.minus(at[2], space.p(-0.5, 1.0, 0.0))) < 0.000001 && space.long(space.minus(top, at[2])) < 0.000001
+}
+
+/// Someone on a closed way moves evenly, and is at the start again after its length.
+function ways() -> Bool {
+  const w = crowd.there_and_back([space.p(0.0, 0.0, 0.0), space.p(4.0, 0.0, 1.0), space.p(9.0, 0.0, 0.0)], 1.0)
+  for i in list_range(0, list_length(w.points)) {
+    const far = f64_of_int(i) * crowd.step()
+    const step = space.long(space.minus(crowd.place(w, far + crowd.step()), crowd.place(w, far)))
+    if step > crowd.step() * 1.001 || (step < crowd.step() * 0.95 && i < list_length(w.points) - 1) { return false }
+  }
+  return w.long > 18.0 && w.long < 22.0 && space.long(space.minus(crowd.place(w, w.long), crowd.place(w, 0.0))) < crowd.step()
+}
+
 /// The argument is the folder of the shaders.
 function main() -> Result<Unit, Text>
 effects { env, fs, io }
@@ -244,7 +272,7 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{around()} the land around meets that of the scene", f"{shaders(args[0])?} the shaders turn into Metal",
+    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
     print(line)

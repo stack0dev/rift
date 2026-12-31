@@ -91,7 +91,7 @@ function skins(of: I64, part: gltf.Part) -> List<gltf.Far> {
   var all: List<gltf.Far> = []
   for step in steps() {
     last = solid.simpler(skin.points, at, last, int_of_f64(step[0]))
-    all = list_push(all, gltf.Far { of: of, part: gltf.Part { points: skin.points, normals: soft, places: places, triangles: last.triangles, material: part.material }, canopy: true, error: step[1] * f64_max(high, small_height()) })
+    all = list_push(all, gltf.Far { of: of, part: gltf.Part { points: skin.points, normals: soft, places: places, triangles: last.triangles, material: part.material, skin: [] }, canopy: true, error: step[1] * f64_max(high, small_height()) })
   }
   return all
 }

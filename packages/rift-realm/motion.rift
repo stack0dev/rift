@@ -1,0 +1,464 @@
+module motion
+
+import noise
+import space
+
+// How people move: captured motion from BVH files, put on the bones of a person of person.rift.
+//
+// All turns here are those of a joint in the whole body, not in the joint above it. In rest every joint has no turn. A person
+// looks along z, and stands with the feet at a height of 0.
+
+/// A turn as a quaternion with a length of 1.
+type Turn = record {
+  x: F64
+  y: F64
+  z: F64
+  w: F64
+}
+
+/// The bones of a person, each after the one that it hangs on, with the places of their joints in rest.
+type Bones = record {
+  names: List<Text>
+  above: List<I64>
+  at: List<space.P>
+}
+
+/// A bone with a number of its own.
+type Share = record {
+  bone: Text
+  much: F64
+}
+
+function share(bone: Text, much: F64) -> Share => Share { bone: bone, much: much }
+
+/// How a body stands at one moment: the turn of each joint, and how far the first one is from its place in rest.
+type Pose = record {
+  turns: List<Turn>
+  root: space.P
+}
+
+/// Poses that follow each other in equal steps. After `seconds` the first one comes again. In that time the person goes
+/// `far` metres ahead, which is not in the poses.
+type Motion = record {
+  poses: List<Pose>
+  seconds: F64
+  far: F64
+}
+
+/// Where a person is at some moment, where they look (0 is along z), and the pose.
+type Stand = record {
+  at: space.P
+  turn: F64
+  pose: Pose
+}
+
+// --- Turns ---
+
+function no_turn() -> Turn => Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+/// A turn around an axis, in radians. Seen with the axis towards you, it goes against the clock.
+function around(axis: space.P, angle: F64) -> Turn {
+  const a = space.times(space.unit(axis), f64_sin(angle * 0.5))
+  return Turn { x: a.x, y: a.y, z: a.z, w: f64_cos(angle * 0.5) }
+}
+
+/// The turn that does `b` first and then `a`.
+function then(a: Turn, b: Turn) -> Turn {
+  return Turn {
+    x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+    y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+    z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+    w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+  }
+}
+
+function back(t: Turn) -> Turn => Turn { x: 0.0 - t.x, y: 0.0 - t.y, z: 0.0 - t.z, w: t.w }
+
+function apply(t: Turn, p: space.P) -> space.P {
+  const v = space.p(t.x, t.y, t.z)
+  const once = space.times(space.cross(v, p), 2.0)
+  return space.plus(space.plus(p, space.times(once, t.w)), space.cross(v, once))
+}
+
+function dot(a: Turn, b: Turn) -> F64 => a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+
+/// A turn between two that are near each other, for `part` from 0 to 1.
+function between(a: Turn, b: Turn, part: F64) -> Turn {
+  const p = 1.0 - part
+  const q = if dot(a, b) < 0.0 { 0.0 - part } else { part }
+  const t = Turn { x: a.x * p + b.x * q, y: a.y * p + b.y * q, z: a.z * p + b.z * q, w: a.w * p + b.w * q }
+  const by = 1.0 / f64_max(f64_sqrt(dot(t, t)), 0.000000001)
+  return Turn { x: t.x * by, y: t.y * by, z: t.z * by, w: t.w * by }
+}
+
+/// The shortest turn that takes one direction to another.
+function towards(from: space.P, to: space.P) -> Turn {
+  const a = space.unit(from)
+  const b = space.unit(to)
+  const v = space.cross(a, b)
+  const w = 1.0 + space.dot(a, b)
+  if w < 0.000001 { return around(space.cross(a, if f64_abs(a.x) < 0.9 { space.p(1.0, 0.0, 0.0) } else { space.p(0.0, 1.0, 0.0) }), 3.141592653589793) }
+  return between(Turn { x: v.x, y: v.y, z: v.z, w: w }, Turn { x: v.x, y: v.y, z: v.z, w: w }, 0.0)
+}
+
+function mixed(a: space.P, b: space.P, part: F64) -> space.P => space.plus(space.times(a, 1.0 - part), space.times(b, part))
+
+function pose_between(a: Pose, b: Pose, part: F64) -> Pose {
+  return Pose { turns: list_map(list_range(0, list_length(a.turns)), fn(j: I64) -> Turn { return between(a.turns[j], b.turns[j], part) }), root: mixed(a.root, b.root, part) }
+}
+
+// --- Captured motion ---
+
+/// The bones of a file and the poses in it, `step` seconds apart. `root` in them is a place.
+type Capture = record {
+  bones: Bones
+  poses: List<Pose>
+  step: F64
+}
+
+type Channel = record {
+  joint: I64
+  name: Text
+}
+
+function real(path: Text, word: Text) -> Result<F64, Text> {
+  // The files also write `.5` and `-.2`.
+  const below = text_starts_with(word, "-.")
+  const plain = if below { "-0" + text_slice(word, 1, text_length(word)) } else if text_starts_with(word, ".") { "0" + word } else { word }
+  return match f64_of_text(plain) {
+    Some(x) => Ok(x)
+    None => Err(f"{path}: \"{word}\" is not a number")
+  }
+}
+
+/// Reads a BVH file.
+function read(path: Text) -> Result<Capture, Text>
+effects { fs }
+{
+  const text = text_replace(text_replace(text_replace(file_read(path)?, "\r", " "), "\n", " "), "\t", " ")
+  const w = list_filter(text_split(text, " "), fn(word: Text) -> Bool { return word != "" })
+  const count = list_length(w)
+  var names: List<Text> = []
+  var above: List<I64> = []
+  var offsets: List<space.P> = []
+  var channels: List<Channel> = []
+  // The joints that are open.
+  var open: List<I64> = []
+  var i = 1
+  while i + 4 < count && w[i] != "MOTION" {
+    const last = if list_length(open) == 0 { -1 } else { open[list_length(open) - 1] }
+    if w[i] == "ROOT" || w[i] == "JOINT" || w[i] == "End" {
+      names = list_push(names, if w[i] == "End" && last >= 0 { names[last] + "End" } else { w[i + 1] })
+      above = list_push(above, last)
+      offsets = list_push(offsets, space.p(0.0, 0.0, 0.0))
+      open = list_push(open, list_length(names) - 1)
+      i += 3
+    } else if w[i] == "OFFSET" && last >= 0 {
+      offsets = list_set(offsets, last, space.p(real(path, w[i + 1])?, real(path, w[i + 2])?, real(path, w[i + 3])?))
+      i += 4
+    } else if w[i] == "CHANNELS" && last >= 0 {
+      const some = option_unwrap_or(int_of_text(w[i + 1]), 0)
+      for k in list_range(i + 2, int_min(i + 2 + some, count)) { channels = list_push(channels, Channel { joint: last, name: w[k] }) }
+      i += 2 + some
+    } else if w[i] == "}" && last >= 0 {
+      open = list_slice(open, 0, list_length(open) - 1)
+      i += 1
+    } else { return Err(f"{path} has \"{w[i]}\" where a joint must be") }
+  }
+  // MOTION, Frames:, their count, Frame, Time:, and the seconds of a step.
+  if i + 6 >= count { return Err(f"{path} has no motion") }
+  const frames = option_unwrap_or(int_of_text(w[i + 2]), 0)
+  const step = real(path, w[i + 5])?
+  const first = i + 6
+  const wide = list_length(channels)
+  if frames < 1 || step <= 0.0 || first + frames * wide > count { return Err(f"{path} ends too early") }
+  var poses: List<Pose> = []
+  for f in list_range(0, frames) {
+    var own = list_map(names, fn(_: Text) -> Turn { return no_turn() })
+    var root = space.p(0.0, 0.0, 0.0)
+    for c in list_range(0, wide) {
+      const v = real(path, w[first + f * wide + c])?
+      const joint = channels[c].joint
+      const name = channels[c].name
+      const turn = fn(axis: space.P) -> Turn { return around(axis, v * 0.017453292519943295) }
+      if text_ends_with(name, "rotation") {
+        const axis = if name == "Xrotation" { space.p(1.0, 0.0, 0.0) } else if name == "Yrotation" { space.p(0.0, 1.0, 0.0) } else { space.p(0.0, 0.0, 1.0) }
+        own = list_set(own, joint, then(own[joint], turn(axis)))
+      } else if above[joint] < 0 {
+        root = if name == "Xposition" { space.P { ..root, x: v } } else if name == "Yposition" { space.P { ..root, y: v } } else { space.P { ..root, z: v } }
+      }
+    }
+    for j in list_range(0, list_length(names)) { if above[j] >= 0 { own = list_set(own, j, then(own[above[j]], own[j])) } }
+    poses = list_push(poses, Pose { turns: own, root: root })
+  }
+  var at: List<space.P> = []
+  for j in list_range(0, list_length(names)) { at = list_push(at, if above[j] < 0 { space.p(0.0, 0.0, 0.0) } else { space.plus(at[above[j]], offsets[j]) }) }
+  return Ok(Capture { bones: Bones { names: names, above: above, at: at }, poses: poses, step: step })
+}
+
+/// The part of a capture from one frame to another, without the first `from` ones.
+function cut(c: Capture, from: I64, to: I64) -> Capture => Capture { ..c, poses: list_slice(c.poses, from, to) }
+
+function number_of(b: Bones, name: Text) -> I64 {
+  for i in list_range(0, list_length(b.names)) { if b.names[i] == name { return i } }
+  return -1
+}
+
+/// For joints of a person, the joint of the captures of Carnegie Mellon University that turns it, and the two joints between
+/// which each of the two bones lies. A bone without those has the same direction in the rest of both.
+function pairs() -> List<List<Text>> {
+  var all = [
+    ["root", "Hips"], ["spine05", "LowerBack"], ["spine04", "LowerBack"], ["spine03", "Spine"], ["spine02", "Spine"], ["spine01", "Spine1"],
+    ["neck01", "Neck"], ["neck02", "Neck"], ["neck03", "Neck1"], ["head", "Head"],
+  ]
+  for side in [["L", "Left"], ["R", "Right"]] {
+    const s = side[0]
+    const l = side[1]
+    for one in [
+      ["clavicle", "Shoulder"], ["shoulder01", "Shoulder"],
+      ["upperarm01", "Arm", "upperarm01", "lowerarm01", "Arm", "ForeArm"], ["lowerarm01", "ForeArm", "lowerarm01", "wrist", "ForeArm", "Hand"], ["wrist", "Hand", "lowerarm01", "wrist", "ForeArm", "Hand"],
+      ["upperleg01", "UpLeg", "upperleg01", "lowerleg01", "UpLeg", "Leg"], ["lowerleg01", "Leg", "lowerleg01", "foot", "Leg", "Foot"], ["foot", "Foot"],
+      ["toe1-1", "ToeBase"], ["toe2-1", "ToeBase"], ["toe3-1", "ToeBase"], ["toe4-1", "ToeBase"], ["toe5-1", "ToeBase"],
+    ] {
+      const own = fn(k: I64) -> Text { return f"{one[k]}.{s}" }
+      all = list_push(all, if list_length(one) == 2 { [own(0), l + one[1]] } else { [own(0), l + one[1], own(2), own(3), l + one[4], l + one[5]] })
+    }
+  }
+  return all
+}
+
+/// How each joint turns in the joint above it when nothing moves it: the fingers bend a little.
+function easy(b: Bones) -> List<Turn> {
+  var out = list_map(b.names, fn(_: Text) -> Turn { return no_turn() })
+  for side in ["L", "R"] {
+    const first = number_of(b, f"finger2-1.{side}")
+    const last = number_of(b, f"finger5-1.{side}")
+    if first < 0 || last < 0 { continue }
+    const over = space.unit(space.minus(b.at[last], b.at[first]))
+    const way = if side == "L" { 1.0 } else { -1.0 }
+    for finger in [2, 3, 4, 5] { for k in [1, 2, 3] {
+      const j = number_of(b, f"finger{finger}-{k}.{side}")
+      if j >= 0 { out = list_set(out, j, around(over, way * (0.2 + 0.05 * f64_of_int(finger)))) }
+    } }
+  }
+  return out
+}
+
+/// Puts a capture on the bones of a person. The person stands where the capture starts and looks along z.
+function onto(c: Capture, b: Bones) -> Result<Capture, Text> {
+  const from = c.bones
+  // For each joint, the one of the capture, and the turn from the rest of the one to that of the other.
+  var by = list_map(b.names, fn(_: Text) -> I64 { return -1 })
+  var rest = list_map(b.names, fn(_: Text) -> Turn { return no_turn() })
+  for pair in pairs() {
+    const j = number_of(b, pair[0])
+    const k = number_of(from, pair[1])
+    if j < 0 || k < 0 { return Err(f"there is no joint {pair[0]} or no {pair[1]}") }
+    by = list_set(by, j, k)
+    if list_length(pair) > 2 {
+      const own = space.minus(b.at[number_of(b, pair[3])], b.at[number_of(b, pair[2])])
+      const other = space.minus(from.at[number_of(from, pair[5])], from.at[number_of(from, pair[4])])
+      rest = list_set(rest, j, towards(own, other))
+    }
+  }
+  const joints = by
+  const rests = rest
+  const slack = easy(b)
+  const leg = space.long(space.minus(b.at[number_of(b, "upperleg01.L")], b.at[number_of(b, "foot.L")])) / space.long(space.minus(from.at[number_of(from, "LeftUpLeg")], from.at[number_of(from, "LeftFoot")]))
+  // The hips lie on the way that a walk goes, so the first pose says where the front is.
+  const hips = number_of(from, "Hips")
+  const front = apply(c.poses[0].turns[hips], space.p(0.0, 0.0, 1.0))
+  const turn = around(space.p(0.0, 1.0, 0.0), 0.0 - f64_atan2(front.x, front.z))
+  const start = c.poses[0].root
+  // In a walk the legs are never quite straight, so the hips stand lower than in rest by what the lowest foot says.
+  var poses: List<Pose> = []
+  for p in c.poses {
+    var turns: List<Turn> = []
+    for j in list_range(0, list_length(joints)) {
+      turns = list_push(turns, if joints[j] >= 0 { then(then(turn, p.turns[joints[j]]), rests[j]) } else if b.above[j] < 0 { turn } else { then(turns[b.above[j]], slack[j]) })
+    }
+    // The shoulder follows the arm a little, and the head stays more upright than the neck of someone who looks at the floor.
+    // In rest the arms are half up, and the shoulders with them.
+    for side in ["L", "R"] {
+      const j = number_of(b, "clavicle." + side)
+      turns = list_set(turns, j, then(turns[j], around(space.p(0.0, 0.0, 1.0), if side == "L" { -0.24 } else { 0.24 })))
+      const top = number_of(b, "shoulder01." + side)
+      turns = list_set(turns, top, between(turns[top], turns[number_of(b, "upperarm01." + side)], 0.35))
+    }
+    const chest = apply(turns[number_of(b, "spine01")], space.p(0.0, 0.0, 1.0))
+    const upright = around(space.p(0.0, 1.0, 0.0), f64_atan2(chest.x, chest.z))
+    for one in [share("neck01", 0.3), share("neck02", 0.5), share("neck03", 0.7), share("head", 0.8)] {
+      const j = number_of(b, one.bone)
+      turns = list_set(turns, j, between(turns[j], upright, one.much))
+    }
+    // The joints that nothing moves by itself, such as those of the face, go with the ones above them.
+    for j in list_range(0, list_length(joints)) { if joints[j] < 0 && b.above[j] >= 0 { turns = list_set(turns, j, then(turns[b.above[j]], slack[j])) } }
+    const go = apply(turn, space.minus(p.root, start))
+    poses = list_push(poses, Pose { turns: turns, root: space.times(go, leg) })
+  }
+  const all = poses
+  var low = 0.0
+  const feet = [number_of(b, "toe3-1.L"), number_of(b, "toe3-1.R"), number_of(b, "foot.L"), number_of(b, "foot.R")]
+  var lows: List<F64> = []
+  for p in all {
+    const at = places(b, p)
+    lows = list_push(lows, list_fold(feet, 1000.0, fn(least: F64, j: I64) -> F64 { return f64_min(least, at[j].y - b.at[j].y) }))
+  }
+  // Half of the poses have a foot that is lower than this.
+  low = list_sort(lows)[list_length(lows) / 2]
+  const down = low
+  return Ok(Capture { ..c, bones: b, poses: list_map(all, fn(p: Pose) -> Pose { return Pose { ..p, root: space.P { ..p.root, y: p.root.y - down } } }) })
+}
+
+/// Where the joints are in a pose.
+function places(b: Bones, p: Pose) -> List<space.P> {
+  var out: List<space.P> = []
+  for j in list_range(0, list_length(b.above)) {
+    const up = b.above[j]
+    out = list_push(out, if up < 0 { space.plus(b.at[j], p.root) } else { space.plus(out[up], apply(p.turns[up], space.minus(b.at[j], b.at[up]))) })
+  }
+  return out
+}
+
+/// How much two poses differ.
+function differ(a: Pose, b: Pose) -> F64 {
+  var sum = 0.0
+  for j in list_range(0, list_length(a.turns)) { sum += 1.0 - f64_abs(dot(a.turns[j], b.turns[j])) }
+  return sum
+}
+
+/// The two frames of a capture between which one step with each foot lies: the ones that are most alike.
+function round_of(c: Capture, least: F64, most: F64) -> List<I64> {
+  var best = [0, list_length(c.poses) - 1]
+  var alike = 1000000.0
+  for i in list_range(0, list_length(c.poses)) {
+    for k in list_range(i + int_of_f64(least / c.step), int_min(i + int_of_f64(most / c.step), list_length(c.poses))) {
+      const d = differ(c.poses[i], c.poses[k])
+      if d < alike {
+        alike = d
+        best = [i, k]
+      }
+    }
+  }
+  return best
+}
+
+/// A walk without an end from a capture that is on the bones of a person.
+function walk(c: Capture) -> Motion {
+  const ends = round_of(c, 0.8, 1.5)
+  const count = ends[1] - ends[0]
+  const first = c.poses[ends[0]]
+  const last = c.poses[ends[1]]
+  const go = space.minus(last.root, first.root)
+  // The person goes along z, whatever small turn the capture had.
+  const turn = around(space.p(0.0, 1.0, 0.0), 0.0 - f64_atan2(go.x, go.z))
+  var poses: List<Pose> = []
+  var middle = 0.0
+  for i in list_range(0, count) {
+    const part = f64_of_int(i) / f64_of_int(count)
+    const p = c.poses[ends[0] + i]
+    // What is left between the last pose and the first one goes away over the whole round.
+    const turns = list_map(list_range(0, list_length(p.turns)), fn(j: I64) -> Turn {
+      const more = then(first.turns[j], back(last.turns[j]))
+      return then(turn, then(between(no_turn(), more, part), p.turns[j]))
+    })
+    const at = apply(turn, space.minus(space.minus(p.root, first.root), space.times(go, part)))
+    middle += at.x / f64_of_int(count)
+    poses = list_push(poses, Pose { turns: turns, root: space.P { ..at, y: at.y + first.root.y } })
+  }
+  const side = middle
+  return Motion { poses: list_map(poses, fn(p: Pose) -> Pose { return Pose { ..p, root: space.P { ..p.root, x: p.root.x - side } } }), seconds: f64_of_int(count) * c.step, far: f64_sqrt(go.x * go.x + go.z * go.z) }
+}
+
+/// The pose at a time, in seconds from the first one.
+function at(m: Motion, time: F64) -> Pose {
+  const count = list_length(m.poses)
+  const n = time / m.seconds
+  const part = (n - f64_floor(n)) * f64_of_int(count)
+  const i = int_min(int_of_f64(part), count - 1)
+  return pose_between(m.poses[i], m.poses[(i + 1) % count], part - f64_of_int(i))
+}
+
+/// `turns` with `more` done to a joint and to all that hangs on it.
+function bent(b: Bones, turns: List<Turn>, name: Text, more: Turn) -> List<Turn> {
+  const from = number_of(b, name)
+  var goes: List<Bool> = []
+  for j in list_range(0, list_length(turns)) { goes = list_push(goes, j == from || (b.above[j] >= 0 && goes[b.above[j]])) }
+  const with = goes
+  return list_map(list_range(0, list_length(turns)), fn(j: I64) -> Turn { return if with[j] { then(more, turns[j]) } else { turns[j] } })
+}
+
+/// How someone who walks like this stands: as in the middle of all poses of the walk, with the feet turned out a little.
+function standing(m: Motion, b: Bones) -> Pose {
+  const count = list_length(m.poses)
+  var pose = m.poses[0]
+  for i in list_range(1, count) { pose = pose_between(pose, m.poses[i], 1.0 / f64_of_int(i + 1)) }
+  const up = space.p(0.0, 1.0, 0.0)
+  var turns = bent(b, bent(b, pose.turns, "upperleg01.L", around(up, 0.16)), "upperleg01.R", around(up, -0.1))
+  // In a walk the knees are bent and the feet hang on their toes for much of the time. Here the legs are nearly straight, as in
+  // rest, and the feet lie flat.
+  for side in ["L", "R"] {
+    for part in ["upperleg01", "lowerleg01"] {
+      const j = number_of(b, f"{part}.{side}")
+      const front = apply(turns[j], space.p(0.0, 0.0, 1.0))
+      turns = bent(b, turns, f"{part}.{side}", then(between(turns[j], around(up, f64_atan2(front.x, front.z)), 0.8), back(turns[j])))
+    }
+    const j = number_of(b, "foot." + side)
+    const front = apply(turns[j], space.p(0.0, 0.0, 1.0))
+    turns = bent(b, turns, "foot." + side, then(around(up, f64_atan2(front.x, front.z)), back(turns[j])))
+    for toe in list_range(1, 6) {
+      const k = number_of(b, f"toe{toe}-1.{side}")
+      turns = bent(b, turns, f"toe{toe}-1.{side}", then(turns[j], back(turns[k])))
+    }
+  }
+  const at = places(b, Pose { turns: turns, root: space.p(0.0, 0.0, 0.0) })
+  const low = list_fold([number_of(b, "foot.L"), number_of(b, "foot.R")], 1000.0, fn(least: F64, j: I64) -> F64 { return f64_min(least, at[j].y - b.at[j].y) })
+  return Pose { turns: turns, root: space.p(0.0, 0.0 - low, 0.0) }
+}
+
+/// Someone who stands, at a time: they breathe, lean from one leg to the other, and look around. `own` makes each differ.
+function alive(still: Pose, b: Bones, time: F64, own: I64) -> Pose {
+  const slow = fn(quick: F64, one: I64) -> F64 { return noise.smooth(time * quick + f64_of_int(own) * 7.3, f64_of_int(one) * 5.1, own) * 2.0 - 1.0 }
+  const x = space.p(1.0, 0.0, 0.0)
+  const y = space.p(0.0, 1.0, 0.0)
+  const z = space.p(0.0, 0.0, 1.0)
+  const leg = space.long(space.minus(b.at[number_of(b, "upperleg01.L")], b.at[number_of(b, "foot.L")]))
+  const side = slow(0.2, 1) * 0.045
+  var turns = still.turns
+  for name in ["upperleg01.L", "upperleg01.R"] { turns = bent(b, turns, name, around(z, 0.0 - side / leg)) }
+  for name in ["foot.L", "foot.R"] { turns = bent(b, turns, name, around(z, side / leg)) }
+  turns = bent(b, turns, "spine04", then(around(z, side * 0.9), around(y, slow(0.16, 2) * 0.14)))
+  turns = bent(b, turns, "spine02", around(x, 0.012 * f64_sin(time * 1.5 + f64_of_int(own))))
+  const look = slow(0.3, 3)
+  turns = bent(b, turns, "neck01", around(y, look * 0.28))
+  turns = bent(b, turns, "head", then(around(y, look * 0.34), around(x, slow(0.35, 4) * 0.12)))
+  for arm in ["L", "R"] { turns = bent(b, turns, "lowerarm01." + arm, around(x, 0.0 - 0.12 - 0.2 * noise.at(own, if arm == "L" { 1 } else { 2 }, 9))) }
+  return Pose { turns: turns, root: space.plus(still.root, space.p(side, 0.0, 0.0)) }
+}
+
+/// The hip, the knee, and the ankle of each leg, each with how thick the leg is there: what pushes a skirt away.
+function legs(b: Bones, now: List<space.P>) -> List<F64> {
+  const long = space.long(space.minus(b.at[number_of(b, "upperleg01.L")], b.at[number_of(b, "foot.L")]))
+  var out: List<F64> = []
+  for side in ["L", "R"] {
+    for part in [share("upperleg01", 0.118), share("lowerleg01", 0.118), share("foot", 0.2)] {
+      const at = now[number_of(b, f"{part.bone}.{side}")]
+      out = list_concat(out, [at.x, at.y, at.z, part.much * long])
+    }
+  }
+  return out
+}
+
+/// The three rows of the matrix that takes a point from its place in rest to that in the pose, for each joint. `now` has the
+/// places of the joints.
+function matrices(p: Pose, b: Bones, now: List<space.P>) -> List<F64> {
+  var out: List<F64> = []
+  for j in list_range(0, list_length(now)) {
+    const t = p.turns[j]
+    const to = space.minus(now[j], apply(t, b.at[j]))
+    out = list_push(list_push(list_push(list_push(out, 1.0 - 2.0 * (t.y * t.y + t.z * t.z)), 2.0 * (t.x * t.y - t.z * t.w)), 2.0 * (t.x * t.z + t.y * t.w)), to.x)
+    out = list_push(list_push(list_push(list_push(out, 2.0 * (t.x * t.y + t.z * t.w)), 1.0 - 2.0 * (t.x * t.x + t.z * t.z)), 2.0 * (t.y * t.z - t.x * t.w)), to.y)
+    out = list_push(list_push(list_push(list_push(out, 2.0 * (t.x * t.z - t.y * t.w)), 2.0 * (t.y * t.z + t.x * t.w)), 1.0 - 2.0 * (t.x * t.x + t.y * t.y)), to.z)
+  }
+  return out
+}

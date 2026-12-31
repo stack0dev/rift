@@ -19,6 +19,7 @@ import solid
 //                  more for a skin of canopy.rift
 //   corners     6: x, y, z, normal and bend (`facing`), u, v
 //   triangles   1: three places in the corners of the cluster, 8 bits each
+//   skin        2: only of a body with bones, for each corner: four bones of 8 bits, and how much each of them counts
 //
 // The numbers of a shape count from the start of the file, and those of a form and a cluster from the ones of the shape.
 
@@ -42,6 +43,14 @@ type Out = record {
   clusters: List<F64>
   corners: List<F64>
   triangles: Bytes
+  skin: Bytes
+}
+
+/// A bone of a body: the number of the one that it hangs on, or -1, and where it starts.
+type Bone = record {
+  name: Text
+  above: I64
+  at: List<F64>
 }
 
 /// A direction as two numbers of 12 bits on the faces of an octahedron.
@@ -72,7 +81,7 @@ function is_plant(leaves: solid.Leaves, triangles: I64, cutout: Bool, pieced: Bo
 function pieces(part: gltf.Part, cutout: Bool, pieced: Bool, share: F64) -> List<Piece> {
   const count = list_length(part.triangles) / 3
   const leaves = solid.leaves_of(part.points, part.triangles)
-  const plant = is_plant(leaves, count, cutout, pieced)
+  const plant = list_length(part.skin) == 0 && is_plant(leaves, count, cutout, pieced)
   var all: List<Piece> = []
   if plant {
     // A leaf first loses the triangles that only bend it, a step at a time, down to about five. After that a form has fewer leaves.
@@ -114,7 +123,7 @@ function far_forms(mesh: gltf.Mesh, cutouts: List<Bool>, pieced: Bool) -> List<g
   const count = fn(i: I64) -> I64 { return list_length(mesh.parts[i].triangles) / 3 }
   const plants = list_filter(list_range(0, list_length(mesh.parts)), fn(i: I64) -> Bool {
     const p = mesh.parts[i]
-    return list_length(p.places) > 0 && is_plant(solid.leaves_of(p.points, p.triangles), count(i), cutouts[p.material], pieced)
+    return list_length(p.places) > 0 && list_length(p.skin) == 0 && is_plant(solid.leaves_of(p.points, p.triangles), count(i), cutouts[p.material], pieced)
   })
   if list_length(plants) == 0 { return mesh.far }
   const leafy = list_fold(plants, plants[0], fn(best: I64, i: I64) -> I64 { return if count(i) > count(best) { i } else { best } })
@@ -139,20 +148,22 @@ function all_pieces(part: gltf.Part, far: List<gltf.Far>, cutout: Bool, pieced: 
   return list_concat(kept, list_map(far, fn(f: gltf.Far) -> Piece { return Piece { part: f.part, form: solid.Form { triangles: f.part.triangles, error: f.error }, canopy: f.canopy, far: true } }))
 }
 
-function add_cluster(inout out: Out, part: gltf.Part, normals: List<F64>, bends: List<F64>, c: solid.Cluster, skin: Bool, first_corner: I64, first_triangle: I64) -> Unit {
+function add_cluster(inout out: Out, part: gltf.Part, normals: List<F64>, bends: List<F64>, c: solid.Cluster, closed: Bool, first_corner: I64, first_triangle: I64) -> Unit {
   const at = list_length(out.corners) / 6 - first_corner
   const from = bytes_length(out.triangles) / 4 - first_triangle
   const each = list_length(c.triangles) / 3
-  const about = list_concat(solid.ball(part.points, c.corners), list_map([at, from, list_length(c.corners) * 256 + each, part.material + if skin { 65536 } else { 0 }], f64_of_int))
+  const about = list_concat(solid.ball(part.points, c.corners), list_map([at, from, list_length(c.corners) * 256 + each, part.material + if closed { 65536 } else { 0 }], f64_of_int))
   var corners: List<F64> = []
   var words = bytes_empty()
+  var skin = bytes_empty()
   for v in c.corners {
+    if list_length(part.skin) > 0 { for k in list_range(0, 2) { skin = bytes_push_u32_le(skin, u32_wrap(part.skin[v * 2 + k])) } }
     for k in list_range(0, 3) { corners = list_push(corners, part.points[v * 3 + k]) }
     corners = list_push(corners, facing(direction(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]), if list_length(bends) > 0 { bends[v] } else { 0.0 }))
     for k in list_range(0, 2) { corners = list_push(corners, if list_length(part.places) > 0 { part.places[v * 2 + k] } else { 0.0 }) }
   }
   for t in list_range(0, each) { words = bytes_push_u32_le(words, u32_wrap(c.triangles[t * 3] | (c.triangles[t * 3 + 1] << 8) | (c.triangles[t * 3 + 2] << 16))) }
-  out = Out { ..out, clusters: list_concat(out.clusters, about), corners: list_concat(out.corners, corners), triangles: bytes_concat(out.triangles, words) }
+  out = Out { ..out, clusters: list_concat(out.clusters, about), corners: list_concat(out.corners, corners), triangles: bytes_concat(out.triangles, words), skin: bytes_concat(out.skin, skin) }
 }
 
 function add_shape(inout out: Out, mesh: gltf.Mesh, cutouts: List<Bool>, pieced: Bool, most: I64) -> Text {
@@ -216,11 +227,24 @@ effects { fs }
 function write(folder: Text, model: gltf.Model, path: Text, most: I64) -> Result<Unit, Text>
 effects { io, fs }
 {
+  return write_body(folder, model, path, most, [])
+}
+
+/// `write` for a body that `bones` move. Each of them comes after the one that it hangs on.
+function write_body(folder: Text, model: gltf.Model, path: Text, most: I64, bones: List<Bone>) -> Result<Unit, Text>
+effects { io, fs }
+{
   var alphas: List<Text> = []
   for m in model.materials { alphas = list_push(alphas, holes(folder, m.color)) }
   const cutouts = list_map(alphas, fn(a: Text) -> Bool { return a != "" })
-  var out = Out { shapes: [], forms: [], clusters: [], corners: [], triangles: bytes_empty() }
+  var out = Out { shapes: [], forms: [], clusters: [], corners: [], triangles: bytes_empty(), skin: bytes_empty() }
   for mesh in model.meshes { print(add_shape(inout out, mesh, cutouts, model.pieced, most)) }
+  if list_length(bones) > 0 {
+    // A person is a few thin layers, and a coarse form of one lets the layer below it through or loses hair. So their coarse
+    // forms are for farther away.
+    const forms = out.forms
+    out = Out { ..out, forms: list_map(list_range(0, list_length(forms)), fn(i: I64) -> F64 { return forms[i] * if i % 4 == 2 { 3.0 } else { 1.0 } }) }
+  }
 
   var about_file: Map<Text, Json> = map_set(map_empty(), "folder", Json.Text(folder))
   const put = fn(fields: Map<Text, Json>, name: Text, all: List<Text>) -> Map<Text, Json> { return map_set(fields, name, Json.Array(list_map(all, fn(t: Text) -> Json { return Json.Text(t) }))) }
@@ -230,6 +254,11 @@ effects { io, fs }
   about_file = put(about_file, "alpha", alphas)
   about_file = put(about_file, "normal", list_map(model.materials, fn(m: gltf.Material) -> Text { return m.normal }))
   about_file = put(about_file, "rough", list_map(model.materials, fn(m: gltf.Material) -> Text { return m.rough }))
+  if list_length(bones) > 0 {
+    about_file = put(about_file, "bones", list_map(bones, fn(b: Bone) -> Text { return b.name }))
+    about_file = map_set(about_file, "above", Json.Array(list_map(bones, fn(b: Bone) -> Json { return Json.Int(b.above) })))
+    about_file = map_set(about_file, "at", Json.Array(list_flat_map(bones, fn(b: Bone) -> List<Json> { return list_map(b.at, fn(v: F64) -> Json { return Json.Float(v) }) })))
+  }
   const about = json_text(Json.Object(about_file))
   var text = bytes_of_text(about)
   while bytes_length(text) % 4 != 0 { text = bytes_push(text, b' ') }
@@ -240,6 +269,7 @@ effects { io, fs }
   file_write_bytes(path, bytes_concat(head, text))?
   for list in [out.shapes, out.forms, out.clusters, out.corners] { file_append_bytes(path, bytes_pack_f32_le(list))? }
   file_append_bytes(path, out.triangles)?
+  file_append_bytes(path, out.skin)?
   return Ok(())
 }
 

@@ -192,7 +192,7 @@ effects { fs, io }
   const made = make_ground()
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {loaded.materials} materials, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return Ok(render.Scene {
-    loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [lamp], water: render.no_water(), falls: [],
+    loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [lamp], water: render.no_water(), falls: [], people: [],
     grounds: grounds,
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: made.heights, cover_pixels: pixels(), covers: made.covers, marks: render.no_marks(), around: world.none() },
   })

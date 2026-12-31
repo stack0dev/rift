@@ -178,7 +178,7 @@ effects { fs, io }
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return Ok(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: kinds, lamps: [], water: render.Water { high: 0.0, waves: 0.05, clear: 1.7, foam: 0.6, color: [0.06, 0.115, 0.14] },
-    falls: [render.Fall { top: space.p(from.x, cliff_high() - 3.0, from.z), wide: 6.0, turn: edge + 3.14159265359, speed: 3.2, low: 0.0 }],
+    falls: [render.Fall { top: space.p(from.x, cliff_high() - 3.0, from.z), wide: 6.0, turn: edge + 3.14159265359, speed: 3.2, low: 0.0 }], people: [],
     grounds: grounds, land: render.land_from(side(), pixels(), height, cover_at),
   })
 }

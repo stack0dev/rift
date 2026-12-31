@@ -13,3 +13,4 @@ common shadow cover bounce lamps falls fog
 common ground pixel shadow cover air heaven cloudy bounce lamps met falls water light
 common pixel after
 common film
+common ground pose

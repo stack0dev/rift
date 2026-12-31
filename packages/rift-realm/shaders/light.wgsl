@@ -29,6 +29,9 @@ fn around(n: vec3f) -> vec3f {
   return max(e, vec3f(0.0));
 }
 
+// How far light reaches past the edge where a surface turns away from it, in red, green, and blue.
+const SKIN_SOFT = vec3f(0.26, 0.12, 0.08);
+
 fn shine(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f) -> vec3f {
   let h = normalize(v + l);
   let nh = max(dot(n, h), 0.0);
@@ -124,10 +127,15 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     var lit = 0.0;
     // The skin of a far tree stands for many leaves: light goes some metres into it, and comes out on every side.
     let crown = p.through > 0.1 && p.through < 0.5;
-    if (facing > 0.0 || p.through > 0.0) { lit = shade_soft(maps, compare, place + select(vec3f(0.0), l * 3.0, crown), select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
+    if (facing > 0.0 || p.through > 0.0 || p.skin) { lit = shade_soft(maps, compare, place + select(select(vec3f(0.0), l * 3.0, crown), l * 0.022 + p.flat_normal * 0.006, p.skin), select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
     let sun = light[9].rgb * lit * cloud_shade(place);
     color = sun * max(nl, 0.0) * select(0.0, 1.0, facing > 0.0) * (own_color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
     if (crown) { color = sun * (max(nl * 0.6 + 0.4, 0.0) * 0.65 + 0.1) * own_color / PI; }
+    if (p.skin) {
+      // Red light goes farthest into skin, so it reaches past the edge of the light, and the edge of a shadow is red.
+      let past = max((vec3f(nl) + SKIN_SOFT) / (1.0 + SKIN_SOFT), vec3f(0.0));
+      color = light[9].rgb * cloud_shade(place) * pow(vec3f(lit), vec3f(0.75, 1.0, 1.1)) * (past * own_color / PI + max(nl, 0.0) * shine(p.normal, v, l, max(p.rough, 0.2), vec3f(0.028)));
+    }
     // A leaf is bright from behind, with more of its own colour.
     let behind = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 0.8 + 0.4;
     color += sun * p.through * max(-nl, 0.0) * behind * own_color * (own_color * 1.6 + 0.35) / PI;
@@ -162,6 +170,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
       let more = fract(vec3f(dither(spot, 0.0), dither(spot.yx + 31.0, 0.0), dither(spot + 67.0, 0.0)) + turn.yzw) * 2.0 - 1.0;
       if (!lamp_seen(solids, lamp, place + select(-p.flat_normal, p.flat_normal, front) * (0.004 + far * 0.001), more)) { continue; }
       let much = lamp.light * lamp_part(lamp, far) * times;
+      if (p.skin) { color += much * max((vec3f(side) + SKIN_SOFT) / (1.0 + SKIN_SOFT) - max(side, 0.0), vec3f(0.0)) * own_color / PI; }
       color += much * max(side, 0.0) * (own_color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, to / far, max(p.rough, 0.12), f0));
       color += much * p.through * max(-side, 0.0) * own_color * (own_color * 1.6 + 0.35) * 0.5 / PI;
     }
