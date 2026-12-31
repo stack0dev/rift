@@ -33,10 +33,9 @@ fn grow(@builtin(global_invocation_id) id: vec3u) {
   let away = distance(p, frame.eye.xz);
   if (away > far) { return; }
   let uv = (p - frame.land.xy) / frame.land.z;
-  if (any(uv < vec2f(0.002)) || any(uv > vec2f(0.998))) { return; }
-  let a = textureSampleLevel(land_cover, smooth_edge, uv, 0, 0.0);
-  let b = textureSampleLevel(land_cover, smooth_edge, uv, 1, 0.0);
-  var much = dot(a, kind.on[0]) + dot(b, kind.on[1]);
+  if (!AROUND && (any(uv < vec2f(0.002)) || any(uv > vec2f(0.998)))) { return; }
+  let cover = cover_at(p);
+  var much = dot(cover.a, kind.on[0]) + dot(cover.b, kind.on[1]);
   let clump = smoothstep(0.35, 0.65, fbm2(p / kind.clump.x + kind.shapes.x * 13.7, 3));
   much *= mix(1.0, clump * 1.6, kind.clump.y);
   if (chance(own + 3u) >= much) { return; }

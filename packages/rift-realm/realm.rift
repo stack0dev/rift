@@ -13,6 +13,7 @@ import street
 import terrain
 import valley
 import village
+import world
 import yard
 
 // Flies through a scene in a window on a Mac, or writes a picture or the pictures of a film of it:
@@ -48,11 +49,13 @@ effects { fs, io }
   if name == "lake" { return Ok(Place { scene: lake.scene(solid, assets)?, mood: lake.mood(), height: lake.height }) }
   if name == "valley" {
     const land = valley.read(solid)?
-    return Ok(Place { scene: valley.scene(solid, assets, land)?, mood: valley.mood(), height: fn(x: F64, z: F64) -> F64 { return terrain.height_of(land, x, z) } })
+    const around = valley.read_around(solid)?
+    return Ok(Place { scene: valley.scene(solid, assets, land, around)?, mood: valley.mood(), height: fn(x: F64, z: F64) -> F64 { return world.height_of(around, land, x, z) } })
   }
   if name == "village" {
     const land = village.read(solid)?
-    return Ok(Place { scene: village.scene(solid, assets, land)?, mood: village.mood(), height: fn(x: F64, z: F64) -> F64 { return terrain.height_of(land, x, z) } })
+    const around = village.read_around(solid)?
+    return Ok(Place { scene: village.scene(solid, assets, land, around)?, mood: village.mood(), height: fn(x: F64, z: F64) -> F64 { return world.height_of(around, land, x, z) } })
   }
   if name == "street" {
     const land = street.read(solid)?

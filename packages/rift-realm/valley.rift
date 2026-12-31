@@ -7,6 +7,7 @@ import noise
 import render
 import space
 import terrain
+import world
 
 // A valley with a river between wooded mountains. `main` makes its land, which takes some seconds, and writes it to a file:
 //
@@ -56,7 +57,7 @@ function mountains() -> terrain.Grid {
     }
     return row
   })
-  return terrain.cut(terrain.Grid { side: n, high: start }, rise, terrain.Cut { cell: cell, rounds: 160, water: 0.03, creep: 0.05, steep: 0.68 })
+  return terrain.cut(terrain.Grid { side: n, high: start }, rise, terrain.Cut { cell: cell, rounds: 160, water: 0.03, creep: 0.05, steep: 0.68, stray: 0.0 })
 }
 
 /// The path goes over a shoulder of the mountain on the right side, and down to the river on the left.
@@ -140,6 +141,14 @@ effects { clock, env, fs, io }
   return Ok(())
 }
 
+/// Makes the mountains around the land that `main` made: its file, the one for them, and one for a picture.
+function surround() -> Result<Unit, Text>
+effects { clock, env, fs, io }
+{
+  const args = program_args()
+  return world.make(args[1], if list_length(args) > 2 { args[2] } else { "" }, terrain.read_land(args[0], pixels(), side())?, fn(x: F64, z: F64) -> F64 { return from_river(x, z) - river_wide(z) })
+}
+
 /// How much there is of each material at a pixel. The materials are grass, dry grass, the earth of the path, small stones,
 /// the floor of the wood, sand, the meadow, and rock.
 function cover_at(high: List<F64>, i: I64, j: I64) -> List<F64> {
@@ -168,15 +177,20 @@ function cover_at(high: List<F64>, i: I64, j: I64) -> List<F64> {
 
 function is_fir(x: F64, z: F64, high: F64) -> Bool => noise.smooth(x / 210.0, z / 210.0, 45) + (high - 190.0) * 0.0022 > 0.66
 
-function kind_at(crown: I64, fir: I64, x: F64, z: F64, high: F64, own: F64) -> I64 => if is_fir(x, z, high) { fir + int_of_f64(own * 2.99) } else { crown + int_of_f64(own * 2.99) }
-
 function read(solid: Text) -> Result<terrain.Land, Text>
 effects { fs }
 {
   return terrain.read_land(solid + "/valley.land", pixels(), side())
 }
 
-function scene(solid: Text, assets: Text, land: terrain.Land) -> Result<render.Scene, Text>
+/// The mountains around, which `surround` made. `scene` puts its trees on them.
+function read_around(solid: Text) -> Result<world.World, Text>
+effects { fs }
+{
+  return world.read(solid + "/valley.world", [0, 1, 4, 5, 6, 7], 760.0)
+}
+
+function scene(solid: Text, assets: Text, land: terrain.Land, around: world.World) -> Result<render.Scene, Text>
 effects { fs, io }
 {
   var loaded = models.nothing(8)
@@ -197,21 +211,6 @@ effects { fs, io }
   var things: List<F64> = []
   const apart = 7.6
   const cells = int_of_f64(side() * 0.5 / apart) - 1
-  // Behind its edge the land goes on as in a mirror, and so does the wood, with fewer and larger trees.
-  const far_apart = 18.0
-  const far_cells = int_of_f64(side() * 1.15 / far_apart)
-  for j in list_range(0 - far_cells, far_cells) {
-    for i in list_range(0 - far_cells, far_cells) {
-      const x = (f64_of_int(i) + noise.at(i, j, 1) * 0.9) * far_apart
-      const z = (f64_of_int(j) + noise.at(i, j, 2) * 0.9) * far_apart
-      if f64_max(f64_abs(x), f64_abs(z)) < side() * 0.5 { continue }
-      const mx = terrain.mirrored(x, side())
-      const mz = terrain.mirrored(z, side())
-      const high = terrain.height_of(land, mx, mz)
-      if high < 1.2 || noise.at(i, j, 3) > wood(mx, mz, high) { continue }
-      things = list_concat(things, render.thing(kind_at(first("crown"), first("fir_sapling_medium"), mx, mz, high, noise.at(i, j, 6)), space.p(x, high - 1.0, z), noise.at(i, j, 7) * 6.28, 0.0, 0.0, (2.1 + noise.at(i, j, 4)) * if is_fir(mx, mz, high) { 2.6 } else { 1.0 }, i * 71 + j, 1.0, 0.0))
-    }
-  }
   for j in list_range(0 - cells, cells) {
     for i in list_range(0 - cells, cells) {
       const x = (f64_of_int(i) + noise.at(i, j, 1) * 0.9) * apart
@@ -291,7 +290,8 @@ effects { fs, io }
   print(f"{trees} trees, {list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {loaded.materials} materials, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return birds.over(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: kinds, falls: [], lamps: [render.Lamp { at: space.plus(lamp, space.p(0.0, 0.28, 0.0)), reach: 7.0, light: [9.0, 4.0, 1.2], size: 0.3, flicker: 0.4 }], water: render.Water { high: 0.0, waves: 0.09, clear: 2.6, foam: 0.8, color: [0.045, 0.10, 0.095] }, grounds: grounds,
-    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers, marks: render.no_marks() },
+    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers, marks: render.no_marks(),
+      around: world.World { ..around, woods: world.Woods { leafy: first("crown"), leafies: 3, leafy_size: 1.0, fir: first("fir_sapling_medium"), firs: 3, fir_size: 2.6, cold: 190.0, line: 620.0 } } },
   }, solid, [birds.Flock { at: space.p(-15.0, terrain.height_of(land, -15.0, -110.0) + 34.0, -110.0), count: 24, wide: 48.0, size: 1.0 }])
 }
 

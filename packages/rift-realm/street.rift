@@ -8,6 +8,7 @@ import noise
 import render
 import space
 import terrain
+import world
 import town
 
 // A street of a rich town at dusk: an arch with stars, steps to a sphere of rings, tall houses, and mountains with snow. The
@@ -57,7 +58,7 @@ function mountains() -> terrain.Grid {
     return (0.03 + 0.95 * noise.ramp(260.0, 700.0, away)) * (0.35 + 1.3 * noise.smooth(x / 340.0, z / 340.0, 11)) * (0.7 + 0.6 * noise.smooth(x / 60.0, z / 60.0, 12))
   })
   const start = grid(fn(x: F64, z: F64) -> F64 { return from_town(x, z) * 0.05 + noise.rough(x / 130.0, z / 130.0, 4, 17) * 9.0 })
-  return terrain.cut(terrain.Grid { side: n, high: start }, rise, terrain.Cut { cell: cell, rounds: 160, water: 0.03, creep: 0.05, steep: 0.85 })
+  return terrain.cut(terrain.Grid { side: n, high: start }, rise, terrain.Cut { cell: cell, rounds: 160, water: 0.03, creep: 0.05, steep: 0.85, stray: 0.0 })
 }
 
 /// The height of the ground of the town at a place.
@@ -294,6 +295,6 @@ effects { fs, io }
   print(f"{list_length(things) / 16} things, {list_length(loaded.shapes) / 12} shapes, {bytes_length(loaded.corners) / 1048576} MB of corners")
   return birds.over(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: [], lamps: lamps, water: render.no_water(), falls: [], grounds: grounds,
-    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers, marks: render.no_marks() },
+    land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: pixels(), heights: land.heights, cover_pixels: pixels(), covers: land.covers, marks: render.no_marks(), around: world.none() },
   }, solid, [birds.Flock { at: space.p(0.0, 34.0, -45.0), count: 24, wide: 34.0, size: 1.0 }])
 }

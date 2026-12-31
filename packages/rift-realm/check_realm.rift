@@ -6,7 +6,9 @@ import render
 import sculpt
 import solid
 import space
+import terrain
 import wgsl
+import world
 
 // Checks of the matrices, the forms of a mesh, shapes made in code, the lamps, and the shaders. They need no GPU.
 
@@ -193,6 +195,20 @@ function lamps() -> Bool {
   return n[0] == 64.0 && list_length(n) == 4 + 64 * 8 && n[4] == 1.0 && n[4 + 63 * 8] == 64.0
 }
 
+/// The land of a scene keeps its heights, the land around has its own, and there is no step between them.
+function around() -> Bool {
+  const land = terrain.Land { wide: 1024.0, grid: terrain.Grid { side: 2, high: [90.0, 90.0, 90.0, 90.0] }, heights: bytes_empty(), covers: [] }
+  const w = world.World { ..world.none(), wide: 8192.0, pixels: 8, grid: terrain.Grid { side: 8, high: list_map(list_range(0, 64), fn(_: I64) -> F64 { return 300.0 }) } }
+  var last = world.height_of(w, land, 0.0, 20.0)
+  if last != 90.0 || world.height_of(w, land, 3000.0, 20.0) != world.made(w, 3000.0, 20.0) || world.height_of(world.none(), land, 3000.0, 20.0) != 90.0 { return false }
+  for x in list_range(1, 1400) {
+    const high = world.height_of(w, land, f64_of_int(x), 20.0)
+    if f64_abs(high - last) > 6.0 { return false }
+    last = high
+  }
+  return last > 250.0
+}
+
 /// Each shader of the renderer can be turned into Metal.
 function shaders(folder: Text) -> Result<Bool, Text>
 effects { fs }
@@ -228,7 +244,7 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{shaders(args[0])?} the shaders turn into Metal",
+    f"{around()} the land around meets that of the scene", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
     print(line)

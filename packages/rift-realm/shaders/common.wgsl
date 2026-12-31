@@ -58,6 +58,10 @@ struct Frame {
   // The material of the land that shows in them, how wet all things are, the seconds in which the tracks of feet fill, and
   // whether there are any.
   marks_below: vec4f,
+  // The land around that of the scene: its side in metres, or 0 for none, the height from which snow lies on it, the
+  // metres of the band at the edge of the scene's land in which the one goes over into the other, and how much haze is in
+  // the air.
+  world: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -80,11 +84,17 @@ struct Frame {
 @group(0) @binding(16) var land_marks: texture_2d<f32>;
 // The tracks of feet around the camera: see ground.wgsl.
 @group(0) @binding(17) var<storage, read> tracks: array<vec2u>;
+// The land around the camera outside of the scene's: see `level_at`. Two layers of covers belong to each of heights.
+@group(0) @binding(18) var level_heights: texture_2d_array<f32>;
+@group(0) @binding(19) var level_covers: texture_2d_array<f32>;
 
 const PI = 3.14159265359;
 // The part of the sun that drops of mist send on to each other, which lights the mist in a shadow too.
 const AGAIN = 0.035;
 const LAND = 0x80000000u;
+// Whether there is land around that of the scene. The renderer sets it to false for a scene without it (`shaders` in
+// render.rift), so that its shaders do not have that code.
+const AROUND = true;
 // Which of the flags of a material says that it is metal: `Look` in render.rift.
 const METAL = 0x200000u;
 // And that no snow lies on it.
@@ -329,7 +339,8 @@ fn land_uv(p: vec2f) -> vec2f {
   return 1.0 - abs(1.0 - (at - 2.0 * floor(at * 0.5)));
 }
 
-fn land_at(p: vec2f) -> f32 {
+// The height that the scene has for a place.
+fn own_land_at(p: vec2f) -> f32 {
   let at = land_uv(p) * (frame.land.w - 1.0);
   let i = min(vec2i(floor(at)), vec2i(i32(frame.land.w) - 2));
   let f = at - vec2f(i);
@@ -338,7 +349,67 @@ fn land_at(p: vec2f) -> f32 {
   return mix(a, b, f.y);
 }
 
-fn land_normal(p: vec2f, wide: f32) -> vec3f {
+// How much of the land at a place is that of the scene, from 0 to 1.
+fn own_land(p: vec2f) -> f32 {
+  if (!AROUND) { return 1.0; }
+  let half = frame.land.z * 0.5;
+  let from = abs(p - frame.land.xy - half);
+  return smoothstep(0.0, frame.world.z, half - max(from.x, from.y));
+}
+
+// The land around it is in levels, squares around the camera of LEVEL_SIDE cells. The cells of the first have a metre, and
+// those of each next one are twice as large. A level stays where it is while the camera moves: a cell is always at the same
+// place of its picture, and world.wgsl makes only those that come into the square.
+const LEVEL_SIDE = 1024;
+const LEVELS = 7;
+
+// The level for a place, and how much of the next one there is, so that no edge shows.
+struct Level {
+  i: i32,
+  cell: f32,
+  next: f32,
+}
+
+fn level_at(p: vec2f) -> Level {
+  let from = abs(p - frame.eye.xz);
+  let far = max(from.x, from.y);
+  let i = clamp(i32(ceil(log2(max(far / 440.0, 1.0)))), 0, LEVELS - 1);
+  let cell = f32(1u << u32(i));
+  return Level(i, cell, select(smoothstep(330.0, 430.0, far / cell), 0.0, i == LEVELS - 1));
+}
+
+// Behind the last level the land goes on as it is at its edge.
+fn in_levels(p: vec2f) -> vec2f {
+  let most = 440.0 * f32(1 << (LEVELS - 1));
+  return clamp(p, frame.eye.xz - most, frame.eye.xz + most);
+}
+
+fn height_in(p: vec2f, i: i32) -> f32 {
+  let at = p / f32(1u << u32(i));
+  let c = vec2i(floor(at));
+  let f = at - floor(at);
+  let most = vec2i(LEVEL_SIDE - 1);
+  let a = mix(textureLoad(level_heights, c & most, i, 0).x, textureLoad(level_heights, (c + vec2i(1, 0)) & most, i, 0).x, f.x);
+  let b = mix(textureLoad(level_heights, (c + vec2i(0, 1)) & most, i, 0).x, textureLoad(level_heights, (c + vec2i(1, 1)) & most, i, 0).x, f.x);
+  return mix(a, b, f.y);
+}
+
+fn around_at(place: vec2f) -> f32 {
+  let p = in_levels(place);
+  let level = level_at(p);
+  let high = height_in(p, level.i);
+  return select(high, mix(high, height_in(p, min(level.i + 1, LEVELS - 1)), level.next), level.next > 0.0);
+}
+
+fn land_at(p: vec2f) -> f32 {
+  let own = own_land(p);
+  if (own >= 1.0) { return own_land_at(p); }
+  if (own <= 0.0) { return around_at(p); }
+  return mix(around_at(p), own_land_at(p), own);
+}
+
+fn land_normal(p: vec2f, least: f32) -> vec3f {
+  let wide = select(max(least, level_at(p).cell), least, own_land(p) > 0.0);
   let x = land_at(p + vec2f(wide, 0.0)) - land_at(p - vec2f(wide, 0.0));
   let z = land_at(p + vec2f(0.0, wide)) - land_at(p - vec2f(0.0, wide));
   return normalize(vec3f(-x, 2.0 * wide, -z));

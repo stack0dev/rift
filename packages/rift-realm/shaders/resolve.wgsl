@@ -591,6 +591,16 @@ fn land_seen(place: vec3f, p: vec2f, eye_way: vec3f) -> Seen {
     let kinds = mix(vec3f(0.62, 0.78, 0.7), vec3f(1.3, 1.08, 0.8), smoothstep(0.35, 0.65, patches));
     color *= mix(vec3f(1.0), kinds * max(0.8 + tufts * 1.1, 0.2), wild);
   }
+  // Snow lies on high mountains where they are not too steep.
+  if (AROUND && place.y > frame.world.y - 250.0) {
+    let up = (place.y - frame.world.y) / 220.0 + (fbm2(place.xz * 0.012, 5) - 0.47) * 2.6;
+    let lies = smoothstep(0.0, 0.5, up) * smoothstep(0.58, 0.76, base.y + (fbm2(place.xz * 0.06, 4) - 0.47) * 0.35);
+    color = mix(color, vec3f(0.8, 0.84, 0.9), lies);
+    rough = mix(rough, 0.8, lies);
+    gaps = mix(gaps, 1.0, lies);
+    bump *= 1.0 - 0.8 * lies;
+    wall_bump *= 1.0 - 0.8 * lies;
+  }
   // The two ways of a picture on the land and on a wall, each on the slope. v goes along z and down, and the green of a normal
   // goes the other way.
   let tilt = vec3f(bump.x, wall_bump.y, -bump.y) + wall_bump.x * vec3f(side.x, 0.0, side.y);

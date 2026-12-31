@@ -31,4 +31,8 @@ make crag rock_boulder_dry crag
 "$rift" run --entry birds.main packages/rift-realm packages/rift-gpu -- "$assets" "$out/rook.solid"
 "$rift" run --entry valley.main packages/rift-realm packages/rift-gpu -- "$out/valley.land"
 "$rift" run --entry village.main packages/rift-realm packages/rift-gpu -- "$out/village.land"
+# The mountains around the valley and the village.
+for name in valley village; do
+  "$rift" run --entry "$name.surround" packages/rift-realm packages/rift-gpu -- "$out/$name.land" "$out/$name.world"
+done
 "$rift" run --entry street.main packages/rift-realm packages/rift-gpu -- "$out/street.land"

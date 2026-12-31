@@ -106,7 +106,10 @@ fn cull_things(@builtin(global_invocation_id) id: vec3u) {
   let ball = ball_of(thing, shape, shape.ball);
   if (!in_view(ball)) { return; }
   let away = max(distance(ball.xyz, view.eye.xyz) - ball.w, 0.05);
-  if (thing.far > 0.0 && away > thing.far * (0.75 + 0.5 * chance(thing.own))) { return; }
+  // A tree of world.wgsl that stands for smaller ones is there only from some way on, to twice as far.
+  let ends = abs(thing.far) * (0.75 + 0.5 * chance(thing.own));
+  if (thing.far > 0.0 && away > ends) { return; }
+  if (thing.far < 0.0 && (away < ends || away > ends * 2.0)) { return; }
   let pixels = view.eye.w / away;
   if (ball.w * pixels < view.how.y) { return; }
   if (view.how.z > 0.0 && ball.w < view.how.z * 4.0) { return; }
