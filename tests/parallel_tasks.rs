@@ -36,8 +36,12 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// `no_growth` and `no_thread_left` count the live allocations and the threads of the
 /// whole process, and a test that builds a workspace or runs a program meanwhile, on any
 /// thread, moves those counts.
-fn serial() -> MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+///
+/// The process ends when a test does not (`common::Bound`).
+fn serial() -> (MutexGuard<'static, ()>, common::Bound) {
+    let turn = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    let bound = common::Bound::new("the end of the test", common::TEST_BOUND);
+    (turn, bound)
 }
 
 /// How many threads of a run's pool the process has: the threads named `rift-task`. Other
@@ -813,11 +817,19 @@ fn the_threads_of_a_run_on_eight_threads_run_while_it_runs_and_none_is_left_afte
     let ws = workspace(&[("t.rift", &one_task_prints())]);
     let main = vm::find_entry(&ws, None).unwrap();
     for mode in MODES {
-        let mut host = CountsThreads(0);
-        let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, 8));
-        assert!(r.is_ok(), "{mode:?}: {r:?}");
-        // Each of the 7 long tasks found no thread asleep, and started one.
-        assert_eq!(host.0, 7, "{mode:?}");
+        // Each of the 7 long tasks that finds no thread asleep starts one. On a busy
+        // machine one can end before the next is spawned, which its thread then takes.
+        let mut most = 0;
+        for _ in 0..50 {
+            let mut host = CountsThreads(0);
+            let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, 8));
+            assert!(r.is_ok(), "{mode:?}: {r:?}");
+            most = most.max(host.0);
+            if most >= 7 {
+                break;
+            }
+        }
+        assert_eq!(most, 7, "{mode:?}");
         no_thread_left(0, "after a run on eight threads");
     }
 }

@@ -1034,24 +1034,26 @@ impl Sleepers {
     }
 
     /// Starts one of the threads of `absent`, of `threads` that the run has. Any thread can
-    /// call it, that of the poller too.
+    /// call it, that of the poller too. False when it started none.
     #[cold]
     #[inline(never)]
-    fn start_one(&self, threads: usize) {
+    fn start_one(&self, threads: usize) -> bool {
         let start = lock(&self.start);
         let absent = self.absent.load(Ordering::Relaxed);
         let Some(start) = (*start).filter(|_| absent > 0) else {
-            return;
+            return false;
         };
         // `idle` first: between the two, `Run::wake_one` finds one thread fewer that
         // sleeps, and starts one where it could have woken one.
         self.idle.fetch_sub(1, Ordering::SeqCst);
         self.absent.store(absent - 1, Ordering::SeqCst);
-        if !start(threads - absent) {
+        let started = start(threads - absent);
+        if !started {
             // With fewer threads, the others run the work.
             self.idle.fetch_sub(absent - 1, Ordering::SeqCst);
             self.absent.store(0, Ordering::SeqCst);
         }
+        started
     }
 
     fn turns_are_short(&self) -> bool {
@@ -1153,9 +1155,9 @@ impl LeftReady {
         let awake = self.queues.len().saturating_sub(idle);
         if !moved || passed_over || ready > MOST_EACH * awake {
             self.woke = Some(now);
-            match idle > self.sleepers.absent.load(Ordering::SeqCst) {
-                true => self.sleepers.work.notify_one(),
-                false => self.sleepers.start_one(self.queues.len()),
+            let asleep = idle > self.sleepers.absent.load(Ordering::SeqCst);
+            if asleep || !self.sleepers.start_one(self.queues.len()) {
+                self.sleepers.work.notify_one();
             }
         }
         self.at = now;
@@ -3368,7 +3370,13 @@ impl<'h> Run<'h> {
             return;
         }
         drop(p);
-        self.sleepers.start_one(self.tasks);
+        if !self.sleepers.start_one(self.tasks) {
+            // Another thread changed `absent` and `idle` meanwhile, or the system made no
+            // thread: one that sleeps may have looked awake above. With the lock, so that
+            // a thread that counted itself in `idle` waits already.
+            let _p = lock(&self.pool);
+            self.sleepers.work.notify_one();
+        }
     }
 
     /// Whether the threads of the pool can run: a task was spawned, and the run has more
@@ -9917,6 +9925,44 @@ mod tests {
         spawn();
         assert_eq!(lock(&started).len(), 5);
         drop(root);
+        drop(starts);
+    }
+
+    #[test]
+    fn a_thread_that_sleeps_is_woken_for_a_job_when_no_thread_can_start() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 3);
+        let start = |_: usize| false;
+        // SAFETY: `starts` is dropped before `start`.
+        let starts = unsafe { run.starts_threads(&start) };
+        run.open_pool();
+        let absent = run.sleepers.idle.load(Ordering::SeqCst);
+        let run = &run;
+        std::thread::scope(|s| {
+            let (took, taken) = std::sync::mpsc::channel();
+            let sleeper = s.spawn(move || {
+                let task = next_job(run);
+                let _ = took.send(());
+                run.work_ended(1);
+                task.is_some()
+            });
+            while run.sleepers.idle.load(Ordering::SeqCst) == absent {
+                std::thread::yield_now();
+            }
+            // As when the counts change while `wake_or_start` reads them: the thread that
+            // sleeps does not count as one to wake.
+            lock(&run.pool).woken = 1;
+            let mut root = run.root();
+            let job = root.spawn_job(0, Vec::new(), 1, (0, Span::default()), None);
+            run.begin_work();
+            root.publish();
+            let woke = taken.recv_timeout(std::time::Duration::from_secs(10));
+            run.close();
+            assert!(sleeper.join().unwrap());
+            assert!(woke.is_ok(), "the thread slept while a job was queued");
+            drop(root);
+            drop(job);
+        });
         drop(starts);
     }
 
