@@ -77,18 +77,19 @@ const WITH_FIRST: Duration = Duration::from_millis(1);
 const WORK_OF_A_HELPER: Duration = Duration::from_micros(500);
 
 /// How many of the first helpers are worth a thread for the `left` items after `done`
-/// items, which took `alone`.
+/// items, which took `alone`. At least one, because an item left can take much longer than
+/// those before it, and with no helper the items after it would wait for its end.
 fn first_helpers(alone: Duration, done: usize, left: usize) -> usize {
     let work = alone.as_nanos() * left as u128 / done.max(1) as u128;
     let worth = work / WORK_OF_A_HELPER.as_nanos();
-    worth.min(FIRST_HELPERS as u128) as usize
+    worth.clamp(1, FIRST_HELPERS as u128) as usize
 }
 
 /// Maps `f` over `items`, keeping input order, for an `f` whose time varies by item from a
 /// microsecond to many milliseconds: running a definition's examples, or proving its
 /// sites. The calling thread starts alone and calls up to `threads - 1` others only for
 /// the items left after `ALONE`, first as many as the time so far says they are worth
-/// (`first_helpers`), so short work costs no thread. Items that take longer than those
+/// (`first_helpers`), so work shorter than that costs no thread. Items that take longer than those
 /// before them get the others after `WITH_FIRST`.
 pub fn par_map_slow<T: Sync, R: Send>(
     items: &[T],
@@ -343,8 +344,8 @@ mod tests {
     fn the_first_helpers_are_as_many_as_the_work_left_is_worth() {
         let us = Duration::from_micros;
         // 10 items of 40 microseconds are left, then 13, then 100.
-        assert_eq!(first_helpers(us(120), 3, 10), 0);
-        assert_eq!(first_helpers(us(120), 3, 13), 1);
+        assert_eq!(first_helpers(us(120), 3, 10), 1);
+        assert_eq!(first_helpers(us(120), 3, 26), 2);
         assert_eq!(first_helpers(us(120), 3, 100), FIRST_HELPERS);
         // The time passed before the first item.
         assert_eq!(first_helpers(us(200), 0, 5), 2);
