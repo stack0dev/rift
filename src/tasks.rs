@@ -830,6 +830,9 @@ struct Pool {
     spares: Vec<RunPtr>,
     /// The run is over: the threads of the pool leave.
     closed: bool,
+    /// Of the threads that sleep, how many were woken and did not take this lock yet
+    /// (`Run::wake_one`). Counted while some threads did not start.
+    woken: usize,
     /// On one thread: the stack runs of the tasks that gave the others a turn
     /// (`Wait::Turn`), until the thread finds no stack run ready (`Run::end_turn`).
     aside: Aside,
@@ -986,14 +989,26 @@ impl Ready {
     }
 }
 
-/// The threads of a run that sleep for work.
+/// Starts the thread of a run's pool with the number it is given. False when the system
+/// makes no thread.
+type StartThread<'a> = dyn Fn(usize) -> bool + Sync + 'a;
+
+/// The threads of a run that sleep for work, or that did not start yet. A run starts a
+/// thread only when there is work for one and no other sleeps (`Run::wake_one`), so a
+/// program with few tasks has few threads on any machine.
 #[derive(Default)]
 struct Sleepers {
     /// A job or a ready stack run for a thread that sleeps, the pool closed, or the run
     /// settled with no stack run left. With the pool's lock.
     work: Condvar,
-    /// The threads that wait for `work`, counted under the pool's lock.
+    /// The threads that wait for `work`, counted under the pool's lock, and those of
+    /// `absent`.
     idle: AtomicUsize,
+    /// The threads that did not start, from the first `spawn` on. Written with the lock of
+    /// `start` held.
+    absent: AtomicUsize,
+    /// Starts a thread, while the caller of the run can take one (`Run::starts_threads`).
+    start: Mutex<Option<&'static StartThread<'static>>>,
     /// What a task took lately between two waits, in nanoseconds, or 0 when not known.
     turn: AtomicU64,
 }
@@ -1016,6 +1031,27 @@ impl Sleepers {
             before => (3 * before + turn) / 4,
         };
         self.turn.store(next, Ordering::Relaxed);
+    }
+
+    /// Starts one of the threads of `absent`, of `threads` that the run has. Any thread can
+    /// call it, that of the poller too.
+    #[cold]
+    #[inline(never)]
+    fn start_one(&self, threads: usize) {
+        let start = lock(&self.start);
+        let absent = self.absent.load(Ordering::Relaxed);
+        let Some(start) = (*start).filter(|_| absent > 0) else {
+            return;
+        };
+        // `idle` first: between the two, `Run::wake_one` finds one thread fewer that
+        // sleeps, and starts one where it could have woken one.
+        self.idle.fetch_sub(1, Ordering::SeqCst);
+        self.absent.store(absent - 1, Ordering::SeqCst);
+        if !start(threads - absent) {
+            // With fewer threads, the others run the work.
+            self.idle.fetch_sub(absent - 1, Ordering::SeqCst);
+            self.absent.store(0, Ordering::SeqCst);
+        }
     }
 
     fn turns_are_short(&self) -> bool {
@@ -1117,7 +1153,10 @@ impl LeftReady {
         let awake = self.queues.len().saturating_sub(idle);
         if !moved || passed_over || ready > MOST_EACH * awake {
             self.woke = Some(now);
-            self.sleepers.work.notify_one();
+            match idle > self.sleepers.absent.load(Ordering::SeqCst) {
+                true => self.sleepers.work.notify_one(),
+                false => self.sleepers.start_one(self.queues.len()),
+            }
         }
         self.at = now;
         true
@@ -2939,6 +2978,7 @@ impl<'h> Run<'h> {
                 live: Vec::new(),
                 spares: Vec::new(),
                 closed: false,
+                woken: 0,
                 aside: Aside::default(),
             }),
             aside: AtomicUsize::new(0),
@@ -3124,12 +3164,12 @@ impl<'h> Run<'h> {
 
     /// The `Here` of the entry's task, on the thread that runs it.
     pub fn root(&self) -> Here<'_, 'h> {
-        self.root_with(None)
+        self.root_with(false)
     }
 
-    /// The `Here` of the entry's task, which calls `start` at the run's first `spawn` to
-    /// start the threads of the pool.
-    pub fn root_with<'r>(&'r self, start: Option<&'r (dyn Fn() + Sync)>) -> Here<'r, 'h> {
+    /// The `Here` of the entry's task. With `threads`, the run has other threads from its
+    /// first `spawn` on (`starts_threads`).
+    pub fn root_with(&self, threads: bool) -> Here<'_, 'h> {
         Here {
             run: self,
             levels: vec![Level {
@@ -3142,7 +3182,7 @@ impl<'h> Run<'h> {
                 cancel_ready: true,
             }],
             token: ROOT,
-            start,
+            opens_pool: threads,
             next: None,
             leave: None,
             queue: VecDeque::new(),
@@ -3159,7 +3199,7 @@ impl<'h> Run<'h> {
     /// The `Here` of the entry's task on one thread, on `home` (`StackRun::home`), which
     /// runs the queue with `serve` when a task first waits.
     pub fn root_alone<'r>(&'r self, home: &HomeRun, serve: &'r (dyn Fn() + Sync)) -> Here<'r, 'h> {
-        let mut here = self.root_with(None);
+        let mut here = self.root_with(false);
         if switch::available() {
             here.leave = Some(home.leave());
             here.serve = Some(serve);
@@ -3175,7 +3215,7 @@ impl<'h> Run<'h> {
             run: self,
             levels: Vec::new(),
             token: self.next_token.fetch_add(1, Ordering::Relaxed),
-            start: None,
+            opens_pool: false,
             next: None,
             leave: None,
             queue: VecDeque::new(),
@@ -3274,7 +3314,65 @@ impl<'h> Run<'h> {
         self.over.load(Ordering::Acquire)
     }
 
-    /// Whether the threads of the pool started: a task ran on more than one thread.
+    /// Lets `start` start the other threads of the run, each when there is work for it,
+    /// until the value this returns is dropped, which waits for a call that runs.
+    ///
+    /// # Safety
+    ///
+    /// The caller drops that value before anything that `start` borrows ends.
+    pub unsafe fn starts_threads(&self, start: &StartThread<'_>) -> impl Drop + use<> {
+        struct Stops(Arc<Sleepers>);
+        impl Drop for Stops {
+            fn drop(&mut self) {
+                *lock(&self.0.start) = None;
+            }
+        }
+        // SAFETY: only the lifetime changes. `start_one` calls it with the lock of
+        // `Sleepers::start` held and keeps no copy, and `Stops` takes it out under that
+        // lock, before what it borrows ends, as the caller guarantees.
+        let start = unsafe {
+            std::mem::transmute::<&StartThread<'_>, &'static StartThread<'static>>(start)
+        };
+        *lock(&self.sleepers.start) = Some(start);
+        Stops(Arc::clone(&self.sleepers))
+    }
+
+    /// The run's first `spawn`: from here on a wakeup that finds no thread asleep starts
+    /// one (`wake_one`).
+    #[cold]
+    #[inline(never)]
+    fn open_pool(&self) {
+        let absent = self.tasks - 1;
+        self.sleepers.absent.store(absent, Ordering::SeqCst);
+        self.sleepers.idle.fetch_add(absent, Ordering::SeqCst);
+        self.started.store(true, Ordering::Release);
+    }
+
+    /// Wakes a thread that sleeps for work. When none sleeps that was not woken already,
+    /// starts one, while the run has fewer threads than it may.
+    #[inline]
+    fn wake_one(&self, p: MutexGuard<'_, Pool>) {
+        match self.sleepers.absent.load(Ordering::SeqCst) {
+            0 => self.sleepers.work.notify_one(),
+            absent => self.wake_or_start(p, absent),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn wake_or_start(&self, mut p: MutexGuard<'_, Pool>, absent: usize) {
+        let asleep = (self.sleepers.idle.load(Ordering::SeqCst)).saturating_sub(absent);
+        if asleep > p.woken {
+            p.woken += 1;
+            self.sleepers.work.notify_one();
+            return;
+        }
+        drop(p);
+        self.sleepers.start_one(self.tasks);
+    }
+
+    /// Whether the threads of the pool can run: a task was spawned, and the run has more
+    /// than one thread.
     pub fn started(&self) -> bool {
         self.started.load(Ordering::Acquire)
     }
@@ -3559,10 +3657,10 @@ impl<'h> Run<'h> {
             Vec::new()
         };
         self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
-        if self.sleepers.idle.load(Ordering::Relaxed) > 0 {
-            self.sleepers.work.notify_one();
+        match self.sleepers.idle.load(Ordering::Relaxed) {
+            0 => drop(p),
+            _ => self.wake_one(p),
         }
-        drop(p);
         drop(started);
     }
 
@@ -3694,6 +3792,7 @@ impl<'h> Run<'h> {
                     .work
                     .wait(p)
                     .unwrap_or_else(PoisonError::into_inner);
+                p.woken = p.woken.saturating_sub(1);
                 flushed = false;
             }
             self.sleepers.idle.fetch_sub(1, Ordering::SeqCst);
@@ -4458,8 +4557,7 @@ impl<'h> Run<'h> {
         if idle == 0 || self.spinning.load(Ordering::SeqCst) > 0 || self.leave_to_awake(idle) {
             return;
         }
-        let _p = lock(&self.pool);
-        self.sleepers.work.notify_one();
+        self.wake_one(lock(&self.pool));
     }
 
     /// On the thread of the poller, leaves what is ready to the threads that are awake, or
@@ -4757,8 +4855,7 @@ impl<'h> Run<'h> {
         if self.spinning.load(Ordering::SeqCst) == 0
             && self.sleepers.idle.load(Ordering::SeqCst) > 0
         {
-            let _p = lock(&self.pool);
-            self.sleepers.work.notify_one();
+            self.wake_one(lock(&self.pool));
         }
     }
 
@@ -5481,8 +5578,9 @@ pub struct Here<'r, 'h> {
     levels: Vec<Level>,
     /// Which task this is when the run stops (`Cause`): `ROOT` for the entry's.
     token: u64,
-    /// Starts the threads of the pool, at the run's first `spawn` (`Run::root_with`).
-    start: Option<&'r (dyn Fn() + Sync)>,
+    /// The next `spawn` is the run's first, from which on the pool can start threads
+    /// (`Run::root_with`).
+    opens_pool: bool,
     /// The newest job this thread spawned, which is not on the queue yet: no thread of
     /// the pool was woken for it (`Effects::spawn_job`).
     next: Option<Task>,
@@ -8421,11 +8519,9 @@ impl Effects for Here<'_, '_> {
         if let Some(before) = self.next.replace(task.clone()) {
             self.enqueue(before);
         }
-        // Each entry needs to try once. Later spawns can skip the atomic swap.
-        if let Some(start) = self.start.take()
-            && !self.run.started.swap(true, Ordering::AcqRel)
-        {
-            start();
+        if self.opens_pool {
+            self.opens_pool = false;
+            self.run.open_pool();
         }
         task
     }
@@ -9778,6 +9874,72 @@ mod tests {
         assert_eq!(left.woke, Some((looks + 1) * STALLED));
     }
 
+    /// Starts nothing, and notes the number of each thread it is to start. The number 5
+    /// is one that the system makes no thread for.
+    fn note_starts(starts: &Mutex<Vec<usize>>) -> impl Fn(usize) -> bool + Sync + '_ {
+        |me| {
+            lock(starts).push(me);
+            me != 5
+        }
+    }
+
+    #[test]
+    fn a_thread_starts_for_each_job_that_finds_none_asleep() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 8);
+        let started = Mutex::new(Vec::new());
+        let start = note_starts(&started);
+        // SAFETY: `starts` is dropped before `start` and `started`.
+        let starts = unsafe { run.starts_threads(&start) };
+        let mut root = run.root_with(true);
+        let mut spawn = || root.spawn_job(0, Vec::new(), 1, (0, Span::default()), None);
+        // The newest job waits for its `wait` or the next `spawn`.
+        spawn();
+        assert!(run.started());
+        assert!(lock(&started).is_empty());
+        spawn();
+        spawn();
+        assert_eq!(*lock(&started), [1, 2]);
+        // One thread sleeps: the next job wakes it, and the one after, which comes before
+        // it woke, starts another.
+        run.sleepers.idle.fetch_add(1, Ordering::SeqCst);
+        spawn();
+        assert_eq!(*lock(&started), [1, 2]);
+        assert_eq!(lock(&run.pool).woken, 1);
+        spawn();
+        assert_eq!(*lock(&started), [1, 2, 3]);
+        spawn();
+        // The system makes no fifth thread: the run goes on with those it has.
+        spawn();
+        assert_eq!(*lock(&started), [1, 2, 3, 4, 5]);
+        assert_eq!(run.sleepers.absent.load(Ordering::SeqCst), 0);
+        assert_eq!(run.sleepers.idle.load(Ordering::SeqCst), 1);
+        spawn();
+        assert_eq!(lock(&started).len(), 5);
+        drop(root);
+        drop(starts);
+    }
+
+    #[test]
+    fn the_poller_starts_a_thread_when_none_sleeps_and_none_after_the_run_took_that_back() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 4);
+        let started = Mutex::new(Vec::new());
+        let start = note_starts(&started);
+        // SAFETY: `starts` is dropped before `start` and `started`.
+        let starts = unsafe { run.starts_threads(&start) };
+        run.open_pool();
+        set(&run.queues[0], 1, 0);
+        let mut left = LeftReady::new(&run.queues, &run.sleepers, 0);
+        assert!(left.look(STALLED));
+        assert_eq!(*lock(&started), [1]);
+        drop(starts);
+        assert!(left.look(2 * STALLED));
+        assert_eq!(*lock(&started), [1]);
+        assert_eq!(run.sleepers.absent.load(Ordering::SeqCst), 2);
+        set(&run.queues[0], 0, 0);
+    }
+
     #[test]
     fn a_long_turn_among_short_ones_changes_the_measure_for_a_moment_only() {
         let sleepers = Sleepers::default();
@@ -10162,8 +10324,7 @@ mod tests {
     fn a_queue_of_jobs_is_taken_by_threads_and_the_entry_waits_until_each_ran() {
         let mut host = Quiet;
         let run = Run::new(&mut host, None, 4);
-        let start = || {};
-        let mut root = run.root_with(Some(&start));
+        let mut root = run.root_with(true);
         let tasks: Vec<Task> = (0..100)
             .map(|k| {
                 let spawn = (0, Span::default());
