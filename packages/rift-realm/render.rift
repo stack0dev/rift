@@ -1196,7 +1196,8 @@ effects { ffi }
     // The matrices of the frame before stay where that frame wrote them.
     const half = r.number % 2 * most_bones()
     const last = (r.number + 1) % 2 * most_bones()
-    const first = list_length(one.before) == 0
+    // The count of frames starts again with another size of the picture.
+    const first = r.number == 0 || list_length(one.before) == 0
     gpu.write_at(r.pose_matrices, (one.matrices + half) * 48, bytes_pack_f32_le(motion.matrices(now.pose, one.bones, spots)))
     // A float cannot count all the corners of a large scene.
     const numbers = list_fold(list_concat(one.first, [one.matrices + half, one.matrices + if first { half } else { last }, 0]), bytes_empty(), fn(to: Bytes, n: I64) -> Bytes { return bytes_push_u32_le(to, u32_wrap(n)) })

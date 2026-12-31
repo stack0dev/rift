@@ -344,9 +344,10 @@ function round_of(c: Capture, least: F64, most: F64) -> List<I64> {
 }
 
 /// A walk without an end from a capture that is on the bones of a person.
-function walk(c: Capture) -> Motion {
+function walk(c: Capture) -> Result<Motion, Text> {
   const ends = round_of(c, 0.8, 1.5)
   const count = ends[1] - ends[0]
+  if count < 1 { return Err("the capture is too short for a step with each foot") }
   const first = c.poses[ends[0]]
   const last = c.poses[ends[1]]
   const go = space.minus(last.root, first.root)
@@ -367,7 +368,7 @@ function walk(c: Capture) -> Motion {
     poses = list_push(poses, Pose { turns: turns, root: space.P { ..at, y: at.y + first.root.y } })
   }
   const side = middle
-  return Motion { poses: list_map(poses, fn(p: Pose) -> Pose { return Pose { ..p, root: space.P { ..p.root, x: p.root.x - side } } }), seconds: f64_of_int(count) * c.step, far: f64_sqrt(go.x * go.x + go.z * go.z) }
+  return Ok(Motion { poses: list_map(poses, fn(p: Pose) -> Pose { return Pose { ..p, root: space.P { ..p.root, x: p.root.x - side } } }), seconds: f64_of_int(count) * c.step, far: f64_sqrt(go.x * go.x + go.z * go.z) })
 }
 
 /// The pose at a time, in seconds from the first one.

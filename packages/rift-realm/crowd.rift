@@ -109,7 +109,7 @@ effects { fs }
   var bones: Map<Text, motion.Bones> = map_empty()
   for name in person.names() {
     const own = models.model(loaded, name)?.bones
-    walks = map_set(walks, name, motion.walk(motion.onto(captured, own)?))
+    walks = map_set(walks, name, motion.walk(motion.onto(captured, own)?)?)
     bones = map_set(bones, name, own)
   }
   return Ok(Crowd { walks: walks, bones: bones, people: [] })

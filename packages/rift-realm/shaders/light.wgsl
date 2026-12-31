@@ -58,8 +58,9 @@ fn lamp_weight(lamp: Lamp, place: vec3f, v: vec3f, p: Pixel) -> f32 {
   let to = lamp.place - place;
   let far = length(to);
   if (far >= lamp.reach) { return 0.0; }
-  // Light that goes through a leaf comes from its other side.
-  if (dot(p.flat_normal, to) <= 0.0 && p.through <= 0.0) { return 0.0; }
+  // Light that goes through a leaf comes from its other side, and light in skin reaches a little past the edge.
+  let edge = select(0.0, -SKIN_SOFT.r * far, p.skin);
+  if (dot(p.flat_normal, to) <= edge && p.through <= 0.0) { return 0.0; }
   var much = abs(dot(p.normal, to / far)) + 0.1;
   // A smooth surface mirrors a lamp that gives it little other light. A usual surface throws a tenth of that back.
   if (p.rough < 0.5) { much += 10.0 * shine(p.normal, v, to / far, max(p.rough, 0.12), vec3f(0.04)).g; }
@@ -165,7 +166,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
       let to = lamp.place - place;
       let far = length(to);
       let side = dot(p.normal, to / far);
-      let front = dot(p.flat_normal, to) > 0.0;
+      let front = p.skin || dot(p.flat_normal, to) > 0.0;
       let spot = vec2f(id.xy) + f32(i) * vec2f(5.3, 11.7);
       let more = fract(vec3f(dither(spot, 0.0), dither(spot.yx + 31.0, 0.0), dither(spot + 67.0, 0.0)) + turn.yzw) * 2.0 - 1.0;
       if (!lamp_seen(solids, lamp, place + select(-p.flat_normal, p.flat_normal, front) * (0.004 + far * 0.001), more)) { continue; }

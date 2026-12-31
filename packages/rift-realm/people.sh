@@ -83,7 +83,9 @@ magick "$leather/brown_leather_albedo_2k.jpg" "$out/leather_diff_2k.png"
 magick "$leather/brown_leather_nor_gl_2k.jpg" "$out/leather_nor_2k.png"
 magick "$leather/arm.jpg" "$out/leather_arm_2k.png"
 
-cd "$(dirname "$0")/../.."
+# A model takes the place of the one before when it is whole.
+packages=$(dirname "$0")/..
 for name in man woman elder widow farmer; do
-  "${RIFT:-rift}" run --entry person.main packages/rift-realm packages/rift-gpu -- "$people" "$name" "$solid/$name.solid"
+  "${RIFT:-rift}" run --entry person.main "$packages/rift-realm" "$packages/rift-gpu" -- "$people" "$name" "$solid/$name.new"
+  mv "$solid/$name.new" "$solid/$name.solid"
 done
