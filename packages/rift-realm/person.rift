@@ -719,19 +719,18 @@ function hem_at(b: Body, hem: F64) -> F64 {
   return knee - 0.03 + (joint(b, "foot.L").y + 0.06 - knee) * hem
 }
 
-/// The middle of the widest gap between the heights of points near `high`. A cut there goes between two rows of a net and does
-/// not leave out a part of a row.
-function between_rows(n: Net, high: F64) -> F64 {
-  const reach = 0.035
-  const near = list_filter(list_map(list_range(0, list_length(n.points) / 3), fn(v: I64) -> F64 { return n.points[v * 3 + 1] }), fn(y: F64) -> Bool { return f64_abs(y - high) < reach })
-  const all = list_sort(list_concat(near, [high - reach, high + reach]))
+/// The height of a cut below the row of points of `n` that starts nearest to `high`. It goes between two rows and does not leave
+/// out a part of a row.
+function below_row(n: Net, high: F64) -> F64 {
+  const heights = list_sort(list_map(list_range(0, list_length(n.points) / 3), fn(v: I64) -> F64 { return n.points[v * 3 + 1] }))
   var best = high
-  var widest = 0.0
-  for i in list_range(1, list_length(all)) {
-    const gap = all[i] - all[i - 1]
-    if gap > widest {
-      widest = gap
-      best = (all[i] + all[i - 1]) * 0.5
+  var nearest = 1.0
+  for i in list_range(1, list_length(heights)) {
+    const gap = heights[i] - heights[i - 1]
+    // The points of one row differ by a few millimetres, and rows are 3 cm apart or more.
+    if gap > 0.015 && f64_abs(heights[i] - high) < nearest {
+      nearest = f64_abs(heights[i] - high)
+      best = heights[i] - gap * 0.5
     }
   }
   return best
@@ -739,8 +738,8 @@ function between_rows(n: Net, high: F64) -> F64 {
 
 function skirt(b: Body, hem: F64) -> Net {
   const waist = joint(b, "spine04").y
-  const all = group(b, "helper-skirt")
-  const low = between_rows(all, hem_at(b, hem))
+  const all = tight(group(b, "helper-skirt"))
+  const low = below_row(all, hem_at(b, hem))
   const part_of = tight(some(all, fn(f: I64) -> Bool { return every(all, f, fn(v: I64) -> Bool {
     const at = point(all.points, v)
     return at.y > low && at.y < waist + 0.03

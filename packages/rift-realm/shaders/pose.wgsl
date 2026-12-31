@@ -12,8 +12,9 @@ struct Numbers {
   // The hip, the knee, the ankle, and the toes of each leg, with how thick it is there, in both frames.
   legs: array<vec4f, 8>,
   legs_last: array<vec4f, 8>,
-  // The same in rest, which is how the cloth fell.
+  // The same in rest, which is how the cloth fell. They turn with the root of the pose, so each frame has its own.
   legs_rest: array<vec4f, 8>,
+  legs_rest_last: array<vec4f, 8>,
 }
 
 @group(1) @binding(0) var<uniform> own: Numbers;
@@ -60,13 +61,13 @@ fn reach_of_both(legs: array<vec4f, 8>, high: f32, out: vec2f) -> f32 {
 
 // Where cloth is that hangs at `p`. A leg that comes out moves the cloth before it with all its folds, and cloth falls back
 // only a part of the way after a leg that goes in. What the belt holds stays.
-fn draped(p: vec3f, legs: array<vec4f, 8>) -> vec3f {
+fn draped(p: vec3f, legs: array<vec4f, 8>, legs_rest: array<vec4f, 8>) -> vec3f {
   let middle = (legs[0].xz + legs[4].xz) * 0.5;
   let away = p.xz - middle;
   let far = max(length(away), 0.0001);
   let out = away / far;
   let most = reach_of_both(legs, p.y, out);
-  let rest = reach_of_both(own.legs_rest, p.y + own.legs_rest[0].y - legs[0].y, out);
+  let rest = reach_of_both(legs_rest, p.y + legs_rest[0].y - legs[0].y, out);
   let more = most - rest;
   // Where a leg pushes, what lay over other cloth still does.
   let over = far - rest;
@@ -77,11 +78,11 @@ fn draped(p: vec3f, legs: array<vec4f, 8>) -> vec3f {
 }
 
 // Which way cloth at `p` that looked to `n` looks once it is draped.
-fn draped_normal(p: vec3f, n: vec3f, legs: array<vec4f, 8>) -> vec3f {
+fn draped_normal(p: vec3f, n: vec3f, legs: array<vec4f, 8>, legs_rest: array<vec4f, 8>) -> vec3f {
   let step = 0.01;
   let along = normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9)));
   let up = cross(n, along);
-  return cross(draped(p + along * step, legs) - draped(p - along * step, legs), draped(p + up * step, legs) - draped(p - up * step, legs));
+  return cross(draped(p + along * step, legs, legs_rest) - draped(p - along * step, legs, legs_rest), draped(p + up * step, legs, legs_rest) - draped(p - up * step, legs, legs_rest));
 }
 
 fn matrix_of(first: u32, i: u32) -> mat3x4f {
@@ -132,8 +133,8 @@ fn pose(@builtin(global_invocation_id) id: vec3u) {
   var p = place * m;
   var looks = normalize(vec4f(normal, 0.0) * m);
   if (free) {
-    looks = normalize(draped_normal(p, looks, own.legs));
-    p = draped(p, own.legs);
+    looks = normalize(draped_normal(p, looks, own.legs, own.legs_rest));
+    p = draped(p, own.legs, own.legs_rest);
   }
   bodies[to] = bitcast<u32>(p.x);
   bodies[to + 1u] = bitcast<u32>(p.y);
@@ -144,7 +145,7 @@ fn pose(@builtin(global_invocation_id) id: vec3u) {
   // Where the corner was, seen from where the person stands now, which only turned and moved.
   let last = on_land(own.last);
   var there = place * matrix_of(own.bones.z, i);
-  if (free) { there = draped(there, own.legs_last); }
+  if (free) { there = draped(there, own.legs_last, own.legs_rest_last); }
   let was = vec4f(there, 1.0) * last - vec3f(now[0].w, now[1].w, now[2].w);
   let q = mat3x3f(now[0].xyz, now[1].xyz, now[2].xyz) * was;
   let old = to + count * 6u;
