@@ -48,7 +48,8 @@ struct Seen {
   round_normal: vec3f,
   rough: f32,
   // How much light goes through, from 0 to 1, or 2 when the surface glows, and `rough` then says how much, 3 for metal,
-  // 4 for glass, whose `color` and `rough` are the light of the room behind it, or 5 for skin.
+  // 4 for glass, whose `color` and `rough` are the light of the room behind it, 5 for skin, or 6 for hair, whose `normal`
+  // is the way of the strand.
   through: f32,
   motion: vec2f,
 }
@@ -58,8 +59,8 @@ fn pack(s: Seen) -> vec4u {
   let n = vec2u((to_octahedral(s.normal) * 0.5 + 0.5) * 65535.0 + 0.5);
   let g = vec2u((to_octahedral(s.flat_normal) * 0.5 + 0.5) * 1023.0 + 0.5);
   let r = u32(clamp(s.rough, 0.0, 1.0) * 255.0 + 0.5);
-  // The last four steps say that the surface is skin, glass, or metal, or glows: see pixel.wgsl.
-  var t = u32(clamp(s.through, 0.0, 1.0) * 11.0 + 0.5);
+  // The last five steps say that the surface is hair, skin, glass, or metal, or glows: see pixel.wgsl.
+  var t = u32(clamp(s.through, 0.0, 1.0) * 10.0 + 0.5);
   if (s.through > 1.0) { t = 17u - u32(s.through); }
   return vec4u(c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u), n.x | (n.y << 16u), g.x | (g.y << 10u) | (r << 20u) | (t << 28u), pack2x16float(s.motion * 64.0));
 }
@@ -449,6 +450,10 @@ fn bare_at(number: u32, p: vec2f, eye_way: vec3f) -> Seen {
     var skin = leaf.rgb / clamp(leaf.a, 0.1, 1.0) * tint.rgb;
     if (share > 0.0) { skin *= autumn(thing.own, now[0].xz, share); }
     return canopy(Seen(skin, dot(floor(vec3f(a.uv.x, b.uv.x, c.uv.x)), i.at) / 63.0 * select(1.0, 0.2, away), n, face, rounded, 1.0, 0.3, motion), own_place * size_of(thing), pixel, thing, tint.a);
+  }
+  if ((flags & HAIR) == HAIR) {
+    // Less light comes down to the roots.
+    return Seen(shade, mix(0.35, 1.0, smoothstep(0.0, 0.7, uv.y)), normalize(s + vec3f(1.0e-9)), rounded, rounded, clamp(0.34 * m.z, 0.04, 1.0), 6.0, motion);
   }
   if ((flags & GLASS) != 0u) {
     let at = on_glass(a.uv) * i.at.x + on_glass(b.uv) * i.at.y + on_glass(c.uv) * i.at.z;

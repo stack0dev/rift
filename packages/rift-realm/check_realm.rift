@@ -3,6 +3,7 @@ module check_realm
 import bake
 import crowd
 import gltf
+import hair
 import motion
 import render
 import sculpt
@@ -260,6 +261,31 @@ function ways() -> Bool {
   return w.long > 18.0 && w.long < 22.0 && space.long(space.minus(crowd.place(w, w.long), crowd.place(w, 0.0))) < crowd.step()
 }
 
+/// Hair on a head that is a ball stays above the skin, and no strand is longer than its cut allows.
+function strands() -> Bool {
+  const around = 48
+  const down = 24
+  const middle = space.p(0.0, 1.62, 0.05)
+  const spots = list_flat_map(list_range(0, down + 1), fn(i: I64) -> List<hair.Spot> { return list_map(list_range(0, around), fn(k: I64) -> hair.Spot {
+    const a = f64_of_int(i) / f64_of_int(down) * 3.141592653589793
+    const b = f64_of_int(k) / f64_of_int(around) * 6.283185307179586
+    const out = space.p(f64_sin(a) * f64_sin(b), f64_cos(a), f64_sin(a) * f64_cos(b))
+    return hair.Spot { at: space.plus(middle, space.times(out, 0.1)), out: out }
+  }) })
+  const triangles = list_flat_map(list_range(0, down * around), fn(q: I64) -> List<I64> {
+    const right = q / around * around + (q + 1) % around
+    return [q, q + around, right + around, q, right + around, right]
+  })
+  const h = hair.head(space.p(0.0, 1.6, 0.14), spots, [])
+  const cut = hair.Cut { style: hair.Style.Short, long: 0.05, thick: 0.01, own: 1 }
+  const roots = hair.roots(h, cut, triangles, 300)
+  return list_length(roots) > 200 && list_all(list_range(0, list_length(roots)), fn(i: I64) -> Bool {
+    const line = hair.grown(h, cut, roots[i], 0.5, 8, i)
+    const high = list_all(list_slice(line, 1, list_length(line)), fn(s: hair.Spot) -> Bool { return space.long(space.minus(s.at, middle)) > 0.099 })
+    return high && space.long(space.minus(line[8].at, line[0].at)) < 0.07
+  })
+}
+
 /// The argument is the folder of the shaders.
 function main() -> Result<Unit, Text>
 effects { env, fs, io }
@@ -272,7 +298,7 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{shaders(args[0])?} the shaders turn into Metal",
+    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{strands()} hair stays above the skin", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
     print(line)

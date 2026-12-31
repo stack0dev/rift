@@ -53,13 +53,56 @@ fn mirror_part(f0: vec3f, rough: f32, nv: f32) -> vec3f {
   return f0 * ab.x + ab.y;
 }
 
+fn bell(wide: f32, x: f32) -> f32 { return exp(-0.5 * x * x / (wide * wide)) / (sqrt(2.0 * PI) * wide); }
+
+fn hair_mirror(c: f32) -> f32 { return 0.046 + 0.954 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
+
+// The light that a strand sends to the eye: what its outside mirrors, what goes through it, and what its far side mirrors after
+// that (Marschner and others 2003, in the form of Karis 2016), and what many strands send on to each other. `lit` is how much
+// light reaches the place.
+fn strand_light(p: Pixel, v: vec3f, l: vec3f, lit: f32) -> vec3f {
+  let t = p.strand;
+  let sl = clamp(dot(t, l), -1.0, 1.0);
+  let sv = clamp(dot(t, v), -1.0, 1.0);
+  let vl = dot(v, l);
+  let cos_d = max(cos(0.5 * abs(asin(sv) - asin(sl))), 0.05);
+  let across_l = l - sl * t;
+  let across_v = v - sv * t;
+  let cos_phi = dot(across_l, across_v) * inverseSqrt(dot(across_l, across_l) * dot(across_v, across_v) + 1.0e-4);
+  let half_phi = sqrt(clamp(0.5 + 0.5 * cos_phi, 0.0, 1.0));
+  let bend = 1.19 / cos_d + 0.36 * cos_d;
+  let tilt = 0.035;
+  let wide = p.rough * p.rough;
+  // The colour of the light that goes through is that of the strand many times.
+  let color = clamp(p.color, vec3f(1.0e-3), vec3f(1.0));
+
+  let sa = sin(-2.0 * tilt);
+  let ca = cos(-2.0 * tilt);
+  let shift = 2.0 * sa * (ca * half_phi * sqrt(1.0 - sv * sv) + sa * sv);
+  var sum = vec3f(bell(wide * sqrt(2.0) * max(half_phi, 0.05), sl + sv - shift) * 0.25 * half_phi * hair_mirror(sqrt(clamp(0.5 + 0.5 * vl, 0.0, 1.0))));
+
+  let a = 1.0 / bend;
+  let h = half_phi * (1.0 + a * (0.6 - 0.8 * cos_phi));
+  let through = 1.0 - hair_mirror(cos_d * sqrt(clamp(1.0 - h * h, 0.0, 1.0)));
+  sum += bell(wide * 0.5, sl + sv - tilt) * exp(-3.65 * cos_phi - 3.98) * through * through * pow(color, vec3f(0.5 * sqrt(max(1.0 - h * h * a * a, 0.0)) / cos_d));
+
+  let back = hair_mirror(cos_d * 0.5);
+  sum += bell(wide * 2.0, sl + sv - 4.0 * tilt) * exp(17.0 * cos_phi - 16.78) * (1.0 - back) * (1.0 - back) * back * pow(color, vec3f(0.8 / cos_d));
+
+  let facing = normalize(across_v + vec3f(1.0e-6));
+  let round = normalize(mix(facing, p.normal, 0.6));
+  let spread = clamp((dot(round, l) + 0.6) / 2.56, 0.0, 1.0) / PI;
+  // The strands above keep what mirrors at the roots in the dark.
+  return (min(sum, vec3f(1.5)) * p.gaps * p.gaps + pow(color, vec3f(0.85)) * spread * (0.4 + 0.6 * p.gaps)) * lit;
+}
+
 // How much a lamp gives to a place when nothing stands between them, or 0.
 fn lamp_weight(lamp: Lamp, place: vec3f, v: vec3f, p: Pixel) -> f32 {
   let to = lamp.place - place;
   let far = length(to);
   if (far >= lamp.reach) { return 0.0; }
   // Light that goes through a leaf comes from its other side, and light in skin reaches a little past the edge.
-  let edge = select(0.0, -SKIN_SOFT.r * far, p.skin);
+  let edge = select(select(0.0, -SKIN_SOFT.r * far, p.skin), -0.5 * far, p.hair);
   if (dot(p.flat_normal, to) <= edge && p.through <= 0.0) { return 0.0; }
   var much = abs(dot(p.normal, to / far)) + 0.1;
   // A smooth surface mirrors a lamp that gives it little other light. A usual surface throws a tenth of that back.
@@ -128,7 +171,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     var lit = 0.0;
     // The skin of a far tree stands for many leaves: light goes some metres into it, and comes out on every side.
     let crown = p.through > 0.1 && p.through < 0.5;
-    if (facing > 0.0 || p.through > 0.0 || p.skin) { lit = shade_soft(maps, compare, place + select(select(vec3f(0.0), l * 3.0, crown), l * 0.022 + p.flat_normal * 0.006, p.skin), select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
+    if (facing > 0.0 || p.through > 0.0 || p.skin || p.hair) { lit = shade_soft(maps, compare, place + select(select(vec3f(0.0), l * 3.0, crown), l * 0.022 + p.flat_normal * 0.006, p.skin || p.hair), select(-p.flat_normal, p.flat_normal, facing > 0.0), noise); }
     let sun = light[9].rgb * lit * cloud_shade(place);
     color = sun * max(nl, 0.0) * select(0.0, 1.0, facing > 0.0) * (own_color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
     if (crown) { color = sun * (max(nl * 0.6 + 0.4, 0.0) * 0.65 + 0.1) * own_color / PI; }
@@ -136,6 +179,10 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
       // Red light goes farthest into skin, so it reaches past the edge of the light, and the edge of a shadow is red.
       let past = max((vec3f(nl) + SKIN_SOFT) / (1.0 + SKIN_SOFT), vec3f(0.0));
       color = light[9].rgb * cloud_shade(place) * pow(vec3f(lit), vec3f(0.75, 1.0, 1.1)) * (past * own_color / PI + max(nl, 0.0) * shine(p.normal, v, l, max(p.rough, 0.2), vec3f(0.028)));
+    }
+    if (p.hair) {
+      // The hair at the edge of the light is thin, so the light ends softly there and not where the shadow map has its steps.
+      color = light[9].rgb * cloud_shade(place) * strand_light(p, v, l, lit * smoothstep(-0.05, 0.45, facing));
     }
     // A leaf is bright from behind, with more of its own colour.
     let behind = pow(clamp(dot(-v, l), 0.0, 1.0), 4.0) * 0.8 + 0.4;
@@ -166,11 +213,15 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
       let to = lamp.place - place;
       let far = length(to);
       let side = dot(p.normal, to / far);
-      let front = p.skin || dot(p.flat_normal, to) > 0.0;
+      let front = p.skin || p.hair || dot(p.flat_normal, to) > 0.0;
       let spot = vec2f(id.xy) + f32(i) * vec2f(5.3, 11.7);
       let more = fract(vec3f(dither(spot, 0.0), dither(spot.yx + 31.0, 0.0), dither(spot + 67.0, 0.0)) + turn.yzw) * 2.0 - 1.0;
       if (!lamp_seen(solids, lamp, place + select(-p.flat_normal, p.flat_normal, front) * (0.004 + far * 0.001), more)) { continue; }
       let much = lamp.light * lamp_part(lamp, far) * times;
+      if (p.hair) {
+        color += much * strand_light(p, v, to / far, 1.0);
+        continue;
+      }
       if (p.skin) { color += much * max((vec3f(side) + SKIN_SOFT) / (1.0 + SKIN_SOFT) - max(side, 0.0), vec3f(0.0)) * own_color / PI; }
       color += much * max(side, 0.0) * (own_color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, to / far, max(p.rough, 0.12), f0));
       color += much * p.through * max(-side, 0.0) * own_color * (own_color * 1.6 + 0.35) * 0.5 / PI;
@@ -210,7 +261,8 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     } else {
       mirrored = mix(sky_seen(vec3f(r.x, abs(r.y), r.z)) * frame.sky.x * sky_part, near_side, smoothstep(0.1, 0.7, p.rough));
     }
-    color += mirrored * mirror_part(f0, p.rough, nv) * hidden;
+    // Few of the strands at a place mirror the sky to the eye.
+    color += mirrored * mirror_part(f0, p.rough, nv) * hidden * select(1.0, 0.15 * p.gaps, p.hair);
     color += p.color * p.glow;
   }
   let water = (frame.water.x - frame.eye.y) / min(way.y, -1.0e-6);

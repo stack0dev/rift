@@ -62,16 +62,12 @@ plain brows 70
 for name in brows lashes; do magick "$out/${name}_alpha_2k.png" -colorspace gray -gamma 1.9 "$out/${name}_alpha_2k.png"; done
 magick -size 16x16 xc:'rgb(70,50,34)' "$out/brows_diff_2k.png"
 magick -size 16x16 xc:'rgb(42,30,22)' "$out/lashes_diff_2k.png"
-# Hair is gray here, and its looks give it a colour. The pictures of it have the green of what was behind the head.
-for name in short02 short04 braid01; do
-  holed "$name" "$people/sys/hair/$name/${name}_diffuse.png"
-  magick "$out/${name}_diff_2k.png" -colorspace gray -level 3%,55% -colorspace sRGB "$out/${name}_diff_2k.png"
-  plain "$name" 60
-done
-# This hair has no holes. A picture of holes would let far forms leave out parts of it as they do leaves.
-rm "$out/braid01_alpha_2k.png"
-magick "$people/sys/hair/braid01/braid01_diffuse.png" -alpha off -colorspace gray -level 0%,40% -gamma 1.9 +level 12%,95% -colorspace sRGB "$out/braid01_diff_2k.png"
-cp "$people/sys/hair/short02/short02_normal.png" "$out/short02_nor_2k.png"
+# The strands of hair are gray, and the looks of a person give them a colour.
+packages=$(dirname "$0")/..
+"${RIFT:-rift}" run --entry hair.main "$packages/rift-realm" "$packages/rift-gpu" -- "$out"
+magick "$out/strands_diff.bmp" "$out/strands_diff_2k.png"
+magick "$out/strands_holes_diff.bmp" -colorspace gray "$out/strands_alpha_2k.png"
+plain strands 50
 
 # The threads of all cloth, as good as white. Its looks dye it.
 cloth=$assets/rough_linen/textures/rough_linen
@@ -84,7 +80,6 @@ magick "$leather/brown_leather_nor_gl_2k.jpg" "$out/leather_nor_2k.png"
 magick "$leather/arm.jpg" "$out/leather_arm_2k.png"
 
 # A model takes the place of the one before when it is whole.
-packages=$(dirname "$0")/..
 for name in man woman elder widow farmer; do
   "${RIFT:-rift}" run --entry person.main "$packages/rift-realm" "$packages/rift-gpu" -- "$people" "$name" "$solid/$name.new"
   mv "$solid/$name.new" "$solid/$name.solid"
