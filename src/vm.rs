@@ -4462,10 +4462,11 @@ const STEPS_ON_THREADS: &str = " (on more than one thread the run stops where a 
 /// `run_all` on more than one thread. The entry's task starts on this thread, on a stack
 /// run like each job when the run has them (`Run::stack_runs`), so that a `wait` of the
 /// entry leaves this thread to other work too and the entry's task may end on another
-/// thread. The first `spawn` starts the other threads of the pool, which run the jobs on
-/// the queue. This thread then runs work too, until every task the run spawned ran, or,
-/// when the run stops (the step limit, a panic, an ended host), until no thread runs work
-/// and no stack run is left; the threads are joined before it returns. The result is the entry's, unless a task on
+/// thread. The other threads of the pool run the jobs on the queue. Each starts when there
+/// is work for it and no other sleeps, from the first `spawn` on (`Run::starts_threads`).
+/// This thread then runs work too, until every task the run spawned ran, or, when the run
+/// stops (the step limit, a panic, an ended host), until no thread runs work and no stack
+/// run is left; the threads are joined before it returns. The result is the entry's, unless a task on
 /// another thread made the run stop: then it is that task's error, or its panic, raised
 /// here again. The host finishes after every task ran.
 fn run_on_threads(
@@ -4477,31 +4478,27 @@ fn run_on_threads(
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
     let native = limits.native;
     let mut lost = None;
-    // From the first `spawn` until the threads are joined.
+    // From the first thread's start until the threads are joined.
     let threaded = crate::loan::Threaded::default();
     let root = std::thread::scope(|scope| {
         let threads = Mutex::new(Vec::new());
-        let start = || {
+        let start = |me: usize| {
             threaded.start();
-            for me in 1..limits.tasks {
-                let thread = std::thread::Builder::new()
-                    .name("rift-task".into())
-                    .stack_size(POOL_STACK)
-                    .spawn_scoped(scope, move || serve_run(ws, native, run, false, me));
-                match thread {
-                    Ok(t) => threads
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(t),
-                    // With fewer threads, the others run the jobs.
-                    Err(_) => break,
-                }
-            }
+            let thread = std::thread::Builder::new()
+                .name("rift-task".into())
+                .stack_size(POOL_STACK)
+                .spawn_scoped(scope, move || serve_run(ws, native, run, false, me));
+            let made = thread.is_ok();
+            (threads.lock().unwrap_or_else(PoisonError::into_inner)).extend(thread);
+            made
         };
+        // SAFETY: `starts` is dropped below, before `threads` and `start`, and the rest of
+        // what `start` borrows lives longer.
+        let starts = unsafe { run.starts_threads(&start) };
         let root = Mutex::new(None);
         let entry_task = |leave: Option<Leave>| {
             let r = catch_unwind(AssertUnwindSafe(|| {
-                let mut here = run.root_with(Some(&start));
+                let mut here = run.root_with(true);
                 here.on_stack_run(leave);
                 let r = match run_entry(ws, entry, args, run, &mut here, limits) {
                     Ok(r) => r,
@@ -4538,6 +4535,8 @@ fn run_on_threads(
         let root = (root.into_inner().unwrap_or_else(PoisonError::into_inner))
             .expect("the entry's task ended before every stack run did");
         run.close();
+        // No thread starts from here on.
+        drop(starts);
         // Joined here, not only by the scope, so that each thread has ended, its
         // thread-locals freed, when the run returns.
         let threads = std::mem::take(&mut *threads.lock().unwrap_or_else(PoisonError::into_inner));
