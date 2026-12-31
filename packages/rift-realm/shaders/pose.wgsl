@@ -12,6 +12,8 @@ struct Numbers {
   // The hip, the knee, and the ankle of each leg, with how thick it is there, in both frames.
   legs: array<vec4f, 6>,
   legs_last: array<vec4f, 6>,
+  // The same in rest, which is how the cloth fell.
+  legs_rest: array<vec4f, 6>,
 }
 
 @group(1) @binding(0) var<uniform> own: Numbers;
@@ -48,14 +50,26 @@ fn reach(a: vec4f, b: vec4f, c: vec4f, high: f32, middle: vec2f, out: vec2f) -> 
   return sum * 0.2;
 }
 
-// Where cloth is that hangs at `p`. At each height it lies around both legs at once, as one closed line without dents.
+// How far both legs reach at a height. The cloth lies around them at once, as one closed line without dents.
+fn reach_of_both(legs: array<vec4f, 6>, high: f32, out: vec2f) -> f32 {
+  let middle = (legs[0].xz + legs[3].xz) * 0.5;
+  return largest(reach(legs[0], legs[1], legs[2], high, middle, out), reach(legs[3], legs[4], legs[5], high, middle, out));
+}
+
+// Where cloth is that hangs at `p`. A leg that comes out moves the cloth before it with all its folds, and cloth falls back
+// only a part of the way after a leg that goes in. What the belt holds stays.
 fn draped(p: vec3f, legs: array<vec4f, 6>) -> vec3f {
   let middle = (legs[0].xz + legs[3].xz) * 0.5;
   let away = p.xz - middle;
   let far = max(length(away), 0.0001);
   let out = away / far;
-  let most = largest(reach(legs[0], legs[1], legs[2], p.y, middle, out), reach(legs[3], legs[4], legs[5], p.y, middle, out));
-  let at = middle + out * largest(far, most);
+  let most = reach_of_both(legs, p.y, out);
+  let rest = reach_of_both(own.legs_rest, p.y + own.legs_rest[0].y - legs[0].y, out);
+  let more = most - rest;
+  // Where a leg pushes, what lay over other cloth still does.
+  let least = most - 0.012 + 0.7 * clamp(far - rest, 0.0, 0.1);
+  let free = smoothstep(0.14, 0.03, p.y - (legs[0].y + legs[3].y) * 0.5);
+  let at = middle + out * mix(far, largest(far + max(more, more * 0.3), least), free);
   return vec3f(at.x, p.y, at.y);
 }
 

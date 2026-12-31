@@ -806,7 +806,7 @@ effects { ffi, fs }
     const m = models.model(scene.loaded, one.model)?
     if list_length(m.bones.names) > most_bones() { return Err(f"the model `{one.model}` has more than {most_bones()} bones") }
     if !map_has(skins, one.model) { skins = map_set(skins, one.model, gpu.buffer("storage", m.skin)) }
-    const own = gpu.room("uniform", 336)
+    const own = gpu.room("uniform", 432)
     const shape = list_length(scene.loaded.shapes) / 12 + i
     const group = gpu.group(l.pose, [gpu.Item.Buffer(own), gpu.Item.Buffer(corners), gpu.Item.Buffer(things), gpu.Item.Buffer(map_get_or(skins, one.model, 0)), gpu.Item.Buffer(pose_matrices)])
     const first = [m.corner, m.corners, first_corners[i], first_person + i, shape]
@@ -1203,7 +1203,7 @@ effects { ffi }
     gpu.write_at(r.pose_matrices, (one.matrices + half) * 48, bytes_pack_f32_le(motion.matrices(now.pose, one.bones, spots)))
     // A float cannot count all the corners of a large scene.
     const numbers = list_fold(list_concat(one.first, [one.matrices + half, one.matrices + if first { half } else { last }, 0]), bytes_empty(), fn(to: Bytes, n: I64) -> Bytes { return bytes_push_u32_le(to, u32_wrap(n)) })
-    gpu.write(one.numbers, bytes_concat(numbers, bytes_pack_f32_le(list_flat_map([here, if first { here } else { one.before }, legs, if first { legs } else { one.legs }], fn(part: List<F64>) -> List<F64> { return part }))))
+    gpu.write(one.numbers, bytes_concat(numbers, bytes_pack_f32_le(list_flat_map([here, if first { here } else { one.before }, legs, if first { legs } else { one.legs }, motion.legs(one.bones, one.bones.at)], fn(part: List<F64>) -> List<F64> { return part }))))
     gpu.use_group(inout f, 1, one.group)
     gpu.dispatch(inout f, one.groups, 1, 1)
     out = list_push(out, Posed { ..one, before: here, legs: legs })
