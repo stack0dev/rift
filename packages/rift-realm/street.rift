@@ -6,6 +6,7 @@ import crowd
 import leaves
 import models
 import noise
+import person
 import render
 import space
 import terrain
@@ -126,28 +127,34 @@ function mood() -> render.Mood {
 }
 
 /// Those who walk up and down the street, and those who stand at the cart, at the table, and in the middle to talk.
-function folk(solid: Text, loaded: models.Loaded) -> Result<List<render.Person>, Text>
+function goers(solid: Text, loaded: models.Loaded) -> Result<crowd.Crowd, Text>
 effects { fs }
 {
   // The stones lie higher than the land.
   const stones = 0.07
-  const line = fn(x: F64, from: F64, to: F64) -> crowd.Way {
-    return crowd.there_and_back(list_map(list_range(0, 7), fn(i: I64) -> space.P { return space.p(x + 0.35 * f64_sin(f64_of_int(i) * 2.1 + x), stones, from + (to - from) * f64_of_int(i) / 6.0) }), 1.1)
+  // Three ways side by side, on which people go down the street and back.
+  const line = fn(x: F64) -> crowd.Way {
+    return crowd.there_and_back(list_map(list_range(0, 9), fn(i: I64) -> space.P { return space.p(x + 0.2 * f64_sin(f64_of_int(i) * 2.1), stones, 18.0 - 6.5 * f64_of_int(i)) }), 1.03)
   }
-  const left = line(-1.7, 16.0, -33.0)
-  const right = line(1.6, 14.0, -32.0)
-  const middle = line(0.0, 10.0, -30.0)
+  const names = person.names()
   var all = crowd.nobody(solid, loaded)?
-  all = crowd.walker(all, "man", left, 12.0, 1.0)?
-  all = crowd.walker(all, "woman", left, 31.0, 0.92)?
-  all = crowd.walker(all, "farmer", left, 68.0, 1.04)?
-  all = crowd.walker(all, "widow", right, 9.0, 0.86)?
-  all = crowd.walker(all, "elder", right, 40.0, 0.8)?
-  all = crowd.walker(all, "maid", right, 74.0, 1.0)?
-  all = crowd.walker(all, "smith", middle, 24.0, 1.05)?
-  all = crowd.walker(all, "youth", middle, 58.0, 0.95)?
-  for s in [stand("weaver", 3.1, -0.5, 1.4), stand("merchant", 6.3, 0.3, -1.6), stand("monk", -3.0, -5.6, 2.4), stand("man", -2.2, -6.5, -0.7), stand("crone", -3.3, 3.5, -1.5), stand("elder", 3.4, -9.6, 0.4), stand("maid", 3.8, -8.5, 3.5)] { all = crowd.stander(all, s.name, space.p(s.x, stones, s.z), s.turn)? }
-  return Ok(all.people)
+  for i in list_range(0, 3) {
+    const along = line(-2.06 + 2.06 * f64_of_int(i))
+    // There is no room to overtake.
+    const speed = 1.15 + 0.06 * f64_of_int(i)
+    for k in list_range(0, 12) {
+      const from = (f64_of_int(k) + 0.3 * noise.at(i, k, 7)) * along.long / 12.0
+      all = crowd.walker(all, names[(i * 5 + k * 7) % list_length(names)], along, from, speed)
+    }
+  }
+  const standing = [
+    stand("weaver", 3.1, -0.5, 1.4), stand("merchant", 6.3, 0.3, -1.6), stand("monk", -3.8, -5.6, 2.4), stand("man", -3.0, -6.5, -0.7),
+    stand("crone", -3.3, 3.5, -1.5), stand("elder", 3.4, -9.6, 0.4), stand("maid", 3.8, -8.5, 3.5), stand("smith", -4.3, -14.2, 1.2),
+    stand("farmer", -3.5, -14.0, -1.7), stand("widow", 4.2, -17.4, 0.3), stand("youth", 4.4, -16.5, 3.3), stand("woman", 3.6, -16.8, 2.1),
+    stand("man", 4.2, 9.2, 0.6), stand("weaver", 4.7, 10.0, 3.8),
+  ]
+  for s in standing { all = crowd.stander(all, s.name, space.p(s.x, stones, s.z), s.turn) }
+  return Ok(all)
 }
 
 function scene(solid: Text, assets: Text, land: terrain.Land) -> Result<render.Scene, Text>
@@ -186,11 +193,17 @@ effects { fs, io }
   // The houses.
   const left = fn(name: Text, z: F64) -> Stand { return stand(name, -10.6, z, quarter) }
   const right = fn(name: Text, z: F64) -> Stand { return stand(name, 10.6, z, 0.0 - quarter) }
+  // From one end of the street to the other.
   const homes = [
-    left("gallery", -2.0), left("bay", -14.0), left("row_brick", -22.55), left("villa", -31.0), left("row_stone", -40.5), left("row_brick", -49.0), left("bay", -58.0), left("row_stone", -67.0), left("hall", -80.0), left("row_brick", 9.5), left("villa", 18.5), left("gallery", 31.0),
-    right("villa", 1.5), right("hall", -11.5), right("row_stone", -23.45), right("row_brick", -31.4), right("bay", -40.0), right("row_stone", -49.0), right("villa", -58.0), right("gallery", -70.0), right("bay", 11.0), right("row_stone", 20.0), right("hall", 32.5),
+    left("gallery", 31.0), left("villa", 18.5), left("row_brick", 9.5), left("gallery", -2.0), left("bay", -14.0), left("row_brick", -22.55), left("villa", -31.0), left("row_stone", -40.5), left("row_brick", -49.0), left("bay", -58.0), left("row_stone", -67.0), left("hall", -80.0),
+    right("hall", 32.5), right("row_stone", 20.0), right("bay", 11.0), right("villa", 1.5), right("hall", -11.5), right("row_stone", -23.45), right("row_brick", -31.4), right("bay", -40.0), right("row_stone", -49.0), right("villa", -58.0), right("gallery", -70.0),
   ]
-  for h in homes { things = list_concat(things, built(h.name, h.x, floor(h.z), h.z, h.turn)) }
+  for i in list_range(0, list_length(homes)) {
+    const h = homes[i]
+    // Neighbours overlap, so the front of every second house lies 2 cm behind the next one. In one plane, either could show.
+    const back = if i % 2 == 0 { 1.0 } else { 1.002 }
+    things = list_concat(things, built(h.name, h.x * back, floor(h.z), h.z, h.turn))
+  }
   things = list_concat(things, list_concat(built("tower", 24.0, 0.0, -33.0, 0.0 - quarter), built("tower", -27.0, square_high(), -74.0, quarter)))
   // Roofs of the streets behind.
   for i in list_range(0, 10) {
@@ -303,7 +316,7 @@ effects { fs, io }
     }
   }
 
-  const people = if peopled { folk(solid, loaded)? } else {
+  const people = if peopled { crowd.people(goers(solid, loaded)?, fn(x: F64, z: F64) -> F64 { return terrain.height_of(land, x, z) })? } else {
     const none: List<render.Person> = []
     none
   }

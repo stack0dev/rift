@@ -5,6 +5,7 @@ import crowd
 import drape
 import gltf
 import hair
+import models
 import motion
 import person
 import render
@@ -263,6 +264,28 @@ function ways() -> Bool {
   return w.long > 18.0 && w.long < 22.0 && space.long(space.minus(crowd.place(w, w.long), crowd.place(w, 0.0))) < crowd.step()
 }
 
+/// Two who meet, one who overtakes, and one who passes someone standing and the eye keep apart, and nobody jumps.
+function around_others() -> Bool {
+  const line = fn(from: F64, to: F64) -> crowd.Way { return crowd.there_and_back(list_map(list_range(0, 5), fn(i: I64) -> space.P { return space.p(0.0, 0.0, from + (to - from) * f64_of_int(i) / 4.0) }), 1.1) }
+  const up = line(0.0, 40.0)
+  const goes = fn(from: F64, speed: F64) -> crowd.Goer { return crowd.Goer { model: "", along: up, from: from, speed: speed, turn: 0.0 } }
+  const stands = crowd.Goer { ..goes(0.0, 0.0), along: crowd.Way { points: [space.p(0.5, 0.0, 28.0)], long: 0.0 } }
+  const back = crowd.Goer { ..goes(0.0, 1.3), along: crowd.Way { ..up, points: list_reverse(up.points) } }
+  const all = [goes(4.0, 1.5), goes(9.0, 1.1), back, stands]
+  const eye = space.p(0.55, 1.6, 18.0)
+  const step = 1.0 / 60.0
+  return list_all(list_range(0, 1500), fn(i: I64) -> Bool {
+    const time = f64_of_int(i) * step
+    const now = list_map(list_range(0, 4), fn(k: I64) -> space.P { return crowd.spot(all, k, time, eye) })
+    return list_all(list_range(0, 3), fn(k: I64) -> Bool {
+      const apart = list_all(list_range(k + 1, 4), fn(m: I64) -> Bool { return space.long(space.minus(now[k], now[m])) > 0.55 })
+      const to_eye = space.minus(now[k], eye)
+      const free = space.long(space.p(to_eye.x, 0.0, to_eye.z)) > 0.55
+      return apart && free && space.long(space.minus(crowd.spot(all, k, time + step, eye), now[k])) < 0.06
+    })
+  })
+}
+
 /// Hair on a head that is a ball stays above the skin, and no strand is longer than its cut allows.
 function strands() -> Bool {
   const around = 48
@@ -325,6 +348,37 @@ function unposed() -> Bool {
   return list_any(all, fn(i: I64) -> Bool { return !near(there[i], n.points[i], 0.1) }) && list_all(all, fn(i: I64) -> Bool { return near(back[i], n.points[i], 0.000001) })
 }
 
+/// People on lines side by side do not jump, not where they turn back, and not when others come near or the eye rises over them, and they keep apart.
+function smooth_crowds() -> Bool {
+  const line = fn(x: F64) -> crowd.Way { return crowd.there_and_back(list_map(list_range(0, 4), fn(i: I64) -> space.P { return space.p(x, 0.0, 6.0 * f64_of_int(i)) }), 1.03) }
+  const all = list_flat_map([0, 1, 2], fn(i: I64) -> List<crowd.Goer> {
+    const along = line(2.06 * f64_of_int(i))
+    return list_map(list_range(0, 4), fn(k: I64) -> crowd.Goer { return crowd.Goer { model: "", along: along, from: f64_of_int(k * 9 + i * 2), speed: 1.15 + 0.06 * f64_of_int(i), turn: 0.0 } })
+  })
+  const each = list_range(0, list_length(all))
+  const step = 1.0 / 60.0
+  // It stands between two lines, and rises over people and sinks below them again and again.
+  const steady_for = fn(x: F64) -> Bool { return list_all(list_range(0, 1500), fn(i: I64) -> Bool {
+    const time = f64_of_int(i) * step
+    const eye = fn(t: F64) -> space.P { return space.p(x, 1.4 + 1.9 * f64_sin(t * 0.5), 9.0) }
+    const now = list_map(each, fn(k: I64) -> space.P { return crowd.spot(all, k, time, eye(time)) })
+    return list_all(each, fn(k: I64) -> Bool {
+      const steady = space.long(space.minus(crowd.spot(all, k, time + step, eye(time + step)), now[k])) < 0.06
+      return steady && list_all(list_range(0, k), fn(m: I64) -> Bool { return space.long(space.minus(now[k], now[m])) > 0.7 })
+    })
+  }) }
+  return list_all([0.0 - 0.4, 0.4, 1.6], steady_for)
+}
+
+/// The corners of a body that move are those of each form that a view can choose, once, and no finer ones.
+function asked_for() -> Bool {
+  const level = fn(first: I64, corners: I64, error: F64) -> models.Level { return models.Level { first: first, corners: corners, error: error } }
+  // The second part has fewer forms, so its last one is there again.
+  const levels = [[level(0, 50, 0.0), level(50, 20, 0.004), level(70, 5, 0.02)], [level(75, 30, 0.0), level(105, 8, 0.01), level(105, 8, 0.01)]]
+  const asked = fn(least: F64) -> List<I64> { return list_flat_map(models.ranges(levels, least), fn(r: models.Range) -> List<I64> { return [r.first, r.corners] }) }
+  return asked(0.0) == [0, 113] && asked(0.004) == [50, 63] && asked(0.015) == [50, 25, 105, 8] && asked(1.0) == [70, 5, 105, 8]
+}
+
 /// The argument is the folder of the shaders.
 function main() -> Result<Unit, Text>
 effects { env, fs, io }
@@ -337,8 +391,8 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{strands()} hair stays above the skin",
-    f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{shaders(args[0])?} the shaders turn into Metal",
+    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{smooth_crowds()} nobody in a crowd jumps", f"{strands()} hair stays above the skin",
+    f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{asked_for()} only the forms that are seen move", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
     print(line)

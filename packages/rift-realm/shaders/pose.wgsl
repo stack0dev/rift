@@ -1,10 +1,10 @@
-// Moves the corners of a person as the bones do, for this frame and for the one before, and puts the person where they stand.
-// The rest of the renderer then finds the person as it finds a stone.
+// Moves the corners of people as their bones do, for this frame and for the one before, and puts each person where they stand.
+// The rest of the renderer then finds a person as it finds a stone.
 
-struct Numbers {
+struct Person {
   // The first corner in rest, how many there are, where they go, and the number of the thing.
   corners: vec4u,
-  // The number of the shape, and where the matrices of this frame and of the one before start.
+  // The number of the shape, where the joints and weights start, and where the matrices of this frame and of the one before do.
   bones: vec4u,
   // The rows of where the person stands now and stood in the frame before. y is above the land.
   now: mat3x4f,
@@ -17,13 +17,16 @@ struct Numbers {
   legs_rest_last: array<vec4f, 8>,
 }
 
-@group(1) @binding(0) var<uniform> own: Numbers;
+@group(1) @binding(0) var<storage, read> people: array<Person>;
 @group(1) @binding(1) var<storage, read_write> bodies: array<u32>;
 @group(1) @binding(2) var<storage, read_write> placed: array<vec4f>;
 // Four joints and four weights of 8 bits for each corner, and three rows for each joint. The weights add to 255, or to 254 for
 // cloth that hangs free around the legs.
 @group(1) @binding(3) var<storage, read> skin: array<vec2u>;
 @group(1) @binding(4) var<storage, read> matrices: array<vec4f>;
+// The corners that a view can ask for: the first group of 64 that moves them, the person, the first corner, and how many. The
+// row before them has how many rows there are.
+@group(1) @binding(5) var<storage, read> rows: array<vec4u>;
 
 fn hangs(i: u32) -> bool {
   let w = skin[i].y;
@@ -110,17 +113,27 @@ fn packed(n: vec3f, bend: u32) -> u32 {
 }
 
 @compute @workgroup_size(64)
-fn pose(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x;
-  let count = own.corners.y;
-  if (i >= count) { return; }
+fn pose(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) k: u32) {
+  // The last row that starts at this group or before it.
+  let at = group.y * 256u + group.x;
+  var low = 1u;
+  var high = rows[0].x;
+  while (low < high) {
+    let middle = (low + high + 1u) / 2u;
+    if (rows[middle].x <= at) { low = middle; } else { high = middle - 1u; }
+  }
+  let row = rows[low];
+  let past = (at - row.x) * 64u + k;
+  if (past >= row.w) { return; }
+  let i = row.z + past;
+  let own = people[row.y];
   let now = on_land(own.now);
-  if (i == 0u) {
-    let k = own.corners.w * 4u;
-    placed[k] = now[0];
-    placed[k + 1u] = now[1];
-    placed[k + 2u] = now[2];
-    placed[k + 3u] = vec4f(f32(own.bones.x), f32(own.corners.w), 0.0, 0.0);
+  if (past == 0u) {
+    let to = own.corners.w * 4u;
+    placed[to] = now[0];
+    placed[to + 1u] = now[1];
+    placed[to + 2u] = now[2];
+    placed[to + 3u] = vec4f(f32(own.bones.x), f32(own.corners.w), 0.0, 0.0);
   }
   let from = (own.corners.x + i) * 6u;
   let to = (own.corners.z + i) * 6u;
@@ -128,8 +141,8 @@ fn pose(@builtin(global_invocation_id) id: vec3u) {
   let bits = bodies[from + 3u];
   let both = ((bits >> 31u) << 23u) | (bits & 8388607u);
   let normal = octahedral(vec2f(f32(both >> 12u), f32(both & 4095u)) / 4095.0 * 2.0 - 1.0);
-  let m = matrix_of(own.bones.y, i);
-  let free = hangs(i);
+  let m = matrix_of(own.bones.z, own.bones.y + i);
+  let free = hangs(own.bones.y + i);
   var p = place * m;
   var looks = normalize(vec4f(normal, 0.0) * m);
   if (free) {
@@ -144,11 +157,11 @@ fn pose(@builtin(global_invocation_id) id: vec3u) {
   bodies[to + 5u] = bodies[from + 5u];
   // Where the corner was, seen from where the person stands now, which only turned and moved.
   let last = on_land(own.last);
-  var there = place * matrix_of(own.bones.z, i);
+  var there = place * matrix_of(own.bones.w, own.bones.y + i);
   if (free) { there = draped(there, own.legs_last, own.legs_rest_last); }
   let was = vec4f(there, 1.0) * last - vec3f(now[0].w, now[1].w, now[2].w);
   let q = mat3x3f(now[0].xyz, now[1].xyz, now[2].xyz) * was;
-  let old = to + count * 6u;
+  let old = to + own.corners.y * 6u;
   bodies[old] = bitcast<u32>(q.x);
   bodies[old + 1u] = bitcast<u32>(q.y);
   bodies[old + 2u] = bitcast<u32>(q.z);

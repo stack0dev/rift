@@ -59,7 +59,7 @@ people from one model do not look the same.
 | `drape.rift` | lets cloth fall on a body, which gives clothes their folds |
 | `hair.rift` | grows hair, braids, and beards from the skin as strips, and draws the picture of their strands |
 | `motion.rift` | reads a recorded walk, and makes the pose of a body that walks or stands |
-| `crowd.rift` | people who walk along a way or stand at a place |
+| `crowd.rift` | people who walk along a way, around each other and the camera, or stand at a place |
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `world.rift` | the land around that of a scene: mountains, lakes, and the sea on a square of 32 km |
 | `rays.rift` | what rays meet: a simple form of each thing, and the land |
@@ -80,7 +80,8 @@ people from one model do not look the same.
    then draws the others that this picture does not hide. Triangles that are solid fill the buffer from
    its start, and those of pictures with holes from its end. When it gets full, the forms get coarser.
 4. People are posed on the GPU (`pose.wgsl`): each corner follows up to four bones, and a skirt with its folds hangs around the legs.
-   The corners go into a buffer that every later pass reads as those of any other thing. No ray meets people.
+   Only the forms that the camera or a shadow map of the frame can choose move, and one dispatch moves everybody. The corners go
+   into a buffer that every later pass reads as those of any other thing. No ray meets people.
 5. The camera draws the number of a triangle into each pixel (`draw.wgsl`). The land is 12 square rings of
    cells around the camera (14 when there is land around that of the scene), moved by the height maps of its
    materials and by the marks of wheels and feet (`Land.marks`).
@@ -132,7 +133,7 @@ The wood in snow has 2,600 placed things and grows 84,000. The
 lake path has 4,600 placed things and grows 45,000, with scans of Quixel Megascans.
 The square before the house of a guild grows 69,000. A frame of 1920
 by 1080 took 14 ms at the castle and the lake, 15 ms at the waterfall and in the square, 16 ms in the valley,
-17 ms in the forest, 19 ms in the snow, 21 ms in the street with 15 people, and 20 to 23 ms in the village with 17, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
+17 ms in the forest, 19 ms in the snow, 21 ms in the street with 50 people, and 20 to 23 ms in the village with 17, on an M3 Ultra with 60 GPU cores that other programs used too (measured 2026-12-30).
 
 ## Checks
 

@@ -7,6 +7,14 @@ import space
 
 // Loads the files that bake.rift wrote into the buffers of the renderer.
 
+/// A form of a part of a body: where its corners start among those of the model, how many there are, and how far its surface is
+/// from that of the finest one.
+type Level = record {
+  first: I64
+  corners: I64
+  error: F64
+}
+
 type Model = record {
   shapes: List<Text>
   /// The number of its first shape.
@@ -18,6 +26,8 @@ type Model = record {
   corner: I64
   corners: I64
   skin: Bytes
+  /// For each part of a body its forms, the finest one first. Their corners follow each other in that order.
+  levels: List<List<Level>>
 }
 
 type Loaded = record {
@@ -31,7 +41,7 @@ type Loaded = record {
 }
 
 /// A model that has nothing.
-function nobody() -> Model => Model { shapes: [], first: 0, materials: [], bones: motion.Bones { names: [], above: [], at: [] }, corner: 0, corners: 0, skin: bytes_empty() }
+function nobody() -> Model => Model { shapes: [], first: 0, materials: [], bones: motion.Bones { names: [], above: [], at: [] }, corner: 0, corners: 0, skin: bytes_empty(), levels: [] }
 
 function nothing(materials: I64) -> Loaded {
   return Loaded { shapes: [], forms: bytes_empty(), clusters: bytes_empty(), corners: bytes_empty(), triangles: bytes_empty(), materials: materials, models: map_empty() }
@@ -83,11 +93,59 @@ effects { fs }
     at: list_map(list_range(0, list_length(spots) / 3), fn(i: I64) -> space.P { return space.p(spots[i * 3], spots[i * 3 + 1], spots[i * 3 + 2]) }),
   }
   if bytes_length(skin) != (if list_length(bones.names) > 0 { head(6) * 8 } else { 0 }) { return Err(f"{path} has bones for another number of corners") }
+  const levels = if list_length(bones.names) > 0 { levels_of(shapes, forms, clusters, head(6)) } else { [] }
+  if list_length(levels) > most_parts() { return Err(f"{path} has more than {most_parts()} parts") }
   return Ok(Loaded {
     shapes: list_concat(to.shapes, moved), forms: bytes_concat(to.forms, forms), clusters: bytes_concat(to.clusters, clusters),
     corners: bytes_concat(to.corners, corners), triangles: bytes_concat(to.triangles, triangles), materials: to.materials + list_length(materials),
-    models: map_set(to.models, name, Model { shapes: words(about, "shapes"), first: list_length(to.shapes) / 12, materials: materials, bones: bones, corner: bytes_length(to.corners) / 24, corners: head(6), skin: skin }),
+    models: map_set(to.models, name, Model { shapes: words(about, "shapes"), first: list_length(to.shapes) / 12, materials: materials, bones: bones, corner: bytes_length(to.corners) / 24, corners: head(6), skin: skin, levels: levels }),
   })
+}
+
+/// The most parts of a body, for which pose.wgsl has room.
+function most_parts() -> I64 => 32
+
+/// The forms of the first shape of a file.
+function levels_of(shapes: List<F64>, forms: Bytes, clusters: Bytes, corners: I64) -> List<List<Level>> {
+  const number = fn(from: Bytes, at: I64) -> F64 { return option_unwrap_or(bytes_unpack_f32_le(bytes_slice(from, at * 4, at * 4 + 4)), [0.0])[0] }
+  const count = bytes_length(clusters) / 32
+  const corner = fn(cluster: I64) -> I64 { return if cluster < count { int_of_f64(number(clusters, cluster * 8 + 4)) } else { corners } }
+  const each = int_of_f64(shapes[5])
+  return list_map(list_range(0, int_of_f64(shapes[11])), fn(part: I64) -> List<Level> {
+    return list_map(list_range(0, each), fn(i: I64) -> Level {
+      const at = (part * each + i) * 4
+      const from = int_of_f64(number(forms, at))
+      const first = corner(from)
+      return Level { first: first, corners: corner(from + int_of_f64(number(forms, at + 1))) - first, error: number(forms, at + 2) }
+    })
+  })
+}
+
+/// Some corners of a model that follow each other.
+type Range = record {
+  first: I64
+  corners: I64
+}
+
+/// The corners of a body that views can ask for when none of them takes a form with an error below `least`. The coarser forms
+/// of a part are always with them, because a view whose buffers are full takes those.
+function ranges(levels: List<List<Level>>, least: F64) -> List<Range> {
+  var out: List<Range> = []
+  for part in levels {
+    // As cull.wgsl chooses it.
+    var i = 0
+    while i + 1 < list_length(part) && part[i + 1].error <= least { i += 1 }
+    const last = part[list_length(part) - 1]
+    const first = part[i].first
+    const corners = last.first + last.corners - first
+    const n = list_length(out)
+    if n > 0 && out[n - 1].first + out[n - 1].corners == first {
+      out = list_set(out, n - 1, Range { ..out[n - 1], corners: out[n - 1].corners + corners })
+    } else {
+      out = list_push(out, Range { first: first, corners: corners })
+    }
+  }
+  return out
 }
 
 /// The shapes as the shaders read them: sixteen numbers for each. Only the ball and the height of a shape are fractions. The
@@ -106,11 +164,20 @@ function shape_packed(shape: List<F64>, before: I64) -> Bytes {
   return out
 }
 
+/// How much larger the ball around a body is than in rest.
+function most_grown() -> F64 => 1.35
+
+/// How far from the place where a person stands the ball around them reaches to the side.
+function reach(loaded: Loaded, m: Model) -> F64 {
+  const at = m.first * 12
+  return space.long(space.p(loaded.shapes[at], 0.0, loaded.shapes[at + 2])) + loaded.shapes[at + 3] * most_grown()
+}
+
 /// The shape of a person of their own: that of `m` with its corners from `corner` on, where pose.wgsl writes them, and those of
 /// the frame before after them. `material` is the first of its materials. Its ball holds the body in every pose.
 function posed(loaded: Loaded, m: Model, corner: I64, material: I64) -> Bytes {
   const own = list_slice(loaded.shapes, m.first * 12, m.first * 12 + 12)
-  const ball = [own[0], own[1], own[2], own[3] * 1.35, own[4], own[5], own[6], own[7] + f64_of_int(corner - m.corner)]
+  const ball = [own[0], own[1], own[2], own[3] * most_grown(), own[4], own[5], own[6], own[7] + f64_of_int(corner - m.corner)]
   return shape_packed(list_concat(ball, [own[8], f64_of_int(material), own[10], own[11]]), m.corners)
 }
 
