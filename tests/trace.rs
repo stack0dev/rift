@@ -1083,7 +1083,7 @@ fn a_long_byte_argument_is_a_digest_in_the_trace_and_a_replay_checks_every_byte(
     let digest = |b: &[u8]| {
         format!(
             r#"{{"bytes_sha256":"{}","length":{}}}"#,
-            rift::pkg::sha256_hex(b),
+            rift::crypto::sha256_hex(b),
             b.len()
         )
     };

@@ -2,7 +2,8 @@
 //! Only the executable is reusable. Arguments and effects belong to this launch.
 
 use super::{Args, RunSources, checked_run, default_threads, vm};
-use rift::{aot_c, pkg};
+use rift::aot_c;
+use rift::crypto::{hex_of_digest, own};
 use std::env;
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -50,7 +51,7 @@ fn compiler() -> Result<PathBuf, String> {
 }
 
 fn key(sources: &RunSources, entry: Option<&str>) -> Result<String, String> {
-    let mut hash = pkg::Sha256::new();
+    let mut hash = own::Sha256::new();
     let mut field = |bytes: &[u8]| {
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
@@ -86,13 +87,13 @@ fn key(sources: &RunSources, entry: Option<&str>) -> Result<String, String> {
         field(file.name.as_bytes());
         field(file.text.as_bytes());
     }
-    Ok(rift::ed25519::to_hex(&hash.finalize()))
+    Ok(hex_of_digest(&hash.finalize()))
 }
 
 fn digest(path: &Path) -> Result<String, String> {
     private(path, false, 0o022)?;
     fs::read(path)
-        .map(|b| pkg::sha256_hex(&b))
+        .map(|b| hex_of_digest(&own::sha256(&b)))
         .map_err(|e| e.to_string())
 }
 

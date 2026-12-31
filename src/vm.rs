@@ -2852,12 +2852,12 @@ pub(crate) fn base64url_decode(t: &Value) -> Value {
 }
 
 pub(crate) fn sha256(b: &Value) -> Value {
-    let digest = crate::pkg::sha256(b.as_bytes().as_slice());
+    let digest = crate::crypto::sha256(b.as_bytes().as_slice());
     Value::Bytes(Bytes::from_slice(&digest))
 }
 
 pub(crate) fn hmac_sha256(key: &Value, data: &Value) -> Value {
-    let mac = crate::pkg::hmac_sha256(key.as_bytes().as_slice(), data.as_bytes().as_slice());
+    let mac = crate::crypto::hmac_sha256(key.as_bytes().as_slice(), data.as_bytes().as_slice());
     Value::Bytes(Bytes::from_slice(&mac))
 }
 

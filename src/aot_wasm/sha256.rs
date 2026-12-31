@@ -3,7 +3,7 @@
 
 use super::encode::*;
 use super::text_chars::add;
-use crate::pkg::Sha256;
+use crate::crypto::own::Sha256;
 
 /// The bytes of a block, and of a digest.
 const BLOCK: i32 = 64;
