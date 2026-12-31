@@ -156,7 +156,8 @@ type Person = record {
   model: Text
   /// How each material of the model looks on them.
   looks: List<Look>
-  stand: fn(F64) -> motion.Stand
+  /// Where they are at a time, seen from an eye.
+  stand: fn(F64, space.P) -> motion.Stand
 }
 
 /// Water that falls from an edge, `wide` metres at `top`, to the height `low`. It leaves the edge in the direction `turn` with
@@ -1138,7 +1139,7 @@ effects { ffi }
     r = Renderer { ..r, feet: list_slice(r.feet, now, list_length(r.feet)), tracked: true }
   }
 
-  if list_length(r.posed) > 0 { r = Renderer { ..r, posed: posing(inout f, r, time) } }
+  if list_length(r.posed) > 0 { r = Renderer { ..r, posed: posing(inout f, r, time, camera.at) } }
 
   view(inout f, r, 0, r.sized.draw, [r.pipes.solid, r.pipes.holed, r.pipes.land])
   view_again(inout f, r)
@@ -1204,7 +1205,7 @@ function rings_end(r: Renderer, view: I64) -> I64 => if view == 0 && r.land.arou
 function first_ring(view: I64) -> I64 => int_max(view - 1, 0) * 2
 
 /// Writes the corners of the people for this frame.
-function posing(inout f: List<F64>, r: Renderer, time: F64) -> List<Posed>
+function posing(inout f: List<F64>, r: Renderer, time: F64, eye: space.P) -> List<Posed>
 effects { ffi }
 {
   gpu.begin_compute(inout f)
@@ -1213,7 +1214,7 @@ effects { ffi }
   var out: List<Posed> = []
   for one in r.posed {
     const stand = one.person.stand
-    const now = stand(time)
+    const now = stand(time, eye)
     const spots = motion.places(one.bones, now.pose)
     const legs = motion.legs(one.bones, spots)
     const legs_rest = motion.legs_at_rest(now.pose, one.bones, spots)

@@ -263,6 +263,28 @@ function ways() -> Bool {
   return w.long > 18.0 && w.long < 22.0 && space.long(space.minus(crowd.place(w, w.long), crowd.place(w, 0.0))) < crowd.step()
 }
 
+/// Two who meet, one who overtakes, and one who passes someone standing and the eye keep apart, and nobody jumps.
+function around_others() -> Bool {
+  const line = fn(from: F64, to: F64) -> crowd.Way { return crowd.there_and_back(list_map(list_range(0, 5), fn(i: I64) -> space.P { return space.p(0.0, 0.0, from + (to - from) * f64_of_int(i) / 4.0) }), 1.1) }
+  const up = line(0.0, 40.0)
+  const goes = fn(from: F64, speed: F64) -> crowd.Goer { return crowd.Goer { model: "", along: up, from: from, speed: speed, turn: 0.0 } }
+  const stands = crowd.Goer { ..goes(0.0, 0.0), along: crowd.Way { points: [space.p(0.5, 0.0, 28.0)], long: 0.0 } }
+  const back = crowd.Goer { ..goes(0.0, 1.3), along: crowd.Way { ..up, points: list_reverse(up.points) } }
+  const all = [goes(4.0, 1.5), goes(9.0, 1.1), back, stands]
+  const eye = space.p(0.55, 1.6, 18.0)
+  const step = 1.0 / 60.0
+  return list_all(list_range(0, 1500), fn(i: I64) -> Bool {
+    const time = f64_of_int(i) * step
+    const now = list_map(list_range(0, 4), fn(k: I64) -> space.P { return crowd.spot(all, k, time, eye) })
+    return list_all(list_range(0, 3), fn(k: I64) -> Bool {
+      const apart = list_all(list_range(k + 1, 4), fn(m: I64) -> Bool { return space.long(space.minus(now[k], now[m])) > 0.55 })
+      const to_eye = space.minus(now[k], eye)
+      const free = space.long(space.p(to_eye.x, 0.0, to_eye.z)) > 0.55
+      return apart && free && space.long(space.minus(crowd.spot(all, k, time + step, eye), now[k])) < 0.06
+    })
+  })
+}
+
 /// Hair on a head that is a ball stays above the skin, and no strand is longer than its cut allows.
 function strands() -> Bool {
   const around = 48
@@ -337,7 +359,7 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{strands()} hair stays above the skin",
+    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{strands()} hair stays above the skin",
     f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {

@@ -1,13 +1,14 @@
 module crowd
 
-import motion
 import models
+import motion
+import noise
 import person
 import render
 import space
 
 // People who walk along ways and people who stand, for a scene. Where each is depends on the time alone, so a film shows the
-// same people each time.
+// same people each time. Only the eye that sees them can make them step aside.
 
 /// A closed line that people walk along, as points a few centimetres apart in x and z.
 type Way = record {
@@ -77,11 +78,68 @@ function place(w: Way, far: F64) -> space.P {
   return space.plus(a, space.times(space.minus(b, a), n - f64_floor(n)))
 }
 
+/// Someone on a way, who was at `from` metres of it at the time 0. Who stands has a way of one point and no speed.
+type Goer = record {
+  model: Text
+  along: Way
+  from: F64
+  /// Metres in a second.
+  speed: F64
+  /// Where someone looks who stands.
+  turn: F64
+}
+
 /// The people of a scene: the models they are drawn from, how each walks, and those who are there.
 type Crowd = record {
   walks: Map<Text, motion.Motion>
   bones: Map<Text, motion.Bones>
-  people: List<render.Person>
+  goers: List<Goer>
+}
+
+/// Which way someone goes. They turn over the length of a step or so.
+function ahead(g: Goer, time: F64) -> space.P {
+  if g.speed == 0.0 { return space.p(0.0, 0.0, 0.0) }
+  const far = g.from + time * g.speed
+  return space.unit(space.minus(place(g.along, far + 0.35), place(g.along, far - 0.35)))
+}
+
+/// How far to the right someone who goes along `go` moves for another, who is at `to` from them and comes nearer by `toward` in a
+/// second. Below 0 it is to the left. `room` is how far apart they pass, and `prefers` is above 0 to go right when both are on one
+/// line.
+function aside(to: space.P, toward: space.P, go: space.P, room: F64, prefers: F64) -> F64 {
+  const left = space.p(go.z, 0.0, 0.0 - go.x)
+  const near = noise.ramp(3.6, 0.5, f64_abs(space.dot(to, go)))
+  // How far on the left the other one is when both are beside each other. It stays the same while they come nearer.
+  const until = f64_max(f64_min(0.0 - space.dot(to, toward) / f64_max(space.dot(toward, toward), 0.01), 4.0), -4.0)
+  const passes = space.dot(space.plus(to, space.times(toward, until)), left)
+  const right = f64_max(f64_min((passes + prefers) / 0.12 + 0.5, 1.0), 0.0)
+  return near * (right * f64_max(room - passes, 0.0) - (1.0 - right) * f64_max(room + passes, 0.0))
+}
+
+/// Where one of `all` is at a time. People go around each other, around those who stand, and around the eye that sees them.
+function spot(all: List<Goer>, own: I64, time: F64, eye: space.P) -> space.P {
+  const me = all[own]
+  const at = place(me.along, me.from + time * me.speed)
+  if me.speed == 0.0 { return at }
+  const go = ahead(me, time)
+  const mine = space.times(go, me.speed)
+  // How far each of the others makes them move to the right.
+  var moves: List<F64> = []
+  for i in list_range(0, list_length(all)) {
+    const other = all[i]
+    const to = space.minus(place(other.along, other.from + time * other.speed), at)
+    if i == own || space.dot(to, to) > 16.0 { continue }
+    const way = ahead(other, time)
+    // Of two who go the same way, one keeps to the left. Two who meet both go to their right.
+    const prefers = if space.dot(way, go) > 0.0 && i < own { -0.2 } else { 0.2 }
+    const share = if other.speed == 0.0 { 1.0 } else { 0.5 }
+    moves = list_push(moves, share * aside(to, space.minus(space.times(way, other.speed), mine), go, 0.8, prefers))
+  }
+  const to_eye = space.minus(eye, at)
+  if to_eye.y > 0.0 && to_eye.y < 2.5 { moves = list_push(moves, aside(space.p(to_eye.x, 0.0, to_eye.z), space.times(mine, -1.0), go, 1.0, 0.2)) }
+  // Room for the one who needs the most is enough for all on that side.
+  const right = list_fold(moves, 0.0, f64_max) + list_fold(moves, 0.0, f64_min)
+  return space.plus(at, space.times(space.p(0.0 - go.z, 0.0, go.x), right))
 }
 
 /// Whether the files of the people were made. A scene without them has nobody in it.
@@ -112,7 +170,7 @@ effects { fs }
     walks = map_set(walks, name, motion.walk(motion.onto(captured, own)?)?)
     bones = map_set(bones, name, own)
   }
-  return Ok(Crowd { walks: walks, bones: bones, people: [] })
+  return Ok(Crowd { walks: walks, bones: bones, goers: [] })
 }
 
 function known<T>(all: Map<Text, T>, model: Text) -> Result<T, Text> {
@@ -126,20 +184,34 @@ function known<T>(all: Map<Text, T>, model: Text) -> Result<T, Text> {
 /// captured.
 function walker(c: Crowd, model: Text, along: Way, from: F64, quick: F64) -> Result<Crowd, Text> {
   const walk = known(c.walks, model)?
-  const looks = person.looks(model, list_length(c.people))?
-  return Ok(Crowd { ..c, people: list_push(c.people, render.Person { model: model, looks: looks, stand: fn(time: F64) -> motion.Stand {
-    const far = from + time * quick * walk.far / walk.seconds
-    // Someone turns over the length of a step or so.
-    const go = space.minus(place(along, far + 0.35), place(along, far - 0.35))
-    return motion.Stand { at: place(along, far), turn: f64_atan2(go.x, go.z), pose: motion.at(walk, far / walk.far * walk.seconds) }
-  } }) })
+  return Ok(Crowd { ..c, goers: list_push(c.goers, Goer { model: model, along: along, from: from, speed: quick * walk.far / walk.seconds, turn: 0.0 }) })
 }
 
 /// Someone who stands at a place and looks along (sin turn, cos turn).
-function stander(c: Crowd, model: Text, at: space.P, turn: F64) -> Result<Crowd, Text> {
-  const bones = known(c.bones, model)?
-  const still = motion.standing(known(c.walks, model)?, bones)
-  const own = list_length(c.people)
-  const looks = person.looks(model, own)?
-  return Ok(Crowd { ..c, people: list_push(c.people, render.Person { model: model, looks: looks, stand: fn(time: F64) -> motion.Stand { return motion.Stand { at: at, turn: turn, pose: motion.alive(still, bones, time, own) } } }) })
+function stander(c: Crowd, model: Text, at: space.P, turn: F64) -> Crowd {
+  return Crowd { ..c, goers: list_push(c.goers, Goer { model: model, along: Way { points: [at], long: 0.0 }, from: 0.0, speed: 0.0, turn: turn }) }
+}
+
+/// Everyone of a crowd, for a scene.
+function people(c: Crowd) -> Result<List<render.Person>, Text> {
+  const all = c.goers
+  var out: List<render.Person> = []
+  for own in list_range(0, list_length(all)) {
+    const me = all[own]
+    const walk = known(c.walks, me.model)?
+    const bones = known(c.bones, me.model)?
+    const looks = person.looks(me.model, own)?
+    const still = motion.standing(walk, bones)
+    const stand = if me.speed == 0.0 {
+      fn(time: F64, _: space.P) -> motion.Stand { return motion.Stand { at: me.along.points[0], turn: me.turn, pose: motion.alive(still, bones, time, own) } }
+    } else {
+      fn(time: F64, eye: space.P) -> motion.Stand {
+        const go = space.minus(spot(all, own, time + 0.25, eye), spot(all, own, time - 0.25, eye))
+        const pose = motion.at(walk, (me.from + time * me.speed) / walk.far * walk.seconds)
+        return motion.Stand { at: spot(all, own, time, eye), turn: f64_atan2(go.x, go.z), pose: pose }
+      }
+    }
+    out = list_push(out, render.Person { model: me.model, looks: looks, stand: stand })
+  }
+  return Ok(out)
 }

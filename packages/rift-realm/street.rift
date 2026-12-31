@@ -126,7 +126,7 @@ function mood() -> render.Mood {
 }
 
 /// Those who walk up and down the street, and those who stand at the cart, at the table, and in the middle to talk.
-function folk(solid: Text, loaded: models.Loaded) -> Result<List<render.Person>, Text>
+function goers(solid: Text, loaded: models.Loaded) -> Result<crowd.Crowd, Text>
 effects { fs }
 {
   // The stones lie higher than the land.
@@ -146,8 +146,8 @@ effects { fs }
   all = crowd.walker(all, "maid", right, 74.0, 1.0)?
   all = crowd.walker(all, "smith", middle, 24.0, 1.05)?
   all = crowd.walker(all, "youth", middle, 58.0, 0.95)?
-  for s in [stand("weaver", 3.1, -0.5, 1.4), stand("merchant", 6.3, 0.3, -1.6), stand("monk", -3.0, -5.6, 2.4), stand("man", -2.2, -6.5, -0.7), stand("crone", -3.3, 3.5, -1.5), stand("elder", 3.4, -9.6, 0.4), stand("maid", 3.8, -8.5, 3.5)] { all = crowd.stander(all, s.name, space.p(s.x, stones, s.z), s.turn)? }
-  return Ok(all.people)
+  for s in [stand("weaver", 3.1, -0.5, 1.4), stand("merchant", 6.3, 0.3, -1.6), stand("monk", -3.8, -5.6, 2.4), stand("man", -3.0, -6.5, -0.7), stand("crone", -3.3, 3.5, -1.5), stand("elder", 3.4, -9.6, 0.4), stand("maid", 3.8, -8.5, 3.5)] { all = crowd.stander(all, s.name, space.p(s.x, stones, s.z), s.turn) }
+  return Ok(all)
 }
 
 function scene(solid: Text, assets: Text, land: terrain.Land) -> Result<render.Scene, Text>
@@ -303,7 +303,7 @@ effects { fs, io }
     }
   }
 
-  const people = if peopled { folk(solid, loaded)? } else {
+  const people = if peopled { crowd.people(goers(solid, loaded)?)? } else {
     const none: List<render.Person> = []
     none
   }
