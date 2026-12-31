@@ -29,6 +29,9 @@ the shapes of models in a row.
 - `SOLID/walk.bvh`: walk 07_01 of the [motion capture of Carnegie Mellon University](http://mocap.cs.cmu.edu) as a BVH file. The clothes fall on a
   body that stands as its first person does.
 
+There are twelve people, from `man` to `crone` (`person.names`). In a scene each person after the first wears colours of their own, so two
+people from one model do not look the same.
+
 | File | What it has |
 | --- | --- |
 | `gltf.rift` | reads glTF files |

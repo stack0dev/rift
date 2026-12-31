@@ -107,11 +107,11 @@ function shape_packed(shape: List<F64>, before: I64) -> Bytes {
 }
 
 /// The shape of a person of their own: that of `m` with its corners from `corner` on, where pose.wgsl writes them, and those of
-/// the frame before after them. Its ball holds the body in every pose.
-function posed(loaded: Loaded, m: Model, corner: I64) -> Bytes {
+/// the frame before after them. `material` is the first of its materials. Its ball holds the body in every pose.
+function posed(loaded: Loaded, m: Model, corner: I64, material: I64) -> Bytes {
   const own = list_slice(loaded.shapes, m.first * 12, m.first * 12 + 12)
   const ball = [own[0], own[1], own[2], own[3] * 1.35, own[4], own[5], own[6], own[7] + f64_of_int(corner - m.corner)]
-  return shape_packed(list_concat(ball, list_slice(own, 8, 12)), m.corners)
+  return shape_packed(list_concat(ball, [own[8], f64_of_int(material), own[10], own[11]]), m.corners)
 }
 
 function model(loaded: Loaded, name: Text) -> Result<Model, Text> {

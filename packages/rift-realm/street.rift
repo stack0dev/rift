@@ -143,10 +143,10 @@ effects { fs }
   all = crowd.walker(all, "farmer", left, 68.0, 1.04)?
   all = crowd.walker(all, "widow", right, 9.0, 0.86)?
   all = crowd.walker(all, "elder", right, 40.0, 0.8)?
-  all = crowd.walker(all, "woman", right, 74.0, 1.0)?
-  all = crowd.walker(all, "man", middle, 24.0, 1.05)?
-  all = crowd.walker(all, "farmer", middle, 58.0, 0.95)?
-  for s in [stand("woman", 3.1, -0.5, 1.4), stand("farmer", 6.3, 0.3, -1.6), stand("elder", -3.0, -5.6, 2.4), stand("man", -2.2, -6.5, -0.7), stand("widow", -3.3, 3.5, -1.5), stand("elder", 3.4, -9.6, 0.4), stand("widow", 3.8, -8.5, 3.5)] { all = crowd.stander(all, s.name, space.p(s.x, stones, s.z), s.turn)? }
+  all = crowd.walker(all, "maid", right, 74.0, 1.0)?
+  all = crowd.walker(all, "smith", middle, 24.0, 1.05)?
+  all = crowd.walker(all, "youth", middle, 58.0, 0.95)?
+  for s in [stand("weaver", 3.1, -0.5, 1.4), stand("merchant", 6.3, 0.3, -1.6), stand("monk", -3.0, -5.6, 2.4), stand("man", -2.2, -6.5, -0.7), stand("crone", -3.3, 3.5, -1.5), stand("elder", 3.4, -9.6, 0.4), stand("maid", 3.8, -8.5, 3.5)] { all = crowd.stander(all, s.name, space.p(s.x, stones, s.z), s.turn)? }
   return Ok(all.people)
 }
 
@@ -318,7 +318,6 @@ effects { fs, io }
   for name in ["leaves/0", "crown/0", "periwinkle_plant"] { looks = map_set(looks, name, leaf) }
   looks = map_set(looks, "leaves/3", render.Look { ..leaf, tint: [0.95, 0.3, 0.62] })
   looks = map_set(looks, "fir_sapling_medium/1", render.Look { ..leaf, tint: [0.45, 0.58, 0.55] })
-  if peopled { looks = crowd.looks(looks)? }
   const ground = fn(name: Text, wide: F64, high: F64, tint: List<F64>) -> Result<render.Ground, Text> effects { fs } {
     return Ok(render.Ground { ..render.scanned(assets, name, wide, high)?, tint: tint })
   }

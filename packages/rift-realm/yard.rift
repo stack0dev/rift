@@ -37,7 +37,7 @@ effects { fs, io }
       const walk = motion.walk(motion.onto(motion.read(f"{solid}/walk.bvh")?, m.bones)?)?
       print(f"a walk of {text_of_f64_fixed(walk.seconds, 2)} s and {text_of_f64_fixed(walk.far, 2)} m")
       const at = space.p(x - middle, 0.0, 0.0)
-      people = list_push(people, render.Person { model: name, stand: fn(time: F64) -> motion.Stand { return motion.Stand { at: at, turn: 0.0, pose: motion.at(walk, time) } } })
+      people = list_push(people, render.Person { model: name, looks: person.looks(name, 0)?, stand: fn(time: F64) -> motion.Stand { return motion.Stand { at: at, turn: 0.0, pose: motion.at(walk, time) } } })
       walks = true
     }
     if !walks { things = list_concat(things, render.thing(i, space.p(x - middle, 0.0, 0.0 - loaded.shapes[i * 12 + 2]), 1.5707963267948966, 0.0, 0.0, 1.0, i, 0.0, 0.0)) }
@@ -58,7 +58,6 @@ effects { fs, io }
   for i in list_range(0, 6) { looks = map_set(looks, f"cottage/{i}", cottage.look(i)) }
   looks = map_set(looks, "crag", crag.look())
   looks = map_set(looks, "cliff", render.Look { ..render.plain_look(), by_place: 5.0 })
-  for name in names { if list_contains(person.names(), name) { looks = person.looks(looks, name)? } }
   return Ok(render.Scene {
     loaded: loaded, looks: looks, things: things, kinds: [], lamps: [], water: render.no_water(), falls: [], people: people, grounds: [render.scanned(assets, "stone_pathway", 3.0, 0.05)?],
     land: render.Land { x: 0.0 - side() * 0.5, z: 0.0 - side() * 0.5, wide: side(), pixels: n, heights: bytes_pack_f32_le(heights), cover_pixels: n, covers: [first, second], marks: render.no_marks(), around: world.none() },
