@@ -293,7 +293,7 @@ type Walker = record {
   legs: List<motion.Leg>
 }
 
-function flat_near(a: space.P, b: space.P) -> Bool => space.long(space.p(a.x - b.x, 0.0, a.z - b.z)) < 0.01
+function flat_apart(a: space.P, b: space.P) -> F64 => space.long(space.p(a.x - b.x, 0.0, a.z - b.z))
 
 /// Someone who walks, turns, and is pushed aside keeps each foot where it came down, above the ground, with legs as long as in rest.
 function footsteps() -> Result<Bool, Text> {
@@ -309,18 +309,20 @@ function footsteps() -> Result<Bool, Text> {
     const pose = motion.at(w.walk, time)
     const s = motion.Stand { at: space.p(0.15 * f64_sin(time * 2.0), 0.0, time), turn: turn, pose: pose, feet: steps.feet(w.legs, time) }
     const now = steps.stepped(b, s, prints)
-    const toes = list_map(w.legs, fn(leg: motion.Leg) -> space.P { return space.plus(s.at, motion.apply(motion.around(space.p(0.0, 1.0, 0.0), turn), now.spots[leg.toe])) })
+    const world = list_map(now.spots, fn(at: space.P) -> space.P { return space.plus(s.at, motion.apply(motion.around(space.p(0.0, 1.0, 0.0), turn), at)) })
+    const before = last
     for f in [0, 1] {
       const leg = w.legs[f]
       const stood = i > 0 && s.feet[f].free == 0.0 && prints[f].down
-      if stood && space.long(space.p(toes[f].x - last[f].x, 0.0, toes[f].z - last[f].z)) > 0.0003 { return Ok(false) }
+      // The ankle shows that the foot does not turn on its toes.
+      if stood && !list_all([leg.toe, leg.ankle], fn(j: I64) -> Bool { return flat_apart(world[j], before[j]) < 0.0003 }) { return Ok(false) }
       if now.spots[leg.toe].y < b.at[leg.toe].y - 0.003 { return Ok(false) }
       if !list_all([leg.knee, leg.ankle, leg.toe], fn(j: I64) -> Bool { return near(long(now.spots, j), long(b.at, j), 0.000001) }) { return Ok(false) }
       // At the end of its way through the air a foot is where the walk has it.
-      if s.feet[f].free > 0.9 && !flat_near(now.spots[leg.toe], motion.places(b, pose)[leg.toe]) { return Ok(false) }
+      if s.feet[f].free > 0.9 && flat_apart(now.spots[leg.toe], motion.places(b, pose)[leg.toe]) > 0.01 { return Ok(false) }
     }
     prints = now.prints
-    last = toes
+    last = world
   }
   return Ok(true)
 }
@@ -410,14 +412,40 @@ function cloths() -> Bool {
   return outside && kept && at[10 * side * 3 + 1] < 0.1 && at[220 * 3 + 1] > wide
 }
 
+/// Two joints, of which the second turned around z and moved.
+function one_turned() -> List<F64> => [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.8, -0.6, 0.0, 0.3, 0.6, 0.8, 0.0, -0.2, 0.0, 0.0, 1.0, 0.1]
+
 /// A piece that a pose moved is where it was once the pose is taken back.
 function unposed() -> Bool {
-  const rows = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.8, -0.6, 0.0, 0.3, 0.6, 0.8, 0.0, -0.2, 0.0, 0.0, 1.0, 0.1]
+  const rows = one_turned()
   const n = person.Net { points: [0.1, 0.2, 0.3, -0.4, 0.5, 0.6, 0.7, -0.8, 0.9], faces: [], places: [], marks: [], skin: [[0.0, 1.0], [1.0, 1.0], [0.0, 0.4, 1.0, 0.6]] }
   const there = person.posed(rows, n)
   const back = person.rested(rows, n, there).points
   const all = list_range(0, list_length(back))
   return list_any(all, fn(i: I64) -> Bool { return !near(there[i], n.points[i], 0.1) }) && list_all(all, fn(i: I64) -> Bool { return near(back[i], n.points[i], 0.000001) })
+}
+
+/// The bones turn the normals of a piece to those that it has in the pose it fell in, also where two of them pull at it.
+function lit_as_it_fell() -> Bool {
+  const rows = one_turned()
+  // A strip of two faces. The joints change in its middle.
+  const first = [0.0, 1.0]
+  const both = [0.0, 0.5, 1.0, 0.5]
+  const second = [1.0, 1.0]
+  const n = person.Net {
+    points: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 2.0, 0.0, 0.0, 2.0, 0.0, 1.0], faces: [0, 1, 3, 2, 2, 3, 5, 4], places: [0.0, 0.0], marks: [0, 0, 0, 0, 0, 0, 0, 0],
+    skin: [first, first, both, both, second, second]
+  }
+  const made = person.part(rows, n, 0, false)
+  const there = person.normals(person.Net { ..n, points: person.posed(rows, n) })
+  // A part has its corners in an order of its own.
+  const lit = fn(k: I64, v: I64) -> Bool {
+    const m = person.rows_of(rows, n.skin[v])
+    const up = person.point(made.normals, k)
+    const seen = space.unit(space.p(m[0] * up.x + m[1] * up.y + m[2] * up.z, m[4] * up.x + m[5] * up.y + m[6] * up.z, m[8] * up.x + m[9] * up.y + m[10] * up.z))
+    return space.long(space.minus(person.point(made.points, k), person.point(n.points, v))) < 0.000001 && space.long(space.minus(seen, there[v])) < 0.000001
+  }
+  return list_all(list_range(0, 6), fn(k: I64) -> Bool { return list_any(list_range(0, 6), fn(v: I64) -> Bool { return lit(k, v) }) })
 }
 
 /// People on lines side by side do not jump, not where they turn back, and not when others come near or the eye rises over them, and they keep apart.
@@ -464,7 +492,7 @@ effects { env, fs, io }
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
     f"{around()} the land around meets that of the scene", f"{heights()} rays meet people on the land", f"{bones()} bones keep their length", f"{footsteps()?} a foot stays where it stepped", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{smooth_crowds()} nobody in a crowd jumps", f"{strands()} hair stays above the skin",
-    f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{asked_for()} only the forms that are seen move", f"{shaders(args[0])?} the shaders turn into Metal",
+    f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{lit_as_it_fell()} clothes are lit as they fell", f"{asked_for()} only the forms that are seen move", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
     print(line)

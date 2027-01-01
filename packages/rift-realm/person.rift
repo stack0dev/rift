@@ -464,15 +464,17 @@ function eased(n: Net, times: I64) -> Net {
 }
 
 /// A net as a part of a mesh: a corner for each pair of a point and a place in the picture. `free` is for cloth that hangs around
-/// the legs, which push it.
-function part(n: Net, material: I64, free: Bool) -> gltf.Part {
+/// the legs, which push it. The normals are right in the pose of `rows`: folds that fell with the arms down have other normals with
+/// the arms straight out.
+function part(rows: List<F64>, n: Net, material: I64, free: Bool) -> gltf.Part {
   var known: Map<I64, I64> = map_empty()
   var points: List<F64> = []
   var places: List<F64> = []
   var round: List<F64> = []
   var skin: List<I64> = []
   var corners: List<I64> = []
-  const all = normals(n)
+  const there = normals(Net { ..n, points: posed(rows, n) })
+  const all = list_map(list_range(0, list_length(there)), fn(v: I64) -> space.P { return space.unit(turned_back(rows_of(rows, n.skin[v]), there[v])) })
   for i in list_range(0, list_length(n.faces)) {
     const v = n.faces[i]
     const pair = (v << 24) | n.marks[i]
@@ -1003,17 +1005,21 @@ function posed(rows: List<F64>, n: Net) -> List<F64> {
   })
 }
 
+/// What three rows turn into `to`, without how they move it.
+function turned_back(m: List<F64>, to: space.P) -> space.P {
+  const x = space.p(m[0], m[1], m[2])
+  const y = space.p(m[4], m[5], m[6])
+  const z = space.p(m[8], m[9], m[10])
+  // The inverse of three rows has their cross products as its columns.
+  const size = 1.0 / space.dot(x, space.cross(y, z))
+  return space.times(space.plus(space.plus(space.times(space.cross(y, z), to.x), space.times(space.cross(z, x), to.y)), space.times(space.cross(x, y), to.z)), size)
+}
+
 /// The net at the places in rest from which the joints take each point to its place of `points` in the pose.
 function rested(rows: List<F64>, n: Net, points: List<F64>) -> Net {
   return Net { ..n, points: list_flat_map(list_range(0, list_length(n.skin)), fn(v: I64) -> List<F64> {
     const m = rows_of(rows, n.skin[v])
-    const x = space.p(m[0], m[1], m[2])
-    const y = space.p(m[4], m[5], m[6])
-    const z = space.p(m[8], m[9], m[10])
-    const to = space.minus(point(points, v), space.p(m[3], m[7], m[11]))
-    // The inverse of three rows has their cross products as its columns.
-    const size = 1.0 / space.dot(x, space.cross(y, z))
-    const at = space.times(space.plus(space.plus(space.times(space.cross(y, z), to.x), space.times(space.cross(z, x), to.y)), space.times(space.cross(x, y), to.z)), size)
+    const at = turned_back(m, space.minus(point(points, v), space.p(m[3], m[7], m[11])))
     return [at.x, at.y, at.z]
   }) }
 }
@@ -1513,15 +1519,15 @@ effects { io, fs, env }
     return Loose { along: 1.0, round: 1.22 + 0.2 * noise.ramp(waist - 0.5, waist, at.y) }
   }, Falls { stiff: 0.12, creases: 0.012, gap: 0.006, own: r.own + 23, limbs: false, arms: false })
   const layers = list_map(r.over, fn(l: Layer) -> gltf.Part { return match l {
-    Layer.Apron => part(layer(b, low, aproned(b, r.hem), fn(_: space.P) -> F64 { return 0.014 }), 10, true)
-    Layer.Vest => part(layer(b, top, vested(b, waist), fn(at: space.P) -> F64 { return 0.001 + 0.012 * noise.ramp(waist + 0.01, waist + 0.07, at.y) }), 10, false)
+    Layer.Apron => part(rows, layer(b, low, aproned(b, r.hem), fn(_: space.P) -> F64 { return 0.014 }), 10, true)
+    Layer.Vest => part(rows, layer(b, top, vested(b, waist), fn(at: space.P) -> F64 { return 0.001 + 0.012 * noise.ramp(waist + 0.01, waist + 0.07, at.y) }), 10, false)
   } })
   const tunic_seen = if list_contains(r.over, Layer.Vest) { seen(top, vested(b, waist)) } else { top }
   const skirt_seen = if list_contains(r.over, Layer.Apron) { seen(low, aproned(b, r.hem)) } else { low }
   // The front of each eye is a clear shell of its own in the file. The renderer draws the eye behind it as wet.
   const eyes = fitted(b, sys + "/eyes", "high-poly")?
   const hats = on_top(b, r, rows, top)
-  const on_head = list_map(hats, fn(n: Net) -> gltf.Part { return part(n, if r.head == Head.Hood { 10 } else { 9 }, false) })
+  const on_head = list_map(hats, fn(n: Net) -> gltf.Part { return part(rows, n, if r.head == Head.Hood { 10 } else { 9 }, false) })
   const head = finer(if list_length(hats) > 0 { under(b, bare(b), hats) } else { bare(b) })
   const grows = on_skin(b, finer(bare(b)), plain)
   // A hood covers all but the beard.
@@ -1530,18 +1536,18 @@ effects { io, fs, env }
     return gltf.Far { of: 0, part: strands(b, hair.strips(grows.head, c, grows.triangles, l)), canopy: false, error: l.error }
   }) })
   const parts = list_concat(list_concat(list_concat(list_map(hairs, fn(all: List<gltf.Far>) -> gltf.Part { return all[0].part }), on_head), layers), [
-    part(head, 0, false),
-    part(finer(tight(some(eyes, fn(f: I64) -> Bool { return !every_mark(eyes, f, fn(u: F64, v: F64) -> Bool { return u > 0.87 && v > 0.87 }) }))), 1, false),
-    part(fitted(b, sys + "/teeth", "teeth_base")?, 2, false),
-    part(fitted(b, sys + "/eyelashes", "eyelashes01")?, 3, false),
-    part(fitted(b, sys + "/eyebrows", "eyebrow001")?, 4, false),
-    part(tunic_seen, 6, false),
-    part(wrapped(b, collar(b, plain), 0.35, false), 7, false),
-    part(skirt_seen, 6, true),
-    part(cloth(b, trousers(b, r.hem), 0.35, 0.018, 31, true), 7, false),
-    part(cloth(b, boot(b, "L"), 0.3, 0.005, 47, true), 8, false),
-    part(cloth(b, boot(b, "R"), 0.3, 0.005, 53, true), 8, false),
-    part(wrapped(b, girdle, 0.3, false), 8, false),
+    part(rows, head, 0, false),
+    part(rows, finer(tight(some(eyes, fn(f: I64) -> Bool { return !every_mark(eyes, f, fn(u: F64, v: F64) -> Bool { return u > 0.87 && v > 0.87 }) }))), 1, false),
+    part(rows, fitted(b, sys + "/teeth", "teeth_base")?, 2, false),
+    part(rows, fitted(b, sys + "/eyelashes", "eyelashes01")?, 3, false),
+    part(rows, fitted(b, sys + "/eyebrows", "eyebrow001")?, 4, false),
+    part(rows, tunic_seen, 6, false),
+    part(rows, wrapped(b, collar(b, plain), 0.35, false), 7, false),
+    part(rows, skirt_seen, 6, true),
+    part(rows, cloth(b, trousers(b, r.hem), 0.35, 0.018, 31, true), 7, false),
+    part(rows, cloth(b, boot(b, "L"), 0.3, 0.005, 47, true), 8, false),
+    part(rows, cloth(b, boot(b, "R"), 0.3, 0.005, 53, true), 8, false),
+    part(rows, wrapped(b, girdle, 0.3, false), 8, false),
   ])
   const own = fn(name: Text) -> gltf.Material { return gltf.Material { name: name, color: f"look/{name}_diff_2k.png", normal: f"look/{name}_nor_2k.png", rough: f"look/{name}_arm_2k.png" } }
   const materials = list_map([r.skin, "eye_" + r.eye, "teeth", "lashes", "brows", "strands", "linen", "linen", "leather", "linen", "linen"], own)
