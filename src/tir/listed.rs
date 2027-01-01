@@ -19,7 +19,7 @@
 
 use super::loops::Facts;
 use super::positions::Sources;
-use super::{Checks, Const, End, Func, Kind, Op, Part, Use, Val};
+use super::{Const, End, Func, Kind, Op, Part, Use, Val};
 use crate::check::IntKind;
 use crate::compile::{Arith, Rel};
 use crate::vm::{self, Builtin};
@@ -28,7 +28,10 @@ use std::collections::BTreeSet;
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
-use {super::Inst, std::collections::BTreeMap};
+use {
+    super::{Checks, Inst},
+    std::collections::BTreeMap,
+};
 
 const INT: Kind = Kind::Int(IntKind::I64);
 

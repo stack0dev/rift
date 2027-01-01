@@ -39,6 +39,15 @@ const MOST_NESTED: usize = 3;
 pub(crate) fn lower<'a>(
     f: &Func,
     form: impl Fn(SymbolId) -> Option<&'a Func>,
+    audited: bool,
+) -> Option<Func> {
+    lower_checked(f, form, Checks::each(audited))
+}
+
+/// `lower`, where `checks` says who verifies the form.
+pub(crate) fn lower_checked<'a>(
+    f: &Func,
+    form: impl Fn(SymbolId) -> Option<&'a Func>,
     checks: Checks,
 ) -> Option<Func> {
     let mut out = lower_one(f, &f.lambdas, &form);
@@ -412,7 +421,7 @@ mod tests {
         // An audited workspace proves no call.
         ws.no_audit_of_proofs();
         let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
-        let g = lower(f, |s| ws.typed(s).ok(), Checks::each(false));
+        let g = lower(f, |s| ws.typed(s).ok(), false);
         let calls = |f: &Func| {
             (f.blocks.iter().flat_map(|b| &b.insts))
                 .filter(|i| matches!(i.op, Op::Call { .. }))
@@ -530,7 +539,7 @@ function f(x: I64) -> I64 {{ var t = x\n{calls} return t }}"
             let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
             let direct = crate::tir::direct::lower(f);
             let f = direct.as_ref().unwrap_or(f);
-            lower(f, |s| ws.typed(s).ok(), Checks::each(false)).unwrap_or_else(|| f.clone())
+            lower(f, |s| ws.typed(s).ok(), false).unwrap_or_else(|| f.clone())
         }
 
         #[test]

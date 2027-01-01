@@ -62,7 +62,9 @@ fn passes(ws: &Workspace, id: SymbolId, checks: Checks) -> Option<Func> {
             optimized = Some(body);
         }
         let form = optimized.as_ref().unwrap_or(original);
-        if let Some(body) = crate::tir::inline::lower(form, |id| Some(typed_form(ws, id)), checks) {
+        if let Some(body) =
+            crate::tir::inline::lower_checked(form, |id| Some(typed_form(ws, id)), checks)
+        {
             // The bodies that were put in place have reads and puts of their own.
             optimized = Some(crate::tir::moves::lower(&body, false).unwrap_or(body));
         }
@@ -290,7 +292,7 @@ impl Copies {
                     _ => Some(typed_form(ws, s)),
                 };
                 let mut body = (!ws.audits_proofs())
-                    .then(|| crate::tir::inline::lower(&body, form, Checks::each(false)))
+                    .then(|| crate::tir::inline::lower(&body, form, false))
                     .flatten()
                     .unwrap_or(body);
                 if !ws.audits_proofs()
