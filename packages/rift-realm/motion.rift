@@ -45,11 +45,29 @@ type Motion = record {
   far: F64
 }
 
-/// Where a person is at some moment, where they look (0 is along z), and the pose.
+/// The joints of a leg, the part of a walk at which its foot comes down, and how long it stays down.
+type Leg = record {
+  hip: I64
+  knee: I64
+  ankle: I64
+  toe: I64
+  from: F64
+  long: F64
+}
+
+/// A foot of someone who walks. `free` is 0 while it is down. In the air it goes to 1.
+type Foot = record {
+  leg: Leg
+  free: F64
+}
+
+/// Where a person is at some moment, where they look (0 is along z), and the pose. `feet` has the feet that stay where they
+/// stepped (steps.rift).
 type Stand = record {
   at: space.P
   turn: F64
   pose: Pose
+  feet: List<Foot>
 }
 
 // --- Turns ---
@@ -298,18 +316,18 @@ function onto(c: Capture, b: Bones) -> Result<Capture, Text> {
     const go = apply(turn, space.minus(p.root, start))
     poses = list_push(poses, Pose { turns: turns, root: space.times(go, leg) })
   }
-  const all = poses
-  var low = 0.0
+  return Ok(Capture { ..c, bones: b, poses: on_ground(b, poses) })
+}
+
+/// Poses moved up or down together, so that half of them have a foot below the ground and half do not.
+function on_ground(b: Bones, all: List<Pose>) -> List<Pose> {
   const feet = [number_of(b, "toe3-1.L"), number_of(b, "toe3-1.R"), number_of(b, "foot.L"), number_of(b, "foot.R")]
-  var lows: List<F64> = []
-  for p in all {
+  const lows = list_map(all, fn(p: Pose) -> F64 {
     const at = places(b, p)
-    lows = list_push(lows, list_fold(feet, 1000.0, fn(least: F64, j: I64) -> F64 { return f64_min(least, at[j].y - b.at[j].y) }))
-  }
-  // Half of the poses have a foot that is lower than this.
-  low = list_sort(lows)[list_length(lows) / 2]
-  const down = low
-  return Ok(Capture { ..c, bones: b, poses: list_map(all, fn(p: Pose) -> Pose { return Pose { ..p, root: space.P { ..p.root, y: p.root.y - down } } }) })
+    return list_fold(feet, 1000.0, fn(least: F64, j: I64) -> F64 { return f64_min(least, at[j].y - b.at[j].y) })
+  })
+  const low = list_sort(lows)[list_length(lows) / 2]
+  return list_map(all, fn(p: Pose) -> Pose { return Pose { ..p, root: space.P { ..p.root, y: p.root.y - low } } })
 }
 
 /// Where the joints are in a pose.
@@ -370,7 +388,8 @@ function walk(c: Capture) -> Result<Motion, Text> {
     poses = list_push(poses, Pose { turns: turns, root: space.P { ..at, y: at.y + first.root.y } })
   }
   const side = middle
-  return Ok(Motion { poses: list_map(poses, fn(p: Pose) -> Pose { return Pose { ..p, root: space.P { ..p.root, x: p.root.x - side } } }), seconds: f64_of_int(count) * c.step, far: f64_sqrt(go.x * go.x + go.z * go.z) })
+  const middled = list_map(poses, fn(p: Pose) -> Pose { return Pose { ..p, root: space.P { ..p.root, x: p.root.x - side } } })
+  return Ok(Motion { poses: on_ground(c.bones, middled), seconds: f64_of_int(count) * c.step, far: f64_sqrt(go.x * go.x + go.z * go.z) })
 }
 
 /// The pose at a time, in seconds from the first one.
@@ -383,8 +402,10 @@ function at(m: Motion, time: F64) -> Pose {
 }
 
 /// `turns` with `more` done to a joint and to all that hangs on it.
-function bent(b: Bones, turns: List<Turn>, name: Text, more: Turn) -> List<Turn> {
-  const from = number_of(b, name)
+function bent(b: Bones, turns: List<Turn>, name: Text, more: Turn) -> List<Turn> => bent_at(b, turns, number_of(b, name), more)
+
+/// The same for the joint with the number `from`.
+function bent_at(b: Bones, turns: List<Turn>, from: I64, more: Turn) -> List<Turn> {
   var goes: List<Bool> = []
   for j in list_range(0, list_length(turns)) { goes = list_push(goes, j == from || (b.above[j] >= 0 && goes[b.above[j]])) }
   const with = goes

@@ -59,6 +59,7 @@ people from one model do not look the same.
 | `drape.rift` | lets cloth fall on a body, which gives clothes their folds |
 | `hair.rift` | grows hair, braids, and beards from the skin as strips, and draws the picture of their strands |
 | `motion.rift` | reads a recorded walk, and makes the pose of a body that walks or stands |
+| `steps.rift` | keeps each foot of someone who walks where it came down, and bends the leg to reach it |
 | `crowd.rift` | people who walk along a way, around each other and the camera, or stand at a place |
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `world.rift` | the land around that of a scene: mountains, lakes, and the sea on a square of 32 km |

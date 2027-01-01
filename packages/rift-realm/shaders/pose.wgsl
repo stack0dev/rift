@@ -74,7 +74,7 @@ fn draped(p: vec3f, legs: array<vec4f, 8>, legs_rest: array<vec4f, 8>) -> vec3f 
   let more = most - rest;
   // Where a leg pushes, what lay over other cloth still does.
   let over = far - rest;
-  let least = most - 0.012 + 0.7 * clamp(over, 0.0, 0.1) + 0.4 * max(over - 0.1, 0.0) + 0.3 * min(over, 0.0);
+  let least = most + 0.006 + 0.7 * clamp(over, 0.0, 0.1) + 0.4 * max(over - 0.1, 0.0) + 0.3 * min(over, 0.0);
   let free = smoothstep(0.14, 0.03, p.y - (legs[0].y + legs[4].y) * 0.5);
   let at = middle + out * mix(far, largest(far + max(more, more * 0.3), least), free);
   return vec3f(at.x, p.y, at.y);

@@ -7,6 +7,7 @@ import models
 import motion
 import rays
 import space
+import steps
 import terrain
 import world
 
@@ -484,6 +485,8 @@ type Posed = record {
   before: List<F64>
   legs: List<F64>
   legs_rest: List<F64>
+  /// Where the feet stand.
+  prints: List<steps.Print>
 }
 
 type Renderer = record {
@@ -854,7 +857,7 @@ effects { ffi, fs }
     }
     const shape = list_length(scene.loaded.shapes) / 12 + i
     const first = [m.corner, m.corners, first_corners[i], first_person + i, shape, map_get_or(skins, one.model, 0)]
-    posed = list_push(posed, Posed { person: one, bones: m.bones, first: first, matrices: i * 2 * most_bones(), levels: m.levels, reach: models.reach(scene.loaded, m), solid: met.bodies[i], before: [], legs: [], legs_rest: [] })
+    posed = list_push(posed, Posed { person: one, bones: m.bones, first: first, matrices: i * 2 * most_bones(), levels: m.levels, reach: models.reach(scene.loaded, m), solid: met.bodies[i], before: [], legs: [], legs_rest: [], prints: [] })
   }
   const scene_posing = gpu.group(l.scene, list_set(list_set(items, 4, gpu.Item.Buffer(nothing)), 7, gpu.Item.Buffer(nothing)))
   const posing = gpu.group(l.pose, [gpu.Item.Buffer(pose_people), gpu.Item.Buffer(corners), gpu.Item.Buffer(things), buffer(if count > 0 { skin } else { bytes_pack_f32_le([0.0, 0.0]) }), gpu.Item.Buffer(pose_matrices), gpu.Item.Buffer(pose_rows)])
@@ -1276,7 +1279,8 @@ effects { ffi }
   for one in r.posed {
     const stand = one.person.stand
     const now = stand(time, eye)
-    const spots = motion.places(one.bones, now.pose)
+    const stepped = steps.stepped(one.bones, now, one.prints)
+    const spots = stepped.spots
     const legs = motion.legs(one.bones, spots)
     const legs_rest = motion.legs_at_rest(now.pose, one.bones, spots)
     const c = f64_cos(now.turn)
@@ -1287,7 +1291,7 @@ effects { ffi }
     const last = (r.number + 1) % 2 * most_bones()
     // The count of frames starts again with another size of the picture.
     const first = r.number == 0 || list_length(one.before) == 0
-    gpu.write_at(r.pose_matrices, (one.matrices + half) * 48, bytes_pack_f32_le(motion.matrices(now.pose, one.bones, spots)))
+    gpu.write_at(r.pose_matrices, (one.matrices + half) * 48, bytes_pack_f32_le(motion.matrices(stepped.pose, one.bones, spots)))
     // A float cannot count all the corners of a large scene.
     people = bytes_concat(people, whole(list_concat(one.first, [one.matrices + half, one.matrices + if first { half } else { last }])))
     for part in [here, if first { here } else { one.before }, legs, if first { legs } else { one.legs }, legs_rest, if first { legs_rest } else { one.legs_rest }] { people = bytes_concat(people, bytes_pack_f32_le(part)) }
@@ -1300,7 +1304,7 @@ effects { ffi }
       rows = bytes_concat(rows, whole([groups, n, range.first, range.corners]))
       groups += (range.corners + 63) / 64
     }
-    out = list_push(out, Posed { ..one, before: here, legs: legs, legs_rest: legs_rest })
+    out = list_push(out, Posed { ..one, before: here, legs: legs, legs_rest: legs_rest, prints: stepped.prints })
   }
   gpu.write(r.pose_people, people)
   gpu.write(r.pose_rows, bytes_concat(whole([bytes_length(rows) / 16, 0, 0, 0]), rows))

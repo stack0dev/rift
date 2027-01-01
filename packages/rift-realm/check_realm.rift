@@ -12,6 +12,7 @@ import render
 import sculpt
 import solid
 import space
+import steps
 import terrain
 import wgsl
 import world
@@ -263,6 +264,67 @@ function bones() -> Bool {
   return space.long(space.minus(at[2], space.p(-0.5, 1.0, 0.0))) < 0.000001 && space.long(space.minus(top, at[2])) < 0.000001
 }
 
+/// Hips with two legs, and a walk in which each leg goes evenly back for 24 of 40 poses, which is a metre in all.
+function walker() -> Result<Walker, Text> {
+  const low = ["upperleg01", "lowerleg01", "foot", "toe3-1"]
+  const leg = fn(x: F64) -> List<space.P> { return [space.p(x, 0.9, 0.0), space.p(x, 0.5, 0.02), space.p(x, 0.08, 0.0), space.p(x, 0.03, 0.13)] }
+  const b = motion.Bones {
+    names: list_concat(["root"], list_flat_map([".L", ".R"], fn(side: Text) -> List<Text> { return list_map(low, fn(name: Text) -> Text { return name + side }) })),
+    above: [-1, 0, 1, 2, 3, 0, 5, 6, 7], at: list_concat([space.p(0.0, 1.0, 0.0)], list_concat(leg(0.1), leg(-0.1))),
+  }
+  const poses = list_map(list_range(0, 40), fn(i: I64) -> motion.Pose {
+    var turns = list_map(b.names, fn(_: Text) -> motion.Turn { return motion.no_turn() })
+    for one in [0, 1] {
+      const k = (i + one * 20) % 40
+      const ahead = if k < 24 { 0.3 - 0.025 * f64_of_int(k) } else { -0.3 + 0.6 * f64_of_int(k - 24) / 16.0 }
+      const swing = motion.towards(space.p(0.0, -0.82, 0.0), space.p(0.0, 0.0 - f64_sqrt(0.6724 - ahead * ahead), ahead))
+      turns = motion.bent_at(b, motion.bent_at(b, turns, one * 4 + 1, swing), one * 4 + 3, motion.back(swing))
+    }
+    // The hips hang low, so the knees must bend.
+    return motion.Pose { turns: turns, root: space.p(0.0, -0.15, 0.0) }
+  })
+  const m = motion.Motion { poses: poses, seconds: 1.0, far: 1.0 }
+  return Ok(Walker { bones: b, walk: m, legs: steps.legs(m, b)? })
+}
+
+type Walker = record {
+  bones: motion.Bones
+  walk: motion.Motion
+  legs: List<motion.Leg>
+}
+
+function flat_near(a: space.P, b: space.P) -> Bool => space.long(space.p(a.x - b.x, 0.0, a.z - b.z)) < 0.01
+
+/// Someone who walks, turns, and is pushed aside keeps each foot where it came down, above the ground, with legs as long as in rest.
+function footsteps() -> Result<Bool, Text> {
+  const w = walker()?
+  const b = w.bones
+  if !list_all(w.legs, fn(leg: motion.Leg) -> Bool { return near(leg.long, 0.6, 0.03) }) || !near(w.legs[0].from, 0.0, 0.03) || !near(w.legs[1].from, 0.5, 0.03) { return Ok(false) }
+  const long = fn(at: List<space.P>, j: I64) -> F64 { return space.long(space.minus(at[j], at[j - 1])) }
+  var prints: List<steps.Print> = []
+  var last: List<space.P> = []
+  for i in list_range(0, 600) {
+    const time = f64_of_int(i) / 60.0
+    const turn = 0.3 * f64_sin(time)
+    const pose = motion.at(w.walk, time)
+    const s = motion.Stand { at: space.p(0.15 * f64_sin(time * 2.0), 0.0, time), turn: turn, pose: pose, feet: steps.feet(w.legs, time) }
+    const now = steps.stepped(b, s, prints)
+    const toes = list_map(w.legs, fn(leg: motion.Leg) -> space.P { return space.plus(s.at, motion.apply(motion.around(space.p(0.0, 1.0, 0.0), turn), now.spots[leg.toe])) })
+    for f in [0, 1] {
+      const leg = w.legs[f]
+      const stood = i > 0 && s.feet[f].free == 0.0 && prints[f].down
+      if stood && space.long(space.p(toes[f].x - last[f].x, 0.0, toes[f].z - last[f].z)) > 0.0003 { return Ok(false) }
+      if now.spots[leg.toe].y < b.at[leg.toe].y - 0.003 { return Ok(false) }
+      if !list_all([leg.knee, leg.ankle, leg.toe], fn(j: I64) -> Bool { return near(long(now.spots, j), long(b.at, j), 0.000001) }) { return Ok(false) }
+      // At the end of its way through the air a foot is where the walk has it.
+      if s.feet[f].free > 0.9 && !flat_near(now.spots[leg.toe], motion.places(b, pose)[leg.toe]) { return Ok(false) }
+    }
+    prints = now.prints
+    last = toes
+  }
+  return Ok(true)
+}
+
 /// Someone on a closed way moves evenly, and is at the start again after its length.
 function ways() -> Bool {
   const w = crowd.there_and_back([space.p(0.0, 0.0, 0.0), space.p(4.0, 0.0, 1.0), space.p(9.0, 0.0, 0.0)], 1.0)
@@ -401,7 +463,7 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{around()} the land around meets that of the scene", f"{heights()} rays meet people on the land", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{smooth_crowds()} nobody in a crowd jumps", f"{strands()} hair stays above the skin",
+    f"{around()} the land around meets that of the scene", f"{heights()} rays meet people on the land", f"{bones()} bones keep their length", f"{footsteps()?} a foot stays where it stepped", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{smooth_crowds()} nobody in a crowd jumps", f"{strands()} hair stays above the skin",
     f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{asked_for()} only the forms that are seen move", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
