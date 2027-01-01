@@ -121,6 +121,13 @@ function levels_of(shapes: List<F64>, forms: Bytes, clusters: Bytes, corners: I6
   })
 }
 
+/// The number of the coarsest form of a part that has an error of at most `least`, as cull.wgsl chooses it.
+function coarsest(part: List<Level>, least: F64) -> I64 {
+  var i = 0
+  while i + 1 < list_length(part) && part[i + 1].error <= least { i += 1 }
+  return i
+}
+
 /// Some corners of a model that follow each other.
 type Range = record {
   first: I64
@@ -132,11 +139,8 @@ type Range = record {
 function ranges(levels: List<List<Level>>, least: F64) -> List<Range> {
   var out: List<Range> = []
   for part in levels {
-    // As cull.wgsl chooses it.
-    var i = 0
-    while i + 1 < list_length(part) && part[i + 1].error <= least { i += 1 }
     const last = part[list_length(part) - 1]
-    const first = part[i].first
+    const first = part[coarsest(part, least)].first
     const corners = last.first + last.corners - first
     const n = list_length(out)
     if n > 0 && out[n - 1].first + out[n - 1].corners == first {

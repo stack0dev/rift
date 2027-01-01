@@ -11,6 +11,8 @@
 @group(1) @binding(8) var out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(9) var<storage, read> probes: array<vec4f>;
 @group(1) @binding(10) var solids: acceleration_structure;
+// The people.
+@group(1) @binding(16) var crowd: acceleration_structure;
 @group(1) @binding(11) var<storage, read> met_corners: array<u32>;
 @group(1) @binding(12) var<storage, read> met_parts: array<u32>;
 @group(1) @binding(13) var clouds: texture_2d<f32>;
@@ -218,7 +220,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
       let front = p.skin || p.hair || dot(p.flat_normal, to) > 0.0;
       let spot = vec2f(id.xy) + f32(i) * vec2f(5.3, 11.7);
       let more = fract(vec3f(dither(spot, 0.0), dither(spot.yx + 31.0, 0.0), dither(spot + 67.0, 0.0)) + turn.yzw) * 2.0 - 1.0;
-      if (!lamp_seen(solids, lamp, place + select(-p.flat_normal, p.flat_normal, front) * (0.004 + far * 0.001), more)) { continue; }
+      if (!lamp_seen(solids, crowd, lamp, place + select(-p.flat_normal, p.flat_normal, front) * (0.004 + far * 0.001), more, p.body)) { continue; }
       let much = lamp.light * lamp_part(lamp, far) * times;
       if (p.hair) {
         color += much * strand_light(p, v, to / far, 1.0);
@@ -255,7 +257,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
         met = vec4f(near_side, 1.0);
       } else if (met.a <= 0.0) {
         let sky = sky_seen(vec3f(way_out.x, abs(way_out.y), way_out.z)) * frame.sky.x;
-        met = vec4f(mirrored_by(start, way_out, sky), 1.0);
+        met = vec4f(mirrored_by(start, way_out, sky, !p.body), 1.0);
       }
       // A single bright place that a rough surface meets would leave a spot.
       let most = select(1.0e6, luminance(near_side) * 6.0 + 0.02, p.rough > 0.1);

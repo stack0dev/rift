@@ -47,6 +47,19 @@ fn around_met(from: vec3f, d: vec3f, most: f32) -> f32 {
   return -1.0;
 }
 
+// What a ray meets first, all without holes.
+fn first_met(solids: acceleration_structure, from: f32, until: f32, place: vec3f, way: vec3f) -> RayIntersection {
+  var query: ray_query;
+  rayQueryInitialize(&query, solids, RayDesc(1u, 255u, from, until, place, way));
+  rayQueryProceed(&query);
+  return rayQueryGetCommittedIntersection(&query);
+}
+
+fn nearer(a: RayIntersection, b: RayIntersection) -> RayIntersection {
+  if (b.kind != 0u && (a.kind == 0u || b.t < a.t)) { return b; }
+  return a;
+}
+
 fn thing_met(hit: RayIntersection) -> Met {
   let thing = thing_of(hit.instance_custom_data);
   let shape = shape_of(thing.shape);
@@ -65,8 +78,8 @@ fn thing_met(hit: RayIntersection) -> Met {
     color *= 0.4 + 1.1 * noise3(place * 3.0);
   }
   if (frame.sky.z > 0.0) { color = mix(color, vec3f(0.75), frame.sky.z * smoothstep(0.3, 0.8, normal.y)); }
-  // A ray sees the mean of the rooms behind the glass.
-  if ((u32(m.y) & GLASS) != 0u) { return Met(vec3f(0.03), normal, false, vec3f(0.9, 0.48, 0.18) * m.z); }
+  // A ray sees the mean of the rooms behind the glass. Hair has the bits of glass too.
+  if ((u32(m.y) & HAIR) == GLASS) { return Met(vec3f(0.03), normal, false, vec3f(0.9, 0.48, 0.18) * m.z); }
   // The tint of a flame is brighter than any surface, which throws back at most the light that it gets. A small bright thing
   // that few rays meet would also make a spot of light around the nearest probe.
   color /= max(max(color.r, max(color.g, color.b)), 1.0);

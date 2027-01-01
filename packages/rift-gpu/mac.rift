@@ -1,5 +1,6 @@
 module mac
 
+import gpu
 import wgsl
 
 // A window on a Mac, or a picture with no window, for a renderer that uses gpu.rift.
@@ -26,6 +27,9 @@ extern "C" "librift_gpu" function gp_solid(how: Text) -> I64
 effects { ffi }
 
 extern "C" "librift_gpu" function gp_scene(places: Bytes, length: I64) -> I64
+effects { ffi }
+
+extern "C" "librift_gpu" function gp_places(scene: I64, first: I64, places: Bytes, length: I64) -> Unit
 effects { ffi }
 
 extern "C" "librift_gpu" function gp_times() -> Text
@@ -120,8 +124,37 @@ type Part = record {
 function solid(parts: List<Part>) -> I64
 effects { ffi }
 {
+  return solid_of(parts, false)
+}
+
+/// A solid whose points a shader writes again and again. `move_solids` then takes them as they are. Its triangles are sorted
+/// once, by where the points are now, so they should not go far from each other.
+function solid_that_moves(parts: List<Part>) -> I64
+effects { ffi }
+{
+  return solid_of(parts, true)
+}
+
+function solid_of(parts: List<Part>, moves: Bool) -> I64
+effects { ffi }
+{
   const each = fn(p: Part) -> Text { return f"{{\"points\":{p.points},\"stride\":{p.stride},\"index\":{p.index},\"indexAt\":{p.from},\"triangles\":{p.triangles}}}" }
-  return gp_solid(f"{{\"parts\":[{text_join(list_map(parts, each), ",")}]}}")
+  return gp_solid(f"{{\"moves\":{moves},\"parts\":[{text_join(list_map(parts, each), ",")}]}}")
+}
+
+/// Takes the points of solids of `solid_that_moves` as the shaders before in the frame wrote them. It is not for the inside of
+/// a pass, and `move_scene` comes after it.
+function move_solids(inout frame: List<F64>, solids: List<I64>) -> Unit { gpu.add(inout frame, list_concat([13, list_length(solids)], solids)) }
+
+/// Makes a scene of `solids` again, with the places that `place` gave it and the solids that moved.
+function move_scene(inout frame: List<F64>, scene: I64) -> Unit { gpu.add(inout frame, [14, scene]) }
+
+/// Gives some solids of a scene new places, from number `first` on, in the form that `solids` takes. They count from the next
+/// `move_scene` on.
+function place(scene: I64, first: I64, places: Bytes) -> Unit
+effects { ffi }
+{
+  gp_places(scene, first, places, bytes_length(places))
 }
 
 /// What rays can meet: solids in their places. Each has 64 bytes: three rows of four floats, and then as numbers of 32 bits

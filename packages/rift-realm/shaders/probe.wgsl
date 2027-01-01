@@ -6,6 +6,8 @@
 @group(1) @binding(2) var<storage, read> light: array<vec4f, 16>;
 @group(1) @binding(3) var sky: texture_2d<f32>;
 @group(1) @binding(4) var solids: acceleration_structure;
+// The people.
+@group(1) @binding(10) var crowd: acceleration_structure;
 // The probes of the frame before, and those of this one.
 @group(1) @binding(5) var<storage, read> probes: array<vec4f>;
 @group(1) @binding(8) var<storage, read_write> filled: array<vec4f>;
@@ -37,10 +39,10 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     let a = (f32(i) + spin * f32(RAYS)) * 2.39996323;
     let r = sqrt(max(1.0 - y * y, 0.0));
     let d = vec3f(r * cos(a), y, r * sin(a));
-    var query: ray_query;
-    rayQueryInitialize(&query, solids, RayDesc(1u, 255u, 0.01, 200.0, from, d));
-    rayQueryProceed(&query);
-    let hit = rayQueryGetCommittedIntersection(&query);
+    var hit = first_met(solids, 0.01, 200.0, from, d);
+    let someone = first_met(crowd, 0.01, 200.0, from, d);
+    // Someone who walks through a probe does not take its light.
+    if (someone.kind != 0u && dot(thing_met(someone).normal, d) < 0.0) { hit = nearer(hit, someone); }
     var color: vec3f;
     let on_land = around_met(from, d, select(hit.t, 200.0, hit.kind == 0u));
     if (hit.kind == 0u && on_land < 0.0) {
@@ -66,7 +68,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         let far = length(to);
         let side = dot(met.normal, to / far);
         if (far >= lamp.reach || side <= 0.0) { continue; }
-        if (lamp_seen(solids, lamp, place + met.normal * 0.02, vec3f(0.0))) { lamp_light += lamp.light * lamp_part(lamp, max(far, 0.4)) * side; }
+        if (lamp_seen(solids, crowd, lamp, place + met.normal * 0.02, vec3f(0.0), false)) { lamp_light += lamp.light * lamp_part(lamp, max(far, 0.4)) * side; }
       }
       color = met.color * ((light[9].rgb * sun + lamp_light) / PI + bounced_on(b, met.normal) * b.sure * 0.95) + met.glow;
     }

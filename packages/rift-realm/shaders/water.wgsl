@@ -20,16 +20,15 @@ fn waves(p: vec2f, wide: f32) -> vec2f {
 }
 
 // The light that comes back from a mirror or from water in one direction: from what stands around it, or from the sky.
-fn mirrored_by(place: vec3f, r: vec3f, above: vec3f) -> vec3f {
+// `people` says whether it can be someone. A ray that starts on someone would meet the simple form of their own body.
+fn mirrored_by(place: vec3f, r: vec3f, above: vec3f, people: bool) -> vec3f {
   var from = 0.05;
   var at: vec3f;
   var long: f32;
   var met: Met;
   for (var i = 0; i < 2; i++) {
-    var query: ray_query;
-    rayQueryInitialize(&query, solids, RayDesc(1u, 255u, from, 4000.0, place, r));
-    rayQueryProceed(&query);
-    let hit = rayQueryGetCommittedIntersection(&query);
+    var hit = first_met(solids, from, 4000.0, place, r);
+    if (people) { hit = nearer(hit, first_met(crowd, from, 4000.0, place, r)); }
     let on_land = around_met(place, r, select(hit.t, 14000.0, hit.kind == 0u));
     if (hit.kind == 0u && on_land < 0.0) { return far_fog(above, place, r, 0.0, 1.0e5); }
     long = select(hit.t, on_land, on_land >= 0.0);
@@ -145,7 +144,7 @@ fn water_seen(place: vec3f, way: vec3f, below: vec3f, long: f32, wide: f32, nois
   let from = place + vec3f(0.0, 0.02, 0.0);
   let seen = mirrored_on_screen(from, r, noise);
   var mirrored = seen.rgb;
-  if (seen.a <= 0.0) { mirrored = mirrored_by(from, r, sky_seen(r) * frame.sky.x); }
+  if (seen.a <= 0.0) { mirrored = mirrored_by(from, r, sky_seen(r) * frame.sky.x, true); }
   color = mix(color, mirrored, mirror);
   let rough = clamp(0.06 + 0.25 * smoothstep(0.02, 1.2, wide), 0.06, 0.3);
   color += sun * shine(n, -way, frame.sun.xyz, rough, vec3f(0.02)) * max(frame.sun.y, 0.0);

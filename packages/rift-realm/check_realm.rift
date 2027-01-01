@@ -215,6 +215,16 @@ function around() -> Bool {
   return last > 250.0
 }
 
+/// Rays meet people at the height of the land below them, between its pixels too, and at its edge outside of it.
+function heights() -> Bool {
+  const land = render.Land {
+    x: -2.0, z: 4.0, wide: 4.0, pixels: 3, heights: bytes_pack_f32_le([0.0, 1.0, 4.0, 2.0, 3.0, 6.0, 8.0, 9.0, 12.0]),
+    cover_pixels: 0, covers: [], marks: render.no_marks(), around: world.none(),
+  }
+  const at = fn(x: F64, z: F64) -> F64 { return render.high_at(land, x, z) }
+  return [at(-2.0, 4.0), at(0.0, 6.0), at(1.0, 4.0), at(-1.0, 7.0), at(2.0, 8.0), at(90.0, -90.0)] == [0.0, 3.0, 2.5, 5.5, 12.0, 4.0]
+}
+
 /// Each shader of the renderer can be turned into Metal.
 function shaders(folder: Text) -> Result<Bool, Text>
 effects { fs }
@@ -391,7 +401,7 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{smooth_crowds()} nobody in a crowd jumps", f"{strands()} hair stays above the skin",
+    f"{around()} the land around meets that of the scene", f"{heights()} rays meet people on the land", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{smooth_crowds()} nobody in a crowd jumps", f"{strands()} hair stays above the skin",
     f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{asked_for()} only the forms that are seen move", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
