@@ -20,7 +20,7 @@ static const char prelude[] = {
     , 0};
 
 enum { PASS = 1, PIPELINE, GROUP, DRAW, END, COMPUTE, DISPATCH, INDEX, DRAW_INDEXED, DRAW_INDIRECT, DRAW_INDEXED_INDIRECT, DISPATCH_INDIRECT, MOVE_SOLIDS, MOVE_SCENE };
-enum { MOST_FRAMES = 3, MOST_PASSES = 96, MOST_TRACKED = 256 };
+enum { MOST_FRAMES = 3, MOST_PASSES = 96, NAMED_AT_ONCE = 256 };
 
 // --- What Rift makes ---
 
@@ -669,19 +669,11 @@ int64_t gp_group(int64_t layout, const char *text) {
                 *place = thing.sampler.gpuResourceID._impl;
             } else {
                 *place = thing.solid.gpuResourceID._impl;
-                // Rays wait for the solids that move and for the scene that is made again after them.
-                BOOL moves = NO;
-                for (GPThing *solid in thing.entries) {
-                    if (!solid.written) continue;
-                    moves = YES;
-                    [reads addObject:solid.solid];
-                }
-                if (moves) [reads addObject:thing.solid];
+                // Rays wait for the solids that move and for the scene, which can be made again.
+                for (GPThing *solid in thing.entries)
+                    if (solid.written) [reads addObject:solid.solid];
+                [reads addObject:thing.solid];
             }
-        }
-        if (reads.count > MOST_TRACKED || writes.count > MOST_TRACKED) {
-            fail(@"A group has more things that the GPU writes than a pass can name.");
-            return 0;
         }
         t.reads = reads;
         t.writes = writes;
@@ -1191,14 +1183,16 @@ static void set_group(id<MTLCommandEncoder> pass, BOOL draws, NSUInteger slot, G
         if (draws) [(id<MTLRenderCommandEncoder>)pass useResource:resource usage:MTLResourceUsageRead stages:MTLRenderStageVertex | MTLRenderStageFragment];
         else [(id<MTLComputeCommandEncoder>)pass useResource:resource usage:MTLResourceUsageRead];
     }
-    id<MTLResource> __unsafe_unretained some[MOST_TRACKED];
+    id<MTLResource> __unsafe_unretained some[NAMED_AT_ONCE];
     for (int k = 0; k < 2; k++) {
         NSArray *all = k ? group.writes : group.reads;
-        if (all.count == 0) continue;
-        [all getObjects:some range:NSMakeRange(0, all.count)];
         MTLResourceUsage usage = k ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead;
-        if (draws) [(id<MTLRenderCommandEncoder>)pass useResources:some count:all.count usage:usage stages:MTLRenderStageVertex | MTLRenderStageFragment];
-        else [(id<MTLComputeCommandEncoder>)pass useResources:some count:all.count usage:usage];
+        for (NSUInteger from = 0; from < all.count; from += NAMED_AT_ONCE) {
+            NSUInteger count = MIN(all.count - from, (NSUInteger)NAMED_AT_ONCE);
+            [all getObjects:some range:NSMakeRange(from, count)];
+            if (draws) [(id<MTLRenderCommandEncoder>)pass useResources:some count:count usage:usage stages:MTLRenderStageVertex | MTLRenderStageFragment];
+            else [(id<MTLComputeCommandEncoder>)pass useResources:some count:count usage:usage];
+        }
     }
     if (draws) {
         [(id<MTLRenderCommandEncoder>)pass setVertexBuffer:group.buffer offset:0 atIndex:slot];

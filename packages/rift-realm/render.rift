@@ -5,6 +5,7 @@ import gpu
 import mac
 import models
 import motion
+import noise
 import rays
 import space
 import steps
@@ -1249,11 +1250,21 @@ function least_error(r: Renderer, at: space.P, reach: F64, eye: space.P, focal: 
 /// It is where they are in every frame.
 function met_now(r: Renderer, i: I64, far: F64) -> Bool => r.number == 0 || far < 15.0 || (r.number + i) % 4 == 0
 
-/// The height of the land of a scene at a place, as `own_land_at` in common.wgsl reads it.
+/// The height of the land at a place, as `land_at` in common.wgsl has it: that of the scene, and the land around it past its edge.
 function high_at(land: Land, x: F64, z: F64) -> F64 {
+  const half = land.wide * 0.5
+  const own = if land.around.wide > 0.0 { noise.ramp(0.0, world.band(), half - f64_max(f64_abs(x - land.x - half), f64_abs(z - land.z - half))) } else { 1.0 }
+  if own >= 1.0 { return own_high_at(land, x, z) }
+  const around = world.made(land.around, x, z)
+  return if own <= 0.0 { around } else { around + (own_high_at(land, x, z) - around) * own }
+}
+
+/// The height that the scene has for a place. Behind its edge it goes on as in a mirror.
+function own_high_at(land: Land, x: F64, z: F64) -> F64 {
   const side = land.pixels - 1
-  const across = f64_min(f64_max((x - land.x) / land.wide, 0.0), 1.0) * f64_of_int(side)
-  const along = f64_min(f64_max((z - land.z) / land.wide, 0.0), 1.0) * f64_of_int(side)
+  const folded = fn(at: F64) -> F64 { return (1.0 - f64_abs(1.0 - (at - 2.0 * f64_floor(at * 0.5)))) * f64_of_int(side) }
+  const across = folded((x - land.x) / land.wide)
+  const along = folded((z - land.z) / land.wide)
   const i = int_min(int_of_f64(across), side - 1)
   const j = int_min(int_of_f64(along), side - 1)
   const row = fn(at: I64) -> F64 {

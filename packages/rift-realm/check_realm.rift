@@ -216,14 +216,17 @@ function around() -> Bool {
   return last > 250.0
 }
 
-/// Rays meet people at the height of the land below them, between its pixels too, and at its edge outside of it.
+/// Rays meet people at the height of the land below them, between its pixels too. Past its edge the land goes on as in a mirror, or
+/// as the land around.
 function heights() -> Bool {
   const land = render.Land {
     x: -2.0, z: 4.0, wide: 4.0, pixels: 3, heights: bytes_pack_f32_le([0.0, 1.0, 4.0, 2.0, 3.0, 6.0, 8.0, 9.0, 12.0]),
     cover_pixels: 0, covers: [], marks: render.no_marks(), around: world.none(),
   }
   const at = fn(x: F64, z: F64) -> F64 { return render.high_at(land, x, z) }
-  return [at(-2.0, 4.0), at(0.0, 6.0), at(1.0, 4.0), at(-1.0, 7.0), at(2.0, 8.0), at(90.0, -90.0)] == [0.0, 3.0, 2.5, 5.5, 12.0, 4.0]
+  const hills = world.World { ..world.none(), wide: 8192.0, pixels: 8, grid: terrain.Grid { side: 8, high: list_map(list_range(0, 64), fn(_: I64) -> F64 { return 300.0 }) } }
+  const beside = render.Land { ..land, around: hills }
+  return [at(-2.0, 4.0), at(0.0, 6.0), at(1.0, 4.0), at(-1.0, 7.0), at(2.0, 8.0), at(4.0, 4.0), at(2.0, 10.0)] == [0.0, 3.0, 2.5, 5.5, 12.0, 1.0, 6.0] && render.high_at(beside, 900.0, 20.0) == world.made(hills, 900.0, 20.0) && render.high_at(beside, 0.0, 6.0) != 3.0
 }
 
 /// Each shader of the renderer can be turned into Metal.
@@ -313,7 +316,7 @@ function footsteps() -> Result<Bool, Text> {
     const before = last
     for f in [0, 1] {
       const leg = w.legs[f]
-      const stood = i > 0 && s.feet[f].free == 0.0 && prints[f].down
+      const stood = i > 0 && s.feet[f].free == 0.0 && prints[f].step == s.feet[f].step
       // The ankle shows that the foot does not turn on its toes.
       if stood && !list_all([leg.toe, leg.ankle], fn(j: I64) -> Bool { return flat_apart(world[j], before[j]) < 0.0003 }) { return Ok(false) }
       if now.spots[leg.toe].y < b.at[leg.toe].y - 0.003 { return Ok(false) }
@@ -324,7 +327,10 @@ function footsteps() -> Result<Bool, Text> {
     prints = now.prints
     last = world
   }
-  return Ok(true)
+  // A frame that took so long that the foot went up and came down again has a print of its own.
+  const on_way = fn(time: F64) -> motion.Stand { return motion.Stand { at: space.p(0.0, 0.0, time), turn: 0.0, pose: motion.at(w.walk, time), feet: steps.feet(w.legs, time) } }
+  const late = steps.stepped(b, on_way(1.05), steps.stepped(b, on_way(0.55), []).prints).prints[0]
+  return Ok(space.long(late.off) == 0.0)
 }
 
 /// Someone on a closed way moves evenly, and is at the start again after its length.

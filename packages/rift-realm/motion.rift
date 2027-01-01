@@ -55,9 +55,10 @@ type Leg = record {
   long: F64
 }
 
-/// A foot of someone who walks. `free` is 0 while it is down. In the air it goes to 1.
+/// A foot of someone who walks. `free` is 0 while it is down. In the air it goes to 1. `step` counts how often it came down.
 type Foot = record {
   leg: Leg
+  step: F64
   free: F64
 }
 

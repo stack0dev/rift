@@ -8,13 +8,14 @@ import space
 // or makes room for the eye moves in another way, and with the walk alone their feet slide over the ground. Here a foot that comes
 // down keeps its place until it goes up again, and the leg bends to reach it. In the air the foot comes back to the walk.
 
-/// Where a foot came down, and how far that is from where the walk has it: in metres, and as a turn to the left.
+/// Where a foot came down, and how far that is from where the walk has it: in metres, and as a turn to the left. `step` is the
+/// number of the step that it belongs to.
 type Print = record {
   at: space.P
   turn: F64
   off: space.P
   by: F64
-  down: Bool
+  step: F64
 }
 
 /// A pose with the feet on their prints, and the places of its joints.
@@ -73,7 +74,7 @@ function feet(all: List<motion.Leg>, part: F64) -> List<motion.Foot> {
   return list_map(all, fn(leg: motion.Leg) -> motion.Foot {
     const n = part - leg.from
     const since = n - f64_floor(n)
-    return motion.Foot { leg: leg, free: if since < leg.long { 0.0 } else { (since - leg.long) / (1.0 - leg.long) } }
+    return motion.Foot { leg: leg, step: f64_floor(n), free: if since < leg.long { 0.0 } else { (since - leg.long) / (1.0 - leg.long) } }
   })
 }
 
@@ -124,15 +125,19 @@ function stepped(b: motion.Bones, s: motion.Stand, before: List<Print>) -> Stepp
     const ankle = spots[leg.ankle]
     const over = space.plus(s.at, motion.apply(to_world, toe))
     const walked = space.p(over.x, 0.0, over.z)
-    const fresh = Print { at: walked, turn: s.turn, off: space.p(0.0, 0.0, 0.0), by: 0.0, down: foot.free == 0.0 }
+    const fresh = Print { at: walked, turn: s.turn, off: space.p(0.0, 0.0, 0.0), by: 0.0, step: foot.step }
     const old = if i < list_length(before) { before[i] } else { fresh }
     const behind = space.long(space.minus(old.at, walked))
-    const print = if foot.free > 0.0 {
-      Print { ..old, down: false }
-    } else if old.down && behind < elsewhere() {
+    // After a long frame the foot can be at a later step.
+    const put_elsewhere = foot.free == 0.0 && behind >= elsewhere()
+    const print = if old.step != foot.step || put_elsewhere {
+      fresh
+    } else if foot.free > 0.0 {
+      old
+    } else {
       const off = space.times(space.minus(old.at, walked), f64_min(1.0, most_off() / f64_max(behind, most_off())))
       Print { ..old, at: space.plus(walked, off), off: off, by: f64_max(f64_min(least_turn(old.turn - s.turn), most_turn()), 0.0 - most_turn()) }
-    } else { fresh }
+    }
     prints = list_push(prints, print)
     const much = 1.0 - noise.ramp(0.0, 1.0, foot.free)
     const by = print.by * much
