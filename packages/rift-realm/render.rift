@@ -5,8 +5,10 @@ import gpu
 import mac
 import models
 import motion
+import noise
 import rays
 import space
+import steps
 import terrain
 import world
 
@@ -402,6 +404,7 @@ type Shared = record {
   /// The light of the probes in the even and the odd frames.
   probes: List<gpu.Item>
   solids: gpu.Item
+  crowd: gpu.Item
   /// The corners of the triangles that rays meet, and where those of each part of a shape start.
   met_corners: gpu.Item
   met_parts: gpu.Item
@@ -478,9 +481,13 @@ type Posed = record {
   matrices: I64
   levels: List<List<models.Level>>
   reach: F64
+  /// The solid that rays meet.
+  solid: I64
   before: List<F64>
   legs: List<F64>
   legs_rest: List<F64>
+  /// Where the feet stand.
+  prints: List<steps.Print>
 }
 
 type Renderer = record {
@@ -492,6 +499,8 @@ type Renderer = record {
   /// The groups of pose.wgsl, and the buffers with the numbers of the people, their matrices, and the corners to move.
   scene_posing: I64
   posing: I64
+  /// The scene of the people for rays.
+  crowd: I64
   pose_people: I64
   pose_rows: I64
   views: List<I64>
@@ -658,13 +667,13 @@ effects { ffi }
     sky: gpu.layout([out, out, out, floats, floats, floats, shared]),
     clouds: gpu.layout([out, out, gpu.Slot.Stored("rgba16float", "3d"), room, floats, floats, floats, read]),
     fog: gpu.layout([maps, compare, read, room, gpu.Slot.Stored("rgba16float", "3d"), room, read, floats]),
-    light: gpu.layout([pixels, deep, maps, compare, read, floats, floats, room, out, read, gpu.Slot.Scene, read, read, floats, floats, floats]),
+    light: gpu.layout([pixels, deep, maps, compare, read, floats, floats, room, out, read, gpu.Slot.Scene, read, read, floats, floats, floats, gpu.Slot.Scene]),
     after: gpu.layout([floats, floats, pixels, deep, out, shared, floats]),
     film: gpu.layout([floats, floats, read, deep, read]),
     grow: gpu.layout([numbers, shared, shared]),
     press: gpu.layout([numbers, shared]),
     around: gpu.layout([numbers, gpu.Slot.Seen("unfilterable-float", "2d"), gpu.Slot.Stored("r32float", "2d"), gpu.Slot.Stored("rgba8unorm", "2d"), gpu.Slot.Stored("rgba8unorm", "2d"), shared]),
-    probe: gpu.layout([maps, compare, read, floats, gpu.Slot.Scene, read, read, read, shared, floats]),
+    probe: gpu.layout([maps, compare, read, floats, gpu.Slot.Scene, read, read, read, shared, floats, gpu.Slot.Scene]),
     pose: gpu.layout([read, shared, shared, read, read, read]),
   }
 }
@@ -801,15 +810,19 @@ effects { ffi, fs }
   var shapes = models.shapes_packed(scene.loaded)
   var corner = bytes_length(scene.loaded.corners) / 24
   var first_corners: List<I64> = []
+  var bodies: List<rays.Body> = []
   for one in scene.people {
     const m = models.model(scene.loaded, one.model)?
     if list_length(m.bones.names) == 0 { return Err(f"the model `{one.model}` has no bones") }
     shapes = bytes_concat(shapes, models.posed(scene.loaded, m, corner, first_materials[list_length(first_corners)]))
     first_corners = list_push(first_corners, corner)
+    bodies = list_push(bodies, rays.Body { model: m, corner: corner })
     corner += m.corners * 2
   }
   const corners = gpu.room("shared", int_max(corner * 24, 64))
   gpu.write_at(corners, 0, scene.loaded.corners)
+  // The triangles of a body are sorted as it stands in rest.
+  for body in bodies { gpu.write_at(corners, body.corner * 24, bytes_slice(scene.loaded.corners, body.model.corner * 24, (body.model.corner + body.model.corners) * 24)) }
   const lamps = gpu.room("storage", (most_lamps() * 2 + 1) * 16)
   const items = [
     gpu.Item.Buffer(frame), buffer(shapes), buffer(scene.loaded.forms), buffer(scene.loaded.clusters), gpu.Item.Buffer(corners),
@@ -830,6 +843,8 @@ effects { ffi, fs }
   const pose_matrices = gpu.room("storage", int_max(count, 1) * 2 * most_bones() * 48)
   const pose_people = gpu.room("storage", int_max(count, 1) * 656)
   const pose_rows = gpu.room("storage", (int_max(count, 1) * models.most_parts() + 1) * 16)
+  const land = scene.land
+  const met = rays.make(scene.loaded, corners, scene.things, bodies, land.x, land.z, land.wide, land.pixels, land.heights)
   var skins: Map<Text, I64> = map_empty()
   var skin = bytes_empty()
   var posed: List<Posed> = []
@@ -843,7 +858,7 @@ effects { ffi, fs }
     }
     const shape = list_length(scene.loaded.shapes) / 12 + i
     const first = [m.corner, m.corners, first_corners[i], first_person + i, shape, map_get_or(skins, one.model, 0)]
-    posed = list_push(posed, Posed { person: one, bones: m.bones, first: first, matrices: i * 2 * most_bones(), levels: m.levels, reach: models.reach(scene.loaded, m), before: [], legs: [], legs_rest: [] })
+    posed = list_push(posed, Posed { person: one, bones: m.bones, first: first, matrices: i * 2 * most_bones(), levels: m.levels, reach: models.reach(scene.loaded, m), solid: met.bodies[i], before: [], legs: [], legs_rest: [], prints: [] })
   }
   const scene_posing = gpu.group(l.scene, list_set(list_set(items, 4, gpu.Item.Buffer(nothing)), 7, gpu.Item.Buffer(nothing)))
   const posing = gpu.group(l.pose, [gpu.Item.Buffer(pose_people), gpu.Item.Buffer(corners), gpu.Item.Buffer(things), buffer(if count > 0 { skin } else { bytes_pack_f32_le([0.0, 0.0]) }), gpu.Item.Buffer(pose_matrices), gpu.Item.Buffer(pose_rows)])
@@ -909,20 +924,18 @@ effects { ffi, fs }
     sides = list_push(sides, (int_of_f64(f64_ceil(k.far / k.cell)) * 2 + 7) / 8)
   }
   const taken = gpu.room("shared", 64)
-  const land = scene.land
-  const met = rays.make(scene.loaded, corners, scene.things, land.x, land.z, land.wide, land.pixels, land.heights)
   const box = fn(_: I64) -> gpu.Item effects { ffi } { return gpu.Item.Texture(gpu.box(240, 135, 128, "rgba16float"), "3d") }
   const shared = Shared {
     seen: near.seen, maps: gpu.Item.Texture(maps, "2d-array"), compare: gpu.Item.Sampler(gpu.shade_sampler()), sky: whole(sky), clouds: clouds, cloud_shades: cloud_shades, sun_light: gpu.Item.Buffer(sun_light), taken: gpu.Item.Buffer(taken),
     probes: list_map([0, 1], fn(_: I64) -> gpu.Item effects { ffi } { return gpu.Item.Buffer(gpu.room("shared", probes_wide() * probes_wide() * probe_layers() * 80)) }),
-    solids: gpu.Item.Scene(met.solids), met_corners: gpu.Item.Buffer(met.corners), met_parts: gpu.Item.Buffer(met.parts), hidden: gpu.Item.Buffer(hidden),
+    solids: gpu.Item.Scene(met.scene), crowd: gpu.Item.Scene(met.crowd), met_corners: gpu.Item.Buffer(met.corners), met_parts: gpu.Item.Buffer(met.parts), hidden: gpu.Item.Buffer(hidden),
     levels: list_map(list_range(0, 9), fn(i: I64) -> gpu.Item effects { ffi } { return gpu.Item.Buffer(gpu.buffer("uniform", bytes_pack_f32_le([f64_of_int(i), 0.0, 0.0, 0.0]))) }),
     fog: list_map([0, 1], box), gathered: box(0),
   }
   const probe = list_map(cloud_shades, fn(shades: gpu.Item) -> List<I64> effects { ffi } {
     return list_map([0, 1], fn(i: I64) -> I64 effects { ffi } {
       return gpu.group(l.probe, [
-        shared.maps, shared.compare, shared.sun_light, whole(sky_all), shared.solids, shared.probes[1 - i], shared.met_corners, shared.met_parts, shared.probes[i], shades,
+        shared.maps, shared.compare, shared.sun_light, whole(sky_all), shared.solids, shared.probes[1 - i], shared.met_corners, shared.met_parts, shared.probes[i], shades, shared.crowd,
       ])
     })
   })
@@ -930,7 +943,7 @@ effects { ffi, fs }
   return Ok(Renderer {
     layouts: l, pipes: p, frame: frame, scene: seen_group, scene_growing: growing_group, views: views, culls: culls, draws: draws, founds: founds,
     shade_passes: shade_passes, sky_groups: sky_groups, sky_on: CloudsMade { shown: 0, next: 0, at: space.p(0.0, 0.0, 0.0), time: 0.0, next_at: space.p(0.0, 0.0, 0.0), next_time: 0.0 }, cloud_groups: cloud_groups, grow: grow, grow_sides: sides, feet: [], feet_room: feet_room, press: gpu.group(l.press, [gpu.Item.Buffer(feet_room), gpu.Item.Buffer(tracks)]), tracked: false, squares: squares(l, land.around, things, own_things, level_heights, level_covers), scene_around: around_group, made: made,
-    probe: probe, parts: met.most, posed: posed, pose_matrices: pose_matrices, scene_posing: scene_posing, posing: posing, pose_people: pose_people, pose_rows: pose_rows, placed: placed, land: land, lamps: scene.lamps, water: scene.water, falls: scene.falls, lamp_room: lamps, shared: shared, sized: sized(l, shared, wide, high), number: 0, shades: [], before: [], eye_before: space.p(0.0, 0.0, 0.0), time_before: 0.0, sky_for: [],
+    probe: probe, parts: met.most, posed: posed, pose_matrices: pose_matrices, scene_posing: scene_posing, posing: posing, crowd: met.crowd, pose_people: pose_people, pose_rows: pose_rows, placed: placed, land: land, lamps: scene.lamps, water: scene.water, falls: scene.falls, lamp_room: lamps, shared: shared, sized: sized(l, shared, wide, high), number: 0, shades: [], before: [], eye_before: space.p(0.0, 0.0, 0.0), time_before: 0.0, sky_for: [],
   })
 }
 
@@ -986,7 +999,7 @@ effects { ffi }
   const gather = list_map([0, 1], fn(i: I64) -> I64 effects { ffi } { return fogged(s.fog[i], s.gathered, s.probes[i], s.cloud_shades[0]) })
   const light = list_map([0, 1], fn(i: I64) -> List<I64> effects { ffi } {
     return list_map([0, 1], fn(odd: I64) -> I64 effects { ffi } {
-      return gpu.group(l.light, [pixels, depth, s.maps, s.compare, s.sun_light, s.sky, gaps[1], s.gathered, lit, s.probes[odd], s.solids, s.met_corners, s.met_parts, s.clouds[i], s.cloud_shades[i], steady[1 - odd]])
+      return gpu.group(l.light, [pixels, depth, s.maps, s.compare, s.sun_light, s.sky, gaps[1], s.gathered, lit, s.probes[odd], s.solids, s.met_corners, s.met_parts, s.clouds[i], s.cloud_shades[i], steady[1 - odd], s.crowd])
     })
   })
   const steady_groups = [after(lit, steady[1], steady[0]), after(lit, steady[0], steady[1])]
@@ -1233,8 +1246,36 @@ function least_error(r: Renderer, at: space.P, reach: F64, eye: space.P, focal: 
   return least * 0.999
 }
 
-/// Writes the corners of the people for this frame, of the forms that its views can ask for. One dispatch moves all of them,
-/// because the GPU waits after each one.
+/// How often the body that rays meet takes the pose of someone who is `far` from the eye: in every frame, or in one of four.
+/// It is where they are in every frame.
+function met_now(r: Renderer, i: I64, far: F64) -> Bool => r.number == 0 || far < 15.0 || (r.number + i) % 4 == 0
+
+/// The height of the land at a place, as `land_at` in common.wgsl has it: that of the scene, and the land around it past its edge.
+function high_at(land: Land, x: F64, z: F64) -> F64 {
+  const half = land.wide * 0.5
+  const own = if land.around.wide > 0.0 { noise.ramp(0.0, world.band(), half - f64_max(f64_abs(x - land.x - half), f64_abs(z - land.z - half))) } else { 1.0 }
+  if own >= 1.0 { return own_high_at(land, x, z) }
+  const around = world.made(land.around, x, z)
+  return if own <= 0.0 { around } else { around + (own_high_at(land, x, z) - around) * own }
+}
+
+/// The height that the scene has for a place. Behind its edge it goes on as in a mirror.
+function own_high_at(land: Land, x: F64, z: F64) -> F64 {
+  const side = land.pixels - 1
+  const folded = fn(at: F64) -> F64 { return (1.0 - f64_abs(1.0 - (at - 2.0 * f64_floor(at * 0.5)))) * f64_of_int(side) }
+  const across = folded((x - land.x) / land.wide)
+  const along = folded((z - land.z) / land.wide)
+  const i = int_min(int_of_f64(across), side - 1)
+  const j = int_min(int_of_f64(along), side - 1)
+  const row = fn(at: I64) -> F64 {
+    const two = option_unwrap_or(bytes_unpack_f32_le(bytes_slice(land.heights, (at * land.pixels + i) * 4, (at * land.pixels + i + 2) * 4)), [0.0, 0.0])
+    return two[0] + (two[1] - two[0]) * (across - f64_of_int(i))
+  }
+  return row(j) + (row(j + 1) - row(j)) * (along - f64_of_int(j))
+}
+
+/// Writes the corners of the people for this frame, of the forms that its views and its rays can ask for. One dispatch moves all
+/// of them, because the GPU waits after each one. Then it takes them to what rays meet.
 function posing(inout f: List<F64>, r: Renderer, time: F64, eye: space.P, focal: F64, shades: List<List<F64>>, pixels: List<F64>) -> List<Posed>
 effects { ffi }
 {
@@ -1244,10 +1285,13 @@ effects { ffi }
   // Each row has its first group of 64 corners, its person, its first corner, and how many corners it has.
   var rows = bytes_empty()
   var groups = 0
+  var met: List<I64> = []
+  var places = bytes_empty()
   for one in r.posed {
     const stand = one.person.stand
     const now = stand(time, eye)
-    const spots = motion.places(one.bones, now.pose)
+    const stepped = steps.stepped(one.bones, now, one.prints)
+    const spots = stepped.spots
     const legs = motion.legs(one.bones, spots)
     const legs_rest = motion.legs_at_rest(now.pose, one.bones, spots)
     const c = f64_cos(now.turn)
@@ -1258,15 +1302,20 @@ effects { ffi }
     const last = (r.number + 1) % 2 * most_bones()
     // The count of frames starts again with another size of the picture.
     const first = r.number == 0 || list_length(one.before) == 0
-    gpu.write_at(r.pose_matrices, (one.matrices + half) * 48, bytes_pack_f32_le(motion.matrices(now.pose, one.bones, spots)))
+    gpu.write_at(r.pose_matrices, (one.matrices + half) * 48, bytes_pack_f32_le(motion.matrices(stepped.pose, one.bones, spots)))
     // A float cannot count all the corners of a large scene.
     people = bytes_concat(people, whole(list_concat(one.first, [one.matrices + half, one.matrices + if first { half } else { last }])))
     for part in [here, if first { here } else { one.before }, legs, if first { legs } else { one.legs }, legs_rest, if first { legs_rest } else { one.legs_rest }] { people = bytes_concat(people, bytes_pack_f32_le(part)) }
-    for range in models.ranges(one.levels, least_error(r, now.at, one.reach, eye, focal, shades, pixels)) {
-      rows = bytes_concat(rows, whole([groups, list_length(out), range.first, range.corners]))
+    const n = list_length(out)
+    places = bytes_concat(places, rays.place(bytes_pack_f32_le(list_set(here, 7, now.at.y + high_at(r.land, now.at.x, now.at.z))), one.solid, one.first[3], true))
+    const seen = least_error(r, now.at, one.reach, eye, focal, shades, pixels)
+    const met_too = met_now(r, n, space.long(space.p(now.at.x - eye.x, 0.0, now.at.z - eye.z)))
+    if met_too { met = list_push(met, one.solid) }
+    for range in models.ranges(one.levels, if met_too { f64_min(seen, rays.body_error()) } else { seen }) {
+      rows = bytes_concat(rows, whole([groups, n, range.first, range.corners]))
       groups += (range.corners + 63) / 64
     }
-    out = list_push(out, Posed { ..one, before: here, legs: legs, legs_rest: legs_rest })
+    out = list_push(out, Posed { ..one, before: here, legs: legs, legs_rest: legs_rest, prints: stepped.prints })
   }
   gpu.write(r.pose_people, people)
   gpu.write(r.pose_rows, bytes_concat(whole([bytes_length(rows) / 16, 0, 0, 0]), rows))
@@ -1277,6 +1326,9 @@ effects { ffi }
   // WebGPU allows 65,535 groups along a side.
   gpu.dispatch(inout f, 256, (groups + 255) / 256, 1)
   gpu.end(inout f)
+  mac.place(r.crowd, 0, places)
+  mac.move_solids(inout f, met)
+  mac.move_scene(inout f, r.crowd)
   return out
 }
 

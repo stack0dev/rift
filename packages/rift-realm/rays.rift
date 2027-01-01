@@ -7,7 +7,12 @@ import models
 // What the rays of the probes meet: a simple form of each thing that has a place, and the land with a corner at each metre.
 
 type Rays = record {
-  solids: I64
+  /// The scene of what stands still, and that of the bodies, which each frame makes again. It is small, and a ray that goes past
+  /// everybody tests one box.
+  scene: I64
+  crowd: I64
+  /// The solid of each body.
+  bodies: List<I64>
   /// The corners of the triangles, and where those of each part of a shape start.
   corners: I64
   parts: I64
@@ -15,16 +20,56 @@ type Rays = record {
   most: I64
 }
 
+/// The shape of someone who moves: that of a model, with its corners from `corner` on.
+type Body = record {
+  model: models.Model
+  corner: I64
+}
+
 /// The most triangles of a part, unless its simplest form has more.
 function most_triangles() -> I64 => 1500
 
-/// `corners` is the buffer with the corners of the models, and `things` has sixteen numbers for each thing.
-function make(loaded: models.Loaded, corners: I64, things: List<F64>, x: F64, z: F64, wide: F64, pixels: I64, heights: Bytes) -> Rays
+/// How far the form of a body that rays meet may be from the finest one, in metres.
+function body_error() -> F64 => 0.02
+
+/// The numbers of the models that are read for each shape.
+type Forms = record {
+  shapes: List<I64>
+  forms: List<F64>
+  clusters: List<F64>
+  triangles: Bytes
+}
+
+/// Adds the corners of a form, which has the number `form`, to `index`. The corners of its shape start at `corner`.
+function add_form(inout index: Bytes, from: Forms, shape: I64, form: I64, corner: I64) -> Unit {
+  const first = from.shapes[shape * 12 + 6] + int_of_f64(from.forms[form * 4])
+  for c in list_range(first, first + int_of_f64(from.forms[form * 4 + 1])) {
+    const own = corner + int_of_f64(from.clusters[c * 8 + 4])
+    const triangle = from.shapes[shape * 12 + 8] + int_of_f64(from.clusters[c * 8 + 5])
+    for t in list_range(triangle, triangle + int_of_f64(from.clusters[c * 8 + 6]) % 256) {
+      const three = int_of_u32(bytes_u32_le(from.triangles, t * 4))
+      for k in [three & 255, (three >> 8) & 255, (three >> 16) & 255] { index = bytes_push_u32_le(index, u32_wrap(own + k)) }
+    }
+  }
+}
+
+/// A place for `mac.solids`: three rows of four numbers, the solid, the number of the thing, and whether rays meet it.
+function place(rows: Bytes, solid: I64, thing: I64, met: Bool) -> Bytes {
+  var out = rows
+  for v in [solid, thing, if met { 255 } else { 0 }, 0] { out = bytes_push_u32_le(out, u32_wrap(v)) }
+  return out
+}
+
+/// `corners` is the buffer with the corners of the models and of the bodies, and `things` has sixteen numbers for each thing.
+/// The things and the shapes of the bodies follow those of the scene.
+function make(loaded: models.Loaded, corners: I64, things: List<F64>, bodies: List<Body>, x: F64, z: F64, wide: F64, pixels: I64, heights: Bytes) -> Rays
 effects { ffi }
 {
-  const forms = option_unwrap_or(bytes_unpack_f32_le(loaded.forms), [])
-  const clusters = option_unwrap_or(bytes_unpack_f32_le(loaded.clusters), [])
-  const shapes = list_map(loaded.shapes, int_of_f64)
+  const from = Forms {
+    shapes: list_map(loaded.shapes, int_of_f64), forms: option_unwrap_or(bytes_unpack_f32_le(loaded.forms), []),
+    clusters: option_unwrap_or(bytes_unpack_f32_le(loaded.clusters), []), triangles: loaded.triangles,
+  }
+  const shapes = from.shapes
   const count = list_length(shapes) / 12
   const most = list_fold(list_range(0, count), 1, fn(n: I64, s: I64) -> I64 { return int_max(n, shapes[s * 12 + 11]) })
   var index = bytes_empty()
@@ -34,29 +79,39 @@ effects { ffi }
     const at = s * 12
     var parts: List<List<I64>> = []
     for part in list_range(0, most) {
-      const from = bytes_length(index) / 4
-      starts = bytes_push_u32_le(starts, u32_wrap(from))
+      const start = bytes_length(index) / 4
+      starts = bytes_push_u32_le(starts, u32_wrap(start))
       if part >= shapes[at + 11] { continue }
       var form = shapes[at + 4] + part * shapes[at + 5]
       const last = form + shapes[at + 5] - 1
-      while form < last && forms[form * 4 + 3] > f64_of_int(most_triangles()) { form += 1 }
-      const first = shapes[at + 6] + int_of_f64(forms[form * 4])
-      for c in list_range(first, first + int_of_f64(forms[form * 4 + 1])) {
-        const corner = shapes[at + 7] + int_of_f64(clusters[c * 8 + 4])
-        const triangle = shapes[at + 8] + int_of_f64(clusters[c * 8 + 5])
-        for t in list_range(triangle, triangle + int_of_f64(clusters[c * 8 + 6]) % 256) {
-          const three = int_of_u32(bytes_u32_le(loaded.triangles, t * 4))
-          for k in [three & 255, (three >> 8) & 255, (three >> 16) & 255] { index = bytes_push_u32_le(index, u32_wrap(corner + k)) }
-        }
-      }
-      parts = list_push(parts, [from * 4, (bytes_length(index) / 4 - from) / 3])
+      while form < last && from.forms[form * 4 + 3] > f64_of_int(most_triangles()) { form += 1 }
+      add_form(inout index, from, s, form, shapes[at + 7])
+      parts = list_push(parts, [start * 4, (bytes_length(index) / 4 - start) / 3])
     }
     all = list_push(all, parts)
   }
+  var moving: List<List<List<I64>>> = []
+  for body in bodies {
+    const shape = body.model.first
+    const at = shape * 12
+    var parts: List<List<I64>> = []
+    for part in list_range(0, most) {
+      const start = bytes_length(index) / 4
+      starts = bytes_push_u32_le(starts, u32_wrap(start))
+      if part >= shapes[at + 11] { continue }
+      add_form(inout index, from, shape, shapes[at + 4] + part * shapes[at + 5] + models.coarsest(body.model.levels[part], body_error()), body.corner)
+      // A part without a triangle still has its number.
+      if bytes_length(index) / 4 == start { for _ in list_range(0, 3) { index = bytes_push_u32_le(index, u32_wrap(body.corner)) } }
+      parts = list_push(parts, [start * 4, (bytes_length(index) / 4 - start) / 3])
+    }
+    moving = list_push(moving, parts)
+  }
   const buffer = gpu.buffer("shared", index)
-  const solids = list_map(all, fn(parts: List<List<I64>>) -> I64 effects { ffi } {
-    return mac.solid(list_map(parts, fn(p: List<I64>) -> mac.Part { return mac.Part { points: corners, stride: 24, index: buffer, from: p[0], triangles: p[1] } }))
-  })
+  const parts_of = fn(parts: List<List<I64>>) -> List<mac.Part> {
+    return list_map(parts, fn(p: List<I64>) -> mac.Part { return mac.Part { points: corners, stride: 24, index: buffer, from: p[0], triangles: p[1] } })
+  }
+  const solids = list_map(all, fn(parts: List<List<I64>>) -> I64 effects { ffi } { return mac.solid(parts_of(parts)) })
+  const moving_solids = list_map(moving, fn(parts: List<List<I64>>) -> I64 effects { ffi } { return mac.solid_that_moves(parts_of(parts)) })
 
   // The land.
   const high = option_unwrap_or(bytes_unpack_f32_le(heights), [])
@@ -83,14 +138,18 @@ effects { ffi }
   }
   const land = mac.solid([mac.Part { points: gpu.buffer("shared", bytes_pack_f32_le(points)), stride: 12, index: gpu.buffer("shared", cells), from: 0, triangles: bytes_length(cells) / 12 }])
 
-  var places = bytes_pack_f32_le([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
-  for v in [land, 2147483648, 255, 0] { places = bytes_push_u32_le(places, u32_wrap(v)) }
+  const still = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+  var places = place(bytes_pack_f32_le(still), land, 2147483648, true)
   const rows = bytes_pack_f32_le(things)
-  for i in list_range(0, list_length(things) / 16) {
-    places = bytes_concat(places, bytes_slice(rows, i * 64, i * 64 + 48))
+  const first = list_length(things) / 16
+  for i in list_range(0, first) {
     // No ray meets a bird, which is not where its thing is.
-    const met = if things[i * 16 + 14] <= -100.0 { 0 } else { 255 }
-    for v in [solids[int_of_f64(things[i * 16 + 12])], i, met, 0] { places = bytes_push_u32_le(places, u32_wrap(v)) }
+    places = bytes_concat(places, place(bytes_slice(rows, i * 64, i * 64 + 48), solids[int_of_f64(things[i * 16 + 12])], i, things[i * 16 + 14] > -100.0))
   }
-  return Rays { solids: mac.solids(places), corners: buffer, parts: gpu.buffer("storage", starts), most: most }
+  // Each frame puts the bodies where they are.
+  var crowd = bytes_empty()
+  for i in list_range(0, list_length(bodies)) { crowd = bytes_concat(crowd, place(bytes_pack_f32_le(still), moving_solids[i], first + i, true)) }
+  // Without anybody it has something that no ray meets.
+  if list_length(bodies) == 0 { crowd = place(bytes_pack_f32_le(still), land, 0, false) }
+  return Rays { scene: mac.solids(places), crowd: mac.solids(crowd), bodies: moving_solids, corners: buffer, parts: gpu.buffer("storage", starts), most: most }
 }

@@ -95,6 +95,8 @@ const LAND = 0x80000000u;
 // Whether there is land around that of the scene. The renderer sets it to false for a scene without it (`shaders` in
 // render.rift), so that its shaders do not have that code.
 const AROUND = true;
+// The bit of a pixel that says that it is a part of someone who moves: see pixel.wgsl.
+const BODY = 0x1000000u;
 // Which of the flags of a material says that it is metal: `Look` in render.rift.
 const METAL = 0x200000u;
 // And that no snow lies on it.

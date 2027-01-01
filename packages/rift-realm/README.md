@@ -59,10 +59,11 @@ people from one model do not look the same.
 | `drape.rift` | lets cloth fall on a body, which gives clothes their folds |
 | `hair.rift` | grows hair, braids, and beards from the skin as strips, and draws the picture of their strands |
 | `motion.rift` | reads a recorded walk, and makes the pose of a body that walks or stands |
+| `steps.rift` | keeps each foot of someone who walks where it came down, and bends the leg to reach it |
 | `crowd.rift` | people who walk along a way, around each other and the camera, or stand at a place |
 | `terrain.rift` | land that water cuts, its file, and its height at a place |
 | `world.rift` | the land around that of a scene: mountains, lakes, and the sea on a square of 32 km |
-| `rays.rift` | what rays meet: a simple form of each thing, and the land |
+| `rays.rift` | what rays meet: a simple form of each thing, the land, and the people |
 | `render.rift` | the types of a scene and the passes of a frame |
 | `forest.rift`, `valley.rift`, `falls.rift`, `bailey.rift`, `village.rift`, `street.rift`, `snow.rift`, `lake.rift`, `square.rift`, `yard.rift` | the scenes. `bailey.rift` is the scene `castle`. `valley.rift`, `village.rift`, and `street.rift` also make their land |
 | `realm.rift` | the window and the pictures |
@@ -81,14 +82,16 @@ people from one model do not look the same.
    its start, and those of pictures with holes from its end. When it gets full, the forms get coarser.
 4. People are posed on the GPU (`pose.wgsl`): each corner follows up to four bones, and a skirt with its folds hangs around the legs.
    Only the forms that the camera or a shadow map of the frame can choose move, and one dispatch moves everybody. The corners go
-   into a buffer that every later pass reads as those of any other thing. No ray meets people.
+   into a buffer that every later pass reads as those of any other thing. Rays meet people too, in the coarsest form that is within
+   2 cm of the finest. People have a small ray scene of their own, which is made again in each frame, so the large one never changes. The
+   pose that rays meet is new in each frame within 15 m of the camera, and in every fourth frame farther away.
 5. The camera draws the number of a triangle into each pixel (`draw.wgsl`). The land is 12 square rings of
    cells around the camera (14 when there is land around that of the scene), moved by the height maps of its
    materials and by the marks of wheels and feet (`Land.marks`).
 6. Four shadow maps are drawn in the same way. Each frame draws one of them: the nearest one
    in every second frame, and the others in turn between. With people in the scene the nearest one is drawn in every frame.
 7. 32,768 probes around the camera send 8 rays each and keep a mean of the light that they find
-   (`probe.wgsl`). Light bounces from one thing to the next through them.
+   (`probe.wgsl`). Light bounces from one thing to the next through them, and from people.
 8. `resolve.wgsl` works out the material, the normal, and the movement of each pixel once. It also puts moss
    or snow on things. Large rocks can take their pictures by the place of each point (`Look.by_place`), so
    that pieces of a cliff meet without seams. Each stone of a wall can have a tone of its own, and the wall marks
@@ -113,7 +116,8 @@ people from one model do not look the same.
 9. The light that small gaps lose (`gaps.wgsl`), fog with shafts of light in a box of 240 by 135 by 128
    cells (`fog.wgsl`), and the light of the sun, the sky, the probes, and the lamps (`light.wgsl`). The
    shadows of the 64 nearest lamps are traced with rays (`lamps.wgsl`): two rays for each pixel go to the lamps that
-   are the brightest there. A smooth surface sends a ray for what it mirrors (`water.wgsl`). Water first looks for it in
+   are the brightest there. A smooth surface sends a ray for what it mirrors (`water.wgsl`). Lamps throw the shadows of people,
+   and water mirrors them. Metal that a person wears does not mirror other people. Water first looks for it in
    the picture of the frame before, which has every leaf. The sky comes from the air
    (`sky.wgsl`). The clouds are a picture of the whole sky, made in 64 parts, one in each frame, while the
    last whole one is shown (`clouds.wgsl`). They also shade the land and the fog. A waterfall

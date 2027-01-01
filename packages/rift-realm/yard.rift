@@ -40,7 +40,7 @@ effects { fs, io }
       const at = space.p(x - middle, 0.0, 0.0)
       // The colours of the recipe, for a model of person.rift.
       const own_looks = if list_contains(person.names(), name) { person.looks(name, 0)? } else { list_map(m.materials, fn(_: mac.Material) -> render.Look { return render.plain_look() }) }
-      people = list_push(people, render.Person { model: name, looks: own_looks, stand: fn(time: F64, _: space.P) -> motion.Stand { return motion.Stand { at: at, turn: 0.0, pose: motion.at(walk, time) } } })
+      people = list_push(people, render.Person { model: name, looks: own_looks, stand: fn(time: F64, _: space.P) -> motion.Stand { return motion.Stand { at: at, turn: 0.0, pose: motion.at(walk, time), feet: [] } } })
       walks = true
     }
     if !walks { things = list_concat(things, render.thing(i, space.p(x - middle, 0.0, 0.0 - loaded.shapes[i * 12 + 2]), 1.5707963267948966, 0.0, 0.0, 1.0, i, 0.0, 0.0)) }

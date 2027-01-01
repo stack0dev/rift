@@ -19,8 +19,8 @@ static const char prelude[] = {
 #embed "prelude.metal.h"
     , 0};
 
-enum { PASS = 1, PIPELINE, GROUP, DRAW, END, COMPUTE, DISPATCH, INDEX, DRAW_INDEXED, DRAW_INDIRECT, DRAW_INDEXED_INDIRECT, DISPATCH_INDIRECT };
-enum { MOST_FRAMES = 3, MOST_PASSES = 96, MOST_TRACKED = 32 };
+enum { PASS = 1, PIPELINE, GROUP, DRAW, END, COMPUTE, DISPATCH, INDEX, DRAW_INDEXED, DRAW_INDIRECT, DRAW_INDEXED_INDIRECT, DISPATCH_INDIRECT, MOVE_SOLIDS, MOVE_SCENE };
+enum { MOST_FRAMES = 3, MOST_PASSES = 96, NAMED_AT_ONCE = 256 };
 
 // --- What Rift makes ---
 
@@ -32,6 +32,10 @@ enum { MOST_FRAMES = 3, MOST_PASSES = 96, MOST_TRACKED = 32 };
 @property id<MTLComputePipelineState> compute;
 @property id<MTLDepthStencilState> depth;
 @property id<MTLAccelerationStructure> solid;
+@property MTLAccelerationStructureDescriptor *form; // of a solid that moves, or of a scene
+@property id<MTLBuffer> room;                       // that the GPU needs to make or move it
+@property id<MTLBuffer> places;                     // of the solids of a scene
+@property NSDictionary<NSNumber *, NSNumber *> *numbers; // of the solids of a scene
 @property NSArray *entries;  // of a layout, or the solids of a scene
 @property NSDictionary *how; // of a pass
 @property NSString *name;
@@ -665,11 +669,11 @@ int64_t gp_group(int64_t layout, const char *text) {
                 *place = thing.sampler.gpuResourceID._impl;
             } else {
                 *place = thing.solid.gpuResourceID._impl;
+                // Rays wait for the solids that move and for the scene, which can be made again.
+                for (GPThing *solid in thing.entries)
+                    if (solid.written) [reads addObject:solid.solid];
+                [reads addObject:thing.solid];
             }
-        }
-        if (reads.count > MOST_TRACKED || writes.count > MOST_TRACKED) {
-            fail(@"A group has more things that the GPU writes than a pass can name.");
-            return 0;
         }
         t.reads = reads;
         t.writes = writes;
@@ -824,7 +828,7 @@ void gp_free(int64_t own) {
 // --- What rays can hit ---
 
 // Makes a solid from the triangles of a mesh: `points` and `index` are buffers, places are in bytes, and `cutout` says
-// that a shader asks for each triangle whether it has a hole.
+// that a shader asks for each triangle whether it has a hole. With `moves`, MOVE_SOLIDS follows what the GPU writes to `points`.
 int64_t gp_solid(const char *text) {
     @autoreleasepool {
         if (!start()) return 0;
@@ -851,6 +855,8 @@ int64_t gp_solid(const char *text) {
         }
         MTLPrimitiveAccelerationStructureDescriptor *d = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
         d.geometryDescriptors = parts;
+        BOOL moves = [how[@"moves"] boolValue];
+        if (moves) d.usage = MTLAccelerationStructureUsageRefit;
         MTLAccelerationStructureSizes size = [device accelerationStructureSizesWithDescriptor:d];
         id<MTLAccelerationStructure> loose = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
         id<MTLBuffer> room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
@@ -859,18 +865,25 @@ int64_t gp_solid(const char *text) {
         encode_staged(commands);
         id<MTLAccelerationStructureCommandEncoder> pass = [commands accelerationStructureCommandEncoder];
         [pass buildAccelerationStructure:loose descriptor:d scratchBuffer:room scratchBufferOffset:0];
-        [pass writeCompactedAccelerationStructureSize:loose toBuffer:packed offset:0 sizeDataType:MTLDataTypeULong];
+        if (!moves) [pass writeCompactedAccelerationStructureSize:loose toBuffer:packed offset:0 sizeDataType:MTLDataTypeULong];
         [pass endEncoding];
         [commands commit];
         [commands waitUntilCompleted];
         GPThing *t = [GPThing new];
-        t.solid = [device newAccelerationStructureWithSize:*(uint64_t *)packed.contents];
-        commands = [queue commandBuffer];
-        pass = [commands accelerationStructureCommandEncoder];
-        [pass copyAndCompactAccelerationStructure:loose toAccelerationStructure:t.solid];
-        [pass endEncoding];
-        [commands commit];
-        [commands waitUntilCompleted];
+        if (moves) {
+            t.solid = loose;
+            t.form = d;
+            t.room = [device newBufferWithLength:MAX(size.refitScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
+            t.written = YES;
+        } else {
+            t.solid = [device newAccelerationStructureWithSize:*(uint64_t *)packed.contents];
+            commands = [queue commandBuffer];
+            pass = [commands accelerationStructureCommandEncoder];
+            [pass copyAndCompactAccelerationStructure:loose toAccelerationStructure:t.solid];
+            [pass endEncoding];
+            [commands commit];
+            [commands waitUntilCompleted];
+        }
         if (commands.error) {
             fail(commands.error.localizedDescription);
             return 0;
@@ -888,6 +901,18 @@ typedef struct {
     uint32_t cutout;
 } GPInstance;
 
+static void put_places(MTLAccelerationStructureUserIDInstanceDescriptor *to, const GPInstance *from, NSUInteger count, NSDictionary<NSNumber *, NSNumber *> *numbers) {
+    for (NSUInteger i = 0; i < count; i++) {
+        for (int column = 0; column < 4; column++)
+            to[i].transformationMatrix.columns[column] = MTLPackedFloat3Make(from[i].turn[column], from[i].turn[4 + column], from[i].turn[8 + column]);
+        to[i].options = from[i].cutout ? MTLAccelerationStructureInstanceOptionNonOpaque : MTLAccelerationStructureInstanceOptionOpaque;
+        to[i].mask = from[i].mask;
+        to[i].intersectionFunctionTableOffset = 0;
+        to[i].accelerationStructureIndex = numbers[@(from[i].solid)].unsignedIntValue;
+        to[i].userID = from[i].own;
+    }
+}
+
 // Makes a scene from solids in their places. Each has 64 bytes, as in GPInstance.
 int64_t gp_scene(const uint8_t *bytes, int64_t length) {
     @autoreleasepool {
@@ -897,26 +922,16 @@ int64_t gp_scene(const uint8_t *bytes, int64_t length) {
         NSMutableArray *solids = [NSMutableArray new];
         NSMutableDictionary *numbers = [NSMutableDictionary new];
         id<MTLBuffer> places = [device newBufferWithLength:MAX(count, 1) * sizeof(MTLAccelerationStructureUserIDInstanceDescriptor) options:MTLResourceStorageModeShared];
-        MTLAccelerationStructureUserIDInstanceDescriptor *to = places.contents;
         for (NSUInteger i = 0; i < count; i++) {
-            NSNumber *number = numbers[@(all[i].solid)];
-            if (!number) {
-                GPThing *solid = get(all[i].solid);
-                if (!solid) return 0;
-                number = @(solids.count);
-                numbers[@(all[i].solid)] = number;
-                [solids addObject:solid.solid];
-            }
-            for (int column = 0; column < 4; column++)
-                to[i].transformationMatrix.columns[column] = MTLPackedFloat3Make(all[i].turn[column], all[i].turn[4 + column], all[i].turn[8 + column]);
-            to[i].options = all[i].cutout ? MTLAccelerationStructureInstanceOptionNonOpaque : MTLAccelerationStructureInstanceOptionOpaque;
-            to[i].mask = all[i].mask;
-            to[i].intersectionFunctionTableOffset = 0;
-            to[i].accelerationStructureIndex = number.unsignedIntValue;
-            to[i].userID = all[i].own;
+            if (numbers[@(all[i].solid)]) continue;
+            GPThing *solid = get(all[i].solid);
+            if (!solid) return 0;
+            numbers[@(all[i].solid)] = @(solids.count);
+            [solids addObject:solid];
         }
+        put_places(places.contents, all, count, numbers);
         MTLInstanceAccelerationStructureDescriptor *d = [MTLInstanceAccelerationStructureDescriptor descriptor];
-        d.instancedAccelerationStructures = solids;
+        d.instancedAccelerationStructures = [solids valueForKey:@"solid"];
         d.instanceCount = count;
         d.instanceDescriptorBuffer = places;
         d.instanceDescriptorType = MTLAccelerationStructureInstanceDescriptorTypeUserID;
@@ -924,6 +939,9 @@ int64_t gp_scene(const uint8_t *bytes, int64_t length) {
         GPThing *t = [GPThing new];
         t.solid = [device newAccelerationStructureWithSize:size.accelerationStructureSize];
         t.entries = solids;
+        t.form = d;
+        t.places = places;
+        t.numbers = numbers;
         id<MTLBuffer> room = [device newBufferWithLength:MAX(size.buildScratchBufferSize, 16) options:MTLResourceStorageModePrivate];
         id<MTLCommandBuffer> commands = [queue commandBuffer];
         id<MTLAccelerationStructureCommandEncoder> pass = [commands accelerationStructureCommandEncoder];
@@ -935,8 +953,27 @@ int64_t gp_scene(const uint8_t *bytes, int64_t length) {
             fail(commands.error.localizedDescription);
             return 0;
         }
+        t.room = room;
         hold(t.solid);
         return keep(t);
+    }
+}
+
+// Gives some solids of a scene new places, from number `first` on. MOVE_SCENE then makes the scene again.
+void gp_places(int64_t own, int64_t first, const uint8_t *bytes, int64_t length) {
+    @autoreleasepool {
+        GPThing *t = get(own);
+        NSUInteger count = (NSUInteger)length / sizeof(GPInstance), each = sizeof(MTLAccelerationStructureUserIDInstanceDescriptor);
+        if (!t || count == 0) return;
+        if (first < 0 || ((NSUInteger)first + count) * each > t.places.length) return fail(@"The scene has no such places.");
+        const GPInstance *all = (const GPInstance *)bytes;
+        for (NSUInteger i = 0; i < count; i++)
+            if (!t.numbers[@(all[i].solid)]) return fail([NSString stringWithFormat:@"The scene was made without the solid %u.", all[i].solid]);
+        id<MTLBuffer> from = [device newBufferWithLength:count * each options:MTLResourceStorageModeShared], to = t.places;
+        put_places(from.contents, all, count, t.numbers);
+        stage(^(id<MTLBlitCommandEncoder> blit) {
+            [blit copyFromBuffer:from sourceOffset:0 toBuffer:to destinationOffset:(NSUInteger)first * each size:count * each];
+        });
     }
 }
 
@@ -1146,14 +1183,16 @@ static void set_group(id<MTLCommandEncoder> pass, BOOL draws, NSUInteger slot, G
         if (draws) [(id<MTLRenderCommandEncoder>)pass useResource:resource usage:MTLResourceUsageRead stages:MTLRenderStageVertex | MTLRenderStageFragment];
         else [(id<MTLComputeCommandEncoder>)pass useResource:resource usage:MTLResourceUsageRead];
     }
-    id<MTLResource> __unsafe_unretained some[MOST_TRACKED];
+    id<MTLResource> __unsafe_unretained some[NAMED_AT_ONCE];
     for (int k = 0; k < 2; k++) {
         NSArray *all = k ? group.writes : group.reads;
-        if (all.count == 0) continue;
-        [all getObjects:some range:NSMakeRange(0, all.count)];
         MTLResourceUsage usage = k ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead;
-        if (draws) [(id<MTLRenderCommandEncoder>)pass useResources:some count:all.count usage:usage stages:MTLRenderStageVertex | MTLRenderStageFragment];
-        else [(id<MTLComputeCommandEncoder>)pass useResources:some count:all.count usage:usage];
+        for (NSUInteger from = 0; from < all.count; from += NAMED_AT_ONCE) {
+            NSUInteger count = MIN(all.count - from, (NSUInteger)NAMED_AT_ONCE);
+            [all getObjects:some range:NSMakeRange(from, count)];
+            if (draws) [(id<MTLRenderCommandEncoder>)pass useResources:some count:count usage:usage stages:MTLRenderStageVertex | MTLRenderStageFragment];
+            else [(id<MTLComputeCommandEncoder>)pass useResources:some count:count usage:usage];
+        }
     }
     if (draws) {
         [(id<MTLRenderCommandEncoder>)pass setVertexBuffer:group.buffer offset:0 atIndex:slot];
@@ -1168,6 +1207,17 @@ static id<MTLBuffer> used_buffer(NSUInteger own) {
     GPThing *t = get((int64_t)own);
     t.used = YES;
     return t.buffer;
+}
+
+static id<MTLAccelerationStructureCommandEncoder> moving_pass(id<MTLCommandBuffer> commands, id<MTLCounterSampleBuffer> clock, NSMutableArray *names, NSString *name) {
+    MTLAccelerationStructurePassDescriptor *d = [MTLAccelerationStructurePassDescriptor accelerationStructurePassDescriptor];
+    if (clock && names.count < MOST_PASSES) {
+        d.sampleBufferAttachments[0].sampleBuffer = clock;
+        d.sampleBufferAttachments[0].startOfEncoderSampleIndex = names.count * 2;
+        d.sampleBufferAttachments[0].endOfEncoderSampleIndex = names.count * 2 + 1;
+        [names addObject:name];
+    }
+    return [commands accelerationStructureCommandEncoderWithDescriptor:d];
 }
 
 static BOOL encode(id<MTLCommandBuffer> commands, const float *c, NSUInteger count, id<MTLCounterSampleBuffer> clock, NSMutableArray *names) {
@@ -1265,6 +1315,26 @@ static BOOL encode(id<MTLCommandBuffer> commands, const float *c, NSUInteger cou
             [works dispatchThreadgroupsWithIndirectBuffer:used_buffer(a) indirectBufferOffset:b threadsPerThreadgroup:pipeline.size];
             i += 3;
             break;
+        case MOVE_SOLIDS: {
+            id<MTLAccelerationStructureCommandEncoder> pass = moving_pass(commands, clock, names, @"move_solids");
+            for (NSUInteger k = 0; k < a && i + 2 + k < count; k++) {
+                GPThing *t = get((int64_t)c[i + 2 + k]);
+                if (t && !t.written) fail(@"A solid that was made without `moves` cannot move.");
+                if (!failed) [pass refitAccelerationStructure:t.solid descriptor:t.form destination:nil scratchBuffer:t.room scratchBufferOffset:0];
+            }
+            [pass endEncoding];
+            i += 2 + a;
+            break;
+        }
+        case MOVE_SCENE: {
+            GPThing *t = get((int64_t)a);
+            if (!t) return NO;
+            id<MTLAccelerationStructureCommandEncoder> pass = moving_pass(commands, clock, names, @"move_scene");
+            [pass buildAccelerationStructure:t.solid descriptor:t.form scratchBuffer:t.room scratchBufferOffset:0];
+            [pass endEncoding];
+            i += 2;
+            break;
+        }
         case END:
             [draws endEncoding];
             [works endEncoding];

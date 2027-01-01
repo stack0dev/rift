@@ -1,0 +1,151 @@
+module steps
+
+import motion
+import noise
+import space
+
+// Feet that stay where they stepped. A walk was captured on a straight line at one speed. Someone who goes around others, turns,
+// or makes room for the eye moves in another way, and with the walk alone their feet slide over the ground. Here a foot that comes
+// down keeps its place until it goes up again, and the leg bends to reach it. In the air the foot comes back to the walk.
+
+/// Where a foot came down, and how far that is from where the walk has it: in metres, and as a turn to the left. `step` is the
+/// number of the step that it belongs to.
+type Print = record {
+  at: space.P
+  turn: F64
+  off: space.P
+  by: F64
+  step: F64
+}
+
+/// A pose with the feet on their prints, and the places of its joints.
+type Stepped = record {
+  pose: motion.Pose
+  spots: List<space.P>
+  prints: List<Print>
+}
+
+/// The farthest that a foot stays behind, in metres. After that it goes with the body.
+function most_off() -> F64 => 0.35
+
+/// Someone who is this far from their prints was put elsewhere, and steps there anew.
+function elsewhere() -> F64 => 1.5
+
+/// The most that a foot turns away from the body, in radians. After that it turns on its toes.
+function most_turn() -> F64 => 0.8
+
+/// The legs of a person, with the part of the walk in which each foot is down: where its toes go slower than a fourth of the walk.
+function legs(m: motion.Motion, b: motion.Bones) -> Result<List<motion.Leg>, Text> {
+  const count = list_length(m.poses)
+  const all = list_map(m.poses, fn(p: motion.Pose) -> List<space.P> { return motion.places(b, p) })
+  var out: List<motion.Leg> = []
+  for side in ["L", "R"] {
+    const joint = fn(name: Text) -> I64 { return motion.number_of(b, f"{name}.{side}") }
+    const toe = joint("toe3-1")
+    const each = m.far / f64_of_int(count)
+    const still = fn(i: I64) -> Bool {
+      const a = all[i % count][toe]
+      const c = all[(i + 1) % count][toe]
+      const gone = space.p(c.x - a.x, 0.0, c.z - a.z + each)
+      return space.long(gone) < each * 0.25
+    }
+    // The longest row of such poses. The walk has no end, so a row can go on at its start.
+    var from = 0
+    var most = 0
+    for i in list_range(0, count) {
+      var n = 0
+      while n < count && still(i + n) { n += 1 }
+      if n > most {
+        most = n
+        from = i
+      }
+    }
+    if most == 0 || most == count { return Err(f"the foot {side} of the walk never comes down or never goes up") }
+    out = list_push(out, motion.Leg {
+      hip: joint("upperleg01"), knee: joint("lowerleg01"), ankle: joint("foot"), toe: toe,
+      from: f64_of_int(from) / f64_of_int(count), long: f64_of_int(most) / f64_of_int(count),
+    })
+  }
+  return Ok(out)
+}
+
+/// The feet at a part of the walk.
+function feet(all: List<motion.Leg>, part: F64) -> List<motion.Foot> {
+  return list_map(all, fn(leg: motion.Leg) -> motion.Foot {
+    const n = part - leg.from
+    const since = n - f64_floor(n)
+    return motion.Foot { leg: leg, step: f64_floor(n), free: if since < leg.long { 0.0 } else { (since - leg.long) / (1.0 - leg.long) } }
+  })
+}
+
+function upright(angle: F64) -> motion.Turn => motion.around(space.p(0.0, 1.0, 0.0), angle)
+
+/// An angle from half a turn to the right to half a turn to the left.
+function least_turn(angle: F64) -> F64 => angle - 6.283185307179586 * f64_floor(angle / 6.283185307179586 + 0.5)
+
+/// The turns of a body whose ankle goes to `to`. The hip stays, the knee bends to the front, and the foot turns by `by`.
+function reached(b: motion.Bones, turns: List<motion.Turn>, spots: List<space.P>, leg: motion.Leg, to: space.P, by: F64) -> List<motion.Turn> {
+  const hip = spots[leg.hip]
+  const thigh = space.minus(spots[leg.knee], hip)
+  const shin = space.minus(spots[leg.ankle], spots[leg.knee])
+  const a = space.long(thigh)
+  const c = space.long(shin)
+  const way = space.minus(to, hip)
+  const along = space.unit(way)
+  // A leg that cannot reach gets nearly straight. The last part of that goes slowly, or the knee would jump when it bends again.
+  const long = space.long(way)
+  const last = (a + c) * 0.015
+  const eased = a + c - last
+  const far = f64_max(if long > eased { eased + last * (1.0 - f64_exp((eased - long) / last)) * 0.99 } else { long }, f64_abs(a - c) * 1.01)
+  const until = (a * a - c * c + far * far) / (2.0 * far)
+  // The knee stays on the side of the leg where it is. That of a straight leg goes to the front.
+  const moved = motion.towards(space.plus(thigh, shin), way)
+  const front = motion.apply(moved, space.plus(thigh, motion.apply(turns[leg.hip], space.p(0.0, 0.0, a * 0.02))))
+  const side = space.unit(space.minus(front, space.times(along, space.dot(front, along))))
+  const knee = space.plus(space.times(along, until), space.times(side, f64_sqrt(f64_max(a * a - until * until, 0.0))))
+  const upper = motion.towards(thigh, knee)
+  const lower = motion.towards(motion.apply(upper, shin), space.minus(space.times(along, far), knee))
+  const foot = turns[leg.ankle]
+  const once = motion.bent_at(b, motion.bent_at(b, turns, leg.hip, upper), leg.knee, lower)
+  return motion.bent_at(b, once, leg.ankle, motion.then(motion.then(upright(by), foot), motion.back(once[leg.ankle])))
+}
+
+/// Puts the feet of someone on their prints. `before` has those of the frame before, or nothing.
+function stepped(b: motion.Bones, s: motion.Stand, before: List<Print>) -> Stepped {
+  const spots = motion.places(b, s.pose)
+  if list_length(s.feet) == 0 { return Stepped { pose: s.pose, spots: spots, prints: [] } }
+  const to_world = upright(s.turn)
+  const to_body = upright(0.0 - s.turn)
+  var turns = s.pose.turns
+  var prints: List<Print> = []
+  for i in list_range(0, list_length(s.feet)) {
+    const foot = s.feet[i]
+    const leg = foot.leg
+    const toe = spots[leg.toe]
+    const ankle = spots[leg.ankle]
+    const over = space.plus(s.at, motion.apply(to_world, toe))
+    const walked = space.p(over.x, 0.0, over.z)
+    const fresh = Print { at: walked, turn: s.turn, off: space.p(0.0, 0.0, 0.0), by: 0.0, step: foot.step }
+    const old = if i < list_length(before) { before[i] } else { fresh }
+    const behind = space.long(space.minus(old.at, walked))
+    // After a long frame the foot can be at a later step.
+    const put_elsewhere = foot.free == 0.0 && behind >= elsewhere()
+    const print = if old.step != foot.step || put_elsewhere {
+      fresh
+    } else if foot.free > 0.0 {
+      old
+    } else {
+      const off = space.times(space.minus(old.at, walked), f64_min(1.0, most_off() / f64_max(behind, most_off())))
+      Print { ..old, at: space.plus(walked, off), off: off, by: f64_max(f64_min(least_turn(old.turn - s.turn), most_turn()), 0.0 - most_turn()) }
+    }
+    prints = list_push(prints, print)
+    const much = 1.0 - noise.ramp(0.0, 1.0, foot.free)
+    const by = print.by * much
+    // No foot goes into the ground.
+    const lift = f64_max(f64_max(b.at[leg.toe].y - toe.y, b.at[leg.ankle].y - ankle.y), 0.0)
+    const down = space.plus(space.plus(toe, motion.apply(to_body, space.times(print.off, much))), space.p(0.0, lift, 0.0))
+    turns = reached(b, turns, spots, leg, space.minus(down, motion.apply(upright(by), space.minus(toe, ankle))), by)
+  }
+  const pose = motion.Pose { ..s.pose, turns: turns }
+  return Stepped { pose: pose, spots: motion.places(b, pose), prints: prints }
+}

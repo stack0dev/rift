@@ -6,6 +6,7 @@ import noise
 import person
 import render
 import space
+import steps
 
 // People who walk along ways and people who stand, for a scene. Where each is depends on the time alone, so a film shows the
 // same people each time. Only the eye that sees them can make them step aside.
@@ -229,14 +230,15 @@ function people(c: Crowd, height: fn(F64, F64) -> F64) -> Result<List<render.Per
     const bones = known(c.bones, me.model)?
     const looks = person.looks(me.model, own)?
     const still = motion.standing(walk, bones)
+    const legs = steps.legs(walk, bones)?
     const stand = if me.speed == 0.0 {
-      fn(time: F64, _: space.P) -> motion.Stand { return motion.Stand { at: me.along.points[0], turn: me.turn, pose: motion.alive(still, bones, time, own) } }
+      fn(time: F64, _: space.P) -> motion.Stand { return motion.Stand { at: me.along.points[0], turn: me.turn, pose: motion.alive(still, bones, time, own), feet: [] } }
     } else {
       fn(time: F64, camera: space.P) -> motion.Stand {
         const eye = space.p(camera.x, camera.y - height(camera.x, camera.z), camera.z)
         const go = space.minus(spot(all, own, time + 0.25, eye), spot(all, own, time - 0.25, eye))
-        const pose = motion.at(walk, (me.from + time * me.speed) / walk.far * walk.seconds)
-        return motion.Stand { at: spot(all, own, time, eye), turn: f64_atan2(go.x, go.z), pose: pose }
+        const part = (me.from + time * me.speed) / walk.far
+        return motion.Stand { at: spot(all, own, time, eye), turn: f64_atan2(go.x, go.z), pose: motion.at(walk, part * walk.seconds), feet: steps.feet(legs, part) }
       }
     }
     out = list_push(out, render.Person { model: me.model, looks: looks, stand: stand })

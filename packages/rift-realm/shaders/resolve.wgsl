@@ -645,6 +645,11 @@ fn resolve(@builtin(global_invocation_id) id: vec3u) {
   let place = world_at(uv, depth);
   let eye_way = normalize(frame.eye.xyz - place);
   let number = textureLoad(numbers, id.xy, 0).x;
-  if ((number & LAND) != 0u) { textureStore(pixels, id.xy, pack(wetted(land_seen(place, p, eye_way), place))); }
-  else { textureStore(pixels, id.xy, pack(wetted(thing_at(number, p, eye_way, place), place))); }
+  if ((number & LAND) != 0u) { textureStore(pixels, id.xy, vec4u(pack(wetted(land_seen(place, p, eye_way), place))) & vec4u(~BODY, vec3u(0xffffffffu))); }
+  else {
+    var out = pack(wetted(thing_at(number, p, eye_way, place), place));
+    let body = shape_of(thing_of(seen[number >> 7u].x).shape).before > 0u;
+    out.x = select(out.x & ~BODY, out.x | BODY, body);
+    textureStore(pixels, id.xy, out);
+  }
 }

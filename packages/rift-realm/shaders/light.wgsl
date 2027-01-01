@@ -11,6 +11,8 @@
 @group(1) @binding(8) var out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(9) var<storage, read> probes: array<vec4f>;
 @group(1) @binding(10) var solids: acceleration_structure;
+// The people.
+@group(1) @binding(16) var crowd: acceleration_structure;
 @group(1) @binding(11) var<storage, read> met_corners: array<u32>;
 @group(1) @binding(12) var<storage, read> met_parts: array<u32>;
 @group(1) @binding(13) var clouds: texture_2d<f32>;
@@ -171,9 +173,17 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
     var lit = 0.0;
     // The skin of a far tree stands for many leaves: light goes some metres into it, and comes out on every side.
     let crown = p.through > 0.1 && p.through < 0.5;
-    // Where a round surface turns away from the sun its triangles do so one by one, and the light must not end at their sides.
-    let turned_to = smoothstep(-0.22, 0.04, facing);
-    if (turned_to > 0.0 || p.through > 0.0 || p.skin || p.hair) { lit = shade_soft(maps, compare, place + select(select(vec3f(0.0), l * 3.0, crown), l * 0.022 + p.flat_normal * 0.006, p.skin || p.hair), select(-p.flat_normal, p.flat_normal, facing > select(-0.22, 0.0, p.through > 0.0 || p.skin || p.hair)), noise); }
+    var turned_to = 1.0;
+    if (p.body) {
+      // The folds of someone who moves turn single triangles away from the sun, so here the light ends where the smooth normal and
+      // the shadow say.
+      lit = shade_soft(maps, compare, place + l * 0.022 + p.normal * 0.006, select(-p.normal, p.normal, nl > 0.0), noise);
+    } else {
+      // Where a round surface turns away from the sun its triangles do so one by one, and the light must not end at their sides.
+      turned_to = smoothstep(-0.22, 0.04, facing);
+      let side_out = select(-p.flat_normal, p.flat_normal, facing > select(-0.22, 0.0, p.through > 0.0));
+      if (turned_to > 0.0 || p.through > 0.0) { lit = shade_soft(maps, compare, place + select(vec3f(0.0), l * 3.0, crown), side_out, noise); }
+    }
     let sun = light[9].rgb * lit * cloud_shade(place);
     color = sun * max(nl, 0.0) * turned_to * (own_color / PI * (1.0 - p.through * 0.4) + shine(p.normal, v, l, max(p.rough, 0.08), f0));
     if (crown) { color = sun * (max(nl * 0.6 + 0.4, 0.0) * 0.65 + 0.1) * own_color / PI; }
@@ -218,7 +228,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
       let front = p.skin || p.hair || dot(p.flat_normal, to) > 0.0;
       let spot = vec2f(id.xy) + f32(i) * vec2f(5.3, 11.7);
       let more = fract(vec3f(dither(spot, 0.0), dither(spot.yx + 31.0, 0.0), dither(spot + 67.0, 0.0)) + turn.yzw) * 2.0 - 1.0;
-      if (!lamp_seen(solids, lamp, place + select(-p.flat_normal, p.flat_normal, front) * (0.004 + far * 0.001), more)) { continue; }
+      if (!lamp_seen(solids, crowd, lamp, place + select(-p.flat_normal, p.flat_normal, front) * (0.004 + far * 0.001), more, p.body)) { continue; }
       let much = lamp.light * lamp_part(lamp, far) * times;
       if (p.hair) {
         color += much * strand_light(p, v, to / far, 1.0);
@@ -255,7 +265,7 @@ fn shine_on(@builtin(global_invocation_id) id: vec3u) {
         met = vec4f(near_side, 1.0);
       } else if (met.a <= 0.0) {
         let sky = sky_seen(vec3f(way_out.x, abs(way_out.y), way_out.z)) * frame.sky.x;
-        met = vec4f(mirrored_by(start, way_out, sky), 1.0);
+        met = vec4f(mirrored_by(start, way_out, sky, !p.body), 1.0);
       }
       // A single bright place that a rough surface meets would leave a spot.
       let most = select(1.0e6, luminance(near_side) * 6.0 + 0.02, p.rough > 0.1);

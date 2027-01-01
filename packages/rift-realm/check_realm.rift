@@ -12,6 +12,7 @@ import render
 import sculpt
 import solid
 import space
+import steps
 import terrain
 import wgsl
 import world
@@ -215,6 +216,19 @@ function around() -> Bool {
   return last > 250.0
 }
 
+/// Rays meet people at the height of the land below them, between its pixels too. Past its edge the land goes on as in a mirror, or
+/// as the land around.
+function heights() -> Bool {
+  const land = render.Land {
+    x: -2.0, z: 4.0, wide: 4.0, pixels: 3, heights: bytes_pack_f32_le([0.0, 1.0, 4.0, 2.0, 3.0, 6.0, 8.0, 9.0, 12.0]),
+    cover_pixels: 0, covers: [], marks: render.no_marks(), around: world.none(),
+  }
+  const at = fn(x: F64, z: F64) -> F64 { return render.high_at(land, x, z) }
+  const hills = world.World { ..world.none(), wide: 8192.0, pixels: 8, grid: terrain.Grid { side: 8, high: list_map(list_range(0, 64), fn(_: I64) -> F64 { return 300.0 }) } }
+  const beside = render.Land { ..land, around: hills }
+  return [at(-2.0, 4.0), at(0.0, 6.0), at(1.0, 4.0), at(-1.0, 7.0), at(2.0, 8.0), at(4.0, 4.0), at(2.0, 10.0)] == [0.0, 3.0, 2.5, 5.5, 12.0, 1.0, 6.0] && render.high_at(beside, 900.0, 20.0) == world.made(hills, 900.0, 20.0) && render.high_at(beside, 0.0, 6.0) != 3.0
+}
+
 /// Each shader of the renderer can be turned into Metal.
 function shaders(folder: Text) -> Result<Bool, Text>
 effects { fs }
@@ -251,6 +265,72 @@ function bones() -> Bool {
   const top = space.p(m[1] * 2.0 + m[3], m[5] * 2.0 + m[7], m[9] * 2.0 + m[11])
   // Up turns to minus x.
   return space.long(space.minus(at[2], space.p(-0.5, 1.0, 0.0))) < 0.000001 && space.long(space.minus(top, at[2])) < 0.000001
+}
+
+/// Hips with two legs, and a walk in which each leg goes evenly back for 24 of 40 poses, which is a metre in all.
+function walker() -> Result<Walker, Text> {
+  const low = ["upperleg01", "lowerleg01", "foot", "toe3-1"]
+  const leg = fn(x: F64) -> List<space.P> { return [space.p(x, 0.9, 0.0), space.p(x, 0.5, 0.02), space.p(x, 0.08, 0.0), space.p(x, 0.03, 0.13)] }
+  const b = motion.Bones {
+    names: list_concat(["root"], list_flat_map([".L", ".R"], fn(side: Text) -> List<Text> { return list_map(low, fn(name: Text) -> Text { return name + side }) })),
+    above: [-1, 0, 1, 2, 3, 0, 5, 6, 7], at: list_concat([space.p(0.0, 1.0, 0.0)], list_concat(leg(0.1), leg(-0.1))),
+  }
+  const poses = list_map(list_range(0, 40), fn(i: I64) -> motion.Pose {
+    var turns = list_map(b.names, fn(_: Text) -> motion.Turn { return motion.no_turn() })
+    for one in [0, 1] {
+      const k = (i + one * 20) % 40
+      const ahead = if k < 24 { 0.3 - 0.025 * f64_of_int(k) } else { -0.3 + 0.6 * f64_of_int(k - 24) / 16.0 }
+      const swing = motion.towards(space.p(0.0, -0.82, 0.0), space.p(0.0, 0.0 - f64_sqrt(0.6724 - ahead * ahead), ahead))
+      turns = motion.bent_at(b, motion.bent_at(b, turns, one * 4 + 1, swing), one * 4 + 3, motion.back(swing))
+    }
+    // The hips hang low, so the knees must bend.
+    return motion.Pose { turns: turns, root: space.p(0.0, -0.15, 0.0) }
+  })
+  const m = motion.Motion { poses: poses, seconds: 1.0, far: 1.0 }
+  return Ok(Walker { bones: b, walk: m, legs: steps.legs(m, b)? })
+}
+
+type Walker = record {
+  bones: motion.Bones
+  walk: motion.Motion
+  legs: List<motion.Leg>
+}
+
+function flat_apart(a: space.P, b: space.P) -> F64 => space.long(space.p(a.x - b.x, 0.0, a.z - b.z))
+
+/// Someone who walks, turns, and is pushed aside keeps each foot where it came down, above the ground, with legs as long as in rest.
+function footsteps() -> Result<Bool, Text> {
+  const w = walker()?
+  const b = w.bones
+  if !list_all(w.legs, fn(leg: motion.Leg) -> Bool { return near(leg.long, 0.6, 0.03) }) || !near(w.legs[0].from, 0.0, 0.03) || !near(w.legs[1].from, 0.5, 0.03) { return Ok(false) }
+  const long = fn(at: List<space.P>, j: I64) -> F64 { return space.long(space.minus(at[j], at[j - 1])) }
+  var prints: List<steps.Print> = []
+  var last: List<space.P> = []
+  for i in list_range(0, 600) {
+    const time = f64_of_int(i) / 60.0
+    const turn = 0.3 * f64_sin(time)
+    const pose = motion.at(w.walk, time)
+    const s = motion.Stand { at: space.p(0.15 * f64_sin(time * 2.0), 0.0, time), turn: turn, pose: pose, feet: steps.feet(w.legs, time) }
+    const now = steps.stepped(b, s, prints)
+    const world = list_map(now.spots, fn(at: space.P) -> space.P { return space.plus(s.at, motion.apply(motion.around(space.p(0.0, 1.0, 0.0), turn), at)) })
+    const before = last
+    for f in [0, 1] {
+      const leg = w.legs[f]
+      const stood = i > 0 && s.feet[f].free == 0.0 && prints[f].step == s.feet[f].step
+      // The ankle shows that the foot does not turn on its toes.
+      if stood && !list_all([leg.toe, leg.ankle], fn(j: I64) -> Bool { return flat_apart(world[j], before[j]) < 0.0003 }) { return Ok(false) }
+      if now.spots[leg.toe].y < b.at[leg.toe].y - 0.003 { return Ok(false) }
+      if !list_all([leg.knee, leg.ankle, leg.toe], fn(j: I64) -> Bool { return near(long(now.spots, j), long(b.at, j), 0.000001) }) { return Ok(false) }
+      // At the end of its way through the air a foot is where the walk has it.
+      if s.feet[f].free > 0.9 && flat_apart(now.spots[leg.toe], motion.places(b, pose)[leg.toe]) > 0.01 { return Ok(false) }
+    }
+    prints = now.prints
+    last = world
+  }
+  // A frame that took so long that the foot went up and came down again has a print of its own.
+  const on_way = fn(time: F64) -> motion.Stand { return motion.Stand { at: space.p(0.0, 0.0, time), turn: 0.0, pose: motion.at(w.walk, time), feet: steps.feet(w.legs, time) } }
+  const late = steps.stepped(b, on_way(1.05), steps.stepped(b, on_way(0.55), []).prints).prints[0]
+  return Ok(space.long(late.off) == 0.0)
 }
 
 /// Someone on a closed way moves evenly, and is at the start again after its length.
@@ -338,14 +418,40 @@ function cloths() -> Bool {
   return outside && kept && at[10 * side * 3 + 1] < 0.1 && at[220 * 3 + 1] > wide
 }
 
+/// Two joints, of which the second turned around z and moved.
+function one_turned() -> List<F64> => [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.8, -0.6, 0.0, 0.3, 0.6, 0.8, 0.0, -0.2, 0.0, 0.0, 1.0, 0.1]
+
 /// A piece that a pose moved is where it was once the pose is taken back.
 function unposed() -> Bool {
-  const rows = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.8, -0.6, 0.0, 0.3, 0.6, 0.8, 0.0, -0.2, 0.0, 0.0, 1.0, 0.1]
+  const rows = one_turned()
   const n = person.Net { points: [0.1, 0.2, 0.3, -0.4, 0.5, 0.6, 0.7, -0.8, 0.9], faces: [], places: [], marks: [], skin: [[0.0, 1.0], [1.0, 1.0], [0.0, 0.4, 1.0, 0.6]] }
   const there = person.posed(rows, n)
   const back = person.rested(rows, n, there).points
   const all = list_range(0, list_length(back))
   return list_any(all, fn(i: I64) -> Bool { return !near(there[i], n.points[i], 0.1) }) && list_all(all, fn(i: I64) -> Bool { return near(back[i], n.points[i], 0.000001) })
+}
+
+/// The bones turn the normals of a piece to those that it has in the pose it fell in, also where two of them pull at it.
+function lit_as_it_fell() -> Bool {
+  const rows = one_turned()
+  // A strip of two faces. The joints change in its middle.
+  const first = [0.0, 1.0]
+  const both = [0.0, 0.5, 1.0, 0.5]
+  const second = [1.0, 1.0]
+  const n = person.Net {
+    points: [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 2.0, 0.0, 0.0, 2.0, 0.0, 1.0], faces: [0, 1, 3, 2, 2, 3, 5, 4], places: [0.0, 0.0], marks: [0, 0, 0, 0, 0, 0, 0, 0],
+    skin: [first, first, both, both, second, second]
+  }
+  const made = person.part(rows, n, 0, false)
+  const there = person.normals(person.Net { ..n, points: person.posed(rows, n) })
+  // A part has its corners in an order of its own.
+  const lit = fn(k: I64, v: I64) -> Bool {
+    const m = person.rows_of(rows, n.skin[v])
+    const up = person.point(made.normals, k)
+    const seen = space.unit(space.p(m[0] * up.x + m[1] * up.y + m[2] * up.z, m[4] * up.x + m[5] * up.y + m[6] * up.z, m[8] * up.x + m[9] * up.y + m[10] * up.z))
+    return space.long(space.minus(person.point(made.points, k), person.point(n.points, v))) < 0.000001 && space.long(space.minus(seen, there[v])) < 0.000001
+  }
+  return list_all(list_range(0, 6), fn(k: I64) -> Bool { return list_any(list_range(0, 6), fn(v: I64) -> Bool { return lit(k, v) }) })
 }
 
 /// People on lines side by side do not jump, not where they turn back, and not when others come near or the eye rises over them, and they keep apart.
@@ -391,8 +497,8 @@ effects { env, fs, io }
     f"{loose_clusters()} clusters of loose triangles are small enough", f"{nodes()?} meshes turn with their nodes", f"{places()} fields that Metal puts elsewhere are refused",
     f"{directions()} a packed direction comes back", f"{bends()} the bend of a surface is kept", f"{things()} a thing is turned and not bent",
     f"{skins()} the skin of a ball is closed", f"{lamps()} the nearest lamps give light",
-    f"{around()} the land around meets that of the scene", f"{bones()} bones keep their length", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{smooth_crowds()} nobody in a crowd jumps", f"{strands()} hair stays above the skin",
-    f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{asked_for()} only the forms that are seen move", f"{shaders(args[0])?} the shaders turn into Metal",
+    f"{around()} the land around meets that of the scene", f"{heights()} rays meet people on the land", f"{bones()} bones keep their length", f"{footsteps()?} a foot stays where it stepped", f"{ways()} a way is even and closed", f"{around_others()} people go around each other", f"{smooth_crowds()} nobody in a crowd jumps", f"{strands()} hair stays above the skin",
+    f"{cloths()} cloth lies on a ball and keeps its threads", f"{unposed()} a pose can be taken back", f"{lit_as_it_fell()} clothes are lit as they fell", f"{asked_for()} only the forms that are seen move", f"{shaders(args[0])?} the shaders turn into Metal",
   ]
   for line in all {
     print(line)
