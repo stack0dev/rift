@@ -164,15 +164,21 @@ pub(crate) fn of_entry(ws: &Workspace, entry: SymbolId) -> BTreeSet<SymbolId> {
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
-pub(crate) fn lower(f: &Func, ws: &Workspace) -> Option<Func> {
+pub(crate) fn lower(f: &Func, ws: &Workspace, checks: super::Checks) -> Option<Func> {
     use super::{Kind, Val};
     use crate::check::IntKind;
     use crate::vm::Builtin;
 
     let func = ws.lookup("prelude", "list_length")?;
+    let tails = tails(ws, f);
+    let is_drop = |i: &super::Inst| matches!(i.op, Op::Drop { .. });
+    if !(f.blocks.iter().zip(&tails))
+        .any(|(block, tail)| tail.is_some_and(|from| block.insts[from..].iter().any(is_drop)))
+    {
+        return None;
+    }
     let mut g = f.clone();
-    let mut left = false;
-    for (block, tail) in g.blocks.iter_mut().zip(tails(ws, f)) {
+    for (block, tail) in g.blocks.iter_mut().zip(tails) {
         let Some(from) = tail else { continue };
         for inst in &mut block.insts[from..] {
             let Op::Drop { a } = inst.op else { continue };
@@ -185,12 +191,7 @@ pub(crate) fn lower(f: &Func, ws: &Workspace) -> Option<Func> {
                 args: vec![a],
                 borrows: Builtin::Leave.row().reads(),
             };
-            left = true;
         }
     }
-    if !left {
-        return None;
-    }
-    super::verify(&g, ws.audits_proofs()).ok()?;
-    Some(g)
+    checks.accept(&g).then_some(g)
 }

@@ -63,11 +63,11 @@ fn try_layout<T>(len: usize) -> Option<(Layout, usize)> {
 /// room at its end (`roomy`).
 #[inline(always)]
 fn has_room<T>(layout: Layout) -> bool {
-    size_of::<T>() == 1 && layout.size() > crate::pool::LARGEST
+    size_of::<T>() == 1 && layout.size() > crate::pool::FINE
 }
 
-/// The layout that an array of bytes with `layout` is allocated with. Above the size of a
-/// block of the pool it is rounded up to one of 8 sizes between two powers of two, so
+/// The layout that an array of bytes with `layout` is allocated with. Above
+/// `pool::FINE` it is rounded up to one of 8 sizes between two powers of two, so
 /// arrays of near lengths have one size, and `Thin::append` writes into the room at the
 /// end. The size follows from the length alone, so the header does not hold it. At most an
 /// eighth of an allocation is room.

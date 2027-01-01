@@ -2907,7 +2907,7 @@ unsafe extern "C" fn rt_concat(raw: *mut RawContext, a: SlotPtr, b: SlotPtr, out
 
 /// The shortest text that `rt_append` adds to. A shorter one is copied, as cheaply, into a
 /// buffer that a text gave back (`spares`).
-const APPENDS: usize = crate::pool::LARGEST;
+const APPENDS: usize = crate::pool::FINE;
 
 /// `rt_concat` for an `a` that is dropped next and read by nothing before. It may take the
 /// text, which leaves `Unit` for that drop, and write `b` after it in its own allocation.

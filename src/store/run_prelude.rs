@@ -2,16 +2,30 @@
 //! completion needs every name, even ones that no source file mentions.
 
 use crate::PRELUDE;
+use crate::lexer::Fnv;
 use crate::parser::split_file;
 use crate::span::count_newlines;
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
+
+/// What a run looks up by a word of its source. The keys are names of the prelude and of
+/// the standard modules, so no source can add keys that collide, and FNV is enough.
+type ByName<V> = HashMap<&'static str, V, BuildHasherDefault<Fnv>>;
 
 // The lexer uses ASCII letters, digits and underscores for identifiers.
 // Scan comments and strings too. This includes interpolated expressions,
 // and a false positive just keeps another definition.
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .filter(|word| !word.is_empty())
+    // A byte of a character outside ASCII is no letter, so each word is cut where a
+    // character starts.
+    let part = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let start = at + bytes[at..].iter().position(part)?;
+        at = (bytes[start..].iter().position(|b| !part(b))).map_or(bytes.len(), |n| start + n);
+        Some(&text[start..at])
+    })
 }
 
 // Only omit plain function declarations. Keep all types (including their
@@ -46,7 +60,7 @@ pub(super) fn select(source: &str) -> Option<String> {
         return None;
     }
     let split = split_file(PRELUDE);
-    let mut names = HashMap::with_capacity(split.defs.len());
+    let mut names = ByName::with_capacity_and_hasher(split.defs.len(), Default::default());
     let mut pending = Vec::new();
     let mut keep = vec![false; split.defs.len()];
     for (i, range) in split.defs.iter().enumerate() {
@@ -62,7 +76,7 @@ pub(super) fn select(source: &str) -> Option<String> {
     // including any imports of its own. A comment or a shadowed name can
     // only cause extra definitions to be kept.
     let mut sources = vec![source];
-    let mut modules: HashMap<_, _> = crate::STD_MODULES.iter().copied().collect();
+    let mut modules: ByName<_> = crate::STD_MODULES.iter().copied().collect();
     while let Some(text) = sources.pop() {
         let imports = text.contains("import");
         for name in words(text) {

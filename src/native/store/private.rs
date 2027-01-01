@@ -4,7 +4,8 @@
 //! Each call still takes its step and checks the nesting limit, also where the body of
 //! a small function or callback stands in place of it (`tir::inline`).
 use super::{Forms, SymbolId, Workspace, typed, typed_form};
-use crate::tir::{Func, Kind, Op, Unit, Val};
+use crate::tir::{Checks, Func, Kind, Op, Unit, Val, verify};
+use std::cell::Cell;
 use std::collections::HashMap;
 
 /// The function value that a call passes to a list function of the prelude.
@@ -26,20 +27,42 @@ pub(super) struct Copies {
 
 /// The form of `unit` after the passes that change only machine code, or `None` when none
 /// changes it. It depends on no other unit of the batch, so units run on threads.
+///
+/// `tir::verify` accepted every form this gives. The passes that take `Checks` leave their
+/// forms to the one check here. When it fails, which is a bug in a pass, the passes run
+/// again with each form checked, and a wrong one is not used.
 pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
     let Unit::Func(id) = unit else { return None };
+    let audited = ws.audits_proofs();
+    let left = Cell::new(false);
+    let form = passes(ws, id, Checks::last(audited, &left))?;
+    let valid = || {
+        std::iter::once(&form)
+            .chain(&form.lambdas)
+            .filter(|f| f.has_code())
+            .all(|f| verify(f, audited).is_ok())
+    };
+    if !left.get() || valid() {
+        return Some(form);
+    }
+    passes(ws, id, Checks::each(audited))
+}
+
+fn passes(ws: &Workspace, id: SymbolId, checks: Checks) -> Option<Func> {
+    type Pass<'a> = &'a dyn Fn(&Func) -> Option<Func>;
     let original = typed_form(ws, id);
+    let audited = ws.audits_proofs();
     // Before `inline`, which can put a block end between the read of an element and the
     // call that puts it back.
-    let mut optimized = crate::tir::moves::lower(original, ws.audits_proofs());
-    if !ws.audits_proofs() {
+    let mut optimized = crate::tir::moves::lower(original, audited);
+    if !audited {
         // Before `inline`, which puts the body of a function value that is called directly in
         // place. It runs again below for the calls in the bodies of functions.
         if let Some(body) = crate::tir::direct::lower(optimized.as_ref().unwrap_or(original)) {
             optimized = Some(body);
         }
         let form = optimized.as_ref().unwrap_or(original);
-        if let Some(body) = crate::tir::inline::lower(form, |id| Some(typed_form(ws, id)), false) {
+        if let Some(body) = crate::tir::inline::lower(form, |id| Some(typed_form(ws, id)), checks) {
             // The bodies that were put in place have reads and puts of their own.
             optimized = Some(crate::tir::moves::lower(&body, false).unwrap_or(body));
         }
@@ -64,28 +87,32 @@ pub(super) fn optimized(ws: &Workspace, unit: Unit) -> Option<Func> {
             }
         }
     }
-    if let Some(body) = crate::tir::emptied::lower(optimized.as_ref().unwrap_or(original), ws) {
+    if let Some(body) =
+        crate::tir::emptied::lower(optimized.as_ref().unwrap_or(original), ws, checks)
+    {
         optimized = Some(body);
     }
     // After every pass that puts code into the function: what follows a `Drop` decides.
     if ws.last_functions().contains(&id)
-        && let Some(body) = crate::tir::ending::lower(optimized.as_ref().unwrap_or(original), ws)
+        && let Some(body) =
+            crate::tir::ending::lower(optimized.as_ref().unwrap_or(original), ws, checks)
     {
         optimized = Some(body);
     }
     // `edges` is last: the passes before it find loops and conditions in the shapes that
     // lowering gives them.
-    for pass in [
-        crate::tir::stream::lower,
-        crate::tir::shared::lower,
-        crate::tir::entries::lower,
-        crate::tir::elements::lower,
-        crate::tir::positions::lower,
-        crate::tir::listed::lower,
-        crate::tir::divide::lower,
-        crate::tir::edges::lower,
-    ] {
-        if let Some(body) = pass(optimized.as_ref().unwrap_or(original), ws.audits_proofs()) {
+    let last: [Pass; 8] = [
+        &|f| crate::tir::stream::lower(f, audited),
+        &|f| crate::tir::shared::lower(f, audited),
+        &|f| crate::tir::entries::lower(f, audited),
+        &|f| crate::tir::elements::lower(f, audited),
+        &|f| crate::tir::positions::lower(f, audited),
+        &|f| crate::tir::listed::lower(f, checks),
+        &|f| crate::tir::divide::lower(f, audited),
+        &|f| crate::tir::edges::lower(f, checks),
+    ];
+    for pass in last {
+        if let Some(body) = pass(optimized.as_ref().unwrap_or(original)) {
             optimized = Some(body);
         }
     }
@@ -263,7 +290,7 @@ impl Copies {
                     _ => Some(typed_form(ws, s)),
                 };
                 let mut body = (!ws.audits_proofs())
-                    .then(|| crate::tir::inline::lower(&body, form, false))
+                    .then(|| crate::tir::inline::lower(&body, form, Checks::each(false)))
                     .flatten()
                     .unwrap_or(body);
                 if !ws.audits_proofs()

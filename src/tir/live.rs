@@ -84,6 +84,25 @@ impl Values {
         changed
     }
 
+    /// Keeps only the values that are in `other` too, and returns whether that changed
+    /// the set.
+    pub(super) fn keep_common(&mut self, other: &Values) -> bool {
+        let mut changed = false;
+        for (a, b) in self.words_mut().iter_mut().zip(other.words()) {
+            let new = *a & b;
+            changed |= new != *a;
+            *a = new;
+        }
+        changed
+    }
+
+    /// The lowest value in one set and not the other.
+    pub(super) fn first_difference(&self, other: &Values) -> Option<Val> {
+        let mut words = self.words().iter().zip(other.words()).enumerate();
+        let (w, bits) = words.find_map(|(w, (a, b))| (a ^ b != 0).then_some((w, a ^ b)))?;
+        Some(Val((w * 64) as u32 + bits.trailing_zeros()))
+    }
+
     /// The values in the set, in order.
     pub fn iter(&self) -> impl Iterator<Item = Val> + '_ {
         self.words().iter().enumerate().flat_map(|(w, &bits)| {

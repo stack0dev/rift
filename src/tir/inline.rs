@@ -17,7 +17,7 @@
 //! argument the call gave up. A parameter it borrows is a value the caller holds until
 //! after the call. `verify` checks the result.
 
-use super::{Block, BlockId, End, Func, Inlined, Inst, Op, Target, Val};
+use super::{Block, BlockId, Checks, End, Func, Inlined, Inst, Op, Target, Val};
 use crate::check::SymbolId;
 
 /// The most instructions of a body put in place of a call, without its constants and
@@ -39,7 +39,7 @@ const MOST_NESTED: usize = 3;
 pub(crate) fn lower<'a>(
     f: &Func,
     form: impl Fn(SymbolId) -> Option<&'a Func>,
-    audited: bool,
+    checks: Checks,
 ) -> Option<Func> {
     let mut out = lower_one(f, &f.lambdas, &form);
     for (i, lambda) in f.lambdas.iter().enumerate() {
@@ -50,10 +50,8 @@ pub(crate) fn lower<'a>(
     let mut out = out?;
     drop_unnamed(&mut out);
     for g in std::iter::once(&out).chain(&out.lambdas) {
-        if g.has_code() {
-            let verified = super::verify(g, audited);
-            debug_assert!(verified.is_ok(), "{verified:?}\n{g}");
-            verified.ok()?;
+        if g.has_code() && !checks.accept(g) {
+            return None;
         }
     }
     Some(out)
@@ -414,7 +412,7 @@ mod tests {
         // An audited workspace proves no call.
         ws.no_audit_of_proofs();
         let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
-        let g = lower(f, |s| ws.typed(s).ok(), false);
+        let g = lower(f, |s| ws.typed(s).ok(), Checks::each(false));
         let calls = |f: &Func| {
             (f.blocks.iter().flat_map(|b| &b.insts))
                 .filter(|i| matches!(i.op, Op::Call { .. }))
@@ -532,7 +530,7 @@ function f(x: I64) -> I64 {{ var t = x\n{calls} return t }}"
             let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
             let direct = crate::tir::direct::lower(f);
             let f = direct.as_ref().unwrap_or(f);
-            lower(f, |s| ws.typed(s).ok(), false).unwrap_or_else(|| f.clone())
+            lower(f, |s| ws.typed(s).ok(), Checks::each(false)).unwrap_or_else(|| f.clone())
         }
 
         #[test]

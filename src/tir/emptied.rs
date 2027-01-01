@@ -21,11 +21,18 @@ pub(crate) struct Emptied {
     pub new: Val,
 }
 
+fn is_empty_list(i: &Inst) -> bool {
+    matches!(&i.op, Op::MakeList { items } if items.is_empty())
+}
+
+fn makes_empty_list(f: &Func) -> bool {
+    f.blocks.iter().flat_map(|b| &b.insts).any(is_empty_list)
+}
+
 /// The lists of `f` that the memory of an old one can be given to, each value named once.
 /// `ordinary` says whether the caller can change the two instructions of a pair.
 pub(crate) fn find(f: &Func, facts: &Facts, ordinary: impl Fn(Val, Val) -> bool) -> Vec<Emptied> {
-    let is_empty_list = |i: &Inst| matches!(&i.op, Op::MakeList { items } if items.is_empty());
-    if !f.blocks.iter().flat_map(|b| &b.insts).any(is_empty_list) {
+    if !makes_empty_list(f) {
         return Vec::new();
     }
     let next = later_values(f, facts);
@@ -104,9 +111,13 @@ fn reached(next: &[Vec<Val>], new: Val) -> BTreeSet<Val> {
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
-pub(crate) fn lower(f: &Func, ws: &crate::store::Workspace) -> Option<Func> {
+pub(crate) fn lower(f: &Func, ws: &crate::store::Workspace, checks: super::Checks) -> Option<Func> {
     use crate::vm::Builtin;
 
+    // Before the facts are collected, which most functions then do without.
+    if !makes_empty_list(f) {
+        return None;
+    }
     let found = find(f, &Facts::collect(f), |_, _| true);
     if found.is_empty() {
         return None;
@@ -130,6 +141,8 @@ pub(crate) fn lower(f: &Func, ws: &crate::store::Workspace) -> Option<Func> {
             !matches!(i.op, Op::MakeList { .. }) || !i.dst.is_some_and(|d| moved.contains(&d))
         });
     }
-    super::verify(&g, ws.audits_proofs()).ok()?;
+    if !checks.accept(&g) {
+        return None;
+    }
     Some(g)
 }

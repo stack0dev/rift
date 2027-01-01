@@ -13,7 +13,9 @@
 //! `PAGES` pages of `PAGE` bytes. The first page holds the headers (`Page`) of the
 //! others, so no block is next to a header of a page in use, and the header of a
 //! block's page is found from the address alone (`page_of`). A page holds blocks of one
-//! class: the class of a size is the size in units of 16 bytes, rounded up. The free
+//! class. Up to `FINE` bytes the class of a size is the size in units of 16 bytes, rounded
+//! up. Above it there are 8 classes between two powers of two, the sizes that `thin.rs`
+//! gives to long texts, so at most an eighth of such a block is unused. The free
 //! blocks of a page are those of its free list and those from `bump` to `end`, which
 //! were never used since the page got its class.
 //!
@@ -65,7 +67,11 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 
 /// The largest block, in bytes, that comes from the pages of this module.
-pub const LARGEST: usize = 512;
+pub const LARGEST: usize = 4096;
+
+/// The largest block with a size in steps of 16 bytes. Most blocks are not larger, and
+/// only these are allocated inline.
+pub const FINE: usize = 512;
 
 /// The global allocator of the `rift` program.
 pub struct Pool;
@@ -79,12 +85,16 @@ fn small(layout: Layout) -> bool {
         && layout.align() <= 16
 }
 
-/// `System.alloc`, out of line: it needs a stack frame, which every small block would pay.
+/// `Pool::alloc` of a block above `FINE` bytes, or with a larger alignment. Out of line: it
+/// needs a stack frame, which every block up to `FINE` bytes would pay.
 ///
 /// # Safety
 /// As for `System.alloc`.
 #[inline(never)]
-unsafe fn system_alloc(layout: Layout) -> *mut u8 {
+unsafe fn alloc_long(layout: Layout) -> *mut u8 {
+    if small(layout) {
+        return blocks::alloc(layout.size());
+    }
     // SAFETY: the caller's contract.
     unsafe { System.alloc(layout) }
 }
@@ -98,11 +108,11 @@ unsafe fn system_alloc(layout: Layout) -> *mut u8 {
 unsafe impl GlobalAlloc for Pool {
     #[inline(never)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if small(layout) {
-            return blocks::alloc(layout.size());
+        if small(layout) && layout.size() <= FINE {
+            return blocks::alloc_fine(layout.size());
         }
         // SAFETY: the caller's contract is `System`'s.
-        unsafe { system_alloc(layout) }
+        unsafe { alloc_long(layout) }
     }
 
     #[inline(never)]
@@ -166,6 +176,9 @@ mod blocks {
     pub fn alloc(_: usize) -> *mut u8 {
         unreachable!("no block is small on this platform")
     }
+    pub fn alloc_fine(_: usize) -> *mut u8 {
+        unreachable!("no block is small on this platform")
+    }
     pub unsafe fn free(_: *mut u8) {
         unreachable!("no block is small on this platform")
     }
@@ -173,7 +186,7 @@ mod blocks {
 
 #[cfg(all(unix, target_pointer_width = "64"))]
 mod blocks {
-    use super::LARGEST;
+    use super::{FINE, LARGEST};
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::{Cell, UnsafeCell};
     use std::ptr::{self, null_mut};
@@ -183,7 +196,9 @@ mod blocks {
     const REGION: usize = 1 << 22;
     const PAGES: usize = REGION / PAGE;
     /// Class 0 is not used.
-    const CLASSES: usize = LARGEST / 16 + 1;
+    const CLASSES: usize = class_of(LARGEST) + 1;
+    /// The classes up to `FINE` bytes, one for each 16 bytes.
+    const FINE_CLASSES: usize = FINE / 16;
     /// The distance in the first word of a block on a `remote` list. The distance between
     /// two blocks is a multiple of 16, so no block on a free list has it.
     const REMOTE: usize = 8;
@@ -251,17 +266,17 @@ mod blocks {
             self.used.set(self.used.get() + 1);
         }
 
-        /// A block of this page, of class `class`, that was not used since the page got its
-        /// class. A program that frees all it built empties its pages, and fills them from
+        /// A block of this page, whose blocks have `size` bytes, that was not used since
+        /// the page got its class. A program that frees all it built empties its pages, and fills them from
         /// here again.
         #[inline(always)]
-        fn take_unused(&self, class: usize) -> Option<*mut u8> {
+        fn take_unused(&self, size: usize) -> Option<*mut u8> {
             let block = self.bump.get();
             if block >= self.end.get() {
                 return None;
             }
             // `end` is a whole number of blocks after the start of the page.
-            self.bump.set(block.wrapping_add(class * 16));
+            self.bump.set(block.wrapping_add(size));
             self.give_out(block);
             Some(block)
         }
@@ -373,10 +388,41 @@ mod blocks {
         }
     }
 
+    /// The class of a block of `size` bytes, which is 1 to `LARGEST`.
     #[inline(always)]
-    pub fn class_of(size: usize) -> usize {
-        size.div_ceil(16)
+    pub const fn class_of(size: usize) -> usize {
+        if size <= FINE {
+            return size.div_ceil(16);
+        }
+        // `last` is from a power of two to below the next, and the three bits under its
+        // highest say which of the 8 classes there holds it.
+        let last = size - 1;
+        let power = last.ilog2();
+        let doublings = (power - FINE.ilog2()) as usize;
+        FINE_CLASSES + doublings * 8 + ((last >> (power - 3)) & 7) + 1
     }
+
+    /// The bytes of a block of `class`.
+    const fn size_of_class(class: usize) -> usize {
+        if class <= FINE_CLASSES {
+            return class * 16;
+        }
+        let above = class - FINE_CLASSES - 1;
+        ((above % 8 + 9) * (FINE / 8)) << (above / 8)
+    }
+
+    // The classes cover each size up to `LARGEST`, in order, and every block starts at a
+    // multiple of 16.
+    const _: () = {
+        let mut class = 1;
+        while class < CLASSES {
+            let size = size_of_class(class);
+            assert!(size.is_multiple_of(16) && class_of(size) == class);
+            assert!(class_of(size_of_class(class - 1) + 1) == class);
+            class += 1;
+        }
+        assert!(size_of_class(CLASSES - 1) == LARGEST);
+    };
 
     /// The header of the page of `block`. A pointer that comes back from the program
     /// may be used for the bytes of its block only, so an address in a region is used
@@ -490,7 +536,21 @@ mod blocks {
     /// null when the system has no memory. Inline in the methods of `Pool` alone.
     #[inline(always)]
     pub fn alloc(size: usize) -> *mut u8 {
-        let class = class_of(size);
+        alloc_class(class_of(size))
+    }
+
+    /// `alloc` for a `size` of 1 to `FINE`.
+    #[inline(always)]
+    pub fn alloc_fine(size: usize) -> *mut u8 {
+        let class = size.div_ceil(16);
+        // SAFETY: the class of a block of up to `FINE` bytes. The compiler then needs no
+        // test for the size of a block of the class.
+        unsafe { std::hint::assert_unchecked(class <= FINE_CLASSES) };
+        alloc_class(class)
+    }
+
+    #[inline(always)]
+    fn alloc_class(class: usize) -> *mut u8 {
         let heap = slot::heap_in_slot();
         if heap.is_null() {
             return alloc_first(class);
@@ -529,7 +589,7 @@ mod blocks {
                 if !block.is_null() {
                     return unlink(&*heap, &*page, block);
                 }
-                if let Some(block) = (*page).take_unused(class) {
+                if let Some(block) = (*page).take_unused(size_of_class(class)) {
                     return block;
                 }
             }
@@ -580,7 +640,7 @@ mod blocks {
                 if !block.is_null() {
                     return unlink(heap, page, block);
                 }
-                if let Some(block) = page.take_unused(class) {
+                if let Some(block) = page.take_unused(size_of_class(class)) {
                     return block;
                 }
                 // The page is full. Blocks that other threads freed can be in it.
@@ -866,7 +926,7 @@ mod blocks {
         if page.is_null() {
             return false;
         }
-        let size = class * 16;
+        let size = size_of_class(class);
         let start = start_of(page);
         // SAFETY: the page is this thread's now, and `PAGE / size * size` bytes from its
         // start are in it.
@@ -1191,7 +1251,8 @@ mod tests {
                 check_and_free(p, size, byte);
             } else {
                 // Past `LARGEST` too, where the system gives the block.
-                let size = n % (LARGEST + 40) + 1;
+                let most = if n.is_multiple_of(4) { LARGEST } else { FINE };
+                let size = n / 4 % (most + 40) + 1;
                 live.push((make(size, round as u8), size, round as u8));
             }
         }
@@ -1204,7 +1265,9 @@ mod tests {
     fn a_block_that_grows_and_shrinks_across_the_largest_size_keeps_its_bytes() {
         let mut size = 1;
         let mut p = make(size, 7);
-        for new in [16, 17, 48, 500, 512, 513, 4000, 512, 40, 33, 1] {
+        for new in [
+            16, 17, 48, 500, 512, 513, 576, 577, 4000, 4096, 4097, 9000, 4096, 512, 40, 33, 1,
+        ] {
             // SAFETY: `p` has `size` bytes of `layout(size)`, and `new` is not 0.
             unsafe {
                 p = Pool.realloc(p, layout(size), new);
@@ -1219,7 +1282,7 @@ mod tests {
 
     #[test]
     fn a_zeroed_block_is_zero_after_a_block_with_other_bytes_was_freed() {
-        for size in [1, 16, 100, LARGEST, LARGEST + 1] {
+        for size in [1, 16, 100, FINE, FINE + 1, LARGEST, LARGEST + 1] {
             check_and_free(make(size, 0xFF), size, 0xFF);
             // SAFETY: the size is not 0.
             let p = unsafe { Pool.alloc_zeroed(layout(size)) };

@@ -851,8 +851,12 @@ function keep(p: P) -> P { if p.x > 3 { return keep(moved(p, 0 - 1)) } return p 
         ws.no_audit_of_proofs();
         let f = ws.typed(ws.lookup("t", "f").unwrap());
         let f = f.unwrap_or_else(|_| panic!("{:?}", ws.diagnostics()));
-        let f = super::super::inline::lower(f, |id| ws.typed(id).ok(), false)
-            .unwrap_or_else(|| f.clone());
+        let f = super::super::inline::lower(
+            f,
+            |id| ws.typed(id).ok(),
+            super::super::Checks::each(false),
+        )
+        .unwrap_or_else(|| f.clone());
         let count = |f: &Func| {
             (f.blocks.iter().flat_map(|b| &b.insts))
                 .filter(|i| made(&i.op).is_some() || matches!(i.op, Op::UpdateRecord { .. }))

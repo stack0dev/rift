@@ -2,13 +2,60 @@
 //! function it builds; a failure is a bug in the compiler, not in the program.
 
 use super::dominance::Dominance;
+use super::live::Values;
 use super::{
     Block, Builtin, Const, End, Func, Kind, Op, Part, SelectArm, SelectLast, Target, Use, Val,
 };
 use crate::check::IntKind;
 use crate::compile::{Arith, ChannelOp, Rel};
 use crate::vm;
+use std::cell::Cell;
 use std::collections::HashMap;
+
+/// Who verifies the form that a pass over a private copy made. Several passes change one
+/// function, and `verify` of the last form covers what each of them did.
+#[derive(Clone, Copy)]
+pub(crate) struct Checks<'a> {
+    audited: bool,
+    /// Set by a pass that leaves its form to the caller. `None` when the pass verifies it.
+    left: Option<&'a Cell<bool>>,
+}
+
+impl<'a> Checks<'a> {
+    /// Each pass verifies what it made, in a form that is `audited` or not.
+    pub(crate) fn each(audited: bool) -> Self {
+        Self {
+            audited,
+            left: None,
+        }
+    }
+
+    /// The caller verifies the last form when `left` is set.
+    #[cfg(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    pub(crate) fn last(audited: bool, left: &'a Cell<bool>) -> Self {
+        Self {
+            audited,
+            left: Some(left),
+        }
+    }
+
+    /// Whether the pass may give `f` to its caller. A debug build verifies every form, so
+    /// that the tests find the pass that made a wrong one.
+    pub(crate) fn accept(self, f: &Func) -> bool {
+        if let Some(left) = self.left
+            && !cfg!(debug_assertions)
+        {
+            left.set(true);
+            return true;
+        }
+        let verified = verify(f, self.audited);
+        debug_assert!(verified.is_ok(), "{verified:?}\n{f}");
+        verified.is_ok()
+    }
+}
 
 /// Where a value is defined: its block, and 0 for a parameter or `i + 1` for the
 /// instruction at index `i`.
@@ -160,8 +207,9 @@ pub fn verify(func: &Func, audited: bool) -> Result<(), String> {
         }
     }
     proved_checks(func, audited)?;
-    ownership(func, &dominance.order)?;
-    borrows(func, &dominance)
+    let borrowed = func.borrowed();
+    ownership(func, &dominance.order, &borrowed)?;
+    borrows(func, &dominance, &borrowed, roots)
 }
 
 /// Checks the flag of each `Check` (plan 097). A `proved` check is one the modes may
@@ -223,17 +271,16 @@ fn proved_checks(func: &Func, audited: bool) -> Result<(), String> {
 ///
 /// A function that passes is then checked by `held_are_live`: a value a path holds is
 /// read again on some path from there.
-fn ownership(func: &Func, order: &[usize]) -> Result<(), String> {
-    let borrowed = func.borrowed();
+fn ownership(func: &Func, order: &[usize], borrowed: &Values) -> Result<(), String> {
     let owned = |v: Val| func.kind(v) == Kind::Value && !borrowed.contains(v);
     let n = func.blocks.len();
     let values = func.kinds.len();
     let mut operands = Vec::new();
     // The owned values at the start of each block, before its parameters, and the
     // block that first jumped there with them, for the path in errors.
-    let mut at_start: Vec<Option<Held>> = vec![None; n];
+    let mut at_start: Vec<Option<Values>> = vec![None; n];
     let mut came_from: Vec<Option<usize>> = vec![None; n];
-    let mut entry = Held::new(values);
+    let mut entry = Values::with_room(values);
     for &p in func.params.iter().filter(|&&p| owned(p)) {
         entry.insert(p);
     }
@@ -246,7 +293,7 @@ fn ownership(func: &Func, order: &[usize]) -> Result<(), String> {
         ))
     };
     // Gives up `v` when `how` takes it, after checking that it is still held.
-    let give = |held: &mut Held, v: Val, how: Use, at: At| {
+    let give = |held: &mut Values, v: Val, how: Use, at: At| {
         if !owned(v) {
             return Ok(());
         }
@@ -281,15 +328,12 @@ fn ownership(func: &Func, order: &[usize]) -> Result<(), String> {
         }
         let at = At::End(b);
         if let End::Return(v) | End::Branch { cond: v, .. } = &block.end {
-            let how = match block.end {
-                End::Return(_) => Use::Take,
-                _ => Use::Borrow,
-            };
-            let mut taken = held.clone();
-            if let Err(e) = give(&mut taken, *v, how, at) {
+            let returns = matches!(block.end, End::Return(_));
+            let how = if returns { Use::Take } else { Use::Borrow };
+            if let Err(e) = give(&mut held, *v, how, at) {
                 return fail(e, &came_from, b);
             }
-            if let Some(v) = taken.first().filter(|_| how == Use::Take) {
+            if let Some(v) = held.iter().next().filter(|_| returns) {
                 return fail(format!("{v} is never given up"), &came_from, b);
             }
         }
@@ -352,7 +396,7 @@ fn ownership(func: &Func, order: &[usize]) -> Result<(), String> {
 fn held_are_live(
     func: &Func,
     owned: &dyn Fn(Val) -> bool,
-    at_start: &[Option<Held>],
+    at_start: &[Option<Values>],
 ) -> Result<(), String> {
     if !func.holds_owned() {
         return Ok(());
@@ -447,14 +491,21 @@ fn held_are_live(
 ///
 /// The valid values at the start of each block are those valid at the end of every path
 /// into it, found by repeating the blocks in reverse postorder until no set that a block
-/// read before it changed does. Only a jump back changes one, so a function with no loop
-/// is read once. The sets only shrink, from all values at an unvisited block, so this ends.
-fn borrows(func: &Func, dominance: &Dominance) -> Result<(), String> {
-    let borrowed = func.borrowed();
+/// read before it changed does. Only a jump back changes one, so the uses in a function
+/// with no loop are checked in the first pass: the sets of a block are then complete before
+/// the pass reads it. The sets only shrink, from all values at an unvisited block, so this
+/// ends.
+///
+/// `borrowed` is `Func::borrowed` and `root` is `Func::roots`.
+fn borrows(
+    func: &Func,
+    dominance: &Dominance,
+    borrowed: &Values,
+    mut root: Vec<Option<Val>>,
+) -> Result<(), String> {
     if borrowed.iter().next().is_none() {
         return Ok(());
     }
-    let mut root = func.roots();
     let n = func.blocks.len();
     let values = func.kinds.len();
     // The addresses of map entries, each with the map it was found in. A take or a write of
@@ -490,9 +541,9 @@ fn borrows(func: &Func, dominance: &Dominance) -> Result<(), String> {
         entries.insert(d, map);
         root[d.0 as usize] = Some(root[map.0 as usize].unwrap_or(map));
     }
-    let mut valid_in: Vec<Option<Held>> = vec![None; n];
+    let mut valid_in: Vec<Option<Values>> = vec![None; n];
     // A parameter the function borrows is valid from the entry on: its caller keeps it.
-    let mut entry = Held::new(values);
+    let mut entry = Values::with_room(values);
     for p in func.borrowed_params() {
         entry.insert(p);
     }
@@ -506,14 +557,14 @@ fn borrows(func: &Func, dominance: &Dominance) -> Result<(), String> {
         }
     }
     // Ends the values whose root `v` is, when `how` takes or writes it.
-    let end_root = |valid: &mut Held, v: Val, how: Use| {
+    let end_root = |valid: &mut Values, v: Val, how: Use| {
         if how != Use::Borrow && !borrowed.contains(v) {
             held_by[v.0 as usize].iter().for_each(|&b| valid.remove(b));
         }
     };
     // `check` is false while the sets are found, and true for the pass that checks the
     // uses against them.
-    let mut pass = |check: bool, valid_in: &mut Vec<Option<Held>>| -> Result<bool, String> {
+    let mut pass = |check: bool, valid_in: &mut Vec<Option<Values>>| -> Result<bool, String> {
         let mut changed = false;
         for &b in &dominance.order {
             let block = &func.blocks[b];
@@ -620,7 +671,7 @@ fn borrows(func: &Func, dominance: &Dominance) -> Result<(), String> {
         }
         Ok(changed)
     };
-    while pass(false, &mut valid_in)? {}
+    while dominance.loops && pass(false, &mut valid_in)? {}
     pass(true, &mut valid_in).map(|_| ())
 }
 
@@ -670,65 +721,6 @@ impl std::fmt::Display for At {
             At::Inst(b, i) => write!(f, "b{b}, instruction {i}"),
             At::End(b) => write!(f, "the end of b{b}"),
         }
-    }
-}
-
-/// The owned values a path holds, as bits by `Val`.
-#[derive(Clone, PartialEq, Eq)]
-struct Held(Vec<u64>);
-
-impl Held {
-    fn new(values: usize) -> Held {
-        Held(vec![0; values.div_ceil(64)])
-    }
-
-    fn contains(&self, v: Val) -> bool {
-        let i = v.0 as usize;
-        self.0[i / 64] & (1 << (i % 64)) != 0
-    }
-
-    fn insert(&mut self, v: Val) {
-        let i = v.0 as usize;
-        self.0[i / 64] |= 1 << (i % 64);
-    }
-
-    fn remove(&mut self, v: Val) {
-        let i = v.0 as usize;
-        self.0[i / 64] &= !(1 << (i % 64));
-    }
-
-    /// Keeps only the values that are in `other` too, and returns whether that changed
-    /// the set.
-    fn keep_common(&mut self, other: &Held) -> bool {
-        let mut changed = false;
-        for (a, b) in self.0.iter_mut().zip(&other.0) {
-            let new = *a & b;
-            changed |= new != *a;
-            *a = new;
-        }
-        changed
-    }
-
-    /// The values in the set, in order.
-    fn iter(&self) -> impl Iterator<Item = Val> + '_ {
-        self.0.iter().enumerate().flat_map(|(w, &bits)| {
-            let rest = |left: u64| (left != 0).then_some(left);
-            std::iter::successors(rest(bits), move |&left| rest(left & (left - 1)))
-                .map(move |left| Val((w * 64) as u32 + left.trailing_zeros()))
-        })
-    }
-
-    /// The lowest value in the set.
-    fn first(&self) -> Option<Val> {
-        let (w, bits) = self.0.iter().enumerate().find(|(_, b)| **b != 0)?;
-        Some(Val((w * 64) as u32 + bits.trailing_zeros()))
-    }
-
-    /// The lowest value in one set and not the other.
-    fn first_difference(&self, other: &Held) -> Option<Val> {
-        let mut words = self.0.iter().zip(&other.0).enumerate();
-        let (w, bits) = words.find_map(|(w, (a, b))| (a ^ b != 0).then_some((w, a ^ b)))?;
-        Some(Val((w * 64) as u32 + bits.trailing_zeros()))
     }
 }
 
@@ -1550,6 +1542,24 @@ mod tests {
             &f,
             "v4 is used where its definition does not always come first",
         );
+    }
+
+    /// A debug build verifies the form at once, and stops at a wrong one.
+    #[cfg(all(
+        not(debug_assertions),
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    #[test]
+    fn a_form_left_to_the_caller_is_noted_and_a_pass_that_verifies_refuses_a_wrong_one() {
+        let mut wrong = good();
+        wrong.blocks[2].insts.swap(0, 1);
+        let left = Cell::new(false);
+        assert!(Checks::each(false).accept(&good()));
+        assert!(!Checks::each(false).accept(&wrong));
+        assert!(!left.get());
+        assert!(Checks::last(false, &left).accept(&wrong));
+        assert!(left.get());
     }
 
     #[test]

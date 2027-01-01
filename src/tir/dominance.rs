@@ -8,6 +8,8 @@ pub(crate) struct Dominance {
     rank: Vec<usize>,
     /// The immediate dominator of each block; the entry's is the entry.
     idom: Vec<usize>,
+    /// Whether a jump goes back in `order`: the function has a loop.
+    pub(super) loops: bool,
 }
 
 impl Dominance {
@@ -67,7 +69,12 @@ impl Dominance {
             .into_iter()
             .map(|d| d.expect("every block is reached"))
             .collect();
-        Ok(Self { order, rank, idom })
+        Ok(Self {
+            order,
+            rank,
+            idom,
+            loops,
+        })
     }
 
     /// A block's place in reverse postorder. A block comes after those that dominate it.

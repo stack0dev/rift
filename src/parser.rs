@@ -28,7 +28,14 @@ pub fn split_file(text: &str) -> FileSplit {
     let mut starts = Vec::new();
     let mut doc_start: Option<usize> = None;
     let mut line_start = 0;
-    while line_start < text.len() {
+    while let Some(&first) = text.as_bytes().get(line_start) {
+        // A standalone run blanks the definitions of the prelude that it does not need, so
+        // most lines of that text are empty.
+        if first == b'\n' {
+            doc_start = None;
+            line_start += 1;
+            continue;
+        }
         let line_end = text[line_start..]
             .find('\n')
             .map_or(text.len(), |i| line_start + i);
@@ -2473,4 +2480,27 @@ fn unescape(raw: &str, span: Span) -> PResult<Box<str>> {
         });
     }
     Ok(out.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_file;
+
+    #[test]
+    fn empty_lines_end_a_doc_comment_and_move_no_definition() {
+        let text =
+            "module m\n\n\n/// Far.\n\n/// Near.\nfunction f() -> Unit {}\n\n\nlaw l() {\n\n}\n\n";
+        let split = split_file(text);
+        let defs: Vec<&str> = split.defs.iter().map(|d| &text[d.clone()]).collect();
+        assert_eq!(&text[split.preamble], "module m\n\n\n/// Far.\n\n");
+        assert_eq!(
+            defs,
+            [
+                "/// Near.\nfunction f() -> Unit {}\n\n\n",
+                "law l() {\n\n}\n\n"
+            ]
+        );
+        assert_eq!(split_file("\n\n").preamble, 0..2);
+        assert!(split_file("").defs.is_empty());
+    }
 }
