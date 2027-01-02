@@ -184,8 +184,18 @@ fn add_one(count: &AtomicUsize) {
     }
 }
 
+/// After `sub`, `sub_plain` or `back` said that a reference was the last: every use that
+/// another handle made of the allocation happens before what the caller does next, which is
+/// to free it. The load reads the count that the last of the `Release` subtractions left, or
+/// one made from it, so it pairs with each of them. An `Acquire` fence would do too, and on
+/// arm64 it waits for every load before it, not for this one.
+#[inline(always)]
+pub fn acquire(count: &AtomicUsize) {
+    count.load(Ordering::Acquire);
+}
+
 /// Gives up a reference that the caller holds. Whether it was the last: then the caller
-/// frees the allocation, after an `Acquire` fence. The count may still be 1 then.
+/// calls `acquire` and frees the allocation. The count may still be 1 then.
 ///
 /// # Safety
 ///
@@ -213,7 +223,9 @@ pub unsafe fn sub(at: *const AtomicUsize, back: GiveBack) -> bool {
 #[inline(always)]
 pub unsafe fn sub_plain(at: *const AtomicUsize) -> bool {
     // SAFETY: the caller's contract.
-    unsafe { &*at }.fetch_sub(1, Ordering::Release) == 1
+    let count = unsafe { &*at };
+    // As in `sub_threaded`. A load costs less than the subtraction.
+    count.load(Ordering::Relaxed) == 1 || count.fetch_sub(1, Ordering::Release) == 1
 }
 
 /// `sub` while a run has more than one thread. Out of line, so that a drop stays small
@@ -227,7 +239,7 @@ unsafe fn sub_threaded(at: *const AtomicUsize, back: GiveBack) -> bool {
     // SAFETY: the caller's contract.
     let count = unsafe { &*at };
     let n = count.load(Ordering::Relaxed);
-    // The caller's reference is the only one, so no other thread can add one. The fence
+    // The caller's reference is the only one, so no other thread can add one. The `acquire`
     // after this pairs with the `Release` of the handle or the loan that left it alone.
     if n == 1 {
         return true;
@@ -379,7 +391,7 @@ pub fn finish() {
 }
 
 /// Subtracts `n` references that the caller holds. Whether they were the last: then the
-/// caller frees the allocation, after an `Acquire` fence.
+/// caller calls `acquire` and frees the allocation.
 pub fn back(count: &AtomicUsize, n: usize) -> bool {
     count.fetch_sub(n, Ordering::Release) == n
 }

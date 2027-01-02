@@ -41,7 +41,8 @@ fn function_name(def: &str) -> Option<&str> {
 }
 
 // These names can be introduced by interpolation (check::text_literal),
-// the update operations (Workspace::call_kind) or loop lowering (tir::fill).
+// the update operations (Workspace::call_kind) or the passes for machine code
+// (tir::emptied, tir::ending and tir::fill name `list_push`).
 const IMPLICIT: &[&str] = &[
     "text_of_int",
     "text_of_f64",

@@ -887,8 +887,9 @@ fn keys_with_one_hash_remain_distinct_after_the_cache_fills() {
     crate::hash::with_one_hash(|| {
         let mut keys = super::Keys::default();
         for i in (0..300).chain((0..300).rev()) {
-            let s = format!("entry {i}");
-            let key = keys.get(crate::hash::bytes(s.as_bytes()), &s, true);
+            // The slot of a key depends on its length and its first and last bytes.
+            let s = format!("the same {i:03} the same");
+            let key = keys.get(&s, true);
             assert_eq!(key.0.as_text_ascii(), (s.as_str(), true));
         }
         assert_eq!(keys.slots.iter().flatten().count(), 1);
@@ -900,6 +901,73 @@ fn keys_with_one_hash_remain_distinct_after_the_cache_fills() {
         input.push_str(r#""key1":true,"key291":false}"#);
         agrees(&input);
     });
+}
+
+#[test]
+fn numbers_at_the_edges_of_the_short_path_agree_with_the_old_path() {
+    let mut numbers: Vec<String> = [i64::MAX, i64::MIN, 0, 1]
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+    for len in 17..=21 {
+        for digit in ["1", "9"] {
+            numbers.push(digit.repeat(len));
+            numbers.push(format!("1{}", "0".repeat(len - 1)));
+        }
+    }
+    numbers.extend(
+        [
+            "9223372036854775808",
+            "18446744073709551617",
+            "00",
+            "01",
+            "+1",
+        ]
+        .map(str::to_owned),
+    );
+    for n in numbers {
+        for sign in ["", "-", "--"] {
+            for end in ["", ".5", ".", "e2", "E-3", "e", " ", ",", "]", "x"] {
+                agrees(&format!("{sign}{n}{end}"));
+                agrees(&format!("[{sign}{n}{end}]"));
+                agrees(&format!("{{\"n\":{sign}{n}{end}}}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_written_one_at_a_time_are_the_text_of_the_array() {
+    use crate::vm::stream;
+    let text = |s: &str| Value::variant(super::TEXT, [Value::text(s)]);
+    let row = |parts: Vec<Value>| {
+        Value::variant(super::ARRAY, [Value::List(parts.into_iter().collect())])
+    };
+    // Texts that end before, at, and after the end of the writer's 256 bytes.
+    let mut rows = Vec::new();
+    for len in (0..20).chain(240..262).chain([511, 512, 2000]) {
+        for (start, end) in [("", ""), ("é", ""), ("", "\n"), ("\"", "東")] {
+            let s = format!("{start}{}{end}", "x".repeat(len));
+            rows.push(row(vec![
+                text(&s),
+                Value::variant(super::INT, [Value::Int(i64::MIN)]),
+                text(&s),
+                Value::variant(super::FLOAT, [Value::F64(-1.25)]),
+                Value::Variant(super::NULL, None),
+            ]));
+        }
+    }
+    for rows in [&rows[..0], &rows[..1], &rows[..]] {
+        let mut buf = Value::Bytes(crate::items::Bytes::default());
+        for row in rows {
+            buf = stream::json_push(buf, row.clone());
+        }
+        let whole = to_text(&row(rows.to_vec()));
+        assert_eq!(
+            stream::json_finish(&buf).as_text_ascii(),
+            whole.as_text_ascii()
+        );
+    }
 }
 
 #[test]

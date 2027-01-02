@@ -11,6 +11,12 @@ pub(crate) type Buffer = [u8; 22];
 /// debug output.
 #[inline]
 pub(crate) fn short(f: f64, buf: &mut Buffer) -> Option<&str> {
+    Some(ascii(short_bytes(f, buf)?))
+}
+
+/// `short`, for a buffer of bytes.
+#[inline]
+pub(crate) fn short_bytes(f: f64, buf: &mut Buffer) -> Option<&[u8]> {
     let x = f.abs();
     if x >= 100_000_000_000.0 {
         return None;
@@ -60,17 +66,16 @@ pub(crate) fn fixed(f: f64, places: usize, buf: &mut Buffer) -> Option<&str> {
         u64::try_from(whole + u128::from(up)).ok()?
     };
     // Fixed output suppresses a minus sign when the result rounds to zero.
-    Some(write(
-        digits,
-        places,
-        f.is_sign_negative() && digits != 0,
-        false,
-        buf,
-    ))
+    let negative = f.is_sign_negative() && digits != 0;
+    Some(ascii(write(digits, places, negative, false, buf)))
+}
+
+fn ascii(digits: &[u8]) -> &str {
+    std::str::from_utf8(digits).expect("ASCII decimal")
 }
 
 #[inline]
-fn write(mut digits: u64, places: usize, negative: bool, trim: bool, buf: &mut Buffer) -> &str {
+fn write(mut digits: u64, places: usize, negative: bool, trim: bool, buf: &mut Buffer) -> &[u8] {
     let mut at = buf.len();
     let mut end = if trim && places > 1 {
         at - places + 1
@@ -102,7 +107,7 @@ fn write(mut digits: u64, places: usize, negative: bool, trim: bool, buf: &mut B
         at -= 1;
         buf[at] = b'-';
     }
-    std::str::from_utf8(&buf[at..end]).expect("ASCII decimal")
+    &buf[at..end]
 }
 
 #[cfg(test)]

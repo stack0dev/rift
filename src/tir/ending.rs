@@ -169,7 +169,9 @@ pub(crate) fn lower(f: &Func, ws: &Workspace, checks: super::Checks) -> Option<F
     use crate::check::IntKind;
     use crate::vm::Builtin;
 
-    let func = ws.lookup("prelude", "list_length")?;
+    // The call needs a function of the prelude to name, one that every run has (`IMPLICIT`
+    // in `store/run_prelude.rs`).
+    let func = ws.lookup("prelude", "list_push")?;
     let tails = tails(ws, f);
     let is_drop = |i: &super::Inst| matches!(i.op, Op::Drop { .. });
     if !(f.blocks.iter().zip(&tails))

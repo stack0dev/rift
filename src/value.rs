@@ -246,6 +246,8 @@ impl TextGrow {
     }
 }
 
+impl crate::json::Sink for TextGrow {}
+
 impl std::fmt::Write for TextGrow {
     #[inline]
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
