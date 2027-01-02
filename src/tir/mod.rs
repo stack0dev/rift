@@ -126,6 +126,7 @@ pub use lower::{finish, lower_body, lower_tests};
 pub(crate) use own::{compact, insert as insert_ownership};
 pub use prove::Proofs;
 pub use qualify::{Answer, Answers, Qualified, Start, qualifies};
+pub(crate) use verify::Checks;
 pub use verify::verify;
 
 use crate::check::{IntKind, SymbolId, Ty};

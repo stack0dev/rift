@@ -14,20 +14,20 @@
 //! block between has no instruction that counts a step, stops, or gives up a value, so a
 //! run does the same work in the same order.
 
-use super::{Block, Const, End, Func, Op, Target, Val};
+use super::{Block, Checks, Const, End, Func, Op, Target, Val};
 
 /// `f` and its function values with their edges changed, or `None` when none is.
-pub(crate) fn lower(f: &Func, audited: bool) -> Option<Func> {
-    let mut out = lower_one(f, audited);
+pub(crate) fn lower(f: &Func, checks: Checks) -> Option<Func> {
+    let mut out = lower_one(f, checks);
     for (i, lambda) in f.lambdas.iter().enumerate() {
-        if let Some(lambda) = lower_one(lambda, audited) {
+        if let Some(lambda) = lower_one(lambda, checks) {
             out.get_or_insert_with(|| f.clone()).lambdas[i] = lambda;
         }
     }
     out
 }
 
-fn lower_one(f: &Func, audited: bool) -> Option<Func> {
+fn lower_one(f: &Func, checks: Checks) -> Option<Func> {
     // Most functions have no such block, and pay for no copy and no table.
     if !(1..f.blocks.len()).any(|at| Between::of(f, at).is_some()) {
         return None;
@@ -50,9 +50,7 @@ fn lower_one(f: &Func, audited: bool) -> Option<Func> {
     }
     super::prove::drop_unreached(&mut out);
     super::own::compact(&mut out);
-    let verified = super::verify(&out, audited);
-    debug_assert!(verified.is_ok(), "{verified:?}\n{out}");
-    verified.ok().map(|()| out)
+    checks.accept(&out).then_some(out)
 }
 
 /// What the pass asks about a function, kept right while its edges change.
@@ -233,7 +231,7 @@ effects {{ io }}
         );
         let (ws, _) = Workspace::build(vec![("t.rift".into(), src)], 1);
         let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
-        (f.clone(), lower(f, false))
+        (f.clone(), lower(f, Checks::each(false)))
     }
 
     /// The blocks that take a parameter and only branch on it.

@@ -17,7 +17,7 @@
 //! argument the call gave up. A parameter it borrows is a value the caller holds until
 //! after the call. `verify` checks the result.
 
-use super::{Block, BlockId, End, Func, Inlined, Inst, Op, Target, Val};
+use super::{Block, BlockId, Checks, End, Func, Inlined, Inst, Op, Target, Val};
 use crate::check::SymbolId;
 
 /// The most instructions of a body put in place of a call, without its constants and
@@ -41,6 +41,15 @@ pub(crate) fn lower<'a>(
     form: impl Fn(SymbolId) -> Option<&'a Func>,
     audited: bool,
 ) -> Option<Func> {
+    lower_checked(f, form, Checks::each(audited))
+}
+
+/// `lower`, where `checks` says who verifies the form.
+pub(crate) fn lower_checked<'a>(
+    f: &Func,
+    form: impl Fn(SymbolId) -> Option<&'a Func>,
+    checks: Checks,
+) -> Option<Func> {
     let mut out = lower_one(f, &f.lambdas, &form);
     for (i, lambda) in f.lambdas.iter().enumerate() {
         if let Some(lambda) = lower_one(lambda, &f.lambdas, &form) {
@@ -50,10 +59,8 @@ pub(crate) fn lower<'a>(
     let mut out = out?;
     drop_unnamed(&mut out);
     for g in std::iter::once(&out).chain(&out.lambdas) {
-        if g.has_code() {
-            let verified = super::verify(g, audited);
-            debug_assert!(verified.is_ok(), "{verified:?}\n{g}");
-            verified.ok()?;
+        if g.has_code() && !checks.accept(g) {
+            return None;
         }
     }
     Some(out)

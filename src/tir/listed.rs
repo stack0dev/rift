@@ -28,7 +28,10 @@ use std::collections::BTreeSet;
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
-use {super::Inst, std::collections::BTreeMap};
+use {
+    super::{Checks, Inst},
+    std::collections::BTreeMap,
+};
 
 const INT: Kind = Kind::Int(IntKind::I64);
 
@@ -37,7 +40,11 @@ const INT: Kind = Kind::Int(IntKind::I64);
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
-pub(crate) fn lower(f: &Func, audited: bool) -> Option<Func> {
+pub(crate) fn lower(f: &Func, checks: Checks) -> Option<Func> {
+    // Before the facts are collected, which most functions then do without.
+    if !lists_a_map(f) {
+        return None;
+    }
     let facts = Facts::collect(f);
     let loops = loops(f, &facts);
     if loops.is_empty() {
@@ -48,13 +55,17 @@ pub(crate) fn lower(f: &Func, audited: bool) -> Option<Func> {
         l.rewrite(&mut body, &l.found(f, &facts));
     }
     super::compact(&mut body);
-    super::verify(&body, audited).ok()?;
-    Some(body)
+    checks.accept(&body).then_some(body)
+}
+
+/// Whether `f` makes a list of the keys or the values of a map.
+fn lists_a_map(f: &Func) -> bool {
+    (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| listing(&i.op).is_some())
 }
 
 /// The loops of `f` that can read the entries of a map.
 pub(crate) fn loops(f: &Func, facts: &Facts) -> Vec<Loop> {
-    if !(f.blocks.iter().flat_map(|b| &b.insts)).any(|i| listing(&i.op).is_some()) {
+    if !lists_a_map(f) {
         return Vec::new();
     }
     let sources = Sources::new(f, facts);
@@ -459,7 +470,7 @@ function run(first: Map<Text, I64>, names: Map<Text, Text>, state: State) -> I64
         let f = ws.typed(ws.lookup("t", "run").unwrap()).expect(&source);
         let near = positions::lower(f, false);
         let near = near.as_ref().unwrap_or(f);
-        let lowered = lower(near, false);
+        let lowered = lower(near, Checks::each(false));
         let insts = &lowered.as_ref().unwrap_or(near).blocks;
         let count = |wanted: &[Builtin]| {
             (insts.iter().flat_map(|b| &b.insts))
