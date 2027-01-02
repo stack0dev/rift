@@ -2,7 +2,7 @@
 //! instead hold the UTF-8 bytes written so far. The buffer is an ordinary
 //! owned value, so stops and early returns need no separate cleanup.
 use super::{Bytes, Text, Value};
-use crate::{json_value, text};
+use crate::{json, json_value, text, thin};
 use std::fmt::Write;
 
 /// Store a separator after each element, including empty ones. This
@@ -77,18 +77,31 @@ impl<'a> Row<'a> {
         }
     }
 
-    #[inline]
-    fn push(&mut self, s: &str) {
-        if s.len() > ROW_BYTES - self.len {
+    /// The next `len` bytes of the row, or `None` when they do not fit in an empty one.
+    #[inline(always)]
+    fn take(&mut self, len: usize) -> Option<&mut [u8]> {
+        if len > ROW_BYTES - self.len {
             self.flush();
-            if s.len() > ROW_BYTES {
-                self.out.extend_from_slice(s.as_bytes());
-                return;
+            if len > ROW_BYTES {
+                return None;
             }
         }
-        let end = self.len + s.len();
-        self.data[self.len..end].copy_from_slice(s.as_bytes());
-        self.len = end;
+        let start = self.len;
+        self.len += len;
+        Some(&mut self.data[start..self.len])
+    }
+
+    #[inline(always)]
+    fn bytes(&mut self, s: &[u8]) {
+        match self.take(s.len()) {
+            Some(to) => thin::copy_bytes(s, to),
+            None => self.out.extend_from_slice(s),
+        }
+    }
+
+    #[inline(always)]
+    fn push(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
     }
 
     fn flush(&mut self) {
@@ -97,7 +110,28 @@ impl<'a> Row<'a> {
     }
 }
 
+impl json::Sink for Row<'_> {
+    #[inline(always)]
+    fn number(&mut self, digits: &[u8]) {
+        self.bytes(digits);
+    }
+
+    #[inline]
+    fn quoted(&mut self, s: &str) {
+        if let Some([first, text @ .., last]) = self.take(s.len() + 2) {
+            *first = b'"';
+            thin::copy_bytes(s.as_bytes(), text);
+            *last = b'"';
+        } else {
+            self.push("\"");
+            self.push(s);
+            self.push("\"");
+        }
+    }
+}
+
 impl Write for Row<'_> {
+    #[inline(always)]
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         self.push(s);
         Ok(())

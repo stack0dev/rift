@@ -12,7 +12,7 @@ use std::alloc::{self, Layout};
 use std::marker::PhantomData;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ptr::NonNull;
-use std::sync::atomic::{self, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[repr(C)]
 struct Head {
@@ -240,6 +240,15 @@ pub(crate) unsafe fn copy<T: Copy>(from: *const T, to: *mut T, len: usize) {
             ends::<1>(from, to, len);
         }
     }
+}
+
+/// `to.copy_from_slice(from)`, with `copy`. Panics when the lengths differ.
+#[inline(always)]
+pub(crate) fn copy_bytes(from: &[u8], to: &mut [u8]) {
+    assert_eq!(from.len(), to.len());
+    // SAFETY: both slices have `from.len()` bytes, and a slice that can be written
+    // overlaps no other.
+    unsafe { copy(from.as_ptr(), to.as_mut_ptr(), from.len()) };
 }
 
 /// Copies the first `N` and the last `N` of `len` bytes.
@@ -635,7 +644,7 @@ impl<T> Thin<T> {
         });
         if crate::loan::back(&this.head().count, n) {
             // Acquire pairs with the Release of every other handle's drop, as in `drop`.
-            atomic::fence(Ordering::Acquire);
+            crate::loan::acquire(&this.head().count);
             // SAFETY: those were the last references, and `this` is not used again.
             unsafe { this.free(|_| {}) };
         }
@@ -680,7 +689,7 @@ impl<T> Thin<T> {
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the memory is freed.
-        atomic::fence(Ordering::Acquire);
+        crate::loan::acquire(&this.head().count);
         // SAFETY: this was the last handle, and `this` is never used or dropped again.
         unsafe { this.free(last) };
     }
@@ -706,7 +715,7 @@ impl<T> Thin<T> {
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the elements are moved out and the memory is freed.
-        atomic::fence(Ordering::Acquire);
+        crate::loan::acquire(&this.head().count);
         Some(Last(this))
     }
 
@@ -744,7 +753,7 @@ impl<T> Thin<T> {
     ///
     /// # Safety
     ///
-    /// The caller has given up the last handle, after an Acquire fence, and does not use
+    /// The caller has given up the last handle, after `loan::acquire`, and does not use
     /// this one after the call.
     unsafe fn free(&self, last: impl FnOnce(&mut [T])) {
         let len = self.len();
@@ -778,7 +787,7 @@ impl<T> Last<T> {
     /// Moves each element out into `each` and frees the memory, as `Thin::release_each`.
     #[inline]
     pub fn free_each(self, each: impl FnMut(T)) {
-        // SAFETY: `give_up` gave up the last handle, after an Acquire fence, and `self`,
+        // SAFETY: `give_up` gave up the last handle, after `loan::acquire`, and `self`,
         // the only way to the allocation, ends here.
         unsafe { self.0.free_each(each) };
     }
@@ -878,7 +887,7 @@ impl<T> Thin<T> {
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the elements are moved out and the memory is freed.
-        atomic::fence(Ordering::Acquire);
+        crate::loan::acquire(&this.head().count);
         Ok(Some(Last(this)))
     }
 
@@ -892,7 +901,7 @@ impl<T> Thin<T> {
     unsafe fn drop_threaded(&self) {
         if self.sub_one() {
             // Acquire as in `drop`.
-            atomic::fence(Ordering::Acquire);
+            crate::loan::acquire(&self.head().count);
             // SAFETY: this was the last handle, which the caller does not use again.
             unsafe { self.free(|_| {}) };
         }
@@ -912,7 +921,7 @@ impl<T> Drop for Thin<T> {
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the memory is freed.
-        atomic::fence(Ordering::Acquire);
+        crate::loan::acquire(&self.head().count);
         // SAFETY: this was the last handle, and it is not used after `drop`.
         unsafe { self.free(|_| {}) };
     }
@@ -1048,6 +1057,19 @@ mod tests {
         }
         let flags = [true, false, true];
         assert_eq!(Thin::from_slice(false, &flags).as_slice(), &flags);
+    }
+
+    #[test]
+    fn copied_bytes_fill_the_slice_and_nothing_around_it() {
+        let from: Vec<u8> = (1..=40).collect();
+        for len in 0..=40 {
+            let mut to = [0; 42];
+            super::copy_bytes(&from[..len], &mut to[1..=len]);
+            assert_eq!(to[1..=len], from[..len]);
+            assert!(to[0] == 0 && to[len + 1..].iter().all(|b| *b == 0));
+        }
+        let uneven = || super::copy_bytes(&from[..3], &mut [0; 2]);
+        assert!(std::panic::catch_unwind(uneven).is_err());
     }
 
     #[test]

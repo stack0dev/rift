@@ -177,6 +177,14 @@ pub(crate) const SHORT_FIELD: usize = 16;
 // Even if all fields select the same slot, a miss inspects only one text.
 // Map keys still use the process's keyed hash.
 pub(crate) fn field_slot(bytes: &[u8], slots: usize) -> usize {
+    (word(bytes).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48) as usize % slots
+}
+
+/// A number made of the length and the first and last bytes, which most short texts that
+/// differ have different. Equal bytes have equal numbers. It is no hash for a table: a
+/// program's input can choose many texts with one number.
+#[inline(always)]
+pub(crate) fn word(bytes: &[u8]) -> u64 {
     let n = bytes.len();
     let word = if n >= 8 {
         let a = u64::from_le_bytes(bytes[..8].try_into().unwrap());
@@ -189,7 +197,7 @@ pub(crate) fn field_slot(bytes: &[u8], slots: usize) -> usize {
     } else {
         bytes.iter().fold(0, |acc, &b| (acc << 8) | u64::from(b))
     };
-    ((word ^ n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48) as usize % slots
+    word ^ n as u64
 }
 
 /// Skip the cache for mostly distinct fields. Check at most 256 fields
@@ -623,7 +631,7 @@ pub fn int_digits(n: i64, buf: &mut [u8; 20]) -> &str {
 }
 
 /// A byte buffer can take the digits without validating each integer as UTF-8.
-#[inline]
+#[inline(always)]
 pub(crate) fn int_digit_bytes(n: i64, buf: &mut [u8; 20]) -> &[u8] {
     // Write two digits per division. Only the leading group may be one digit.
     const PAIRS: [[u8; 2]; 100] = {

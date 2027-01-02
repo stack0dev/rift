@@ -76,9 +76,9 @@ pub trait Build {
 
     fn null(&mut self) -> Self::Value;
     fn bool(&mut self, b: bool) -> Self::Value;
-    /// `text` follows the JSON grammar for a number. `integer` is true when it has no
-    /// fraction and no exponent.
-    fn number(&mut self, text: &str, integer: bool) -> Self::Value;
+    /// `text` follows the JSON grammar for a number. `integer` is its value when it has no
+    /// fraction and no exponent and fits an `i64`.
+    fn number(&mut self, text: &str, integer: Option<i64>) -> Self::Value;
     /// A string with its escapes decoded. `ascii` is whether every character is ASCII.
     fn string(&mut self, s: &str, ascii: bool) -> Self::Value;
     fn key(&mut self, s: &str, ascii: bool) -> Self::Key;
@@ -153,7 +153,7 @@ impl Build for JsonBuild {
         Json::Bool(b)
     }
 
-    fn number(&mut self, text: &str, _: bool) -> Json {
+    fn number(&mut self, text: &str, _: Option<i64>) -> Json {
         Json::Num(text.to_string())
     }
 
@@ -202,6 +202,9 @@ struct Reader<'a> {
 /// How deeply arrays and objects can nest. Reading is recursive, so this bounds the
 /// stack it uses.
 pub const MAX_DEPTH: usize = 512;
+
+/// Any number of this many digits fits an `i64`.
+const EXACT_DIGITS: usize = 18;
 
 /// Mark a quote, backslash or control character in each byte's high bit.
 /// A borrow can also mark a later byte. In little-endian order, the
@@ -252,6 +255,21 @@ impl Reader<'_> {
         }
     }
 
+    /// After an item of an array or an object that ends with `close`: whether it ends
+    /// here. Otherwise moves past the comma before the next item.
+    #[inline(always)]
+    fn ends(&mut self, close: u8) -> Result<bool, String> {
+        self.ws();
+        match self.b.get(self.i) {
+            Some(&c) if c == close || c == b',' => {
+                self.i += 1;
+                Ok(c == close)
+            }
+            _ => Err(format!("expected `,` at byte {}", self.i)),
+        }
+    }
+
+    #[inline(always)]
     fn eat(&mut self, c: u8) -> bool {
         self.ws();
         if self.b.get(self.i) == Some(&c) {
@@ -279,6 +297,9 @@ impl Reader<'_> {
         }
     }
 
+    /// Inlined into the loops of `container`, the only part that recurses, so a number or
+    /// a string does not take the frame of an array or an object.
+    #[inline(always)]
     fn value<B: Build>(
         &mut self,
         build: &mut B,
@@ -298,50 +319,58 @@ impl Reader<'_> {
                 let (s, ascii) = self.string()?;
                 Ok(build.string(s, ascii))
             }
-            Some(&open) if open == b'[' || open == b'{' => {
-                let start = self.i;
-                if let Some((value, len)) = reuse.get(&self.b[start..], depth) {
-                    self.i += len;
-                    return Ok(value);
-                }
-                self.i += 1;
-                let value = if open == b'[' {
-                    let mut items = build.array();
-                    if !self.eat(b']') {
-                        loop {
-                            let item = self.value(build, depth + 1, reuse)?;
-                            build.push(&mut items, item);
-                            if self.eat(b']') {
-                                break;
-                            }
-                            self.expect(b',')?;
-                        }
-                    }
-                    build.end_array(items)
-                } else {
-                    let mut fields = build.object();
-                    if !self.eat(b'}') {
-                        loop {
-                            self.ws();
-                            let (k, ascii) = self.string()?;
-                            let k = build.key(k, ascii);
-                            self.expect(b':')?;
-                            let v = self.value(build, depth + 1, reuse)?;
-                            build.insert(&mut fields, k, v);
-                            if self.eat(b'}') {
-                                break;
-                            }
-                            self.expect(b',')?;
-                        }
-                    }
-                    build.end_object(fields)
-                };
-                reuse.keep(&self.b[start..self.i], depth, &value);
-                Ok(value)
-            }
+            Some(&open @ (b'[' | b'{')) => self.container(build, depth, reuse, open),
             Some(c) if *c == b'-' || c.is_ascii_digit() => self.number(build),
             Some(_) => Err(format!("unexpected text at byte {}", self.i)),
         }
+    }
+
+    /// Reads the array or the object that starts here with `open`.
+    #[inline(never)]
+    fn container<B: Build>(
+        &mut self,
+        build: &mut B,
+        depth: usize,
+        reuse: &mut impl Reuse<B::Value>,
+        open: u8,
+    ) -> Result<B::Value, String> {
+        let start = self.i;
+        if let Some((value, len)) = reuse.get(&self.b[start..], depth) {
+            self.i += len;
+            return Ok(value);
+        }
+        self.i += 1;
+        let value = if open == b'[' {
+            let mut items = build.array();
+            if !self.eat(b']') {
+                loop {
+                    let item = self.value(build, depth + 1, reuse)?;
+                    build.push(&mut items, item);
+                    if self.ends(b']')? {
+                        break;
+                    }
+                }
+            }
+            build.end_array(items)
+        } else {
+            let mut fields = build.object();
+            if !self.eat(b'}') {
+                loop {
+                    self.ws();
+                    let (k, ascii) = self.string()?;
+                    let k = build.key(k, ascii);
+                    self.expect(b':')?;
+                    let v = self.value(build, depth + 1, reuse)?;
+                    build.insert(&mut fields, k, v);
+                    if self.ends(b'}')? {
+                        break;
+                    }
+                }
+            }
+            build.end_object(fields)
+        };
+        reuse.keep(&self.b[start..self.i], depth, &value);
+        Ok(value)
     }
 
     /// `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`
@@ -349,14 +378,18 @@ impl Reader<'_> {
         let start = self.i;
         let bad = |at: usize| format!("bad number at byte {at}");
         let mut integer = true;
-        if self.b.get(self.i) == Some(&b'-') {
-            self.i += 1;
-        }
-        match self.b.get(self.i) {
-            Some(b'0') => self.i += 1,
+        let negative = self.b.get(self.i) == Some(&b'-');
+        self.i += usize::from(negative);
+        let first = self.i;
+        let whole = match self.b.get(self.i) {
+            Some(b'0') => {
+                self.i += 1;
+                0
+            }
             Some(b'1'..=b'9') => self.digits(),
             _ => return Err(bad(start)),
-        }
+        };
+        let short = self.i - first <= EXACT_DIGITS;
         if self.b.get(self.i) == Some(&b'.') {
             integer = false;
             self.i += 1;
@@ -376,13 +409,31 @@ impl Reader<'_> {
             }
             self.digits();
         }
-        Ok(build.number(&self.text[start..self.i], integer))
+        let text = &self.text[start..self.i];
+        let value = if !integer {
+            None
+        } else if !short {
+            text.parse().ok()
+        } else if negative {
+            Some(-whole)
+        } else {
+            Some(whole)
+        };
+        Ok(build.number(text, value))
     }
 
-    fn digits(&mut self) {
-        while self.b.get(self.i).is_some_and(u8::is_ascii_digit) {
+    /// Moves past digits. Returns the number they write when there are at most
+    /// `EXACT_DIGITS`.
+    #[inline(always)]
+    fn digits(&mut self) -> i64 {
+        let mut n = 0_i64;
+        while let Some(&c) = self.b.get(self.i)
+            && c.is_ascii_digit()
+        {
+            n = n.wrapping_mul(10).wrapping_add(i64::from(c - b'0'));
             self.i += 1;
         }
+        n
     }
 
     /// Reads the four hex digits after `\u`.
@@ -483,9 +534,37 @@ impl Reader<'_> {
     }
 }
 
-/// Writes `s` as a JSON string. The characters that need no escape are written in runs.
-/// Writing to a `String` or a `value::TextGrow` does not fail.
-pub fn string(out: &mut impl Write, s: &str) {
+/// Where JSON is written. Writing does not fail.
+pub trait Sink: Write {
+    /// Writes a number, which is ASCII.
+    fn number(&mut self, digits: &[u8]) {
+        let _ = self.write_str(std::str::from_utf8(digits).expect("a number is ASCII"));
+    }
+
+    /// Writes `s` between two quotes. It has no character that needs an escape.
+    fn quoted(&mut self, s: &str) {
+        let _ = self.write_char('"');
+        let _ = self.write_str(s);
+        let _ = self.write_char('"');
+    }
+}
+
+impl Sink for String {}
+
+/// Writes `s` as a JSON string.
+#[inline]
+pub fn string(out: &mut impl Sink, s: &str) {
+    if plain(s.as_bytes()).0 == s.len() {
+        out.quoted(s);
+    } else {
+        escaped(out, s);
+    }
+}
+
+/// `string` of a text with a character that needs an escape. The others are written in
+/// runs.
+#[inline(never)]
+fn escaped(out: &mut impl Sink, s: &str) {
     let _ = out.write_char('"');
     let mut run = 0;
     while run < s.len() {

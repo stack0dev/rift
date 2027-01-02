@@ -1,11 +1,16 @@
 //! The table inside a map (`MapData`).
 //!
-//! Entries are a vector in insertion order. Each holds its key, its value, and the key's
-//! hash (`hash.rs`), so growing the index and comparing keys never hash again, and a
-//! lookup compares hashes before keys.
+//! Entries are a vector in insertion order. Each holds its key, its value, and a mark of
+//! the key, which a lookup compares before the key. In a map with an index the mark is the
+//! key's hash (`hash.rs`), so growing the index never hashes again.
 //!
-//! Up to `SMALL` entries the map has no index, and a lookup scans the entries. Past it
-//! the map keeps an index of a power-of-two number of slots, at least 32, never more
+//! Up to `SMALL` entries the map has no index, and a lookup scans the entries. No operation
+//! on such a map hashes a key: the mark is then a few bytes of the key (`quick_mark`).
+//! Input can choose keys with one such mark, which costs a scan at most `SMALL`
+//! comparisons of keys. `build_index` changes the marks when the map gets its first index
+//! or loses it.
+//!
+//! Past `SMALL` the map keeps an index of a power-of-two number of slots, at least 32, never more
 //! than half full. Each slot has a tag byte and an entry number (`u32`). The tag of a
 //! slot in use is the top 7 bits of its entry's hash; `EMPTY` (0x80) marks a free slot
 //! and `GAP` (0xFF) the slot of a removed entry. The slots are in groups of 8, and the 8
@@ -44,7 +49,7 @@ use crate::hash;
 use crate::value::{Key, Value};
 
 /// The most entries, gaps included, that a map keeps without an index. A lookup in a
-/// map of this many entries scans them, comparing hashes first.
+/// map of this many entries scans them, comparing marks first.
 pub const SMALL: usize = 8;
 
 /// The tag of a free slot.
@@ -94,7 +99,8 @@ fn first(mask: u64) -> usize {
 
 #[derive(Clone)]
 struct Entry {
-    hash: u64,
+    /// `hash_of` the key in a map with an index, and `quick_mark` in one without.
+    mark: u64,
     /// `Unit` for a gap.
     key: Key,
     value: Value,
@@ -192,6 +198,40 @@ pub fn hash_of(key: &Value) -> u64 {
     hash::bytes(bytes)
 }
 
+/// What a scan of a map without an index compares before the keys.
+#[inline]
+fn quick_mark(key: &Value) -> u64 {
+    let bytes = match key {
+        Value::Int(i) => return *i as u64,
+        Value::Bool(b) => return *b as u64,
+        Value::Text(t) => t.as_str().as_bytes(),
+        Value::Bytes(b) => b.as_slice(),
+        other => panic!("{other:?} is not a map key; the checker should prevent this"),
+    };
+    crate::text::word(bytes)
+}
+
+/// The mark of a key in a map with an index, or in one without.
+#[inline(always)]
+fn mark_of(key: &Value, indexed: bool) -> u64 {
+    if indexed {
+        hash_of(key)
+    } else {
+        quick_mark(key)
+    }
+}
+
+/// `mark_of` a text.
+#[inline(always)]
+fn text_mark(key: &str, indexed: bool) -> u64 {
+    let bytes = key.as_bytes();
+    if indexed {
+        hash::bytes(bytes)
+    } else {
+        crate::text::word(bytes)
+    }
+}
+
 /// Whether two keys of the types other than `Bytes` are equal. A gap's `Unit` equals no
 /// key. A `Bytes` key is compared by `same_bytes_key` in a probe loop of its own
 /// (`MapData::find_slot` and `MapData::place`): a `Bytes` arm here, which every probe inlines,
@@ -204,6 +244,12 @@ fn same_key(a: &Value, b: &Value) -> bool {
         (Value::Bool(x), Value::Bool(y)) => x == y,
         _ => false,
     }
+}
+
+/// Whether `a` is the text key `b`. A gap's `Unit` is not.
+#[inline(always)]
+fn is_text(a: &Value, b: &str) -> bool {
+    matches!(a, Value::Text(t) if crate::text::same(t.as_str(), b))
 }
 
 /// Whether `a` is the `Bytes` key `b`. A gap's `Unit` is not.
@@ -224,8 +270,9 @@ fn is_key(a: &Value, key: &Value) -> bool {
 enum Place {
     /// The entry number of the key.
     Found(usize),
-    /// The key is not in the map; with an index, the slot for it.
-    New(usize),
+    /// The key is not in the map: the slot for it in the index (0 without one), and its
+    /// mark.
+    New(usize, u64),
 }
 
 #[cfg(test)]
@@ -312,17 +359,39 @@ impl MapData {
         set_slot(&mut self.index, groups, at, tag, i);
     }
 
-    /// The entry number of the key with `hash` for which `eq` is true, and its slot in
-    /// the index (0 without one). `eq` must be false for `Unit`, the key of a gap.
-    #[inline]
-    fn find_by(&self, hash: u64, eq: impl Fn(&Value) -> bool) -> Option<(usize, usize)> {
+    /// The entry number of the key for which `eq` is true, and its slot in the index (0
+    /// without one). `mark` is `mark_of` the key. `eq` must be false for `Unit`, the key
+    /// of a gap.
+    #[inline(always)]
+    fn find_by(
+        &self,
+        mark: impl FnOnce(bool) -> u64,
+        eq: impl Fn(&Value) -> bool,
+    ) -> Option<(usize, usize)> {
         if self.index.is_empty() {
-            let i = self.entries.iter().position(|e| {
-                probe();
-                e.hash == hash && eq(&e.key.0)
-            })?;
-            return Some((i, 0));
+            return Some((self.scan(mark(false), eq)?, 0));
         }
+        self.find_indexed(mark(true), eq)
+    }
+
+    /// `find_by` in a map without an index. Not inlined, so that a lookup in an index
+    /// keeps no registers for this loop.
+    #[inline(never)]
+    fn scan(&self, mark: u64, eq: impl Fn(&Value) -> bool) -> Option<usize> {
+        self.scan_here(mark, eq)
+    }
+
+    #[inline(always)]
+    fn scan_here(&self, mark: u64, eq: impl Fn(&Value) -> bool) -> Option<usize> {
+        self.entries.iter().position(|e| {
+            probe();
+            e.mark == mark && eq(&e.key.0)
+        })
+    }
+
+    /// `find_by` in a map with an index.
+    #[inline(always)]
+    fn find_indexed(&self, hash: u64, eq: impl Fn(&Value) -> bool) -> Option<(usize, usize)> {
         let mask = self.groups() - 1;
         let tag = tag_of(hash);
         let mut g = hash as usize & mask;
@@ -335,7 +404,7 @@ impl MapData {
                 if (tags >> (8 * k)) as u8 == tag {
                     let i = self.entry_at(g * GROUP + k);
                     let e = &self.entries[i];
-                    if e.hash == hash && eq(&e.key.0) {
+                    if e.mark == hash && eq(&e.key.0) {
                         return Some((i, g * GROUP + k));
                     }
                 }
@@ -349,37 +418,41 @@ impl MapData {
     }
 
     #[inline]
-    fn find(&self, hash: u64, key: &Value) -> Option<usize> {
-        Some(self.find_slot(hash, key)?.0)
+    fn find(&self, key: &Value) -> Option<usize> {
+        Some(self.find_slot(key)?.0)
     }
 
     /// `find_by` with the comparison for the type of `key`.
     #[inline]
-    fn find_slot(&self, hash: u64, key: &Value) -> Option<(usize, usize)> {
+    fn find_slot(&self, key: &Value) -> Option<(usize, usize)> {
+        let mark = |indexed| mark_of(key, indexed);
         match key {
-            Value::Bytes(b) => self.find_by(hash, |k| same_bytes_key(k, b)),
-            _ => self.find_by(hash, |k| same_key(k, key)),
+            Value::Bytes(b) => self.find_by(mark, |k| same_bytes_key(k, b)),
+            _ => self.find_by(mark, |k| same_key(k, key)),
         }
     }
 
     /// The entry of `key`, or where it goes. One probe sequence for both.
     #[inline]
-    fn place(&self, hash: u64, key: &Value) -> Place {
+    fn place(&self, key: &Value) -> Place {
+        let mark = |indexed| mark_of(key, indexed);
         match key {
-            Value::Bytes(b) => self.place_by(hash, |k| same_bytes_key(k, b)),
-            _ => self.place_by(hash, |k| same_key(k, key)),
+            Value::Bytes(b) => self.place_by(mark, |k| same_bytes_key(k, b)),
+            _ => self.place_by(mark, |k| same_key(k, key)),
         }
     }
 
     /// `place` with `eq` as the comparison, which is false for `Unit`, the key of a gap.
     #[inline]
-    fn place_by(&self, hash: u64, eq: impl Fn(&Value) -> bool) -> Place {
+    fn place_by(&self, mark: impl FnOnce(bool) -> u64, eq: impl Fn(&Value) -> bool) -> Place {
         if self.index.is_empty() {
-            return match self.find_by(hash, &eq) {
-                Some((i, _)) => Place::Found(i),
-                None => Place::New(0),
+            let mark = mark(false);
+            return match self.scan_here(mark, eq) {
+                Some(i) => Place::Found(i),
+                None => Place::New(0, mark),
             };
         }
+        let hash = mark(true);
         let mask = self.groups() - 1;
         let tag = tag_of(hash);
         let mut g = hash as usize & mask;
@@ -394,7 +467,7 @@ impl MapData {
                 if (tags >> (8 * k)) as u8 == tag {
                     let i = self.entry_at(g * GROUP + k);
                     let e = &self.entries[i];
-                    if e.hash == hash && eq(&e.key.0) {
+                    if e.mark == hash && eq(&e.key.0) {
                         return Place::Found(i);
                     }
                 }
@@ -406,7 +479,8 @@ impl MapData {
                 free = Some(g * GROUP + first(open));
             }
             if empties(tags) != 0 {
-                return Place::New(free.expect("a group with an EMPTY slot has a free slot"));
+                let slot = free.expect("a group with an EMPTY slot has a free slot");
+                return Place::New(slot, hash);
             }
             g = (g + 1) & mask;
         }
@@ -418,7 +492,7 @@ impl MapData {
 
     /// The value for the key `key`, which the caller keeps: `get` without a `Key`.
     pub fn value_of(&self, key: &Value) -> Option<&Value> {
-        let i = self.find(hash_of(key), key)?;
+        let i = self.find(key)?;
         Some(&self.entries[i].value)
     }
 
@@ -453,7 +527,7 @@ impl MapData {
     /// of `Noted`. A key that is not in the map changes nothing.
     #[inline]
     pub(crate) fn value_noting(&self, key: &Value) -> Option<&Value> {
-        let i = self.find(hash_of(key), key)?;
+        let i = self.find(key)?;
         self.note(i);
         Some(&self.entries[i].value)
     }
@@ -474,10 +548,7 @@ impl MapData {
 
     #[inline]
     fn find_text(&self, key: &str) -> Option<usize> {
-        let (i, _) = self.find_by(
-            hash::bytes(key.as_bytes()),
-            |k| matches!(k, Value::Text(t) if crate::text::same(t.as_str(), key)),
-        )?;
+        let (i, _) = self.find_by(|indexed| text_mark(key, indexed), |k| is_text(k, key))?;
         Some(i)
     }
 
@@ -496,17 +567,16 @@ impl MapData {
     #[inline]
     pub(crate) fn insert_text(&mut self, key: &str, value: Value) -> Option<Value> {
         let noted = std::mem::replace(self.noted.0.get_mut(), ARMED) as usize;
-        let same = |k: &Value| matches!(k, Value::Text(t) if crate::text::same(t.as_str(), key));
+        let same = |k: &Value| is_text(k, key);
         if let Some(entry) = self.entries.get_mut(noted)
             && same(&entry.key.0)
         {
             return Some(std::mem::replace(&mut entry.value, value));
         }
-        let hash = hash::bytes(key.as_bytes());
-        match self.place_by(hash, same) {
+        match self.place_by(|indexed| text_mark(key, indexed), same) {
             Place::Found(i) => Some(std::mem::replace(&mut self.entries[i].value, value)),
-            Place::New(slot) => {
-                self.push(hash, Key(Value::text(key)), value, slot);
+            Place::New(slot, mark) => {
+                self.push(mark, Key(Value::text(key)), value, slot);
                 None
             }
         }
@@ -515,7 +585,7 @@ impl MapData {
     /// The value for `key`, to change in place. Notes the entry it found for
     /// `insert_noted`, whatever was noted before: the caller has the map to itself.
     pub fn value_mut(&mut self, key: &Key) -> Option<&mut Value> {
-        let i = self.find(hash_of(&key.0), &key.0)?;
+        let i = self.find(&key.0)?;
         *self.noted.0.get_mut() = i as u32;
         Some(&mut self.entries[i].value)
     }
@@ -553,29 +623,22 @@ impl MapData {
         self.insert(key, value);
     }
 
-    /// The key with `hash` for which `eq` is true. `eq` must be false for `Unit`.
-    pub(crate) fn key_by(&self, hash: u64, eq: impl Fn(&Value) -> bool) -> Option<&Value> {
-        let (i, _) = self.find_by(hash, eq)?;
-        Some(&self.entries[i].key.0)
+    /// The text key of the map that is equal to `key`.
+    pub(crate) fn text_key(&self, key: &str) -> Option<&Value> {
+        Some(&self.entries[self.find_text(key)?].key.0)
     }
 
     /// Sets the value for `key`. A new key goes at the end; an existing key keeps its place.
-    pub fn insert(&mut self, key: Key, value: Value) {
-        self.insert_hashed(hash_of(&key.0), key, value);
-    }
-
-    /// `insert` of a key whose hash (`hash_of`) the caller has.
     #[inline]
-    pub(crate) fn insert_hashed(&mut self, hash: u64, key: Key, value: Value) {
-        debug_assert_eq!(hash, hash_of(&key.0));
-        match self.place(hash, &key.0) {
+    pub fn insert(&mut self, key: Key, value: Value) {
+        match self.place(&key.0) {
             Place::Found(i) => self.entries[i].value = value,
-            Place::New(slot) => self.push(hash, key, value, slot),
+            Place::New(slot, mark) => self.push(mark, key, value, slot),
         }
     }
 
-    /// Adds a new key at the end. `slot` is the free slot of the index for it.
-    fn push(&mut self, hash: u64, key: Key, value: Value, slot: usize) {
+    /// Adds a new key at the end. `slot` and `mark` are those of `Place::New`.
+    fn push(&mut self, mark: u64, key: Key, value: Value, slot: usize) {
         let i = self.entries.len();
         // Entry numbers are `u32` below `OFF`, so the live count is a `u32` too. A
         // map of 4 billion entries of 40 bytes would need 160 GB.
@@ -583,7 +646,11 @@ impl MapData {
             i < OFF as usize,
             "a map has more than 4,294,967,294 entries"
         );
-        self.entries.push(Entry { hash, key, value });
+        if self.entries.capacity() == 0 {
+            // The room `push` makes first, in one call of the allocator and no more.
+            self.entries = Vec::with_capacity(4);
+        }
+        self.entries.push(Entry { mark, key, value });
         self.len += 1;
         if self.index.is_empty() {
             if self.entries.len() > SMALL {
@@ -592,16 +659,29 @@ impl MapData {
         } else if 2 * self.entries.len() > self.slots() {
             self.build_index();
         } else {
-            self.set_slot(slot, tag_of(hash), i);
+            self.set_slot(slot, tag_of(mark), i);
         }
     }
 
-    /// Builds the index again for the entries, from their stored hashes, or drops it
-    /// when they fit in `SMALL`.
+    /// Gives each entry its mark for a map with an index, or for one without.
+    fn mark_again(&mut self, indexed: bool) {
+        for e in self.entries.iter_mut().filter(|e| !e.is_gap()) {
+            e.mark = mark_of(&e.key.0, indexed);
+        }
+    }
+
+    /// Builds the index for the entries, or drops it when they fit in `SMALL`. The first
+    /// index hashes each key; a later one uses the marks.
     fn build_index(&mut self) {
         if self.entries.len() <= SMALL {
-            self.index = Box::default();
+            if !self.index.is_empty() {
+                self.index = Box::default();
+                self.mark_again(false);
+            }
             return;
+        }
+        if self.index.is_empty() {
+            self.mark_again(true);
         }
         let slots = index_size(self.entries.len());
         let mut index = new_index(slots);
@@ -611,7 +691,7 @@ impl MapData {
             if e.is_gap() {
                 continue;
             }
-            let mut g = e.hash as usize & mask;
+            let mut g = e.mark as usize & mask;
             let at = loop {
                 probe();
                 let open = empties(index[g]);
@@ -620,7 +700,7 @@ impl MapData {
                 }
                 g = (g + 1) & mask;
             };
-            set_slot(&mut index, groups, at, tag_of(e.hash), i);
+            set_slot(&mut index, groups, at, tag_of(e.mark), i);
         }
         self.index = index;
     }
@@ -630,7 +710,7 @@ impl MapData {
     }
 
     pub(crate) fn remove_value(&mut self, key: &Value) {
-        let Some((i, at)) = self.find_slot(hash_of(key), key) else {
+        let Some((i, at)) = self.find_slot(key) else {
             return;
         };
         if !self.index.is_empty() {
@@ -669,7 +749,8 @@ impl MapData {
         let live = self.entries.iter().filter(|e| !e.is_gap());
         let entries: Vec<Entry> = live
             .map(|e| Entry {
-                hash: e.hash,
+                // The map made here has no index.
+                mark: quick_mark(&e.key.0),
                 key: Key(e.key.0.clone()),
                 value: if values { e.value.clone() } else { Value::Unit },
             })
@@ -715,7 +796,7 @@ impl MapData {
     ) -> impl Iterator<Item = Option<(&'a Value, &'a Value)>> + 'a {
         self.entries.iter().filter(|e| !e.is_gap()).map(|e| {
             other
-                .find(e.hash, &e.key.0)
+                .find(&e.key.0)
                 .map(|i| (&e.value, &other.entries[i].value))
         })
     }
@@ -787,6 +868,8 @@ mod tests {
         assert_eq!(m.len(), m.entries.iter().filter(|e| !e.is_gap()).count());
         if m.index.is_empty() {
             assert!(m.entries.len() <= SMALL);
+            let marked = |e: &Entry| e.is_gap() || e.mark == quick_mark(&e.key.0);
+            assert!(m.entries.iter().all(marked));
             return;
         }
         assert!(m.slots().is_power_of_two());
@@ -806,13 +889,13 @@ mod tests {
             let i = m.entry_at(at);
             assert!(!seen[i], "entry {i} is in the index twice");
             assert!(!m.entries[i].is_gap(), "the slot of a gap is not GAP");
-            assert_eq!(tag, tag_of(m.entries[i].hash));
+            assert_eq!(tag, tag_of(m.entries[i].mark));
             seen[i] = true;
         }
         assert!(used <= m.entries.len());
         for (i, e) in m.entries.iter().enumerate() {
             assert!(e.is_gap() || seen[i], "entry {i} is not in the index");
-            assert!(e.is_gap() || e.hash == hash_of(&e.key.0));
+            assert!(e.is_gap() || e.mark == hash_of(&e.key.0));
         }
     }
 
@@ -842,6 +925,58 @@ mod tests {
             m.iter().map(|(k, _)| k.as_int()).collect::<Vec<_>>(),
             [many - 2, many - 1]
         );
+    }
+
+    #[test]
+    fn keys_with_one_quick_mark_stay_apart_in_a_small_map_and_past_it() {
+        // The same length and the same first and last eight bytes.
+        let same = |i: i64| format!("the same {i:03} the same");
+        let blob = |i| Value::Bytes(crate::items::Bytes::from_slice(same(i).as_bytes()));
+        let keys: [&dyn Fn(i64) -> Value; 2] = [&|i| Value::text(&same(i)), &blob];
+        for key in keys {
+            let mut m = MapData::default();
+            for i in 0..40 {
+                assert_eq!(quick_mark(&key(i)), quick_mark(&key(0)));
+                assert_eq!(m.value_of(&key(i)), None);
+                m.insert(Key(key(i)), Value::Int(i));
+                check(&m);
+                // A copy and a list of the entries find each key too.
+                for m in [&m, &m.clone(), &m.listed(true)] {
+                    for j in 0..=i {
+                        assert_eq!(m.value_of(&key(j)), Some(&Value::Int(j)));
+                    }
+                }
+            }
+            for i in 0..40 {
+                m.remove_value(&key(i));
+                check(&m);
+                assert_eq!(m.value_of(&key(i)), None);
+                for j in i + 1..40 {
+                    assert_eq!(m.value_of(&key(j)), Some(&Value::Int(j)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn maps_with_and_without_an_index_are_equal_when_their_entries_are() {
+        let mut large = MapData::default();
+        for i in 0..20 {
+            large.insert(text(i), Value::Int(i));
+        }
+        // Its gaps keep the index while it has as few entries as the small map.
+        for i in 3..15 {
+            large.remove(&text(i));
+        }
+        assert!(!large.index.is_empty());
+        let mut small = MapData::default();
+        for i in (15..20).chain(0..3) {
+            small.insert(text(i), Value::Int(i));
+        }
+        assert!(small.index.is_empty());
+        assert!(large == small && small == large);
+        small.insert(text(0), Value::Int(-1));
+        assert!(large != small && small != large);
     }
 
     #[test]

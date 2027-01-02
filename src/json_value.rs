@@ -4,7 +4,6 @@
 
 use std::fmt::Write;
 
-use crate::hash;
 use crate::json;
 use crate::text;
 use crate::value::{Fields, Key, Map, MapData, Text, TextGrow, Value};
@@ -139,8 +138,9 @@ impl Decimals {
     }
 }
 
-/// One direct lookup covers common keys. A collision uses the ordinary
-/// map. A builder holds at most 256 keys across the two tables.
+/// One direct lookup covers common keys. Keys that choose the same slot
+/// use the ordinary map, which hashes them under the process's secret.
+/// A builder holds at most 256 keys across the two tables.
 #[derive(Default)]
 struct Keys {
     slots: [Option<Text>; 32],
@@ -149,10 +149,10 @@ struct Keys {
 
 impl Keys {
     #[inline]
-    fn get(&mut self, hash: u64, s: &str, ascii: bool) -> Key {
-        let slot = &mut self.slots[hash as usize % self.slots.len()];
+    fn get(&mut self, s: &str, ascii: bool) -> Key {
+        let slot = &mut self.slots[text::field_slot(s.as_bytes(), self.slots.len())];
         match slot {
-            Some(t) if t.as_str() == s => return Key(Value::Text(t.clone())),
+            Some(t) if text::same(t.as_str(), s) => return Key(Value::Text(t.clone())),
             None => {
                 let t = Text::new(s, ascii);
                 *slot = Some(t.clone());
@@ -160,13 +160,12 @@ impl Keys {
             }
             _ => {}
         }
-        let same = |k: &Value| matches!(k, Value::Text(t) if t.as_str() == s);
-        if let Some(k) = self.other.key_by(hash, same) {
+        if let Some(k) = self.other.text_key(s) {
             return Key(k.clone());
         }
         let key = Key(Value::Text(Text::new(s, ascii)));
         if self.other.len() < MAX_KEYS - self.slots.len() {
-            self.other.insert_hashed(hash, key.clone(), Value::Unit);
+            self.other.insert(key.clone(), Value::Unit);
         }
         key
     }
@@ -272,15 +271,9 @@ impl json::Reuse<Value> for Repeated {
     }
 }
 
-/// Reuse the hash for the key lookup and the object insertion.
-pub(crate) struct HashedKey {
-    hash: u64,
-    key: Key,
-}
-
 impl json::Build for ValueBuild {
     type Value = Value;
-    type Key = HashedKey;
+    type Key = Key;
     /// Where the array's items start in `items`.
     type Array = usize;
     // Only the reader can access an unfinished object. Add the reference
@@ -300,12 +293,11 @@ impl json::Build for ValueBuild {
         Value::Variant(BOOL, Some(payload.clone()))
     }
 
-    fn number(&mut self, text: &str, integer: bool) -> Value {
-        if integer && let Ok(i) = text.parse::<i64>() {
+    fn number(&mut self, text: &str, integer: Option<i64>) -> Value {
+        if let Some(i) = integer {
             return Value::variant(INT, [Value::Int(i)]);
         }
-        if !integer
-            && let Some(cache) = &mut self.decimals
+        if let Some(cache) = &mut self.decimals
             && let Some(value) = cache.get(text)
         {
             return value;
@@ -343,13 +335,11 @@ impl json::Build for ValueBuild {
         Value::Variant(TEXT, Some(make()))
     }
 
-    fn key(&mut self, s: &str, ascii: bool) -> HashedKey {
-        let hash = hash::bytes(s.as_bytes());
-        let key = match &mut self.keys {
-            Some(keys) => keys.get(hash, s, ascii),
+    fn key(&mut self, s: &str, ascii: bool) -> Key {
+        match &mut self.keys {
+            Some(keys) => keys.get(s, ascii),
             None => Key(Value::Text(Text::new(s, ascii))),
-        };
-        HashedKey { hash, key }
+        }
     }
 
     fn array(&mut self) -> usize {
@@ -369,9 +359,9 @@ impl json::Build for ValueBuild {
         MapData::default()
     }
 
-    fn insert(&mut self, object: &mut MapData, key: HashedKey, value: Value) {
+    fn insert(&mut self, object: &mut MapData, key: Key, value: Value) {
         // A repeated key keeps its first position and its last value.
-        object.insert_hashed(key.hash, key.key, value);
+        object.insert(key, value);
     }
 
     fn end_object(&mut self, object: MapData) -> Value {
@@ -389,7 +379,7 @@ pub fn to_text(v: &Value) -> Value {
 }
 
 /// Write to an infallible UTF-8 buffer. Return whether all output is ASCII.
-pub(crate) fn write_to(out: &mut impl Write, v: &Value) -> bool {
+pub(crate) fn write_to(out: &mut impl json::Sink, v: &Value) -> bool {
     // Keep one iterator per open container. A wide array needs the
     // same stack space as an array with a single item.
     enum Container<'a, I> {
@@ -418,7 +408,7 @@ pub(crate) fn write_to(out: &mut impl Write, v: &Value) -> bool {
             NULL => push(out, "null"),
             BOOL => push(out, if field().as_bool() { "true" } else { "false" }),
             INT => {
-                push(out, crate::text::int_digits(field().as_int(), &mut [0; 20]));
+                out.number(text::int_digit_bytes(field().as_int(), &mut [0; 20]));
             }
             FLOAT => {
                 let f = field().as_f64();
@@ -426,9 +416,9 @@ pub(crate) fn write_to(out: &mut impl Write, v: &Value) -> bool {
                 if !f.is_finite() {
                     push(out, "null");
                 } else if let Some(s) =
-                    text::decimal::short(f, &mut text::decimal::Buffer::default())
+                    text::decimal::short_bytes(f, &mut text::decimal::Buffer::default())
                 {
-                    push(out, s);
+                    out.number(s);
                 } else {
                     let _ = write!(out, "{f:?}");
                 }

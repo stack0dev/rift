@@ -124,6 +124,25 @@ fn only_a_run_that_ends_the_process_leaves_values_behind() {
     }
 }
 
+/// `rift run` reads only the part of the prelude that a program names.
+#[test]
+fn a_program_that_names_few_functions_of_the_prelude_leaves_its_values_behind_too() {
+    let source = "module t
+
+function main() -> Unit effects { io } {
+  var kept: List<Text> = []
+  for i in [1, 2, 3] { kept = list_push(kept, text_of_int(i)) }
+  for text in kept { print(text) }
+}
+";
+    let mut ws = Workspace::standalone_run("t".into(), source.into(), 1);
+    assert_eq!(ws.error_count(), 0);
+    assert!(ws.lookup("prelude", "list_length").is_none());
+    ws.process_ends_with(ws.lookup("t", "main").unwrap());
+    // The list and its three texts.
+    assert_eq!(left(&ws), if MACHINE_CODE { 4 } else { 0 });
+}
+
 /// `held` is called last, and it also runs before: from a call, a task, or a function value.
 #[test]
 fn a_function_with_another_use_gives_up_what_it_holds() {

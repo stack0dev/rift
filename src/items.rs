@@ -23,7 +23,7 @@
 
 use std::alloc::{self, Layout};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{self, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::value::Value;
 
@@ -1408,7 +1408,7 @@ impl Items {
         let kind = self.kind();
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the memory is freed.
-        atomic::fence(Ordering::Acquire);
+        crate::loan::acquire(&self.head().count);
         let layout = layout(kind, self.cap()).expect("the layout the list was allocated with");
         /// Frees the memory when dropped, so it is freed even when an element's destructor
         /// panics, as `Arc` does.
